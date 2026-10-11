@@ -15,6 +15,7 @@ fn meta(version: u64) -> BackupMeta {
         mtime_ms: Some(1_700_000_000_123),
         language: Some("plaintext".into()),
         encoding: Some("utf8".into()),
+        folder: None,
     }
 }
 
@@ -350,4 +351,56 @@ fn startup_housekeeping_removes_the_temp_files_of_writes_that_never_finished() {
     s.prune_empty();
     assert!(!stray.exists());
     assert_eq!(s.read("w", &key()).unwrap().1, "kept");
+}
+
+// P7C-FWA-6 (R1-6): MAIN 493494 `validateFolders` converts the backups of a folder that no
+// longer exists into an empty window's (`convertToEmptyWindowBackup`).
+
+#[test]
+fn the_backups_of_a_folder_that_is_gone_become_an_empty_windows() {
+    let (d, s) = store();
+    let proj = d.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let dir = folder_dir(&proj);
+    let in_proj = BackupMeta {
+        folder: Some(proj.to_string_lossy().into_owned()),
+        ..meta(1)
+    };
+    s.write(&dir, &key(), &in_proj, "unsaved").unwrap();
+    s.write(&dir, &BackupKey::Untitled(2), &in_proj, "scratch")
+        .unwrap();
+    // A folder that is there keeps its backups where they are.
+    assert!(s.rehome_gone_folders().is_empty());
+    assert_eq!(s.list(&dir).len(), 2);
+    assert!(s.empty_window_ids().is_empty());
+    // Gone (renamed, moved, deleted): an empty window has them now.
+    std::fs::remove_dir(&proj).unwrap();
+    let ids = s.rehome_gone_folders();
+    assert_eq!(s.empty_window_ids(), ids);
+    let [id] = &ids[..] else {
+        panic!("one empty window: {ids:?}")
+    };
+    assert!(!id.starts_with("folder-"));
+    assert_eq!(s.read(id, &key()).unwrap().1, "unsaved");
+    assert_eq!(s.read(id, &BackupKey::Untitled(2)).unwrap().1, "scratch");
+    assert!(s.list(&dir).is_empty());
+    assert!(!d.path().join("Backups").join(&dir).exists());
+}
+
+#[test]
+fn a_backup_folder_whose_folder_no_backup_names_stays() {
+    let (d, s) = store();
+    let gone = d.path().join("gone");
+    // Written before backups named their folder, or moved in from another window.
+    s.write(&folder_dir(&gone), &key(), &meta(1), "unsaved")
+        .unwrap();
+    // A backup naming another folder than the one its backup folder is of says nothing.
+    let other = BackupMeta {
+        folder: Some(d.path().join("other").to_string_lossy().into_owned()),
+        ..meta(1)
+    };
+    s.write(&folder_dir(&gone), &BackupKey::Untitled(1), &other, "x")
+        .unwrap();
+    assert!(s.rehome_gone_folders().is_empty());
+    assert_eq!(s.list(&folder_dir(&gone)).len(), 2);
 }

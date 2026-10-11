@@ -1877,3 +1877,39 @@ fn a_window_opened_from_the_session_never_shares_a_live_windows_backup_id(cx: &m
         "the live window keeps its own"
     );
 }
+
+// P7C-FWA-6 (R1-6): the backups of a folder that no longer exists open in an empty window at
+// the next launch (MAIN 493494 `validateFolders` → `convertToEmptyWindowBackup`).
+
+#[gpui::test]
+fn the_unsaved_text_of_a_folder_that_is_gone_opens_in_an_empty_window_at_the_next_launch(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let x = folder.join("x.txt");
+    std::fs::write(&x, "disk\n").unwrap();
+    open_folder_in(h.window, cx, &folder);
+    h.open(cx, &x);
+    cx.simulate_input(h.any, "unsaved ");
+    assert!(shutdown(&h, cx, ShutdownReason::Quit).get());
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    // The project folder is renamed before the next launch.
+    std::fs::rename(&folder, h.dir.join("proj-renamed")).unwrap();
+    cx.update(|cx| nv_shell::hot_exit::prune_backups(cx));
+    let ids = cx.update(|cx| nv_shell::hot_exit::empty_window_backups(cx));
+    let [id] = &ids[..] else {
+        panic!(
+            "the text waits under the gone folder's hash: {:?}",
+            BackupStore::new(root).list(&nv_workspace::backup::folder_dir(&folder))
+        )
+    };
+    let window = launch_with_backup_id(cx, id);
+    assert_eq!(
+        dirty_text(window, cx, "x.txt"),
+        Some(("unsaved disk\n".to_string(), true))
+    );
+}

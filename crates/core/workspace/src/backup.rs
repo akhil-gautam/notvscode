@@ -114,6 +114,10 @@ pub struct BackupMeta {
     pub mtime_ms: Option<i64>,
     pub language: Option<String>,
     pub encoding: Option<String>,
+    /// The folder of the window that wrote the backup, when it had one: a folder's backup
+    /// folder is named by a hash of it ([`folder_dir`]), and this is how the startup finds
+    /// a folder that is gone ([`BackupStore::rehome_gone_folders`]).
+    pub folder: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -443,6 +447,53 @@ impl BackupStore {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
+    }
+
+    /// Startup housekeeping (the bundle's `validateFolders`, MAIN 493494): the backups of a
+    /// folder that no longer exists become an empty window's (`convertToEmptyWindowBackup`),
+    /// so the unsaved text opens again in an empty window instead of waiting for a path that
+    /// is gone. A backup folder whose folder no backup names stays as it is. Returns the new
+    /// empty windows' ids.
+    pub fn rehome_gone_folders(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("folder-") || !entry.path().is_dir() {
+                continue;
+            }
+            let Some(folder) = self.folder_of(&name) else {
+                continue;
+            };
+            if folder.is_dir() {
+                continue;
+            }
+            let id = crate::session::new_backup_id();
+            fence_dir(&entry.path());
+            match fs::rename(entry.path(), self.dir(&id)) {
+                Ok(()) => ids.push(id),
+                Err(err) => {
+                    tracing::warn!(%err, folder = %folder.display(), "backups not moved to an empty window");
+                }
+            }
+        }
+        ids.sort();
+        ids
+    }
+
+    /// The folder whose backups the folder `name` holds: the one a whole backup in it names
+    /// and whose [`folder_dir`] is `name`.
+    fn folder_of(&self, name: &str) -> Option<PathBuf> {
+        fs::read_dir(self.dir(name))
+            .ok()?
+            .flatten()
+            .filter(|e| e.path().extension().is_none_or(|x| x != "tmp"))
+            .filter_map(|e| read_file(&e.path(), false))
+            .filter_map(|(header, _)| header.meta.folder)
+            .map(PathBuf::from)
+            .find(|folder| folder_dir(folder) == name)
     }
 
     /// The windows without a folder that have backups (`getEmptyWindowBackups`): each opens

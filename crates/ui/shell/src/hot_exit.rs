@@ -206,11 +206,13 @@ pub fn install_backups(cx: &mut App, root: PathBuf, enabled: bool) {
 }
 
 /// Startup housekeeping: folders without a whole backup go. Nothing else is ever deleted at
-/// startup: a folder workspace's backups wait until that folder is opened again, and an empty
-/// window's come back in an empty window (the bundle's `BackupMainService`).
+/// startup: a folder workspace's backups wait until that folder is opened again, those of a
+/// folder that no longer exists become an empty window's, and an empty window's come back in
+/// an empty window (the bundle's `BackupMainService`, MAIN 493494 `validateFolders`).
 pub fn prune_backups(cx: &App) {
     if let Some(b) = cx.try_global::<Backups>() {
         b.0.prune_empty();
+        b.0.rehome_gone_folders();
     }
 }
 
@@ -437,6 +439,10 @@ impl Workbench {
             mtime_ms: doc.disk.and_then(|s| s.mtime).and_then(ms_of),
             language: Some(editor.language().id.to_string()),
             encoding: Some(doc.meta.encoding.to_string()),
+            folder: self
+                .folder
+                .as_ref()
+                .map(|f| f.to_string_lossy().into_owned()),
         };
         Some(BackupJob {
             id,
