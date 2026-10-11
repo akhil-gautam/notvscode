@@ -890,11 +890,27 @@ impl EditorView {
         }
         if self.minimap_drag.is_some() {
             Some(ms.slider_active)
-        } else if self.minimap_hover {
+        } else if self.minimap_hover && self.pointer_on_minimap_slider() {
             Some(ms.slider_hover)
+        } else if self.minimap_hover || ms.show_slider_always {
+            Some(ms.slider)
         } else {
-            ms.show_slider_always.then_some(ms.slider)
+            None
         }
+    }
+
+    /// The pointer is over the slider itself (`.minimap-slider:hover`), not just the minimap.
+    fn pointer_on_minimap_slider(&self) -> bool {
+        let (Some(l), Some(p)) = (self.layout.as_ref(), self.pointer) else {
+            return false;
+        };
+        let Some(mm) = l.plan.minimap else {
+            return false;
+        };
+        let x = (p.x - l.bounds.origin.x).as_f32() - mm.x;
+        let y = (p.y - l.bounds.origin.y).as_f32();
+        (0.0..mm.width).contains(&x)
+            && (mm.slider_top..mm.slider_top + mm.slider_height).contains(&y)
     }
 
     /// The minimap is painted and takes the pointer (`editor.minimap.autohide`): always with
@@ -1445,6 +1461,7 @@ impl EditorView {
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let before = self.slider_states();
+        let on_slider = self.pointer_on_minimap_slider();
         self.pointer = Some(ev.position);
         if self.sticky_pointer_moved(Some(ev.position), ev.modifiers.shift) {
             cx.notify();
@@ -1471,7 +1488,10 @@ impl EditorView {
         }
         // The pointer over the minimap shows its slider.
         let minimap_hover = self.minimap_at(ev.position).is_some();
-        if self.slider_states() != before || minimap_hover != self.minimap_hover {
+        if self.slider_states() != before
+            || minimap_hover != self.minimap_hover
+            || on_slider != self.pointer_on_minimap_slider()
+        {
             self.minimap_hover = minimap_hover;
             cx.notify();
         }

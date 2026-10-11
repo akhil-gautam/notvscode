@@ -197,6 +197,36 @@ fn the_slider_shows_when_the_document_can_scroll(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_slider_takes_the_hover_colour_only_under_the_pointer(cx: &mut TestAppContext) {
+    // `.minimap-slider:hover{minimapSlider.hoverBackground}`: elsewhere over the minimap the
+    // slider has its plain colour.
+    let (view, cx) = open(cx, &lines(300), always());
+    let (mm, origin) = view.read_with(cx, |v, _| {
+        (
+            v.last_plan().and_then(|p| p.minimap).expect("minimap"),
+            v.last_bounds().expect("bounds").origin,
+        )
+    });
+    assert!(mm.slider_height + 40.0 < 400.0, "{}", mm.slider_height);
+    let style = view.read_with(cx, |v, _| v.style().minimap.clone().unwrap());
+    let x = origin.x + px(mm.x + mm.width / 2.0);
+    let on = point(x, origin.y + px(mm.slider_top + mm.slider_height / 2.0));
+    let off = point(x, origin.y + px(mm.slider_top + mm.slider_height + 20.0));
+    move_to(cx, off);
+    frame(cx);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.minimap_slider_color()),
+        Some(style.slider)
+    );
+    move_to(cx, on);
+    frame(cx);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.minimap_slider_color()),
+        Some(style.slider_hover)
+    );
+}
+
+#[gpui::test]
 fn the_shadow_shows_while_the_text_can_scroll_under_the_minimap(cx: &mut TestAppContext) {
     let (view, cx) = open(
         cx,
