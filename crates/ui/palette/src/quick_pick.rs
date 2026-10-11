@@ -591,7 +591,7 @@ impl QuickPick {
             st.highlight
         };
         let group_id = SharedString::from(format!("palette-row-{row}-group"));
-        let hover_group = SharedString::from(format!("palette-row-{row}-hover"));
+        let hover_group = group_id.clone();
         let detail_id = SharedString::from(format!("palette-row-{row}-detail"));
         let label_row = div()
             .h(px(QUICK_INPUT_ROW_HEIGHT))

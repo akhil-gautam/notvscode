@@ -151,16 +151,19 @@ pub fn word_filter(word: &str, target: &str) -> Option<Vec<Range<usize>>> {
 /// of `s`, so indices stay aligned with the target's chars.
 pub fn fold_for_match(s: &str) -> Vec<char> {
     use unicode_normalization::UnicodeNormalization;
-    let stripped: String = if s.is_ascii() {
-        s.to_string()
+    let stripped: std::borrow::Cow<str> = if s.is_ascii() {
+        std::borrow::Cow::Borrowed(s)
     } else {
-        s.nfd()
-            .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
-            .collect()
+        std::borrow::Cow::Owned(
+            s.nfd()
+                .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
+                .collect(),
+        )
     };
-    let same_length = stripped.encode_utf16().count() == s.encode_utf16().count()
-        && stripped.chars().count() == s.chars().count();
-    let base = if same_length { stripped.as_str() } else { s };
+    let same_length = s.is_ascii()
+        || (stripped.encode_utf16().count() == s.encode_utf16().count()
+            && stripped.chars().count() == s.chars().count());
+    let base = if same_length { &*stripped } else { s };
     base.chars()
         .map(|c| {
             let mut l = c.to_lowercase();
