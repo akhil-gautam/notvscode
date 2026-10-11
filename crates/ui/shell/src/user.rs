@@ -59,6 +59,7 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
     // Loading again replaces the user layer: a file that changed (or is gone) gives back the
     // default bindings it had removed.
     cx.global_mut::<KeymapGlobal>().keymap.clear_user_layer();
+    crate::watermark::bump_keymap_revision(cx);
     let json = match std::fs::read_to_string(path) {
         Ok(json) => json,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -84,6 +85,7 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
         cx.global_mut::<KeymapGlobal>()
             .keymap
             .load_layer(nv_keymap::Layer::User, json, &|id| registered.contains(&id));
+    crate::watermark::bump_keymap_revision(cx);
     tracing::info!(path = %path.display(), ?report, "user keybindings loaded");
     // After the current update: the refresh reads the windows, and a reload can come from inside
     // one.

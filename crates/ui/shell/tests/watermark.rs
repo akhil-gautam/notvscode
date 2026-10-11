@@ -85,6 +85,30 @@ fn the_entry_tables_match_the_extracted_bundle_tables() {
 }
 
 #[test]
+fn the_chat_entry_keeps_its_native_when_clause() {
+    let chat: Vec<&str> = TSV
+        .lines()
+        .filter(|l| l.contains("workbench.action.chat.open"))
+        .map(|l| l.split('\t').nth(4).unwrap())
+        .collect();
+    assert_eq!(
+        chat,
+        ["chatSetupHidden == false && chatSetupDisabledInWorkspace == false"; 2]
+    );
+    // The entries of the web-only clauses (terminal, debug) have none here.
+    assert!(
+        TSV.lines()
+            .filter(|l| l.contains("debug.start") || l.contains("toggleTerminal"))
+            .all(|l| l.split('\t').nth(4) == Some(""))
+    );
+    assert!(
+        watermark::when_holds("workbench.action.chat.open"),
+        "unset keys are false"
+    );
+    assert!(watermark::when_holds("workbench.action.showCommands"));
+}
+
+#[test]
 fn no_folder_on_mac_lists_commands_recent_open_file_or_folder_new_untitled() {
     let e = watermark_entries(false, true, &all, None);
     assert_eq!(
@@ -246,17 +270,70 @@ fn it_shows_in_every_empty_group_and_vanishes_when_a_tab_opens(cx: &mut TestAppC
     let p = h.file("a.rs", "x\n");
     h.open(cx, &p);
     assert!(h.bounds(cx, "editor-group-watermark").is_none());
-    // A second, empty group has its own, narrower.
+    // With a second group the editor area is not `.empty`: the shortcuts are hidden in both.
     h.window
         .update(cx, |wb, window, cx| {
             wb.run_command("workbench.action.newGroupRight", window, cx)
         })
         .unwrap();
     cx.run_until_parked();
-    let shown = h
+    assert!(h.bounds(cx, "editor-group-watermark").is_none());
+}
+
+fn resize(h: &support::Harness, cx: &mut TestAppContext, height: f32) {
+    let vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(height)));
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_group_478px_tall_or_less_shows_no_shortcuts(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    resize(&h, cx, 1000.);
+    let tall = h
         .bounds(cx, "editor-group-watermark")
-        .expect("the empty group's watermark");
-    assert!(f32::from(shown.size.width) <= watermark::MAX_WIDTH_WITH_EDITORS);
+        .expect("a tall group shows them");
+    assert!(f32::from(tall.size.height) > watermark::MAX_HEIGHT_WITHOUT_SHORTCUTS);
+    resize(&h, cx, 400.);
+    assert!(
+        h.bounds(cx, "editor-group-watermark").is_none(),
+        "a short window hides them"
+    );
+}
+
+#[gpui::test]
+fn the_rows_are_computed_once_until_the_keymap_changes(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    // A folder window has few entries, so fillers are shuffled: they must not reshuffle.
+    let dir = h.dir.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let first = h
+        .window
+        .update(cx, |wb, _, cx| wb.watermark_rows(cx))
+        .unwrap();
+    for _ in 0..20 {
+        let again = h
+            .window
+            .update(cx, |wb, _, cx| wb.watermark_rows(cx))
+            .unwrap();
+        assert!(
+            std::rc::Rc::ptr_eq(&first, &again),
+            "recomputed without a change"
+        );
+    }
+    cx.update(watermark::bump_keymap_revision);
+    let after = h
+        .window
+        .update(cx, |wb, _, cx| wb.watermark_rows(cx))
+        .unwrap();
+    assert!(
+        !std::rc::Rc::ptr_eq(&first, &after),
+        "a keymap change looks the labels up again"
+    );
+    assert_eq!(first.len(), after.len());
 }
 
 #[gpui::test]
