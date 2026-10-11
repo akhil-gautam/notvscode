@@ -11,7 +11,7 @@ impl Editor {
         let ranges = self.display_map.render_ranges(&self.rope(), rows.clone());
         let highlights = self.highlights_in(ranges);
         self.display_map
-            .lines_with(&self.rope(), rows, &highlights, &self.injection_flat)
+            .lines_with(&self.rope(), rows, &highlights, &self.injections)
     }
 
     /// The bracket colours of display rows `rows`.

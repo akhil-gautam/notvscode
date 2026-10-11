@@ -34,24 +34,28 @@ impl Editor {
         }
         items.sort_by_key(|i| (i.offset, side_rank(i.side)));
         let same = self
-            .injections
-            .iter()
+            .injections()
             .filter(|(o, _)| *o == owner)
             .map(|(_, i)| i)
             .eq(items.iter());
         if same {
             return;
         }
-        self.injections.retain(|(o, _)| *o != owner);
-        self.injections
-            .extend(items.into_iter().map(|i| (owner, i)));
-        self.resort_injections();
+        let mut pairs = self.take_injections();
+        pairs.retain(|(o, _)| *o != owner);
+        pairs.extend(items.into_iter().map(|i| (owner, i)));
+        self.store_injections(pairs);
         self.injection_generation += 1;
     }
 
-    /// Every injection, ordered by (offset, side, owner, insertion order).
-    pub fn injections(&self) -> &[(InjectOwner, Injection)] {
-        &self.injections
+    /// Every injection with its owner, ordered by (offset, side, owner, insertion order).
+    pub fn injections(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (InjectOwner, &Injection)> + Clone + '_ {
+        self.injection_owners
+            .iter()
+            .copied()
+            .zip(self.injections.iter())
     }
 
     /// Bumped by [`Editor::set_injections`] and by edits that move injections; view caches key
@@ -67,7 +71,7 @@ impl Editor {
             return;
         }
         let mut moved = false;
-        for (_, inj) in &mut self.injections {
+        for inj in &mut self.injections {
             let assoc = match inj.side {
                 InjectSide::Before => Assoc::After,
                 InjectSide::After => Assoc::Before,
@@ -77,14 +81,23 @@ impl Editor {
             inj.offset = offset;
         }
         if moved {
-            self.resort_injections();
+            let pairs = self.take_injections();
+            self.store_injections(pairs);
             self.injection_generation += 1;
         }
     }
 
-    fn resort_injections(&mut self) {
-        self.injections
-            .sort_by_key(|(owner, i)| (i.offset, side_rank(i.side), *owner));
-        self.injection_flat = self.injections.iter().map(|(_, i)| i.clone()).collect();
+    /// The store as (owner, item) pairs, moved out (no text is copied).
+    fn take_injections(&mut self) -> Vec<(InjectOwner, Injection)> {
+        std::mem::take(&mut self.injection_owners)
+            .into_iter()
+            .zip(std::mem::take(&mut self.injections))
+            .collect()
+    }
+
+    /// Order `pairs` by (offset, side, owner) and make them the store.
+    fn store_injections(&mut self, mut pairs: Vec<(InjectOwner, Injection)>) {
+        pairs.sort_by_key(|(owner, i)| (i.offset, side_rank(i.side), *owner));
+        (self.injection_owners, self.injections) = pairs.into_iter().unzip();
     }
 }

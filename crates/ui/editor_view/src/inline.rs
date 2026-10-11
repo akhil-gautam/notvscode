@@ -57,7 +57,7 @@ impl EditorView {
             }
             injections.push(Injection {
                 offset: item.offset,
-                text: item.text.to_string(),
+                text: item.text.as_ref().into(),
                 side: item.side,
                 style: item.style,
                 id,

@@ -33,7 +33,8 @@ pub enum InjectStyle {
 pub struct Injection {
     /// Buffer byte offset; clamped to a char boundary and the text.
     pub offset: usize,
-    pub text: String,
+    /// Shared: the editor's store and the fold placeholders hold one allocation each.
+    pub text: std::sync::Arc<str>,
     pub side: InjectSide,
     pub style: InjectStyle,
     /// The owner's token; it comes back on the span (VS Code `attachedData`).

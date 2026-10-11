@@ -17,7 +17,7 @@ fn hint(offset: usize, side: InjectSide) -> Injection {
 }
 
 fn offsets(ed: &nv_editor::Editor) -> Vec<usize> {
-    ed.injections().iter().map(|(_, i)| i.offset).collect()
+    ed.injections().map(|(_, i)| i.offset).collect()
 }
 
 #[test]
@@ -26,9 +26,9 @@ fn injections_follow_edits() {
     ed.set_injections(InjectOwner::INLAY_HINTS, vec![hint(2, InjectSide::Before)]);
     ed.set_selections(Selections::single(SelRange::cursor(0)));
     type_into(&mut ed, "xx");
-    assert_eq!(ed.injections()[0].1.offset, 4);
+    assert_eq!(ed.injections().next().unwrap().1.offset, 4);
     exec(&mut ed, "undo");
-    assert_eq!(ed.injections()[0].1.offset, 2);
+    assert_eq!(ed.injections().next().unwrap().1.offset, 2);
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn an_owner_replaces_only_its_own_items() {
     assert_eq!(offsets(&ed), [1, 3, 5], "sorted by offset across owners");
     ed.set_injections(InjectOwner::INLAY_HINTS, vec![]);
     assert_eq!(ed.injections().len(), 1);
-    assert_eq!(ed.injections()[0].0, InjectOwner::FOLDING);
+    assert_eq!(ed.injections().next().unwrap().0, InjectOwner::FOLDING);
 }
 
 #[test]
@@ -108,4 +108,34 @@ fn injection_generation_bumps_on_set_and_on_edits_that_move_them() {
     let g = ed.injection_generation();
     type_into(&mut ed, "y");
     assert!(ed.injection_generation() > g, "an edit above moved it");
+}
+
+#[test]
+fn an_edit_that_moves_no_fold_rebuilds_no_placeholder() {
+    let mut ed = nv_editor::testing::editor_with(
+        "|a\n    b\n    c\nd\ne\n    f\n    g\nh",
+        None,
+        nv_editor::EditorOptions::default(),
+    );
+    ed.refresh_folding();
+    let i = ed
+        .folding()
+        .regions()
+        .iter()
+        .position(|r| (r.start, r.end) == (0, 2))
+        .unwrap();
+    ed.fold_toggle(&[i]);
+    assert_eq!(ed.injections().len(), 1);
+    // Typing in the last row: the fold's rows, its header and its placeholder stay put.
+    let end = ed.rope().len_bytes();
+    ed.set_selections(Selections::single(SelRange::cursor(end)));
+    let (builds, generation) = (ed.fold_placeholder_builds(), ed.injection_generation());
+    type_into(&mut ed, "x");
+    type_into(&mut ed, "y");
+    assert_eq!(ed.injection_generation(), generation);
+    assert_eq!(
+        ed.fold_placeholder_builds(),
+        builds,
+        "the placeholders were not rebuilt"
+    );
 }

@@ -192,8 +192,15 @@ pub struct Editor {
     pub(crate) next_zone: u64,
     /// Injected text, ordered by (offset, side, owner), and the same without owners for the
     /// display layer.
-    pub(crate) injections: Vec<(crate::InjectOwner, nv_display::Injection)>,
-    pub(crate) injection_flat: Vec<nv_display::Injection>,
+    /// Every injection, ordered by (offset, side, owner, insertion order): the one store the
+    /// display reads.
+    pub(crate) injections: Vec<nv_display::Injection>,
+    /// The owner of each item of `injections`.
+    pub(crate) injection_owners: Vec<crate::InjectOwner>,
+    /// The fold placeholder's text, one allocation for every collapsed region.
+    pub(crate) fold_placeholder: std::sync::Arc<str>,
+    /// How many times the fold placeholders were rebuilt from the regions (tests count it).
+    pub(crate) placeholder_builds: u64,
     pub(crate) injection_generation: u64,
     /// Code folding: the regions, the settings that shape them, the language server's
     /// ranges when there are any, the buffer rows before the last change and how often the
@@ -310,7 +317,9 @@ impl Editor {
             zones: Vec::new(),
             next_zone: 0,
             injections: Vec::new(),
-            injection_flat: Vec::new(),
+            injection_owners: Vec::new(),
+            fold_placeholder: crate::folding::PLACEHOLDER.into(),
+            placeholder_builds: 0,
             injection_generation: 0,
             folding: Default::default(),
             fold_options: Default::default(),

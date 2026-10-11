@@ -811,7 +811,7 @@ impl Default for FoldingOptions {
 }
 
 /// U+22EF, what `.inline-folded::after` renders.
-const PLACEHOLDER: &str = "\u{22ef}";
+pub(crate) const PLACEHOLDER: &str = "\u{22ef}";
 
 impl Editor {
     pub fn set_folding_options(&mut self, options: FoldingOptions) {
@@ -837,6 +837,12 @@ impl Editor {
     /// refresh (`onModelLinesInserted`'s visible inserted lines). Always 0 with folding off.
     pub fn fold_exposed_rows(&self) -> u32 {
         self.fold_exposed.iter().map(|r| r.end - r.start).sum()
+    }
+
+    /// How many times the fold placeholders were rebuilt from the regions: an edit that moves
+    /// no placeholder rebuilds none.
+    pub fn fold_placeholder_builds(&self) -> u64 {
+        self.placeholder_builds
     }
 
     /// Bumped whenever the rows on screen change without the text changing (folds); view
@@ -1106,24 +1112,32 @@ impl Editor {
             Vec::new()
         };
         let hidden = self.display_map.set_hidden(&rope, ranges);
-        let injections: Vec<Injection> = if self.folding_enabled() {
-            self.folding
-                .regions()
-                .iter()
-                .filter(|r| r.collapsed && !self.folding.is_hidden(r.start))
-                .map(|r| Injection {
-                    offset: rope.line_range(r.start as usize).end,
-                    text: PLACEHOLDER.to_string(),
+        let before = self.injection_generation;
+        // The placeholders the regions want, as (offset, region start): most edits move none,
+        // and then nothing is built (nor compared by text, which never differs).
+        let enabled = self.folding_enabled();
+        let current = self
+            .injections
+            .iter()
+            .zip(&self.injection_owners)
+            .filter(|(_, o)| **o == InjectOwner::FOLDING)
+            .map(|(i, _)| (i.offset, i.id));
+        if !wanted_placeholders(&self.folding, &rope, enabled).eq(current) {
+            self.placeholder_builds += 1;
+            let wants: Vec<(usize, u64)> =
+                wanted_placeholders(&self.folding, &rope, enabled).collect();
+            let injections: Vec<Injection> = wants
+                .into_iter()
+                .map(|(offset, id)| Injection {
+                    offset,
+                    text: self.fold_placeholder.clone(),
                     side: InjectSide::After,
                     style: InjectStyle::FoldPlaceholder,
-                    id: u64::from(r.start),
+                    id,
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let before = self.injection_generation;
-        self.set_injections(InjectOwner::FOLDING, injections);
+                .collect();
+            self.set_injections(InjectOwner::FOLDING, injections);
+        }
         hidden || self.injection_generation != before
     }
 
@@ -1170,6 +1184,20 @@ impl Editor {
 /// Rows `r` after a change that replaced `removed` rows from `top` with `added`: rows below the
 /// replaced ones shift, rows inside them keep their place while the new text has a row for
 /// them (typing in an exposed row leaves it exposed), the rest are gone.
+/// The placeholders the regions want, as (offset, region start): one per collapsed region whose
+/// header is shown.
+fn wanted_placeholders<'a>(
+    folding: &'a FoldingModel,
+    rope: &'a Rope,
+    enabled: bool,
+) -> impl Iterator<Item = (usize, u64)> + 'a {
+    folding
+        .regions()
+        .iter()
+        .filter(move |r| enabled && r.collapsed && !folding.is_hidden(r.start))
+        .map(|r| (rope.line_range(r.start as usize).end, u64::from(r.start)))
+}
+
 fn map_rows(r: &Range<u32>, top: u32, removed: u32, added: u32) -> Vec<Range<u32>> {
     let mut out: Vec<Range<u32>> = Vec::new();
     for row in r.clone() {

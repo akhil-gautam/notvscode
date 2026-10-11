@@ -150,8 +150,7 @@ fn folding_off_shows_every_row_and_clears_the_placeholder() {
     assert_eq!(ed.display_row_count(), 5);
     assert!(
         ed.injections()
-            .iter()
-            .any(|(o, _)| *o == InjectOwner::FOLDING)
+            .any(|(o, _)| o == InjectOwner::FOLDING)
     );
     ed.set_folding_options(FoldingOptions {
         enabled: false,
@@ -161,8 +160,7 @@ fn folding_off_shows_every_row_and_clears_the_placeholder() {
     assert_eq!(ed.display_row_count(), 11);
     assert!(
         ed.injections()
-            .iter()
-            .all(|(o, _)| *o != InjectOwner::FOLDING)
+            .all(|(o, _)| o != InjectOwner::FOLDING)
     );
     assert!(ed.folding().regions().is_empty());
 }
@@ -240,12 +238,11 @@ fn a_collapsed_header_shows_the_placeholder_injection() {
     fold(&mut ed, 1, 3);
     let own: Vec<_> = ed
         .injections()
-        .iter()
         .filter(|(o, _)| *o == InjectOwner::FOLDING)
         .map(|(_, i)| i.clone())
         .collect();
     assert_eq!(own.len(), 1);
-    assert_eq!(own[0].text, "\u{22ef}");
+    assert_eq!(&*own[0].text, "\u{22ef}");
     assert_eq!(own[0].side, InjectSide::After);
     assert_eq!(own[0].style, InjectStyle::FoldPlaceholder);
     assert_eq!(own[0].offset, at_row(&ed, 1) + "    b".len());
@@ -255,8 +252,7 @@ fn a_collapsed_header_shows_the_placeholder_injection() {
     fold(&mut ed, 1, 3);
     assert!(
         ed.injections()
-            .iter()
-            .all(|(o, _)| *o != InjectOwner::FOLDING)
+            .all(|(o, _)| o != InjectOwner::FOLDING)
     );
 }
 
@@ -284,7 +280,6 @@ fn an_edit_in_a_header_line_keeps_it_folded() {
     assert_eq!(ed.display_map().hidden(), [2..4]);
     let own = ed
         .injections()
-        .iter()
         .find(|(o, _)| *o == InjectOwner::FOLDING)
         .unwrap();
     assert_eq!(own.1.offset, end + 1);

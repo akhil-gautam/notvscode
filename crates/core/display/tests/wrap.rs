@@ -587,7 +587,7 @@ fn injected_text_does_not_take_part_in_wrapping() {
     let inj = Injection {
         offset: 2,
         side: InjectSide::After,
-        text: "x".repeat(30),
+        text: "x".repeat(30).into(),
         style: InjectStyle::Plain,
         id: 1,
     };
@@ -604,7 +604,7 @@ fn injections_follow_the_wrapped_row_that_holds_their_offset() {
     let inj = |offset, id| Injection {
         offset,
         side: InjectSide::After,
-        text: "<>".to_string(),
+        text: "<>".into(),
         style: InjectStyle::Plain,
         id,
     };
