@@ -244,6 +244,12 @@ impl Workbench {
             cx.notify();
             return;
         }
+        if self.folder.as_ref() != Some(&folder) && self.focus_window_of(&folder, window, cx) {
+            // A folder is open in one window: that one is brought forward (MAIN 910900
+            // `doOpenFolderOrWorkspace` skips a folder an open window shows, and
+            // `focusMainOrChildWindow` focuses it).
+            return;
+        }
         if self.folder.as_ref() == Some(&folder) {
             // The chat keeps working in it.
             self.open_folder_now(folder, window, cx);
@@ -257,6 +263,32 @@ impl Workbench {
         });
     }
 
+    /// Brings forward the other window that has `folder` open. Whether there was one.
+    fn focus_window_of(
+        &self,
+        folder: &std::path::Path,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let me = window.window_handle().window_id();
+        let found = cx
+            .windows()
+            .into_iter()
+            .filter(|w| w.window_id() != me)
+            .filter_map(|w| w.downcast::<Workbench>())
+            .find(|w| {
+                w.read(cx)
+                    .is_ok_and(|wb| wb.folder.as_deref() == Some(folder))
+            });
+        match found {
+            Some(other) => {
+                let _ = other.update(cx, |_, window, _| window.activate_window());
+                true
+            }
+            None => false,
+        }
+    }
+
     pub(crate) fn open_folder_now(
         &mut self,
         folder: PathBuf,
@@ -265,7 +297,10 @@ impl Workbench {
     ) {
         update_storage(cx, |s| s.add_recent_folder(folder.clone()));
         let switching = self.folder.as_ref() != Some(&folder);
+        let backup_dir = self.backup_id();
         self.folder = Some(folder.clone());
+        // The window's backups are the folder's now: those of the open editors follow.
+        self.backup_dir_changed(&backup_dir, window, cx);
         // Review Focus 2: Workspace Trust is decided from the store before anything the
         // folder controls starts or is read: its settings, its language servers, Git and
         // terminals. A different folder first closes every gate and forgets the old folder's

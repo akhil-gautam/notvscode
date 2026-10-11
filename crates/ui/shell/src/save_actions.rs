@@ -478,8 +478,9 @@ impl Workbench {
     }
 
     /// The second half: the formatting request over `ranges` (`None`: the whole file), for
-    /// the text that `version` names. A document edited since the plan was made is planned
-    /// again by the caller.
+    /// the text that `version` names. A document edited since the plan was made gets no
+    /// request: this save does not format (the bundle's format on save cancels when the
+    /// model changes).
     #[allow(clippy::type_complexity)]
     fn begin_format_stage(
         &mut self,

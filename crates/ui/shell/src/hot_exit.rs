@@ -215,7 +215,16 @@ pub fn prune_backups(cx: &App) {
 }
 
 /// The ids of the windows without a folder that have backups: each opens again at launch.
+/// With `files.hotExit` off nothing opens: the windows could neither bring their text back
+/// nor clean up (an off setting backs nothing up and restores nothing), and would come
+/// back empty at every launch. The backups stay on disk for the day the setting is on. (The
+/// bundle's `getEmptyWindowBackups`, MAIN 492137, does not look at the setting: its window
+/// would restore the text and discard it at a clean close; this port has no restore with the
+/// setting off, so it does not open the window.)
 pub fn empty_window_backups(cx: &App) -> Vec<String> {
+    if crate::settings::app_settings(cx).files.hot_exit == HotExit::Off {
+        return Vec::new();
+    }
     cx.try_global::<Backups>()
         .map(|b| b.0.empty_window_ids())
         .unwrap_or_default()
@@ -227,6 +236,9 @@ pub fn slow_backups_for_tests(cx: &mut App, delay: Duration) {
     cx.set_global(SlowBackups(delay));
 }
 
+/// A backup by where it lives (the folder name) and what it is of.
+pub(crate) type Located = (String, BackupKey);
+
 /// A restored document's backup, waiting for its file's text.
 #[derive(Default)]
 pub(crate) struct HotExitState {
@@ -234,9 +246,14 @@ pub(crate) struct HotExitState {
     /// backup without a context at hand).
     store: Option<BackupStore>,
     pending: HashMap<PathBuf, (BackupMeta, String)>,
-    /// The keys of this window's backups that are on disk and have not been brought back
-    /// (yet): nothing discards them. The bundle's `unrestoredBackups`.
-    unrestored: HashSet<BackupKey>,
+    /// The backups that are on disk and have not been brought back (yet): nothing discards
+    /// them. The bundle's `unrestoredBackups`. Each is qualified by its folder: a window
+    /// that goes from one backup folder to another keeps the two apart.
+    unrestored: HashSet<Located>,
+    /// The backups this window wrote or brought back: the only ones a clean shutdown of a
+    /// folder window removes. A folder's backup folder can be shared with another window of
+    /// the same folder, so it is never removed as a whole.
+    owned: HashSet<Located>,
     /// The backup folders already restored in this window.
     restored_dirs: HashSet<String>,
 }
@@ -346,8 +363,10 @@ impl Workbench {
                 let clean = wb.doc(id).is_none_or(|d| !d.is_dirty(cx));
                 if clean {
                     store.discard(&dir, &key);
+                    wb.hot_exit.owned.remove(&(dir, key));
                 } else if written.is_ok() {
-                    wb.discard_stale_backups(id, &store, &dir);
+                    wb.hot_exit.owned.insert((dir.clone(), key.clone()));
+                    wb.retire_stale_backups(id, &store, &(dir, key));
                 }
             })
             .await;
@@ -355,12 +374,29 @@ impl Workbench {
         .detach();
     }
 
-    /// The keys document `id` was backed up under before they changed (Save As, rename) go,
-    /// now that its text is backed up under the new one.
-    fn discard_stale_backups(&mut self, id: DocId, store: &BackupStore, dir: &str) {
+    /// The backups document `id` had before its key or its folder changed (Save As, rename,
+    /// Open Folder) go, now that a write under `written` has completed. Only a write under the
+    /// document's current key and folder retires them: one that began before the change and
+    /// ended after it leaves them, so the text always has a backup.
+    fn retire_stale_backups(&mut self, id: DocId, store: &BackupStore, written: &Located) {
+        let current = (self.backup_id(), self.backup_key(id));
+        if current.1.as_ref() != Some(&written.1) || current.0 != written.0 {
+            return;
+        }
         let Some(doc) = self.doc_mut(id) else { return };
-        for key in std::mem::take(&mut doc.stale_backups) {
-            store.discard(dir, &key);
+        for (dir, key) in std::mem::take(&mut doc.stale_backups) {
+            if (&dir, &key) != (&written.0, &written.1) {
+                store.discard(&dir, &key);
+                self.hot_exit.owned.remove(&(dir, key));
+            }
+        }
+    }
+
+    /// A write of `key` in the folder `dir` completed for document `id`. For tests.
+    #[doc(hidden)]
+    pub fn backup_written_for_test(&mut self, id: DocId, dir: &str, key: BackupKey, cx: &App) {
+        if let Some(store) = self.backup_store(cx) {
+            self.retire_stale_backups(id, &store, &(dir.to_string(), key));
         }
     }
 
@@ -397,29 +433,37 @@ impl Workbench {
         self.discard_backup_with(id, store, true);
     }
 
-    fn discard_backup_with(&mut self, id: DocId, store: Option<BackupStore>, restored_only: bool) {
-        let dir = self.backup_id();
-        let key = self.backup_key(id);
-        // A backup that was never brought back stays through a close (nothing was lost by
-        // the close); an explicit save or revert makes it moot.
-        if let Some(key) = key.as_ref().filter(|_| !restored_only)
-            && self.hot_exit.unrestored.contains(key)
+    /// Takes document `id`'s backups away: the one under its key and every stale one. A backup
+    /// that was never brought back stays through a close (nothing was lost by the close); only
+    /// an explicit save or revert (`even_unrestored`) makes it moot.
+    fn discard_backup_with(
+        &mut self,
+        id: DocId,
+        store: Option<BackupStore>,
+        even_unrestored: bool,
+    ) {
+        let located = self.backup_key(id).map(|key| (self.backup_id(), key));
+        if let Some(located) = located.as_ref().filter(|_| !even_unrestored)
+            && self.hot_exit.unrestored.contains(located)
         {
             if let Some(doc) = self.doc_mut(id) {
                 doc.backup_timer = None;
             }
             return;
         }
-        if let Some(key) = &key {
-            self.hot_exit.unrestored.remove(key);
+        if let Some(located) = &located {
+            self.hot_exit.unrestored.remove(located);
         }
         let Some(doc) = self.doc_mut(id) else { return };
         doc.backup_timer = None;
         let stale = std::mem::take(&mut doc.stale_backups);
         if let Some(store) = store {
-            for key in key.iter().chain(&stale) {
-                store.discard(&dir, key);
+            for (dir, key) in located.iter().chain(&stale) {
+                store.discard(dir, key);
             }
+        }
+        for gone in located.iter().chain(&stale) {
+            self.hot_exit.owned.remove(gone);
         }
     }
 
@@ -444,13 +488,73 @@ impl Workbench {
         }
         let store = self.backup_store(cx);
         if let Some(old) = old {
-            self.hot_exit.unrestored.remove(&old);
+            let dir = self.backup_id();
+            self.hot_exit.unrestored.remove(&(dir.clone(), old.clone()));
             if self.doc(id).is_some_and(|d| !d.is_dirty(cx)) {
                 if let Some(store) = &store {
-                    store.discard(&self.backup_id(), &old);
+                    store.discard(&dir, &old);
                 }
+                self.hot_exit.owned.remove(&(dir, old));
             } else if let Some(doc) = self.doc_mut(id) {
-                doc.stale_backups.push(old);
+                doc.stale_backups.push((dir, old));
+            }
+        }
+    }
+
+    /// The window's backup folder changed (Open Folder from an empty window, or from another
+    /// folder): its open documents keep their editors, so their backups follow. Bundle
+    /// `registerWorkspaceBackup` with a `migrate-from` folder runs `moveBackupFolder` (MAIN
+    /// 492400) for the same change of a window's workspace.
+    /// - A dirty document's text is written under the new folder again, and the old folder's
+    ///   backup goes once that write completes (it is a stale backup of the document).
+    /// - A backup in the old folder that no open document stands for (one that was never
+    ///   brought back) moves to the new folder when it has no backup of that key.
+    pub(crate) fn backup_dir_changed(
+        &mut self,
+        old: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new = self.backup_id();
+        if old == new {
+            return;
+        }
+        let Some(store) = self.backup_store(cx) else {
+            return;
+        };
+        for key in store.list(old) {
+            let from = (old.to_string(), key.clone());
+            let doc = self
+                .documents
+                .iter()
+                .find(|d| self.backup_key(d.id).as_ref() == Some(&key))
+                .map(|d| d.id)
+                .filter(|id| {
+                    !self.hot_exit.unrestored.contains(&from)
+                        && self.doc(*id).is_some_and(|d| d.is_dirty(cx))
+                });
+            match doc {
+                Some(id) => {
+                    if let Some(d) = self.doc_mut(id) {
+                        d.stale_backups.push(from);
+                    }
+                    self.schedule_backup(id, window, cx);
+                }
+                None => {
+                    let was_unrestored = self.hot_exit.unrestored.remove(&from);
+                    if store.move_key(old, &new, &key) {
+                        let to = (new.clone(), key);
+                        if was_unrestored {
+                            self.hot_exit.unrestored.insert(to);
+                        } else {
+                            self.hot_exit.owned.insert(to);
+                        }
+                    } else if was_unrestored {
+                        // The new folder has its own backup of that key: the old one stays
+                        // where it is, still not brought back.
+                        self.hot_exit.unrestored.insert(from);
+                    }
+                }
             }
         }
     }
@@ -531,10 +635,7 @@ impl Workbench {
             .map(|d| d.id)
             .collect();
         if dirty.is_empty() {
-            // Nothing is unsaved: the backups that were brought back have served. The ones
-            // that were not stay (`noVeto({except: unrestoredBackups})`).
-            let keep: Vec<BackupKey> = self.hot_exit.unrestored.iter().cloned().collect();
-            store.discard_window_except(&backup_id, &keep);
+            self.discard_for_clean_shutdown(&store, &backup_id);
             proceed(self, window, cx);
             return;
         }
@@ -552,6 +653,10 @@ impl Workbench {
         let jobs: Vec<BackupJob> = wanted
             .iter()
             .filter_map(|id| self.backup_job(*id, cx))
+            .collect();
+        let written_to: HashMap<DocId, Located> = jobs
+            .iter()
+            .map(|j| (j.id, (j.window.clone(), j.key.clone())))
             .collect();
         let slow = cx.try_global::<SlowBackups>().map(|s| s.0);
         let force = match reason {
@@ -609,6 +714,23 @@ impl Workbench {
                 .copied()
                 .filter(|id| !backed.contains(id))
                 .collect();
+            // What was written is this window's, and the backups its documents had before
+            // a rename or a folder change are moot now (the timers that would have retired
+            // them were cancelled).
+            if !backed.is_empty() {
+                let backed: Vec<(DocId, Located)> = backed
+                    .iter()
+                    .filter_map(|id| written_to.get(id).map(|l| (*id, l.clone())))
+                    .collect();
+                let store = store.clone();
+                update_workbench(&this, cx, move |wb, _, _| {
+                    for (id, located) in backed {
+                        wb.hot_exit.owned.insert(located.clone());
+                        wb.retire_stale_backups(id, &store, &located);
+                    }
+                })
+                .await;
+            }
             // 2. Everything is backed up: nothing to ask.
             if remaining.is_empty() {
                 update_workbench(&this, cx, move |wb, window, cx| proceed(wb, window, cx)).await;
@@ -710,6 +832,29 @@ impl Workbench {
         .detach();
     }
 
+    /// Nothing is unsaved: the backups that served go (`onBeforeShutdownWithoutModified`:
+    /// `discardBackups({except: workbenchState === EMPTY ? [] : unrestoredBackups})`, WB
+    /// 19419540).
+    /// - An empty window owns its folder: everything in it goes, a backup that was never
+    ///   brought back too, so a window with nothing to show does not reopen for ever.
+    /// - A folder window shares its folder's backups with whoever else has that folder open
+    ///   (another window of it, a crashed one): only the backups this window wrote or
+    ///   brought back go, and never one that was not brought back.
+    fn discard_for_clean_shutdown(&mut self, store: &BackupStore, backup_id: &str) {
+        if self.folder.is_none() {
+            store.discard_window_except(backup_id, &[]);
+            self.hot_exit.owned.clear();
+            self.hot_exit.unrestored.clear();
+            return;
+        }
+        let owned: Vec<Located> = self.hot_exit.owned.drain().collect();
+        for located in owned {
+            if !self.hot_exit.unrestored.contains(&located) {
+                store.discard(&located.0, &located.1);
+            }
+        }
+    }
+
     /// Closes the dialog on screen if it is the one titled `message` (the backup progress
     /// dialog, whose work ended).
     fn dismiss_dialog_titled(
@@ -735,12 +880,13 @@ impl Workbench {
             return;
         }
         for key in store.list(&backup_id) {
+            let located = (backup_id.clone(), key.clone());
             let Some((meta, content)) = store.read(&backup_id, &key) else {
                 // Whole by its length but unreadable now: it stays where it is.
-                self.hot_exit.unrestored.insert(key);
+                self.hot_exit.unrestored.insert(located);
                 continue;
             };
-            self.hot_exit.unrestored.insert(key.clone());
+            self.hot_exit.unrestored.insert(located);
             match key {
                 BackupKey::File(path) => {
                     let path = crate::documents::absolute_clean(path);
@@ -796,7 +942,9 @@ impl Workbench {
         self.groups.open(id, nv_workspace::OpenMode::Pinned, None);
         self.refresh_name(id, cx);
         self.sync_editor_state(window, cx);
-        self.hot_exit.unrestored.remove(&BackupKey::Untitled(n));
+        let located = (self.backup_id(), BackupKey::Untitled(n));
+        self.hot_exit.unrestored.remove(&located);
+        self.hot_exit.owned.insert(located);
     }
 
     /// Whether a restored backup waits for the text of `path`.
@@ -859,7 +1007,9 @@ impl Workbench {
             return;
         }
         drop(backup_text);
-        self.hot_exit.unrestored.remove(&BackupKey::File(path));
+        let located = (self.backup_id(), BackupKey::File(path));
+        self.hot_exit.unrestored.remove(&located);
+        self.hot_exit.owned.insert(located);
         if let Some(doc) = self.doc_mut(id) {
             if let Some(encoding) = switch_encoding {
                 doc.meta.encoding = encoding;

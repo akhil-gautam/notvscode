@@ -570,7 +570,11 @@ fn a_folders_backups_wait_for_that_folder_through_a_launch_that_opens_another(
     let other = new_window(cx);
     open_folder_in(other, cx, &b_dir);
     assert_eq!(store.list(&dir_a), [BackupKey::File(x.clone())]);
-    // Opening A later (in a window of its own) brings the unsaved text back, dirty.
+    // The first window went with the quit. Opening A later (in a window of its own) brings the
+    // unsaved text back, dirty.
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
     let again = new_window(cx);
     open_folder_in(again, cx, &a_dir);
     let shown = dirty_text(again, cx, "x.txt").expect("the file is back");
@@ -872,17 +876,20 @@ fn a_backup_that_was_not_brought_back_survives_a_shutdown_with_nothing_dirty(
     cx: &mut TestAppContext,
 ) {
     let (h, root) = with_backups(cx);
-    // A path that is a directory now: nothing to open it as.
-    let gone = h.dir.join("now_a_dir");
+    // A folder window: a path that is a directory now has nothing to open it as.
+    let folder = h.dir.join("proj");
+    let gone = folder.join("now_a_dir");
     std::fs::create_dir_all(&gone).unwrap();
+    let dir = nv_workspace::backup::folder_dir(&folder.canonicalize().unwrap());
     let kept = write_backup(
         &root,
-        "w1",
+        &dir,
         BackupKey::File(gone.clone()),
         "utf8",
         "unsaved\n",
     );
-    let window = launch_with_backup_id(cx, "w1");
+    let window = new_window(cx);
+    open_folder_in(window, cx, &folder);
     let go = Rc::new(Cell::new(false));
     let g = go.clone();
     window
@@ -893,10 +900,56 @@ fn a_backup_that_was_not_brought_back_survives_a_shutdown_with_nothing_dirty(
     settle(cx);
     assert!(go.get(), "nothing is dirty");
     assert_eq!(
-        kept.list("w1"),
+        kept.list(&dir),
         [BackupKey::File(gone)],
         "the backup that was never restored stays on disk"
     );
+}
+
+// R1-7: an empty window follows the bundle (WB 19419540 `workbenchState === EMPTY ? [] :
+// unrestoredBackups`): its clean shutdown discards everything it has, a backup that was never
+// brought back included, so it does not reopen empty for ever.
+
+#[gpui::test]
+fn an_empty_windows_clean_shutdown_discards_every_backup_even_one_not_brought_back(
+    cx: &mut TestAppContext,
+) {
+    let (_h, root) = with_backups(cx);
+    let gone = _h.dir.join("now_a_dir");
+    std::fs::create_dir_all(&gone).unwrap();
+    let kept = write_backup(&root, "w1", BackupKey::File(gone), "utf8", "unsaved\n");
+    let window = launch_with_backup_id(cx, "w1");
+    let go = Rc::new(Cell::new(false));
+    let g = go.clone();
+    window
+        .update(cx, |wb, window, cx| {
+            wb.confirm_shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| g.set(true))
+        })
+        .unwrap();
+    settle(cx);
+    assert!(go.get());
+    assert!(kept.list("w1").is_empty(), "{:?}", kept.list("w1"));
+    assert!(kept.empty_window_ids().is_empty(), "no window to reopen");
+}
+
+#[gpui::test]
+fn with_hot_exit_off_no_empty_window_reopens_for_backups(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    write_backup(&root, "w1", BackupKey::Untitled(1), "utf8", "scratch");
+    assert_eq!(
+        cx.update(|cx| nv_shell::hot_exit::empty_window_backups(cx)),
+        ["w1"]
+    );
+    let file = h.dir.join("user-settings.json");
+    std::fs::write(&file, r#"{"files.hotExit": "off"}"#).unwrap();
+    cx.update(|cx| nv_shell::settings::load_user_settings(cx, file));
+    assert!(
+        cx.update(|cx| nv_shell::hot_exit::empty_window_backups(cx))
+            .is_empty(),
+        "with hot exit off the backups wait: nothing could restore or clean them"
+    );
+    assert_eq!(BackupStore::new(root).list("w1").len(), 1, "and stay");
+    drop(h);
 }
 
 // I-4: shutdown cancels the timers, and the backups of a shutdown stand alone.
@@ -1038,4 +1091,262 @@ fn on_shutdown_what_auto_save_does_not_cover_is_backed_up(cx: &mut TestAppContex
     assert!(go.get());
     let id = backup_id(&h, cx);
     assert_eq!(BackupStore::new(root).list(&id), [BackupKey::Untitled(1)]);
+}
+
+// R1-1: a folder is open in one window, and a window's clean shutdown never removes what
+// another window of the folder backed up.
+
+fn window_of_folder(
+    cx: &mut TestAppContext,
+    folder: &Path,
+    backup_id: &str,
+) -> WindowHandle<Workbench> {
+    let window = new_window(cx);
+    let session = nv_workspace::session::WindowSession {
+        folder: Some(folder.to_path_buf()),
+        backup_id: backup_id.to_string(),
+        ..Default::default()
+    };
+    window
+        .update(cx, |wb, window, cx| {
+            wb.restore_session(session, false, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    window
+}
+
+fn shutdown_of(
+    window: WindowHandle<Workbench>,
+    cx: &mut TestAppContext,
+    reason: ShutdownReason,
+) -> Rc<Cell<bool>> {
+    let go = Rc::new(Cell::new(false));
+    let g = go.clone();
+    window
+        .update(cx, |wb, window, cx| {
+            wb.confirm_shutdown(reason, window, cx, move |_, _, _| g.set(true))
+        })
+        .unwrap();
+    settle(cx);
+    go
+}
+
+#[gpui::test]
+fn opening_a_folder_that_another_window_has_focuses_that_window(cx: &mut TestAppContext) {
+    // MAIN 910900 `doOpenFolderOrWorkspace` skips a folder an open window shows, and
+    // `focusMainOrChildWindow` brings that window forward.
+    let (h, _root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    open_folder_in(h.window, cx, &folder);
+    let second = new_window(cx);
+    open_folder_in(second, cx, &folder);
+    let folder_of = |w: WindowHandle<Workbench>, cx: &mut TestAppContext| {
+        w.update(cx, |wb, _, _| wb.folder.clone()).unwrap()
+    };
+    assert_eq!(
+        folder_of(second, cx),
+        None,
+        "no second window on the folder"
+    );
+    assert!(folder_of(h.window, cx).is_some());
+    let active = cx.update(|cx| cx.active_window());
+    assert_eq!(
+        active.map(|w| w.window_id()),
+        Some(h.window.window_id()),
+        "the window that has the folder is brought forward"
+    );
+}
+
+#[gpui::test]
+fn a_clean_windows_shutdown_leaves_the_unsaved_text_another_window_of_the_folder_backed_up(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let x = folder.join("x.txt");
+    std::fs::write(&x, "disk\n").unwrap();
+    // Two windows on one folder (only a launch that does not dedupe can make this).
+    let a = window_of_folder(cx, &folder, "a-1");
+    let b = window_of_folder(cx, &folder, "b-2");
+    b.update(cx, |wb, window, cx| {
+        wb.open_paths_or_folder(vec![x.clone()], true, window, cx)
+    })
+    .unwrap();
+    settle(cx);
+    cx.simulate_input(b.into(), "unsaved ");
+    let dir = b.update(cx, |wb, _, _| wb.backup_id()).unwrap();
+    // Quit: B is asked first, backs up; A (clean) goes next.
+    assert!(shutdown_of(b, cx, ShutdownReason::Quit).get());
+    let store = BackupStore::new(root);
+    assert_eq!(store.list(&dir), [BackupKey::File(x.clone())]);
+    assert!(shutdown_of(a, cx, ShutdownReason::Quit).get());
+    assert_eq!(
+        store.list(&dir),
+        [BackupKey::File(x)],
+        "A's clean shutdown removed B's unsaved text"
+    );
+}
+
+// R1-2: when the window's backup folder changes, the open editors' backups follow.
+
+#[gpui::test]
+fn an_untitled_backed_up_in_an_empty_window_follows_it_into_a_folder(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    run(&h, cx, "workbench.action.files.newUntitledFile");
+    cx.simulate_input(h.any, "scratch");
+    let old = backup_id(&h, cx);
+    wait(cx, 1000);
+    let store = BackupStore::new(root);
+    assert_eq!(store.list(&old), [BackupKey::Untitled(1)]);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    open_folder_in(h.window, cx, &folder);
+    let new = backup_id(&h, cx);
+    assert_ne!(old, new);
+    wait(cx, 1000);
+    settle(cx);
+    assert_eq!(
+        store.list(&new),
+        [BackupKey::Untitled(1)],
+        "moved under the folder"
+    );
+    assert!(
+        store.list(&old).is_empty(),
+        "left under the window id: {:?}",
+        store.list(&old)
+    );
+    // The next launch of this window finds it again.
+    let window = relaunch(&h, cx);
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    assert_eq!(text_of(window, cx), "scratch");
+}
+
+#[gpui::test]
+fn a_save_right_after_open_folder_leaves_no_backup_in_either_folder(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    let old = backup_id(&h, cx);
+    wait(cx, 1000);
+    let store = BackupStore::new(root);
+    assert_eq!(store.list(&old), [BackupKey::File(a.clone())]);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    open_folder_in(h.window, cx, &folder);
+    let new = backup_id(&h, cx);
+    // Saved before the rewrite under the folder happened.
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    settle(cx);
+    wait(cx, 1500);
+    assert!(store.list(&old).is_empty(), "{:?}", store.list(&old));
+    assert!(store.list(&new).is_empty(), "{:?}", store.list(&new));
+}
+
+#[gpui::test]
+fn a_backup_not_brought_back_follows_the_window_into_a_folder_qualified_by_its_folder(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let gone = h.dir.join("now_a_dir");
+    std::fs::create_dir_all(&gone).unwrap();
+    let store = write_backup(
+        &root,
+        "w1",
+        BackupKey::File(gone.clone()),
+        "utf8",
+        "unsaved\n",
+    );
+    let window = launch_with_backup_id(cx, "w1");
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    open_folder_in(window, cx, &folder);
+    let new = window.update(cx, |wb, _, _| wb.backup_id()).unwrap();
+    assert_eq!(store.list(&new), [BackupKey::File(gone.clone())]);
+    assert!(store.list("w1").is_empty());
+    // Still not brought back: a clean shutdown keeps it (it is a folder window now).
+    assert!(shutdown_of(window, cx, ShutdownReason::Quit).get());
+    assert_eq!(store.list(&new), [BackupKey::File(gone)]);
+}
+
+// R1-4: stale backups are retired after a shutdown backup, and only by a write under the
+// document's current key.
+
+#[gpui::test]
+fn a_shutdown_right_after_a_rename_retires_the_old_paths_backup(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    cx.simulate_input(h.any, "x");
+    wait(cx, 1000);
+    assert_eq!(store.list(&id), [BackupKey::File(a.clone())]);
+    let c = h.dir.join("c.txt");
+    let a_key = a.canonicalize().unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&a, &a_key))
+        .unwrap();
+    std::fs::rename(&a, &c).unwrap();
+    let (from, to) = (a.clone(), c.clone());
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&from, &a_key, &to, &before, window, cx)
+        })
+        .unwrap();
+    // The quit comes before the backup timer: the shutdown backup writes the new path.
+    assert!(shutdown(&h, cx, ShutdownReason::Quit).get());
+    assert_eq!(
+        store.list(&id),
+        [BackupKey::File(c)],
+        "a ghost backup of the old path would reopen as a new file"
+    );
+}
+
+#[gpui::test]
+fn a_write_under_an_old_key_does_not_retire_the_backup_of_an_older_one(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let id = backup_id(&h, cx);
+    let store = BackupStore::new(root);
+    cx.simulate_input(h.any, "x");
+    wait(cx, 1000);
+    assert_eq!(store.list(&id), [BackupKey::File(a.clone())]);
+    // Renamed twice before any backup of the new paths: a -> c -> d.
+    let rename = |from: &Path, to: &Path, cx: &mut TestAppContext| {
+        let key = from.canonicalize().unwrap();
+        let before = h
+            .window
+            .update(cx, |wb, _, _| wb.begin_move_for_test(from, &key))
+            .unwrap();
+        std::fs::rename(from, to).unwrap();
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.repoint_documents_for_test(from, &key, to, &before, window, cx)
+            })
+            .unwrap();
+    };
+    let (c, d) = (h.dir.join("c.txt"), h.dir.join("d.txt"));
+    rename(&a, &c, cx);
+    rename(&c, &d, cx);
+    // A write that began under c ends now: d, the document's key, has no backup yet, so
+    // the only backup of the text (a's) must stay.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.documents[0].id;
+            wb.backup_written_for_test(doc, &id, BackupKey::File(c.clone()), cx)
+        })
+        .unwrap();
+    assert_eq!(
+        store.list(&id),
+        [BackupKey::File(a)],
+        "the text had no other backup"
+    );
 }

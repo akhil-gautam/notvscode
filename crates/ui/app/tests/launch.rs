@@ -1,6 +1,8 @@
 //! Which windows open at launch: the command line and the saved session, through
 //! `window.restoreWindows`.
-use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
+use notvscode_launch::{
+    Env, one_window_per_folder, session_enabled, windows_to_open, with_empty_window_backups,
+};
 use nv_workspace::{
     Storage,
     backup::{BackupKey, BackupMeta, BackupStore, folder_dir},
@@ -244,4 +246,43 @@ fn empty_window_backups_open_beside_the_windows_a_launch_restores() {
     // No backups: the plans are left alone.
     let plans = with_empty_window_backups(vec![WindowPlan::default()], Vec::new());
     assert_eq!(plans, vec![WindowPlan::default()]);
+}
+
+// R1-1: a folder opens in one window (MAIN 910900 `doOpenFolderOrWorkspace` skips a folder an
+// open window shows; `doOpenFilesInExistingWindow` focuses that window and gives it the files).
+
+#[test]
+fn a_session_with_two_windows_on_one_folder_opens_one() {
+    let mut storage = Storage::default();
+    let first = window("/work/a", "a", "/work/a/x.rs");
+    let second = window("/work/a", "a2", "/work/a/y.rs");
+    let b = window("/work/b", "b", "/work/b/z.rs");
+    storage.session = SessionState {
+        version: 1,
+        windows: vec![first, second, b.clone()],
+        last_active: Some(b),
+    };
+    let plans = windows_to_open(&[], &storage, &env(RestoreSetting::All));
+    assert_eq!(folders(&plans), vec![Some("/work/a"), Some("/work/b")]);
+    assert_eq!(plans[0].session.as_ref().unwrap().backup_id, "a");
+}
+
+#[test]
+fn a_second_plan_for_a_folder_gives_its_files_to_the_first() {
+    let folder = PathBuf::from("/work/a");
+    let plan = |files: &[&str]| WindowPlan {
+        open_folder: Some(folder.clone()),
+        open_files: files.iter().map(PathBuf::from).collect(),
+        ..WindowPlan::default()
+    };
+    let plans = one_window_per_folder(vec![
+        plan(&["/work/a/x.rs"]),
+        WindowPlan::default(),
+        plan(&["/work/a/x.rs", "/work/a/y.rs"]),
+    ]);
+    assert_eq!(plans.len(), 2, "the window with no folder stays");
+    assert_eq!(
+        plans[0].open_files,
+        vec![PathBuf::from("/work/a/x.rs"), PathBuf::from("/work/a/y.rs")]
+    );
 }

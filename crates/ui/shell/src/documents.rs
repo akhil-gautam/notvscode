@@ -147,9 +147,10 @@ pub struct Document {
     /// the save is refused because the text does not fit, so the document is not left in an
     /// encoding that cannot hold it, dirty, with every later save failing.
     pub(crate) encoding_before_save: Option<(&'static str, u64)>,
-    /// Keys this document was backed up under before it changed key (Save As, rename): those
-    /// backups go once the new key's is written, or the document is clean.
-    pub(crate) stale_backups: Vec<nv_workspace::backup::BackupKey>,
+    /// What this document was backed up under before its key or its backup folder changed
+    /// (Save As, rename, Open Folder): those backups go once a write under the current ones
+    /// completes, or the document is clean.
+    pub(crate) stale_backups: Vec<crate::hot_exit::Located>,
     /// The indentation settings last applied to the editor.
     indentation: Option<IndentSettings>,
     /// The language the user chose in Change Language Mode: a rename or Save As keeps it
@@ -535,10 +536,9 @@ pub fn window_title(active_editor_short: Option<&str>, root: Option<&str>) -> St
     parts.join(" \u{2014} ")
 }
 
-/// `workbench.action.quit`: asks about each window's dirty files like closing it would, then
-/// closes the windows and quits. (VS Code quits without asking and restores dirty files at
-/// the next start, `files.hotExit: onExit`; with no backups here, the prompt keeps the
-/// changes safe.)
+/// `workbench.action.quit`: each window backs up its dirty files (`files.hotExit`, and the
+/// next start brings them back) and asks only about what could not be backed up, then closes;
+/// the app quits once the last window has (`confirm_shutdown`).
 pub fn quit(cx: &mut App) {
     // Before any question that may cancel the quit.
     crate::session::save_all_windows(cx);

@@ -62,25 +62,57 @@ fn absolute(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
-/// The windows to open: one plan each.
+/// The windows to open: one plan each, and one window per folder.
 pub fn windows_to_open(args: &[OsString], storage: &Storage, env: &Env) -> Vec<WindowPlan> {
     let launch = classify(args, env);
     if !session_enabled(env) {
-        return plan_restore(
+        return one_window_per_folder(plan_restore(
             RestoreSetting::None,
             &SessionState::default(),
             &launch,
             false,
             &env.exists,
-        );
+        ));
     }
-    plan_restore(
+    one_window_per_folder(plan_restore(
         env.restore,
         &storage.session,
         &launch,
         env.restore_editors,
         &env.exists,
-    )
+    ))
+}
+
+/// A folder opens in one window: a plan for a folder an earlier plan already opens is
+/// dropped (its files open in that window). VS Code finds the window that has the workspace
+/// open and focuses it instead of opening another (MAIN 910900 `doOpenFolderOrWorkspace`,
+/// which skips a folder `openedWorkspace` already shows, and `doOpenFilesInExistingWindow`,
+/// which `focusMainOrChildWindow`s it). Two windows on a folder would share its backup
+/// folder and its session, and one's shutdown would not know of the other's unsaved text.
+pub fn one_window_per_folder(plans: Vec<WindowPlan>) -> Vec<WindowPlan> {
+    let folder_of = |p: &WindowPlan| {
+        p.open_folder
+            .clone()
+            .or_else(|| p.session.as_ref().and_then(|s| s.folder.clone()))
+    };
+    let mut kept: Vec<WindowPlan> = Vec::new();
+    for plan in plans {
+        let folder = folder_of(&plan);
+        match folder
+            .as_ref()
+            .and_then(|f| kept.iter_mut().find(|k| folder_of(k).as_ref() == Some(f)))
+        {
+            Some(first) => {
+                for file in plan.open_files {
+                    if !first.open_files.contains(&file) {
+                        first.open_files.push(file);
+                    }
+                }
+            }
+            None => kept.push(plan),
+        }
+    }
+    kept
 }
 
 /// The windows without a folder that left backups open again (VS Code's
