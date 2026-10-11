@@ -244,3 +244,31 @@ fn a_view_knows_it_will_wrap_before_its_first_paint_so_a_search_reveal_can_wait_
         .unwrap();
     assert!(wraps, "Markdown wraps by default");
 }
+
+#[gpui::test]
+fn a_reload_that_inserts_lines_above_a_fold_keeps_that_fold_on_its_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let text = "a\n    b\n    c\nd\ne\n    f\n    g\nh\n";
+    let a = h.file("a.txt", text);
+    h.open(cx, &a);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.refresh_folding();
+                    ed.apply_folded_ranges(&[(4, 6)]);
+                })
+            })
+        })
+        .unwrap();
+    std::fs::write(&a, format!("p\n{text}")).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(std::slice::from_ref(&a), false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // The block that was folded is `e` .. `g`, now at lines 5 to 7; the one at the old
+    // numbers (`a` .. `c`, now 1 to 3) is not folded.
+    assert_eq!(shown(&h, cx).2, vec![(5, 7)]);
+}

@@ -685,7 +685,11 @@ impl EditorView {
         // does (a diff pane's text is wrapped and folded like any other) before it is placed.
         let mut top = self.editor.view_top();
         top.offset = map(top.offset);
-        editor.apply_display_carry(&self.editor.display_carry());
+        // The folds are lines of the old text: the ones the change left alone move with it.
+        let mut carry = self.editor.display_carry();
+        let lines = nv_editor::LineMap::between(&self.editor.rope(), &editor.rope());
+        carry.map_folds(|l| lines.map(l));
+        editor.apply_display_carry(&carry);
         editor.set_view_top(top);
         let selections = self.editor.selections();
         let ranges = selections

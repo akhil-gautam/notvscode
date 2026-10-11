@@ -170,3 +170,42 @@ fn a_user_scroll_cancels_a_top_waiting_for_the_wrap() {
     new.set_wrap(Some(SPEC));
     assert_eq!(top_line(&new), 3);
 }
+
+#[test]
+fn folds_carried_across_a_change_follow_their_lines_and_a_changed_fold_is_dropped() {
+    use nv_editor::LineMap;
+    use nv_text::Rope;
+    let old_text = "x\na\n    b\n    c\nd\ne\n    f\n    g\nh";
+    let fold = |ed: &mut Editor, r: (u32, u32)| {
+        ed.refresh_folding();
+        let i = ed
+            .folding()
+            .regions()
+            .iter()
+            .position(|x| (x.start, x.end) == r)
+            .unwrap();
+        ed.fold_toggle(&[i]);
+    };
+    let mut old = editor_with(&format!("|{old_text}"), None, EditorOptions::default());
+    fold(&mut old, (1, 3));
+    fold(&mut old, (5, 7));
+    let carried = |new_text: &str| {
+        let mut carry = old.display_carry();
+        let map = LineMap::between(&Rope::from_str(old_text), &Rope::from_str(new_text));
+        carry.map_folds(|l| map.map(l));
+        let mut new = editor_with(&format!("|{new_text}"), None, EditorOptions::default());
+        new.apply_display_carry(&carry);
+        new.folded_ranges()
+    };
+    // Two lines inserted above: both folds move down with their text. Line-number matching
+    // would fold the regions that now sit at the old numbers instead.
+    assert_eq!(
+        carried("p\nq\nx\na\n    b\n    c\nd\ne\n    f\n    g\nh"),
+        vec![(3, 5), (7, 9)]
+    );
+    // A header edited below the first fold: that fold stays, the edited one is dropped.
+    assert_eq!(
+        carried("x\na\n    b\n    c\nd\nE\n    f\n    g\nh"),
+        vec![(1, 3)]
+    );
+}

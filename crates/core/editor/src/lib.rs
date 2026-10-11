@@ -57,5 +57,5 @@ pub use mouse::ClickKind;
 pub use nv_text::TextEdit;
 pub use semantic::SemanticToken;
 pub use snippet_session::SnippetPlaceholder;
-pub use view_state::{DisplayCarry, ViewTop};
+pub use view_state::{DisplayCarry, LineMap, ViewTop};
 pub use zones::{ZoneId, ZoneLayout};

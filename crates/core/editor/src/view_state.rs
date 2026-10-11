@@ -26,6 +26,64 @@ pub struct DisplayCarry {
     pub viewport_extent: f32,
 }
 
+/// Where the lines of one text went in a changed copy of it: the common leading and trailing
+/// lines keep their place (shifted by the change in length), the lines between are gone.
+/// VS Code's `ModelService.updateModel` pushes the minimal edit (common prefix and suffix)
+/// for the same reason: what is outside it keeps its decorations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineMap {
+    prefix: u32,
+    old_len: u32,
+    suffix: u32,
+    new_len: u32,
+}
+
+impl LineMap {
+    pub fn between(old: &nv_text::Rope, new: &nv_text::Rope) -> Self {
+        let (old_len, new_len) = (old.len_lines(), new.len_lines());
+        let most = old_len.min(new_len);
+        let mut prefix = 0;
+        while prefix < most && old.line_text(prefix) == new.line_text(prefix) {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < most - prefix
+            && old.line_text(old_len - 1 - suffix) == new.line_text(new_len - 1 - suffix)
+        {
+            suffix += 1;
+        }
+        Self {
+            prefix: prefix as u32,
+            old_len: old_len as u32,
+            suffix: suffix as u32,
+            new_len: new_len as u32,
+        }
+    }
+
+    /// The line of the new text that old `line` became; `None` when it was changed.
+    pub fn map(&self, line: u32) -> Option<u32> {
+        if line < self.prefix {
+            Some(line)
+        } else if line >= self.old_len - self.suffix && line < self.old_len {
+            Some(line + self.new_len - self.old_len)
+        } else {
+            None
+        }
+    }
+}
+
+impl DisplayCarry {
+    /// Keep the folds whose first and last line both survive `map`, at their new lines: a
+    /// fold is a range of lines of the old text, and the text it was in has changed.
+    pub fn map_folds(&mut self, map: impl Fn(u32) -> Option<u32>) {
+        self.folded = self
+            .folded
+            .iter()
+            .filter_map(|&(a, b)| Some((map(a)?, map(b)?)))
+            .collect();
+    }
+}
+
 impl Editor {
     /// The model position at the top of the viewport and the fraction of its row scrolled
     /// past (`firstPosition` and `firstPositionDeltaTop`).

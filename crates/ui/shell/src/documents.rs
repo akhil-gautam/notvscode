@@ -1941,7 +1941,7 @@ impl Workbench {
                 let ed = v.editor();
                 (
                     ed.selections().primary().range(),
-                    (ed.view_top(), ed.display_carry()),
+                    (ed.view_top(), ed.display_carry(), ed.rope().clone()),
                     v.scroll_x(),
                 )
             })
@@ -1949,9 +1949,12 @@ impl Workbench {
         self.install_loaded(ix, &path, loaded, cx);
         // `install_loaded` keeps the views in order and in place.
         let views: Vec<_> = self.documents[ix].views().map(|(_, v)| v.clone()).collect();
-        for (view, (selection, (top, carry), scroll_x)) in views.into_iter().zip(kept) {
+        for (view, (selection, (top, mut carry, old_text), scroll_x)) in views.into_iter().zip(kept) {
             view.update(cx, |v, cx| {
                 v.update_editor(cx, |ed| {
+                    // Folds are lines of the old text; only those the change left alone stay.
+                    let lines = nv_editor::LineMap::between(&old_text, &ed.rope());
+                    carry.map_folds(|l| lines.map(l));
                     ed.apply_display_carry(&carry);
                     let rope = ed.rope();
                     let len = rope.len_bytes();
