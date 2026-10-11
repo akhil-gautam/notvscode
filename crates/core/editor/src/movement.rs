@@ -97,13 +97,48 @@ fn move_each_affine(
     ed.selections = Selections::from_ranges(ranges, ed.selections.primary_index());
 }
 
+/// [`prev_grapheme`] for a cursor move: from a line start, the end of the previous *visible*
+/// line (VS Code's `_moveLeft` works on view positions, so a fold is stepped over).
+fn prev_visible_grapheme(ed: &Editor, offset: usize) -> usize {
+    let row = ed.row_of(offset);
+    if offset != ed.line_start(row) {
+        return prev_grapheme(ed, offset);
+    }
+    let mut prev = row;
+    while prev > 0 {
+        prev -= 1;
+        if !ed.display_map.is_hidden(prev as u32) {
+            return ed.line_range(prev).end;
+        }
+    }
+    0
+}
+
+/// [`next_grapheme`] for a cursor move: from a line end, the start of the next *visible* line
+/// (`_moveRight`).
+fn next_visible_grapheme(ed: &Editor, offset: usize) -> usize {
+    let row = ed.row_of(offset);
+    if offset < ed.line_range(row).end {
+        return next_grapheme(ed, offset);
+    }
+    let mut next = row + 1;
+    while next < ed.row_count() && ed.display_map.is_hidden(next as u32) {
+        next += 1;
+    }
+    if next < ed.row_count() {
+        ed.line_start(next)
+    } else {
+        ed.rope().len_bytes().max(offset)
+    }
+}
+
 fn horizontal(ed: &mut Editor, select: bool, left: bool) -> R {
     move_each(ed, select, |ed, r| {
         let head = match (select, r.is_empty(), left) {
             (false, false, true) => r.start(),
             (false, false, false) => r.end(),
-            (_, _, true) => prev_grapheme(ed, r.head),
-            (_, _, false) => next_grapheme(ed, r.head),
+            (_, _, true) => prev_visible_grapheme(ed, r.head),
+            (_, _, false) => next_visible_grapheme(ed, r.head),
         };
         (head, None)
     });
