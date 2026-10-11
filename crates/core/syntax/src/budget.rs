@@ -3,9 +3,12 @@
 //! are dropped, and a document parses again when it is painted. A document painted in the
 //! current or the previous frame is never dropped, and neither is the one installing a tree.
 //!
-//! Visibility is stamped by painting: every editor view marks its state painted for the
-//! current epoch ([`SyntaxState::mark_painted`]), and the window advances the epoch once per
-//! frame ([`advance_visibility_epoch`]). Nothing runs per open document per frame.
+//! Visibility is stamped by painting: every editor view marks its state painted on its
+//! window's frame clock ([`SyntaxState::mark_painted`]), and the window advances that clock
+//! once per frame ([`advance_visibility_epoch`]). The clock decides whether a document is
+//! visible; which hidden document was painted last is a process-wide sequence number, since
+//! two windows' frame counts say nothing about each other. Nothing runs per open document per
+//! frame.
 //!
 //! The registry and the budget belong to the thread that owns the states (the UI thread; each
 //! test thread has its own), so tests cannot evict each other.
@@ -26,7 +29,8 @@ pub const TREE_BUDGET: usize = 160 * 1024 * 1024;
 
 /// Frame clocks: one per window, so a window's frames never age another window's documents
 /// (an idle window draws nothing, and its documents stay on screen). Slot 0 is the shared
-/// fallback clock, which never advances: what is painted on it stays visible.
+/// fallback clock of the windows that find no free one: they all advance it, so they age
+/// each other's documents (as one window would), but never those of windows 1 to 63.
 pub const FRAME_CLOCKS: usize = 64;
 /// A clock starts above 1 so a state never painted is not "recent".
 const CLOCK_START: u64 = 2;
@@ -34,6 +38,9 @@ const FRAME_BITS: u32 = 56;
 const FRAME_MASK: u64 = (1 << FRAME_BITS) - 1;
 
 static CLOCKS: [AtomicU64; FRAME_CLOCKS] = [const { AtomicU64::new(CLOCK_START) }; FRAME_CLOCKS];
+/// The order of paints across every window: larger is later.
+static PAINT_SEQ: AtomicU64 = AtomicU64::new(1);
+
 static TAKEN: [AtomicBool; FRAME_CLOCKS] = [const { AtomicBool::new(false) }; FRAME_CLOCKS];
 
 /// Takes a clock for a new window; `None` when all are taken (use slot 0).
@@ -53,6 +60,12 @@ pub fn release_frame_clock(slot: u8) {
     if slot != 0 {
         TAKEN[usize::from(slot) % FRAME_CLOCKS].store(false, Ordering::SeqCst);
     }
+}
+
+/// Whether `slot` is held by a window (tests).
+#[doc(hidden)]
+pub fn frame_clock_taken(slot: u8) -> bool {
+    TAKEN[usize::from(slot) % FRAME_CLOCKS].load(Ordering::SeqCst)
 }
 
 /// One frame of the window with this clock passed: its workbench calls this once per frame.
@@ -99,6 +112,9 @@ pub(crate) struct Account {
     /// Where and when a view last painted the document: the window's clock slot and its
     /// frame, packed (see `paint_stamp`); 0 when none did.
     pub painted: AtomicU64,
+    /// The process-wide sequence number of that paint (`PAINT_SEQ`): ranks hidden documents
+    /// across windows; 0 when none painted.
+    pub painted_seq: AtomicU64,
     /// When the document's state was made (larger is newer).
     pub created: u64,
     /// The budget wants this document's tree dropped.
@@ -110,6 +126,7 @@ impl Account {
         let account = Arc::new(Account {
             bytes: AtomicUsize::new(0),
             painted: AtomicU64::new(0),
+            painted_seq: AtomicU64::new(0),
             created: next_stamp(),
             evict: AtomicBool::new(false),
         });
@@ -128,12 +145,20 @@ impl Account {
             && (painted & FRAME_MASK) + 1 >= visibility_epoch((painted >> FRAME_BITS) as u8)
     }
 
-    /// Larger parses and keeps its tree first: visible, then the most recently painted, then
-    /// the newest.
+    /// Stamps a paint on the clock of `slot`: its frame (for `visible`) and its place in the
+    /// order of all paints (for `rank`).
+    pub fn mark_painted(&self, slot: u8) {
+        self.painted.store(paint_stamp(slot), Ordering::Relaxed);
+        self.painted_seq
+            .store(PAINT_SEQ.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    /// Larger parses and keeps its tree first: visible, then the most recently painted (in
+    /// any window), then the newest.
     pub fn rank(&self) -> (bool, u64, u64) {
         (
             self.visible(),
-            self.painted.load(Ordering::Relaxed) & FRAME_MASK,
+            self.painted_seq.load(Ordering::Relaxed),
             self.created,
         )
     }

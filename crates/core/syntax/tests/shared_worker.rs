@@ -311,6 +311,33 @@ fn one_windows_frames_never_age_another_windows_documents() {
 }
 
 #[test]
+fn hidden_documents_are_evicted_in_paint_order_whatever_window_they_were_painted_in() {
+    let _turn = turn();
+    let _restore = Budget(set_tree_budget(per_tree() * 5 / 2));
+    let (a, b) = (Clock::new(), Clock::new());
+    // Window A has drawn many frames, window B few: their counts say nothing about which
+    // document was painted last.
+    for _ in 0..50 {
+        advance_visibility_epoch(a.0);
+    }
+    let mut on_a = tree_state();
+    on_a.mark_painted(a.0);
+    let mut on_b = tree_state();
+    on_b.mark_painted(b.0);
+    for _ in 0..3 {
+        advance_visibility_epoch(a.0);
+        advance_visibility_epoch(b.0);
+    }
+    // Three trees in a budget of two and a half: the one painted longest ago goes.
+    let mut third = tree_state();
+    third.poll();
+    on_a.poll();
+    on_b.poll();
+    assert!(on_a.is_evicted(), "painted first, so evicted first");
+    assert!(!on_b.is_evicted(), "painted later, in the window with fewer frames");
+}
+
+#[test]
 fn a_cancelled_jobs_finished_tree_is_freed_off_the_ui_thread() {
     let _turn = turn();
     let s = job_state(&Rope::from_str(&text(300)));

@@ -377,9 +377,7 @@ impl SyntaxState {
     /// it every frame. True when the tree was dropped and is wanted again: the view polls and
     /// repaints.
     pub fn mark_painted(&mut self, slot: u8) -> bool {
-        self.account
-            .painted
-            .store(crate::budget::paint_stamp(slot), Ordering::Relaxed);
+        self.account.mark_painted(slot);
         self.account.evict.store(false, Ordering::SeqCst);
         if self.evicted {
             self.evicted = false;

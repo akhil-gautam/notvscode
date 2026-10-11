@@ -166,6 +166,22 @@ fn the_frame_counter_is_all_a_frame_costs_the_syntax_budget(cx: &mut TestAppCont
     assert!(!view.read_with(cx, |v, _| v.syntax_poll_active()));
 }
 
+#[gpui::test]
+fn closing_a_window_gives_its_frame_clock_back(cx: &mut TestAppContext) {
+    let (_view, cx) = open(
+        cx,
+        editor_with("|fn a() {}\n", Some("rust"), EditorOptions::default()),
+    );
+    let slot = cx.update(|window, app| frame_slot(window, app));
+    assert!(slot != 0 && nv_syntax::frame_clock_taken(slot));
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(
+        !nv_syntax::frame_clock_taken(slot),
+        "the window is gone, its clock is free for the next one"
+    );
+}
+
 fn pane_window(cx: &mut TestAppContext) -> (Entity<EditorView>, VisualTestContext) {
     let handle = cx.add_window(|window, cx| {
         EditorView::new(

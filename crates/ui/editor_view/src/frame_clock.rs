@@ -5,22 +5,56 @@
 use gpui::{App, Window, WindowId};
 use std::cell::RefCell;
 
-thread_local! {
-    /// The clock slot of each open window of this thread (a handful: a linear scan).
-    static SLOTS: RefCell<Vec<(WindowId, u8)>> = const { RefCell::new(Vec::new()) };
+/// The clock slot of each open window of this thread (a handful: a linear scan). A thread that
+/// ends gives its slots back (a test thread holds a window for one test).
+#[derive(Default)]
+struct Slots {
+    windows: Vec<(WindowId, u8)>,
+    /// `App::on_window_closed` is hooked.
+    watching: bool,
 }
 
-/// The clock slot of `window`, taking one the first time. Slots of windows that have been
-/// closed are given back first. Slot 0 (never advanced) when all clocks are taken.
+impl Drop for Slots {
+    fn drop(&mut self) {
+        for (_, slot) in &self.windows {
+            nv_syntax::release_frame_clock(*slot);
+        }
+    }
+}
+
+thread_local! {
+    static SLOTS: RefCell<Slots> = RefCell::new(Slots::default());
+}
+
+/// A closed window gives its clock back at once.
+fn release_slot_of(id: WindowId) {
+    SLOTS.with(|slots| {
+        slots.borrow_mut().windows.retain(|(w, slot)| {
+            let keep = *w != id;
+            if !keep {
+                nv_syntax::release_frame_clock(*slot);
+            }
+            keep
+        })
+    });
+}
+
+/// The clock slot of `window`, taking one the first time. A closed window gives its slot back
+/// (and any the close was missed for are given back first). Slot 0 (the shared fallback clock)
+/// when all clocks are taken.
 pub fn frame_slot(window: &Window, cx: &App) -> u8 {
     let id = window.window_handle().window_id();
     SLOTS.with(|slots| {
         let mut slots = slots.borrow_mut();
-        if let Some((_, slot)) = slots.iter().find(|(w, _)| *w == id) {
+        if let Some((_, slot)) = slots.windows.iter().find(|(w, _)| *w == id) {
             return *slot;
         }
+        if !slots.watching {
+            slots.watching = true;
+            cx.on_window_closed(|_, id| release_slot_of(id)).detach();
+        }
         let open: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
-        slots.retain(|(w, slot)| {
+        slots.windows.retain(|(w, slot)| {
             let alive = open.contains(w);
             if !alive {
                 nv_syntax::release_frame_clock(*slot);
@@ -28,7 +62,7 @@ pub fn frame_slot(window: &Window, cx: &App) -> u8 {
             alive
         });
         let slot = nv_syntax::allocate_frame_clock().unwrap_or(0);
-        slots.push((id, slot));
+        slots.windows.push((id, slot));
         slot
     })
 }
