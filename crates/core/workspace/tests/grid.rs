@@ -743,3 +743,21 @@ fn the_minimum_width_is_what_every_column_needs() {
     assert!(maximized.maximize(g(2)));
     assert_eq!(maximized.min_width(), MIN_GROUP_WIDTH);
 }
+
+#[test]
+fn a_narrower_container_never_rewrites_the_shares() {
+    // Bundle `SplitView.layout` sizes from the saved proportions, clamps for the drawing and
+    // never calls `saveProportions`: 300/700 in 1000, then 618.2 (group 0 would be 185, clamped
+    // to 220), then 1000 again must give back 300/700 exactly.
+    let mut grid = row2();
+    grid.set_root_shares(&[0.3, 0.7]);
+    grid.layout(1000., 800.);
+    assert_rect(&grid, 1, r(0., 0., 300., 800.));
+    grid.layout(618.2, 800.);
+    let narrow = grid.rect(g(1)).unwrap();
+    assert!(near(narrow.w, 220.), "clamped to the minimum: {narrow:?}");
+    grid.layout(1000., 800.);
+    assert_rect(&grid, 1, r(0., 0., 300., 800.));
+    assert_rect(&grid, 2, r(300., 0., 700., 800.));
+    assert_eq!(grid.root_shares(), vec![0.3, 0.7], "shares untouched");
+}

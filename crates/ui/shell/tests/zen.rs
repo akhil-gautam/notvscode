@@ -459,6 +459,22 @@ fn zen_mode_keeps_a_maximized_group_and_the_group_sizes(cx: &mut TestAppContext)
     let h = setup(cx);
     open_a(&h, cx);
     run(&h, cx, "workbench.action.splitEditor");
+    // An uneven split: group 0 as narrow as it may be, so the centered Zen row (a narrower
+    // area) would clamp it. The clamp is for the drawing only; the shares stay.
+    h.window
+        .update(cx, |wb, _, _| {
+            let w = wb.groups.rect_of(0).unwrap().w * 2.;
+            wb.groups.drag_sash(&[], 0, -0.3 * w);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let shares = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.groups.grid().root_shares())
+            .unwrap()
+    };
+    let uneven = shares(&h, cx);
+    assert!(uneven[0] < 0.35, "{uneven:?}");
     let shape = |h: &Harness, cx: &mut TestAppContext| {
         h.window
             .update(cx, |wb, _, _| {
@@ -472,12 +488,49 @@ fn zen_mode_keeps_a_maximized_group_and_the_group_sizes(cx: &mut TestAppContext)
     run(&h, cx, "workbench.action.toggleZenMode");
     let after = shape(&h, cx);
     assert!((before.0 - after.0).abs() < 0.01, "{before:?} {after:?}");
+    assert_eq!(
+        shares(&h, cx),
+        uneven,
+        "Zen enter and leave keep the shares"
+    );
     run(&h, cx, "workbench.action.toggleMaximizeEditorGroup");
     assert!(shape(&h, cx).1);
     run(&h, cx, "workbench.action.toggleZenMode");
     assert!(shape(&h, cx).1, "still maximized inside zen");
     run(&h, cx, "workbench.action.toggleZenMode");
     assert!(shape(&h, cx).1, "and after it");
+}
+
+#[gpui::test]
+fn leaving_zen_mode_into_a_narrower_row_keeps_the_shares_the_user_set(cx: &mut TestAppContext) {
+    // Dragged while the bars are hidden (a wide row), the narrow group is under its minimum
+    // once they come back: it is drawn at the minimum and the share is not rewritten.
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.splitEditor");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    h.window
+        .update(cx, |wb, _, _| {
+            let w = wb.groups.rect_of(0).unwrap().w * 2.;
+            wb.groups.drag_sash(&[], 0, -0.4 * w);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let shares = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.groups.grid().root_shares())
+            .unwrap()
+    };
+    let in_zen = shares(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    let out = h
+        .window
+        .update(cx, |wb, _, _| wb.groups.rect_of(0).unwrap().w)
+        .unwrap();
+    assert!(out >= 219.5, "drawn at the minimum: {out}");
+    assert_eq!(shares(&h, cx), in_zen, "the share is kept");
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert_eq!(shares(&h, cx), in_zen, "and still after entering again");
 }
 
 // ---- activity bar visibility ----

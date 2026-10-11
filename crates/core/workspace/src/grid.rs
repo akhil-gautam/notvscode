@@ -228,7 +228,7 @@ fn clamp_sizes(sizes: &mut [f32], mins: &[f32]) {
 /// raised and the shares updated; without it the shares are kept as they are (a group added
 /// below its minimum stays there until the container changes). A container smaller than the
 /// sum of the minimums gives every child its minimum and overflows.
-fn layout_list(list: &mut [Child], axis: Axis, rect: Rect, clamp: bool) {
+fn layout_list(list: &mut [Child], axis: Axis, rect: Rect, clamp: bool, persist: bool) {
     let n = list.len();
     if n == 0 {
         return;
@@ -246,7 +246,9 @@ fn layout_list(list: &mut [Child], axis: Axis, rect: Rect, clamp: bool) {
     };
     if !overflow && clamp {
         clamp_sizes(&mut sizes, &mins);
-        if extent > 0. {
+        // A container change draws the clamped sizes but keeps the shares (the bundle's
+        // `SplitView.layout` never calls `saveProportions`); structural changes store them.
+        if persist && extent > 0. {
             for (c, s) in list.iter_mut().zip(&sizes) {
                 c.share = s / extent;
             }
@@ -274,7 +276,7 @@ fn layout_list(list: &mut [Child], axis: Axis, rect: Rect, clamp: bool) {
         pos += size;
         let inner = c.rect;
         if let Node::Branch(children) = &mut c.node {
-            layout_list(children, axis.other(), inner, clamp);
+            layout_list(children, axis.other(), inner, clamp, persist);
         }
     }
 }
@@ -627,8 +629,12 @@ impl Grid {
     }
 
     fn relayout(&mut self, clamp: bool) {
+        self.relayout_with(clamp, clamp);
+    }
+
+    fn relayout_with(&mut self, clamp: bool, persist: bool) {
         let rect = self.container();
-        layout_list(&mut self.root, self.axis, rect, clamp);
+        layout_list(&mut self.root, self.axis, rect, clamp, persist);
         self.revision = next_revision();
     }
 
@@ -645,7 +651,7 @@ impl Grid {
         }
         self.width = width;
         self.height = height;
-        self.relayout(true);
+        self.relayout_with(true, false);
     }
 
     /// This grid in a container of that size, without moving anything.

@@ -423,3 +423,46 @@ fn the_appearance_menu_item_is_toggled_by_the_context_key(cx: &mut TestAppContex
     run(&h, cx, "workbench.action.toggleCenteredLayout");
     assert_eq!(checked(cx), Some(true));
 }
+
+fn shares(h: &Harness, cx: &mut TestAppContext) -> Vec<f32> {
+    h.window
+        .update(cx, |wb, _, _| wb.groups.grid().root_shares())
+        .unwrap()
+}
+
+/// Two groups with the first one narrow enough that a centered (narrower) row would clamp it.
+fn uneven_split(h: &Harness, cx: &mut TestAppContext) -> Vec<f32> {
+    open_a(h, cx);
+    run(h, cx, "workbench.action.splitEditor");
+    h.window
+        .update(cx, |wb, _, _| {
+            let w = wb.groups.rect_of(0).unwrap().w * 2.;
+            wb.groups.drag_sash(&[], 0, -0.3 * w);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let s = shares(h, cx);
+    assert!(s[0] < 0.35, "{s:?}");
+    s
+}
+
+#[gpui::test]
+fn maximize_with_centered_layout_restores_uneven_group_sizes_exactly(cx: &mut TestAppContext) {
+    // Bundle `SplitView.layout` clamps for the drawing but never `saveProportions`.
+    let h = setup(cx);
+    resize(&h, cx, 1440., 900.);
+    let before = uneven_split(&h, cx);
+    run(&h, cx, "workbench.action.toggleCenteredLayout");
+    run(&h, cx, "workbench.action.toggleMaximizeEditorGroup");
+    assert!(h.context_true(cx, "isCenteredLayout"));
+    run(&h, cx, "workbench.action.toggleMaximizeEditorGroup");
+    assert!(!h.context_true(cx, "isCenteredLayout"));
+    assert_eq!(
+        shares(&h, cx),
+        before,
+        "the shares are the ones the user set"
+    );
+    let total = f(card_inner(&h, cx).size.width);
+    let (_, w0) = g0(&h, cx);
+    near(w0, before[0] * total, "group 0 is back at its share");
+}
