@@ -264,7 +264,7 @@ pub struct OverviewPlan {
     pub ratio: f32,
     /// Lane geometry in logical pixels.
     pub geometry: LaneGeometry,
-    pub marks: Vec<OverviewMark>,
+    pub marks: std::rc::Rc<[OverviewMark]>,
     pub cursors: Vec<CursorMark>,
     /// The 1px left and top lines.
     pub border: Option<u32>,
@@ -308,7 +308,7 @@ pub fn overview_items(
     if let Some(m) = &state.current_match {
         push(o.find, 13, Lane::Center, m);
     }
-    for (range, kind) in &state.word_highlights {
+    for (range, kind) in state.word_highlights.iter() {
         let colour = match kind {
             WordHighlight::Read => o.word_read,
             WordHighlight::Write => o.word_write,
@@ -371,7 +371,7 @@ pub fn build_overview_with(
     state: &ViewState,
     m: &Metrics,
     style: &EditorStyle,
-    marks: Option<Vec<OverviewMark>>,
+    marks: Option<std::rc::Rc<[OverviewMark]>>,
 ) -> Option<OverviewPlan> {
     if m.height <= 0.0 || m.width < SCROLLBAR_WIDTH {
         return None;
@@ -387,7 +387,7 @@ pub fn build_overview_with(
     let line_top = |row: u32| editor.layout_row(row) * m.line_height;
     let marks = marks.unwrap_or_else(|| {
         let items = overview_items(editor, state, style);
-        layout_marks_at(&items, &line_top, total, height, m.line_height, ratio)
+        layout_marks_at(&items, &line_top, total, height, m.line_height, ratio).into()
     });
     let cursors = if style.display.hide_cursor_in_overview_ruler {
         Vec::new()
@@ -471,7 +471,7 @@ pub struct OverviewKey {
     diagnostics: u64,
     find: (usize, usize),
     current: Option<std::ops::Range<usize>>,
-    words: Vec<(std::ops::Range<usize>, WordHighlight)>,
+    words: u64,
     range: Option<std::ops::Range<usize>>,
     brackets: (usize, usize),
     selection: (usize, usize, bool),
@@ -491,7 +491,7 @@ pub fn overview_key(editor: &Editor, state: &ViewState, m: &Metrics) -> Overview
             state.find_matches.len(),
         ),
         current: state.current_match.clone(),
-        words: state.word_highlights.clone(),
+        words: state.words_epoch,
         range: state.range_highlight.clone(),
         brackets: (
             state.bracket_match.as_ptr() as usize,
@@ -519,7 +519,7 @@ pub fn attach_overview(
     style: &EditorStyle,
     m: &Metrics,
     state: &ViewState,
-    cache: &mut Option<(OverviewKey, Vec<OverviewMark>)>,
+    cache: &mut Option<(OverviewKey, std::rc::Rc<[OverviewMark]>)>,
 ) {
     let key = overview_key(editor, state, m);
     let reused = cache

@@ -570,7 +570,8 @@ fn word_highlights_are_painted_by_kind_under_the_find_matches() {
             (0..2, WordHighlight::Write),
             (3..5, WordHighlight::Read),
             (9..11, WordHighlight::Text),
-        ],
+        ]
+        .into(),
         ..focused()
     };
     let snap = plan(&mut ed, &state).snapshot();

@@ -603,7 +603,9 @@ pub struct ViewState {
     /// Ranges drawn like find matches in [`RectKind::MatchHighlight`], buffer bytes.
     pub highlights: Vec<Range<usize>>,
     /// The occurrences of the word at the cursor, buffer bytes.
-    pub word_highlights: Vec<(Range<usize>, WordHighlight)>,
+    pub word_highlights: Rc<[(Range<usize>, WordHighlight)]>,
+    /// Bumped whenever `word_highlights` changes (the overview ruler's cache key).
+    pub words_epoch: u64,
     /// The brackets to colour (`Editor::bracket_marks` over the rows), sorted, buffer bytes.
     pub brackets: Rc<[BracketMark]>,
     /// Indent guides. Off by default: the view turns them on from the settings.

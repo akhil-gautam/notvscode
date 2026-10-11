@@ -233,7 +233,8 @@ fn word_highlights_follow_their_kind_and_text_equals_selection_highlight_by_defa
             at(5),
             (row_range(&ed, 30, 30), WordHighlight::Write),
             (row_range(&ed, 60, 60), WordHighlight::Text),
-        ],
+        ]
+        .into(),
         ..state()
     };
     let plan = overview(&ed, &style(), &st);
@@ -405,7 +406,7 @@ fn marks_in_folded_rows_land_on_the_header_and_wrapped_rows_on_their_row() {
     // 52 display rows (60 lines, the last empty, nine folded away): 51 x 20 + 400, written out.
     assert_eq!(ed.display_row_count(), 52);
     let expected = layout_marks(&[header], &line_top, 1420.0, 400.0, 20.0);
-    assert_eq!(folded.marks, expected);
+    assert_eq!(*folded.marks, expected);
 }
 
 #[test]
@@ -463,8 +464,8 @@ fn a_match_on_a_wrapped_continuation_row_sits_at_that_rows_top() {
     assert_eq!(ed.display_row_count(), 7);
     let item = item(0xd186167e, 10, Lane::Center, row, row);
     assert_eq!(
-        plan.marks,
-        layout_marks(&[item], &line_top, 520.0, 400.0, 20.0)
+        &*plan.marks,
+        &layout_marks(&[item], &line_top, 520.0, 400.0, 20.0)
     );
 }
 
@@ -548,7 +549,7 @@ fn marks_of(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> Vec<Overvi
     view.read_with(cx, |v, _| {
         v.last_plan()
             .and_then(|p| p.overview.as_ref())
-            .map(|o| o.marks.clone())
+            .map(|o| o.marks.to_vec())
             .expect("a ruler")
     })
 }
@@ -642,6 +643,18 @@ fn the_cache_key_has_the_pixel_ratio() {
     assert_eq!(overview_key(&ed, &base, &M), overview_key(&ed, &hidpi, &M));
     hidpi.guides.scale = 2.0;
     assert_ne!(overview_key(&ed, &base, &M), overview_key(&ed, &hidpi, &M));
+}
+
+#[test]
+fn the_cache_key_follows_the_word_highlights_without_copying_them() {
+    use nv_editor_view::overview::overview_key;
+    let ed = rows();
+    let base = state();
+    let same = base.clone();
+    assert_eq!(overview_key(&ed, &base, &M), overview_key(&ed, &same, &M));
+    let mut moved = base.clone();
+    moved.words_epoch += 1;
+    assert_ne!(overview_key(&ed, &base, &M), overview_key(&ed, &moved, &M));
 }
 
 #[test]

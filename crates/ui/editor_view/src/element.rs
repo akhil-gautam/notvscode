@@ -153,7 +153,7 @@ fn paint_overview(
         window.paint_quad(fill(area, colour(background)));
     }
     window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-        for mark in &ruler.marks {
+        for mark in ruler.marks.iter() {
             let (x, w) = ruler.lane_span(mark.lane);
             window.paint_quad(fill(at(x, mark.y, w, mark.h), colour(mark.rgba)));
         }
@@ -859,6 +859,7 @@ impl Element for EditorElement {
                 link: view.link.clone(),
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
+                words_epoch: view.words_epoch,
                 brackets: brackets.clone(),
                 bracket_match: highlights.brackets,
                 selection_highlights: highlights.selection,

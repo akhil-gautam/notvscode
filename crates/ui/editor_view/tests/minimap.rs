@@ -611,7 +611,8 @@ fn find_matches_and_word_highlights_are_marks() {
     state.word_highlights = vec![
         (4..7, nv_editor_view::WordHighlight::Read),
         (13..16, nv_editor_view::WordHighlight::Read),
-    ];
+    ]
+    .into();
     let plan = plan_of(&mut ed, &state);
     assert_eq!(
         &*plan.minimap_decos,

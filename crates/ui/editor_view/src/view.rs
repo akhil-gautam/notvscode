@@ -314,7 +314,8 @@ pub struct EditorView {
     /// [`EditorView::set_highlights`].
     pub(crate) highlights: Vec<Range<usize>>,
     /// [`EditorView::set_word_highlights`].
-    pub(crate) word_highlights: Vec<(Range<usize>, crate::plan::WordHighlight)>,
+    pub(crate) word_highlights: Rc<[(Range<usize>, crate::plan::WordHighlight)]>,
+    pub(crate) words_epoch: u64,
     /// [`EditorView::set_inline_decorations`]: tooltips and click actions by injection id.
     pub(crate) inline_items: std::collections::HashMap<u64, crate::inline::InlineItem>,
     /// The item whose tooltip the last [`EditorEvent::InlineHover`] reported.
@@ -350,7 +351,7 @@ pub struct EditorView {
     pub(crate) row_text_cache: Rc<crate::plan::RowTextCache>,
     pub(crate) overview_cache: Option<(
         crate::overview::OverviewKey,
-        Vec<crate::overview::OverviewMark>,
+        Rc<[crate::overview::OverviewMark]>,
     )>,
     /// The matching-bracket and selection highlight lists and what they were made for.
     pub(crate) highlight: crate::highlights::HighlightFrame,
@@ -434,7 +435,8 @@ impl EditorView {
             highlight: Default::default(),
             document_highlights_active: false,
             highlights: Vec::new(),
-            word_highlights: Vec::new(),
+            word_highlights: Rc::from([]),
+            words_epoch: 0,
             semantic_palette: Vec::new(),
             style,
             marked: None,
@@ -661,7 +663,8 @@ impl EditorView {
         highlights: Vec<(Range<usize>, crate::plan::WordHighlight)>,
         cx: &mut Context<Self>,
     ) {
-        self.word_highlights = highlights;
+        self.word_highlights = highlights.into();
+        self.words_epoch += 1;
         cx.notify();
     }
 
