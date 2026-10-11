@@ -76,8 +76,9 @@ pub struct Prepaint {
     zone_arrows: Vec<(nv_editor::ZoneId, Hsla)>,
 }
 
-/// Render whitespace: per row one filled path in `editorWhitespace.foreground`, a circle for
-/// each space and the arrow polygon for each tab (VS Code's `<svg><path>`).
+/// Render whitespace in `editorWhitespace.foreground`: a rounded quad for each space (no path,
+/// no points) and, per row that has tabs, one filled path of their arrow polygons (VS Code's
+/// `<svg><path>`), each polygon in a stack array.
 fn paint_whitespace(
     window: &mut Window,
     style: &EditorStyle,
@@ -86,32 +87,30 @@ fn paint_whitespace(
     plan: &RenderPlan,
 ) {
     use crate::whitespace::{arrow, circle};
-    const SEGMENTS: usize = 16;
     let (lh, space) = (lh.as_f32(), plan.space_width);
-    for row in &plan.whitespace {
+    for row in plan.whitespace.iter() {
         let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(row.y + y));
-        let mut path = PathBuilder::fill();
+        let mut arrows = None;
         for glyph in &row.glyphs {
             if glyph.tab {
-                let points: Vec<_> = arrow(lh, space, glyph.x)
-                    .iter()
-                    .map(|&(x, y)| at(x, y))
-                    .collect();
-                path.add_polygon(&points, true);
+                let points = arrow(lh, space, glyph.x).map(|(x, y)| at(x, y));
+                arrows
+                    .get_or_insert_with(PathBuilder::fill)
+                    .add_polygon(&points, true);
             } else {
                 let c = circle(lh, space, glyph.x);
-                let points: Vec<_> = (0..SEGMENTS)
-                    .map(|k| {
-                        let a = k as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-                        at(c.cx + c.r * a.cos(), c.cy + c.r * a.sin())
-                    })
-                    .collect();
-                path.add_polygon(&points, true);
+                let dot = Bounds::new(
+                    at(c.cx - c.r, c.cy - c.r),
+                    size(px(2.0 * c.r), px(2.0 * c.r)),
+                );
+                window.paint_quad(fill(dot, style.whitespace).corner_radii(px(c.r)));
             }
         }
-        match path.build() {
-            Ok(path) => window.paint_path(path, style.whitespace),
-            Err(err) => tracing::warn!(%err, "failed to build whitespace marks"),
+        if let Some(path) = arrows {
+            match path.build() {
+                Ok(path) => window.paint_path(path, style.whitespace),
+                Err(err) => tracing::warn!(%err, "failed to build whitespace marks"),
+            }
         }
     }
 }
@@ -877,6 +876,7 @@ impl Element for EditorElement {
                     controls_hover: view.fold_hover,
                 },
                 sticky: view.sticky,
+                whitespace_cache: Some(view.whitespace_cache.clone()),
                 whitespace: crate::whitespace::WhitespaceOptions {
                     mode: style.render_whitespace,
                     space_width: space_width.as_f32(),

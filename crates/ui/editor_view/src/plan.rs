@@ -619,6 +619,8 @@ pub struct ViewState {
     pub sticky: crate::sticky::StickyViewState,
     /// `editor.renderWhitespace` and the advance of a space; the default draws nothing.
     pub whitespace: crate::whitespace::WhitespaceOptions,
+    /// The last frame's whitespace marks; `None` builds them every time.
+    pub whitespace_cache: Option<std::rc::Rc<crate::whitespace::WhitespaceCache>>,
     /// The bracket pairs to box (`Editor::bracket_highlights`).
     pub bracket_match: Rc<[BracketHighlight]>,
     /// The other occurrences of the selected text (`Editor::selection_highlights`), sorted.
@@ -1028,63 +1030,122 @@ pub struct Run {
 }
 
 /// The blanks of each planned row that render whitespace marks (`prepareRender` of the
-/// overlay): `selected` pieces are the editor's selections clipped to the row.
+/// overlay): `selected` pieces are the editor's selections clipped to the row. The marks of a
+/// frame whose key matches the last one come from `state.whitespace_cache`.
 fn whitespace_rows(
     editor: &Editor,
     lines: &[&DisplayLine],
     rows: &[PlannedRow],
     state: &ViewState,
+    m: &Metrics,
     origin_x: f32,
     measure: &dyn LineMeasure,
-) -> Vec<crate::whitespace::WhitespaceRow> {
-    use crate::whitespace::{WhitespaceGlyph, WhitespaceRow, whitespace_marks};
+) -> std::rc::Rc<[crate::whitespace::WhitespaceRow]> {
+    use crate::whitespace::{WhitespaceCache, WhitespaceGlyph, WhitespaceKey, WhitespaceRow};
     use nv_settings::RenderWhitespace;
+    use std::hash::{Hash, Hasher};
     let mode = state.whitespace.mode;
     if mode == RenderWhitespace::None {
-        return Vec::new();
+        return std::rc::Rc::from([]);
     }
-    let rope = editor.rope();
-    let mut out = Vec::new();
-    for planned in rows {
-        let Some(line) = lines.iter().find(|l| l.row == planned.row) else {
-            continue;
-        };
-        if line.buffer_row.is_none() {
-            continue;
+    let selecting = mode == RenderWhitespace::Selection;
+    let hash = |f: &mut dyn FnMut(&mut std::collections::hash_map::DefaultHasher)| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        f(&mut h);
+        h.finish()
+    };
+    let rows_hash = hash(&mut |h| {
+        for r in rows {
+            (r.row, r.y.to_bits()).hash(h);
         }
-        let range = line.buffer_start..line.buffer_start + line.buffer_len;
-        let content = rope.slice(range.clone());
-        let selected: Vec<Range<usize>> = if mode == RenderWhitespace::Selection {
-            editor
+    });
+    let selections_hash = if selecting {
+        hash(&mut |h| {
+            for r in editor
                 .selections()
                 .ranges()
                 .iter()
                 .filter(|r| !r.is_empty())
-                .filter_map(|r| {
-                    let (a, b) = (r.start().max(range.start), r.end().min(range.end));
-                    (a < b).then(|| a - range.start..b - range.start)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let glyphs: Vec<WhitespaceGlyph> =
-            whitespace_marks(&content, mode, &selected, line.continues)
-                .into_iter()
-                .map(|mark| WhitespaceGlyph {
-                    x: origin_x + measure.x_for_index(line, line.text_index(mark.index)),
-                    tab: mark.tab,
-                })
-                .collect();
-        if !glyphs.is_empty() {
-            out.push(WhitespaceRow {
-                row: planned.row,
-                y: planned.y,
-                glyphs,
-            });
+            {
+                (r.start(), r.end()).hash(h);
+            }
+        })
+    } else {
+        0
+    };
+    let key = WhitespaceKey::new(
+        editor.version(),
+        editor.display_generation(),
+        mode,
+        [
+            origin_x,
+            m.digit_width,
+            m.line_height,
+            state.whitespace.space_width,
+        ],
+        rows_hash,
+        selections_hash,
+    );
+    let local;
+    let cache = match &state.whitespace_cache {
+        Some(cache) => cache,
+        None => {
+            local = WhitespaceCache::default();
+            &local
         }
-    }
-    out
+    };
+    cache.rows(key, || {
+        let rope = editor.rope();
+        let selections = editor.selections();
+        let mut out = Vec::new();
+        // The planned rows and the lines go in the same order: walk them together.
+        let mut next = 0;
+        for planned in rows {
+            let Some(at) = lines[next..].iter().position(|l| l.row == planned.row) else {
+                continue;
+            };
+            let line = lines[next + at];
+            next += at;
+            if line.buffer_row.is_none() {
+                continue;
+            }
+            let range = line.buffer_start..line.buffer_start + line.buffer_len;
+            let content = rope.slice(range.clone());
+            let selected: Vec<Range<usize>> = if selecting {
+                // Sorted and apart: the ones that end after the row starts, until one starts
+                // after it ends.
+                let ranges = selections.ranges();
+                let first = ranges.partition_point(|r| r.end() <= range.start);
+                ranges[first..]
+                    .iter()
+                    .take_while(|r| r.start() < range.end)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| {
+                        let (a, b) = (r.start().max(range.start), r.end().min(range.end));
+                        a - range.start..b - range.start
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let glyphs: Vec<WhitespaceGlyph> =
+                crate::whitespace::whitespace_marks(&content, mode, &selected, line.continues)
+                    .into_iter()
+                    .map(|mark| WhitespaceGlyph {
+                        x: origin_x + measure.x_for_index(line, line.text_index(mark.index)),
+                        tab: mark.tab,
+                    })
+                    .collect();
+            if !glyphs.is_empty() {
+                out.push(WhitespaceRow {
+                    row: planned.row,
+                    y: planned.y,
+                    glyphs,
+                });
+            }
+        }
+        out
+    })
 }
 
 /// How an inlay hint paints (`_fillInColors`, `_getLayoutInfo`).
@@ -1157,7 +1218,7 @@ pub struct RenderPlan {
     /// [`crate::overview::attach_overview`] (it needs the style).
     pub overview: Option<crate::overview::OverviewPlan>,
     /// The blanks to mark, per row in view (`editor.renderWhitespace`).
-    pub whitespace: Vec<crate::whitespace::WhitespaceRow>,
+    pub whitespace: std::rc::Rc<[crate::whitespace::WhitespaceRow]>,
     /// The graphemes under the block and wide line cursors.
     pub cursor_glyphs: Vec<CursorGlyph>,
     /// The space advance the marks were sized for.
@@ -1906,7 +1967,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         })
         .collect();
 
-    let whitespace = whitespace_rows(editor, lines, &rows, state, origin_x, measure);
+    let whitespace = whitespace_rows(editor, lines, &rows, state, m, origin_x, measure);
     let mut rects = Vec::new();
     let decorations = &state.decorations;
     let gutter = m.gutter(line_count);

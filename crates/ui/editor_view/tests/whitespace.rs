@@ -284,3 +284,91 @@ fn control_characters_get_the_mtkcontrol_colours() {
     let plan = plan_of(&mut ed, RenderWhitespace::None);
     assert!(plan.rows[0].runs.iter().all(|r| !r.control));
 }
+
+// ---- in a window: the marks are built once per distinct frame ------------------------------
+
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+use nv_editor_view::{EditorStyle, EditorView};
+use nv_text::{SelRange, Selections};
+use nv_theme::Theme;
+
+fn open_with<'a>(
+    cx: &'a mut TestAppContext,
+    mode: RenderWhitespace,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let text = format!("|{}", "a b \tc  \n".repeat(30));
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let style = EditorStyle {
+            render_whitespace: mode,
+            minimap: None,
+            ..EditorStyle::from_theme(&Theme::dark_2026())
+        };
+        EditorView::new(
+            editor_with(&text, None, EditorOptions::default()),
+            style,
+            window,
+            cx,
+        )
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn builds(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |v, _| v.whitespace_builds())
+}
+
+#[gpui::test]
+fn two_identical_frames_build_the_marks_once(cx: &mut TestAppContext) {
+    let (view, cx) = open_with(cx, RenderWhitespace::All);
+    frame(cx);
+    let first = builds(&view, cx);
+    assert!(first >= 1);
+    assert!(view.read_with(cx, |v, _| !v.last_plan().unwrap().whitespace.is_empty()));
+    frame(cx);
+    frame(cx);
+    assert_eq!(builds(&view, cx), first, "a repaint reuses the marks");
+    // A cursor move changes nothing the marks read in `all` mode.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_selections(Selections::single(SelRange::cursor(5)))
+        })
+    });
+    frame(cx);
+    assert_eq!(builds(&view, cx), first);
+    // An edit does.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            nv_editor::testing::type_into(ed, " ");
+        });
+    });
+    frame(cx);
+    assert_eq!(builds(&view, cx), first + 1);
+}
+
+#[gpui::test]
+fn in_selection_mode_a_new_selection_builds_them_again(cx: &mut TestAppContext) {
+    let (view, cx) = open_with(cx, RenderWhitespace::Selection);
+    frame(cx);
+    let first = builds(&view, cx);
+    frame(cx);
+    assert_eq!(builds(&view, cx), first);
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_selections(Selections::single(SelRange::new(0, 9)))
+        })
+    });
+    frame(cx);
+    assert_eq!(builds(&view, cx), first + 1);
+    assert!(view.read_with(cx, |v, _| !v.last_plan().unwrap().whitespace.is_empty()));
+}

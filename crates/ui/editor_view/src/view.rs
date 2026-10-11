@@ -340,6 +340,8 @@ pub struct EditorView {
     /// Bumped by every change the 50 ms sticky refresh waits out.
     pub(crate) sticky_epoch: u64,
     /// The overview ruler's marks of the last frame, with what they were made for.
+    /// The last frame's render-whitespace marks.
+    pub(crate) whitespace_cache: Rc<crate::whitespace::WhitespaceCache>,
     pub(crate) overview_cache: Option<(
         crate::overview::OverviewKey,
         Vec<crate::overview::OverviewMark>,
@@ -418,6 +420,7 @@ impl EditorView {
             syntax_poll_active: false,
             sticky: Default::default(),
             sticky_epoch: 0,
+            whitespace_cache: Rc::default(),
             overview_cache: None,
             highlight: Default::default(),
             document_highlights_active: false,
@@ -568,6 +571,7 @@ impl EditorView {
         self.style = style;
         // The marks hold the old style's colours.
         self.overview_cache = None;
+        self.whitespace_cache.clear();
         if self.editor.folding_options() != self.folding_options() {
             self.sync_folding_options();
         }
@@ -655,6 +659,7 @@ impl EditorView {
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
         self.editor = editor;
         self.overview_cache = None;
+        self.whitespace_cache.clear();
         self.fold_press = None;
         self.sync_folding_options();
         self.sync_display_options();
@@ -713,6 +718,7 @@ impl EditorView {
         editor.set_word_wrap_override(self.editor.word_wrap_override());
         self.editor = editor;
         self.overview_cache = None;
+        self.whitespace_cache.clear();
         self.cache.clear();
         self.forget_rows();
         self.highlight = Default::default();
@@ -871,6 +877,12 @@ impl EditorView {
     /// frames reuse the last frame's.
     pub fn minimap_builds(&self) -> usize {
         self.minimap_builds
+    }
+
+    /// How many times the render-whitespace marks were built: frames with the same rows,
+    /// text, selections (in `selection` mode) and sizes reuse the last ones.
+    pub fn whitespace_builds(&self) -> usize {
+        self.whitespace_cache.builds()
     }
 
     /// How many minimap rows were built: a scroll step builds only the rows it brings in.

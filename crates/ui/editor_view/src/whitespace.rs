@@ -166,3 +166,82 @@ impl Default for WhitespaceOptions {
         }
     }
 }
+
+/// What a planned frame's marks depend on: a frame with the same key reuses the last frame's
+/// (blink, hover and cursor frames change none of it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WhitespaceKey {
+    version: u64,
+    display: u64,
+    mode: RenderWhitespace,
+    /// `origin_x`, `digit_width`, `line_height` and `space_width`, as bits.
+    sizes: [u32; 4],
+    /// The visible rows and their y, hashed.
+    rows: u64,
+    /// The selections, hashed: only `selection` mode reads them.
+    selections: u64,
+}
+
+impl WhitespaceKey {
+    pub(crate) fn new(
+        version: u64,
+        display: u64,
+        mode: RenderWhitespace,
+        sizes: [f32; 4],
+        rows: u64,
+        selections: u64,
+    ) -> Self {
+        Self {
+            version,
+            display,
+            mode,
+            sizes: sizes.map(f32::to_bits),
+            rows,
+            selections,
+        }
+    }
+}
+
+/// The last frame's marks and how many frames built them. Shared by the view and the plan
+/// (the plan is built from a shared reference).
+#[derive(Debug, Default)]
+pub struct WhitespaceCache {
+    last: std::cell::RefCell<Option<(WhitespaceKey, std::rc::Rc<[WhitespaceRow]>)>>,
+    builds: std::cell::Cell<usize>,
+}
+
+/// A cache is equal to itself only (a `ViewState` holds a shared one).
+impl PartialEq for WhitespaceCache {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl WhitespaceCache {
+    /// The marks for `key`: the last ones when the key is the same, else `build`'s.
+    pub(crate) fn rows(
+        &self,
+        key: WhitespaceKey,
+        build: impl FnOnce() -> Vec<WhitespaceRow>,
+    ) -> std::rc::Rc<[WhitespaceRow]> {
+        if let Some((k, rows)) = &*self.last.borrow() {
+            if *k == key {
+                return rows.clone();
+            }
+        }
+        self.builds.set(self.builds.get() + 1);
+        let rows: std::rc::Rc<[WhitespaceRow]> = build().into();
+        *self.last.borrow_mut() = Some((key, rows.clone()));
+        rows
+    }
+
+    /// How many times the marks were built.
+    pub fn builds(&self) -> usize {
+        self.builds.get()
+    }
+
+    /// Forget the marks (a new style may shape the blanks differently).
+    pub fn clear(&self) {
+        *self.last.borrow_mut() = None;
+    }
+}
