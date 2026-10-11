@@ -88,7 +88,8 @@ pub fn sash(
         let s = state.read(cx);
         s.hovered || (s.dragging && cx.has_active_drag())
     };
-    let hover_selector = format!("sash-hover-{id}");
+    // The test selector is formatted only if a test asks for it, and only while painted.
+    let selector_id = shown.then(|| id.clone());
     let hover_state = state.clone();
     let drag_state = state.clone();
     let drag = SashDrag {
@@ -150,7 +151,11 @@ pub fn sash(
     strip.when(shown, |d| {
         d.child(
             div()
-                .debug_selector(move || hover_selector)
+                .debug_selector(move || {
+                    selector_id
+                        .as_ref()
+                        .map_or_else(String::new, |id| format!("sash-hover-{id}"))
+                })
                 .flex_none()
                 .when(axis == SashAxis::Vertical, |d| {
                     d.w(px(style.hover_size)).h_full()

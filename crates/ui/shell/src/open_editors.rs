@@ -138,37 +138,42 @@ pub fn rows_in(wb: &Workbench, order: SortOrder, range: Range<usize>, cx: &App) 
             }
             at += 1;
         }
-        let mut tabs: Vec<usize> = (0..group.tabs().len()).collect();
-        // Names and paths are looked up once per tab, so the comparators below only borrow.
-        let docs: Vec<_> = group.tabs().iter().map(|t| wb.doc(t.doc)).collect();
-        let names: Vec<String> = match order {
-            SortOrder::EditorOrder => Vec::new(),
-            _ => docs
-                .iter()
-                .map(|d| d.map(|d| d.file_name()).unwrap_or_default())
-                .collect(),
-        };
-        let paths: Vec<Option<&std::path::Path>> = docs
-            .iter()
-            .map(|d| d.and_then(|d| d.path.as_deref()))
-            .collect();
-        match order {
-            SortOrder::EditorOrder => {}
-            SortOrder::Alphabetical => {
-                tabs.sort_by(|a, b| compare_file_names_default(&names[*a], &names[*b]));
-            }
-            SortOrder::FullPath => tabs.sort_by(|a, b| {
-                match (paths[*a], paths[*b]) {
-                    // `compare(resource, resource)` of two editors with no file: by name.
-                    (None, None) => compare_file_names_default(&names[*a], &names[*b]),
-                    // A resource that is not a file (an untitled editor) sorts first.
-                    (None, Some(_)) => Ordering::Less,
-                    (Some(_), None) => Ordering::Greater,
-                    (Some(x), Some(y)) => x.to_string_lossy().cmp(&y.to_string_lossy()),
+        // The editor order (the default) needs no lookup tables: the sorted orders look names and
+        // paths up once per tab so that the comparators below only borrow.
+        let sorted: Option<Vec<usize>> = match order {
+            SortOrder::EditorOrder => None,
+            _ => {
+                let mut tabs: Vec<usize> = (0..group.tabs().len()).collect();
+                let docs: Vec<_> = group.tabs().iter().map(|t| wb.doc(t.doc)).collect();
+                let names: Vec<String> = docs
+                    .iter()
+                    .map(|d| d.map(|d| d.file_name()).unwrap_or_default())
+                    .collect();
+                let paths: Vec<Option<&std::path::Path>> = docs
+                    .iter()
+                    .map(|d| d.and_then(|d| d.path.as_deref()))
+                    .collect();
+                match order {
+                    SortOrder::EditorOrder => {}
+                    SortOrder::Alphabetical => {
+                        tabs.sort_by(|a, b| compare_file_names_default(&names[*a], &names[*b]));
+                    }
+                    SortOrder::FullPath => tabs.sort_by(|a, b| {
+                        match (paths[*a], paths[*b]) {
+                            // `compare(resource, resource)` of two editors with no file: by name.
+                            (None, None) => compare_file_names_default(&names[*a], &names[*b]),
+                            // A resource that is not a file (an untitled editor) sorts first.
+                            (None, Some(_)) => Ordering::Less,
+                            (Some(_), None) => Ordering::Greater,
+                            (Some(x), Some(y)) => x.to_string_lossy().cmp(&y.to_string_lossy()),
+                        }
+                    }),
                 }
-            }),
-        }
-        for ix in tabs {
+                Some(tabs)
+            }
+        };
+        for k in 0..group.tabs().len() {
+            let ix = sorted.as_ref().map_or(k, |t| t[k]);
             if !range.contains(&at) {
                 at += 1;
                 if at >= range.end {
