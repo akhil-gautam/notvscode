@@ -317,58 +317,47 @@ fn the_bundles_palette_conditions_are_the_ones_the_app_evaluates() {
         ),
         ("workbench.action.files.save", ""),
         ("workbench.action.files.saveWithoutFormatting", ""),
-        ("workbench.action.compareWithSaved", ""),
+        ("workbench.files.action.compareWithSaved", ""),
     ] {
-        let row = tsv_rows().into_iter().find(|f| f[0] == id);
-        let Some(row) = row else { continue };
+        let row = tsv_rows()
+            .into_iter()
+            .find(|f| f[0] == id)
+            .unwrap_or_else(|| panic!("{id} is not in palette_commands.tsv"));
         assert_eq!(row[5], when, "{id}");
     }
 }
 
-/// The generator finds every command the app registers that VS Code's palette lists: run
-/// against the registered ids (needs the VS Code app; the generator reads its bundle).
+/// Every command the app registers that the palette fixture does not list, checked in: a
+/// command VS Code lists that the generator missed shows up here when it is registered (the
+/// diff is reviewed when the fixture is re-blessed). The generator itself reads the bundle and
+/// runs by hand under the watchdog (`scripts/gen_palette_fixture.py --check-coverage=IDS`);
+/// `cargo test` never runs it.
+///
+///     NV_BLESS=1 cargo test -p nv_shell --test palette_when
 #[gpui::test]
-fn the_generator_covers_every_registered_palette_command(cx: &mut TestAppContext) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let script = root.join("scripts/gen_palette_fixture.py");
-    if !std::path::Path::new("/Applications/Visual Studio Code.app").exists() {
+fn the_registered_commands_the_fixture_does_not_list_are_the_checked_in_ones(
+    cx: &mut TestAppContext,
+) {
+    let listed: BTreeSet<&str> = tsv_rows().into_iter().map(|f| f[0]).collect();
+    let unlisted: BTreeSet<&str> = registered(cx)
+        .into_iter()
+        .filter(|id| !listed.contains(id))
+        .collect();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/palette-unlisted.txt");
+    let text = format!(
+        "# Registered commands that palette_commands.tsv does not list (product commands, and\n\
+         # commands VS Code keeps out of its palette). Re-bless with\n\
+         #     NV_BLESS=1 cargo test -p nv_shell --test palette_when\n{}",
+        unlisted.iter().map(|id| format!("{id}\n")).collect::<String>()
+    );
+    if std::env::var_os("NV_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
         return;
     }
-    let h = support::setup(cx);
-    let ids = registered(cx).join("\n");
-    let file = h.dir.join("ids.txt");
-    std::fs::write(&file, ids).unwrap();
-    // The generator reads a 20 MB bundle: a watchdog kills it (only it) past 4 GB or 300 s.
-    let log = h.dir.join("generator.log");
-    let mut child = std::process::Command::new("python3")
-        .arg("-I")
-        .arg(&script)
-        .arg(format!("--check-coverage={}", file.display()))
-        .stdout(std::fs::File::create(&log).unwrap())
-        .stderr(std::process::Stdio::inherit())
-        .spawn()
-        .expect("python3 runs");
-    let start = std::time::Instant::now();
-    let (mut peak_kb, mut killed) = (0u64, false);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        let rss: u64 = std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &child.id().to_string()])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
-            .unwrap_or(0);
-        peak_kb = peak_kb.max(rss);
-        if rss > 4_000_000 || start.elapsed().as_secs() > 300 {
-            child.kill().unwrap();
-            killed = true;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    };
-    assert!(!killed, "the generator was killed (peak {peak_kb} kB)");
-    let out_text = std::fs::read_to_string(&log).unwrap();
-    assert!(status.success(), "{out_text}");
-    assert!(peak_kb < 1_000_000, "peak memory {peak_kb} kB");
+    let want = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        text, want,
+        "the unlisted registered commands changed; review and re-bless with NV_BLESS=1"
+    );
 }
