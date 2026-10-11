@@ -175,9 +175,29 @@ pub fn recent_rows(recent: &[PathBuf], current: Option<&Path>) -> Vec<RecentRow>
         .collect()
 }
 
+/// What the page shows that costs work to find: the recent rows and the tooltips with their
+/// keybindings. Kept until the recent list, the open folder or the keymap changes.
+struct WelcomeData {
+    source: Vec<PathBuf>,
+    current: Option<PathBuf>,
+    revision: u64,
+    recent: Vec<(RecentRow, gpui::SharedString)>,
+    more_tip: gpui::SharedString,
+    start: Vec<(StartEntry, gpui::SharedString)>,
+}
+
+/// A recent folder's link `title`: its full path (the aria label, [`strings::open_folder_aria`],
+/// is separate).
+pub fn recent_tooltip(path: &Path) -> String {
+    folder::tildify(path)
+}
+
 pub struct WelcomePage {
     wb: WeakEntity<Workbench>,
     focus: FocusHandle,
+    data: Option<WelcomeData>,
+    /// How often the data was looked up (tests).
+    lookups: usize,
 }
 
 impl WelcomePage {
@@ -185,7 +205,54 @@ impl WelcomePage {
         Self {
             wb,
             focus: cx.focus_handle(),
+            data: None,
+            lookups: 0,
         }
+    }
+
+    /// How often the recents and keybindings were looked up since the page opened.
+    pub fn lookups(&self) -> usize {
+        self.lookups
+    }
+
+    /// Looks the data up again when what it was computed for changed.
+    fn refresh(&mut self, current: Option<PathBuf>, cx: &App) -> &WelcomeData {
+        let stored: &[PathBuf] = folder::storage(cx).map_or(&[], |s| s.recent_folders.as_slice());
+        let revision = crate::watermark::keymap_revision(cx);
+        let fresh = self
+            .data
+            .as_ref()
+            .is_some_and(|d| d.source == stored && d.current == current && d.revision == revision);
+        if !fresh {
+            self.lookups += 1;
+            let recent = recent_rows(stored, current.as_deref())
+                .into_iter()
+                .map(|r| {
+                    let tip = gpui::SharedString::from(recent_tooltip(&r.path));
+                    (r, tip)
+                })
+                .collect();
+            let start = start_entries(cfg!(target_os = "macos"))
+                .into_iter()
+                .take(START_LIMIT)
+                .map(|e| {
+                    let tip = start_tooltip(e.description, keybinding_of(e.command, cx).as_deref());
+                    (e, gpui::SharedString::from(tip))
+                })
+                .collect();
+            self.data = Some(WelcomeData {
+                source: stored.to_vec(),
+                current,
+                revision,
+                recent,
+                more_tip: strings::more_tooltip(
+                    &keybinding_of("workbench.action.openRecent", cx).unwrap_or_default(),
+                )
+                .into(),
+                start,
+            });
+        }
+        self.data.as_ref().expect("just computed")
     }
 
     /// Run `f` on the workbench once this event is handled (it may update this page).
@@ -231,12 +298,8 @@ impl Render for WelcomePage {
                 )
             })
             .unwrap_or_default();
-        let recent = folder::storage(cx)
-            .map(|s| recent_rows(&s.recent_folders, current.as_deref()))
-            .unwrap_or_default();
-        let more_tip = strings::more_tooltip(
-            &keybinding_of("workbench.action.openRecent", cx).unwrap_or_default(),
-        );
+        let data = self.refresh(current, cx);
+        let (recent, more_tip, start_entries_) = (&data.recent, data.more_tip.clone(), &data.start);
 
         let section = |title: &'static str| {
             div()
@@ -254,20 +317,12 @@ impl Render for WelcomePage {
         };
 
         let mut start = div().flex().flex_col().gap(px(4.));
-        for (i, entry) in start_entries(cfg!(target_os = "macos"))
-            .into_iter()
-            .take(START_LIMIT)
-            .enumerate()
-        {
-            let tip = start_tooltip(
-                entry.description,
-                keybinding_of(entry.command, cx).as_deref(),
-            );
-            let command = entry.command;
+        for (i, (entry, tip)) in start_entries_.iter().enumerate() {
+            let (command, tip) = (entry.command, tip.clone());
             start = start.child(
                 link_button(format!("welcome-start-{i}"), format!("welcome-start-{i}"))
                     .tooltip(move |_, cx| {
-                        cx.new(|_| crate::code_actions::ReasonTip(tip.clone()))
+                        cx.new(|_| crate::code_actions::ReasonTip(tip.to_string()))
                             .into()
                     })
                     .child(entry.title)
@@ -308,9 +363,9 @@ impl Render for WelcomePage {
                 .into_any_element()
         } else {
             let mut list = div().flex().flex_col().gap(px(4.));
-            for (i, row) in recent.into_iter().enumerate() {
+            for (i, (row, path_tip)) in recent.iter().enumerate() {
+                let path_tip = path_tip.clone();
                 let (open, remove) = (row.path.clone(), row.path.clone());
-                let aria = strings::open_folder_aria(&row.name, &row.parent);
                 list = list.child(
                     div()
                         .id(gpui::SharedString::from(format!("welcome-recent-row-{i}")))
@@ -324,7 +379,9 @@ impl Render for WelcomePage {
                                 format!("welcome-recent-{i}"),
                             )
                             .tooltip(move |_, cx| {
-                                cx.new(|_| crate::code_actions::ReasonTip(aria.clone()))
+                                // The link's `title` is the folder's full path; the aria
+                                // label ([`strings::open_folder_aria`]) is separate.
+                                cx.new(|_| crate::code_actions::ReasonTip(path_tip.to_string()))
                                     .into()
                             })
                             .child(row.name.clone())
@@ -385,7 +442,7 @@ impl Render for WelcomePage {
             list.child(
                 link_button("welcome-more".into(), "welcome-more".into())
                     .tooltip(move |_, cx| {
-                        cx.new(|_| crate::code_actions::ReasonTip(more_tip.clone()))
+                        cx.new(|_| crate::code_actions::ReasonTip(more_tip.to_string()))
                             .into()
                     })
                     .child(strings::MORE)
@@ -512,8 +569,14 @@ impl Workbench {
             readme.is_some(),
         ) {
             StartupAction::None => {}
+            // `openGettingStarted` in the startup runner opens it with `pinned: false`.
             StartupAction::Welcome => {
-                self.show_welcome(window, cx);
+                self.open_pane_as(
+                    PaneKind::Welcome,
+                    nv_workspace::OpenMode::Preview,
+                    window,
+                    cx,
+                );
             }
             StartupAction::Readme => {
                 if let Some(path) = readme {

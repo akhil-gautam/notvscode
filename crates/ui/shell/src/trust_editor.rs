@@ -255,13 +255,25 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocId {
+        self.open_pane_as(kind, OpenMode::Pinned, window, cx)
+    }
+
+    /// [`Workbench::open_pane`] in `mode`: the Welcome page opens as a preview tab at startup
+    /// (`pinned: false`), which the next file replaces.
+    pub fn open_pane_as(
+        &mut self,
+        kind: PaneKind,
+        mode: OpenMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
         if let Some(id) = self
             .documents
             .iter()
             .find(|d| d.pane.as_ref().is_some_and(|p| p.kind == kind))
             .map(|d| d.id)
         {
-            self.show_document(id, OpenMode::Pinned, window, cx);
+            self.show_document(id, mode, window, cx);
             return id;
         }
         // The tab needs a document: an empty read-only one stands behind the pane.
@@ -322,7 +334,7 @@ impl Workbench {
             doc.pane = Some(PaneDoc { kind, view, focus });
         }
         self.refresh_name(id, cx);
-        let replaced = self.groups.open(id, OpenMode::Pinned, None);
+        let replaced = self.groups.open(id, mode, None);
         self.drop_unshown(replaced);
         self.focus_active_editor(window, cx);
         id

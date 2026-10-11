@@ -171,3 +171,85 @@ fn the_checkbox_writes_workbench_startup_editor(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(std::fs::read_to_string(&path).unwrap().contains("\"none\""));
 }
+
+fn page(
+    h: &support::Harness,
+    cx: &mut TestAppContext,
+) -> gpui::Entity<nv_shell::welcome::WelcomePage> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.documents
+                .iter()
+                .filter_map(|d| d.pane.as_ref())
+                .find_map(|p| p.view.clone().downcast().ok())
+                .expect("a Welcome pane")
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_page_looks_its_data_up_once_until_the_recents_or_keymap_change(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.dir.join("proj-a");
+    cx.update(|cx| nv_shell::folder::update_storage(cx, |s| s.add_recent_folder(a.clone())));
+    h.window
+        .update(cx, |wb, window, cx| wb.show_welcome(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let view = page(&h, cx);
+    for _ in 0..10 {
+        assert!(h.bounds(cx, "welcome-page").is_some());
+    }
+    assert_eq!(
+        view.read_with(cx, |p, _| p.lookups()),
+        1,
+        "drawn many times, looked up once"
+    );
+    cx.update(nv_shell::watermark::bump_keymap_revision);
+    assert!(h.bounds(cx, "welcome-page").is_some());
+    assert_eq!(
+        view.read_with(cx, |p, _| p.lookups()),
+        2,
+        "a keymap change looks up again"
+    );
+    cx.update(|cx| nv_shell::folder::update_storage(cx, |s| s.remove_recent(&a)));
+    assert!(h.bounds(cx, "welcome-page").is_some());
+    assert_eq!(
+        view.read_with(cx, |p, _| p.lookups()),
+        3,
+        "so does the recent list"
+    );
+}
+
+#[test]
+fn a_recent_rows_tooltip_is_its_full_path_not_the_aria_text() {
+    let tip = nv_shell::welcome::recent_tooltip(std::path::Path::new("/work/proj"));
+    assert_eq!(tip, "/work/proj");
+    assert!(!tip.contains("Open folder"));
+}
+
+#[gpui::test]
+fn the_startup_welcome_is_a_preview_tab_and_help_welcome_is_pinned(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let preview = |h: &support::Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.groups.active_group().tabs()[0].preview)
+            .unwrap()
+    };
+    h.window
+        .update(cx, |wb, window, cx| wb.apply_startup_editor(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        preview(&h, cx),
+        "the startup runner opens it with pinned: false"
+    );
+    // Help > Welcome pins the open one.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.openWalkthrough", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!preview(&h, cx));
+}
