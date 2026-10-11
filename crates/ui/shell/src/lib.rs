@@ -25,6 +25,7 @@ pub mod file_icons;
 pub mod focus_parts;
 pub mod folder;
 pub mod format;
+pub mod git_remote;
 mod git_settings;
 pub mod globals;
 pub mod grid_view;
@@ -126,7 +127,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 177] = [
+pub const CONTEXT_KEYS: [&str; 181] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -226,6 +227,10 @@ pub const CONTEXT_KEYS: [&str; 177] = [
     "workbench.panel.repl.view.active",
     "terminal.active",
     "panelFocus",
+    "config.git.enabled",
+    "config.git.allowForcePush",
+    "git.missing",
+    "gitOpenRepositoryCount",
     "outputFilterFocus",
     "outputView.scrollLock",
     "activeOutputChannel",

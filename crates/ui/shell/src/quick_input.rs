@@ -56,6 +56,16 @@ pub enum InputPurpose {
     },
     /// The new path of the trusted-folder entry `old` (the Manage Workspace Trust editor).
     TrustedPath { old: PathBuf },
+    /// `git.addRemote`'s URL box.
+    RemoteUrl {
+        then: crate::git_remote::AddRemoteThen,
+    },
+    /// `git.addRemote`'s name box, for the remote at `url`; `existing` are the names in use.
+    RemoteName {
+        url: String,
+        existing: Vec<String>,
+        then: crate::git_remote::AddRemoteThen,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,7 +363,12 @@ impl Workbench {
                 InputPurpose::BranchName { existing, .. } => {
                     Some(crate::branch_picker::branch_name_message(&query, existing))
                 }
-                InputPurpose::CommitMessage { .. } | InputPurpose::TrustedPath { .. } => None,
+                InputPurpose::RemoteName { existing, .. } => {
+                    Some(crate::git_remote::remote_name_message(&query, existing))
+                }
+                InputPurpose::CommitMessage { .. }
+                | InputPurpose::TrustedPath { .. }
+                | InputPurpose::RemoteUrl { .. } => None,
             };
             picker.update(cx, |p, cx| {
                 p.set_items(Vec::new(), None, cx);
@@ -498,6 +513,12 @@ impl Workbench {
                 self.run_commit(text, all, empty, false, window, cx)
             }
             InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
+            InputPurpose::RemoteUrl { then } => self.remote_url_entered(text, then, window, cx),
+            InputPurpose::RemoteName {
+                url,
+                existing,
+                then,
+            } => self.remote_name_entered(&text, url, &existing, then, window, cx),
             InputPurpose::TrustedPath { old } => {
                 let text = text.trim();
                 if !text.is_empty() {

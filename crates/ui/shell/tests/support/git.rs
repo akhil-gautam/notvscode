@@ -1,9 +1,40 @@
 //! Real git repositories for the Source Control tests.
 use super::Harness;
 use gpui::TestAppContext;
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Once, OnceLock},
+};
+
+static ISOLATE: Once = Once::new();
+static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+
+extern "C" fn remove_home() {
+    if let Some(home) = HOME.get() {
+        let _ = std::fs::remove_dir_all(home.path());
+    }
+}
+
+/// Every git of this test binary (the test's and the app's) runs with a temp HOME, no system
+/// config and an empty global config: nothing of the user's reaches a test.
+pub fn isolate() {
+    ISOLATE.call_once(|| {
+        let home = HOME.get_or_init(|| tempfile::tempdir().unwrap());
+        let global = home.path().join("gitconfig");
+        std::fs::write(&global, "").unwrap();
+        // SAFETY: runs once, before the test starts a git process or a thread that reads the
+        // environment (every helper here calls `isolate` first).
+        unsafe {
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+            libc::atexit(remove_home);
+        }
+    });
+}
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
+    isolate();
     let out = std::process::Command::new("git")
         .args(args)
         .current_dir(dir)

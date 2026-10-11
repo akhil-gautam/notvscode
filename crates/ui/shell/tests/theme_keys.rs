@@ -10,6 +10,13 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The remote commands (git_remote.rs, scm.rs): git settings.
+    "git.ignoreRebaseWarning",
+    "git.confirmForcePush",
+    "git.confirmSync",
+    "git.replaceTagsWhenPull",
+    "git.allowForcePush",
+    "git.enabled",
     // The Output view (output_view.rs, context_menus.rs): a setting and a menu id.
     "output.smartScroll.enabled",
     "submenu.view.filter",

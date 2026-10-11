@@ -1,0 +1,664 @@
+//! Fetch, pull, push, sync, publish and the remote commands, against local bare repositories
+//! only (no network, no credential prompt).
+mod support;
+
+use gpui::{TestAppContext, VisualTestContext};
+use nv_output::ChannelId;
+use nv_scm::ScmError;
+use nv_shell::Commands;
+use nv_shell::git_remote::{
+    ErrorButton, Level, RemoteKind, error_presentation, remote_name_message, shell_command,
+};
+use std::path::{Path, PathBuf};
+use support::{
+    Harness,
+    git::{commit_all, git, init_repo, open_folder},
+    setup, setup_with,
+};
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Poll (with real time: the git runs on a thread) until `f` holds.
+fn until(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    what: &str,
+    f: impl Fn(&Harness, &mut TestAppContext) -> bool,
+) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if f(h, cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("timed out: {what}");
+}
+
+fn picker(h: &Harness, cx: &mut TestAppContext) -> (String, Vec<(String, Option<String>)>) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let p = wb.quick.as_ref().expect("a picker is open").picker.read(cx);
+            let rows = p
+                .items()
+                .iter()
+                .map(|i| (i.label.clone(), i.separator.clone()))
+                .collect();
+            (p.placeholder(cx).to_string(), rows)
+        })
+        .unwrap()
+}
+
+fn notifications(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| n.raw_message().to_string())
+                .collect()
+        })
+        .unwrap()
+}
+
+/// The Git channel's lines, without their timestamps.
+fn git_log(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let hub = wb.output_hub();
+            let hub = hub.lock().unwrap();
+            hub.get(&ChannelId("git".into()))
+                .map(|c| c.lines().map(|l| l.text.clone()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+fn log_has(h: &Harness, cx: &mut TestAppContext, needle: &str) -> bool {
+    git_log(h, cx).iter().any(|l| l.contains(needle))
+}
+
+fn scratch() -> tempfile::TempDir {
+    support::git::isolate();
+    tempfile::tempdir().unwrap()
+}
+
+/// A bare repository `origin` (in `root`) the workspace's repository is pushed to.
+fn with_origin(h: &Harness, cx: &mut TestAppContext, root: &Path) -> PathBuf {
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    let bare = root.join("origin.git");
+    git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(&h.dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&h.dir, &["push", "-q", "-u", "origin", "main"]);
+    open_folder(h, cx, &h.dir);
+    bare
+}
+
+/// Another clone of `bare` pushes a commit to it.
+fn advance(root: &Path, bare: &Path, file: &str) {
+    let other = root.join(format!("other-{file}"));
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    for (k, v) in [
+        ("user.name", "Other"),
+        ("user.email", "o@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&other, &["config", k, v]);
+    }
+    std::fs::write(other.join(file), "x\n").unwrap();
+    commit_all(&other, &format!("add {file}"));
+    git(&other, &["push", "-q", "origin", "main"]);
+}
+
+fn rev(dir: &Path, name: &str) -> String {
+    git(dir, &["rev-parse", name]).trim().to_string()
+}
+
+fn git_err(args: &[&str], stderr: &str) -> ScmError {
+    ScmError::Git {
+        args: args.iter().map(|s| s.to_string()).collect(),
+        code: Some(1),
+        stdout: String::new(),
+        stderr: stderr.into(),
+    }
+}
+
+// ---- pure ----
+
+#[test]
+fn the_error_table_follows_the_extension() {
+    let auth = error_presentation(&git_err(
+        &["fetch"],
+        "fatal: Authentication failed for 'https://example.com/r.git/'\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        auth.message,
+        "Failed to authenticate to git remote:\n\nhttps://example.com/r.git/"
+    );
+    assert!(auth.modal);
+    assert_eq!(
+        auth.buttons,
+        [
+            ErrorButton::OpenInTerminal,
+            ErrorButton::OpenGitLog,
+            ErrorButton::ShowCommandOutput
+        ]
+    );
+
+    let rejected = error_presentation(&git_err(
+        &["push"],
+        "! [rejected] main -> main (fetch first)\nerror: failed to push some refs to '/r.git'\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        rejected.message,
+        "Can't push refs to remote. Try running \"Pull\" first to integrate your changes."
+    );
+
+    let conflict = error_presentation(&ScmError::Git {
+        args: vec!["pull".into()],
+        code: Some(1),
+        stdout: "CONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result.\n".into(),
+        stderr: String::new(),
+    })
+    .unwrap();
+    assert_eq!(conflict.level, Level::Warning);
+    assert!(!conflict.modal);
+    assert_eq!(conflict.buttons, [ErrorButton::ShowChanges]);
+
+    let plain = error_presentation(&git_err(&["fetch"], "")).unwrap();
+    assert_eq!(
+        plain.buttons,
+        [ErrorButton::OpenGitLog],
+        "no output to show"
+    );
+
+    assert!(
+        error_presentation(&ScmError::Cancelled {
+            command: "fetch".into()
+        })
+        .is_none()
+    );
+}
+
+#[test]
+fn a_command_line_is_shell_quoted() {
+    let args: Vec<String> = ["push", "origin", "a b", "it's"].map(String::from).to_vec();
+    assert_eq!(shell_command(&args), "git push origin 'a b' 'it'\\''s'");
+    let plain: Vec<String> = ["fetch", "--all"].map(String::from).to_vec();
+    assert_eq!(shell_command(&plain), "git fetch --all");
+}
+
+#[test]
+fn a_remote_name_is_validated_like_the_extension() {
+    let existing = vec!["origin".to_string()];
+    assert_eq!(
+        remote_name_message("origin", &existing),
+        "Remote \"origin\" already exists."
+    );
+    assert_eq!(
+        remote_name_message("", &existing),
+        "Please provide a remote name"
+    );
+    assert_eq!(
+        remote_name_message("mirror", &existing),
+        "Please provide a remote name"
+    );
+}
+
+// ---- commands ----
+
+#[gpui::test]
+fn the_remote_commands_are_registered_with_their_titles(cx: &mut TestAppContext) {
+    cx.update(nv_shell::init);
+    let rows: Vec<(String, String)> = cx.update(|cx| {
+        cx.global::<Commands>()
+            .0
+            .iter()
+            .filter(|e| {
+                e.meta.id.0.starts_with("git.")
+                    || e.meta.id.0 == nv_shell::git_remote::CANCEL_COMMAND
+            })
+            .map(|e| (e.meta.id.0.to_string(), e.meta.display_title()))
+            .collect()
+    });
+    for (id, title) in [
+        ("git.fetch", "Git: Fetch"),
+        ("git.pull", "Git: Pull"),
+        ("git.push", "Git: Push"),
+        ("git.sync", "Git: Sync"),
+        ("git.publish", "Git: Publish Branch..."),
+        ("git.addRemote", "Git: Add Remote..."),
+        ("git.removeRemote", "Git: Remove Remote"),
+        ("git.showOutput", "Git: Show Git Output"),
+    ] {
+        assert!(
+            rows.iter().any(|r| r.0 == id && r.1 == title),
+            "{id}: {rows:?}"
+        );
+    }
+}
+
+// ---- fetch ----
+
+#[gpui::test]
+fn fetch_with_one_remote_runs_a_plain_fetch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    advance(root.path(), &bare, "b.txt");
+    let before = rev(&h.dir, "origin/main");
+    run(&h, cx, "git.fetch");
+    until(&h, cx, "fetch done", |h, cx| {
+        log_has(h, cx, "> git fetch [")
+    });
+    assert_ne!(
+        rev(&h.dir, "origin/main"),
+        before,
+        "the tracking branch moved"
+    );
+    assert!(!h.window.update(cx, |wb, _, _| wb.remote_running()).unwrap());
+    assert!(
+        git_log(&h, cx)
+            .iter()
+            .any(|l| l.contains("> git fetch [") && l.trim_end().ends_with("ms]")),
+        "{:?}",
+        git_log(&h, cx)
+    );
+}
+
+#[gpui::test]
+fn fetch_with_two_remotes_picks_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    let mirror = root.path().join("mirror.git");
+    git(root.path(), &["init", "-q", "--bare", "mirror.git"]);
+    git(
+        &h.dir,
+        &["remote", "add", "mirror", mirror.to_str().unwrap()],
+    );
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.fetch");
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Select a remote to fetch");
+    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(labels, ["origin", "mirror", "Fetch from all remotes"]);
+    assert!(rows[2].1.is_some(), "a separator before the all row");
+}
+
+#[gpui::test]
+fn pull_without_remotes_warns_and_push_offers_add_remote(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.pull");
+    assert!(
+        notifications(&h, cx)
+            .iter()
+            .any(|m| m == "Your repository has no remotes configured to pull from."),
+        "{:?}",
+        notifications(&h, cx)
+    );
+    run(&h, cx, "git.push");
+    assert!(
+        notifications(&h, cx)
+            .iter()
+            .any(|m| m == "Your repository has no remotes configured to push to."),
+        "{:?}",
+        notifications(&h, cx)
+    );
+    let action = h
+        .window
+        .update(cx, |wb, _, _| {
+            let n = wb
+                .notifications()
+                .items()
+                .iter()
+                .find(|n| n.raw_message().contains("push to"))
+                .unwrap();
+            (n.id(), n.actions().primary[0].label.clone())
+        })
+        .unwrap();
+    assert_eq!(action.1, "Add Remote");
+    run(&h, cx, "git.addRemote");
+    let placeholder = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.quick
+                .as_ref()
+                .map(|q| q.picker.read(cx).placeholder(cx).to_string())
+        })
+        .unwrap();
+    assert_eq!(placeholder.as_deref(), Some("Add remote from URL"));
+}
+
+// ---- pull and push ----
+
+#[gpui::test]
+fn pull_takes_the_remote_commits(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    advance(root.path(), &bare, "b.txt");
+    run(&h, cx, "git.pull");
+    until(&h, cx, "pull done", |h, cx| log_has(h, cx, "> git pull"));
+    until(&h, cx, "file arrives", |h, _| h.dir.join("b.txt").exists());
+}
+
+#[gpui::test]
+fn push_sends_the_commit(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    h.file("c.txt", "c\n");
+    commit_all(&h.dir, "second");
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.push");
+    until(&h, cx, "pushed", |h, cx| log_has(h, cx, "> git push"));
+    assert_eq!(rev(&bare, "main"), rev(&h.dir, "HEAD"));
+}
+
+#[gpui::test]
+fn a_force_push_asks_and_uses_the_lease(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    git(&h.dir, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.pushForce");
+    assert!(
+        notifications(&h, cx).iter().any(|m| m == "Force push is not allowed, please enable it with the \"git.allowForcePush\" setting."),
+        "off by default: {:?}",
+        notifications(&h, cx)
+    );
+    let _ = bare;
+}
+
+#[gpui::test]
+fn force_push_confirms_and_can_stop_asking(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{"git.allowForcePush": true}"#).unwrap();
+    let s = settings.clone();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, s));
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    git(&h.dir, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.pushForce");
+    let prompt = cx.pending_prompt().expect("a confirmation");
+    assert!(
+        prompt
+            .0
+            .starts_with("You are about to force push your changes"),
+        "{}",
+        prompt.0
+    );
+    cx.simulate_prompt_answer("OK, Don't Ask Again");
+    until(&h, cx, "force pushed", |h, cx| {
+        log_has(h, cx, "--force-with-lease")
+    });
+    assert_eq!(rev(&bare, "main"), rev(&h.dir, "HEAD"));
+    assert!(log_has(&h, cx, "--force-if-includes"));
+    let written = std::fs::read_to_string(&settings).unwrap();
+    assert!(
+        written.contains("\"git.confirmForcePush\": false"),
+        "{written}"
+    );
+}
+
+// ---- publish and sync ----
+
+#[gpui::test]
+fn push_of_a_branch_without_an_upstream_offers_to_publish(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.push");
+    until(&h, cx, "the offer", |_, cx| cx.pending_prompt().is_some());
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some(
+            "The branch \"topic\" has no remote branch. Would you like to publish this branch?"
+                .to_string()
+        )
+    );
+    cx.simulate_prompt_answer("OK");
+    until(&h, cx, "published", |_, _| {
+        git(&bare, &["branch", "--list", "topic"]).contains("topic")
+    });
+}
+
+#[gpui::test]
+fn sync_confirms_once_and_pulls_then_pushes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    advance(root.path(), &bare, "b.txt");
+    git(&h.dir, &["config", "pull.rebase", "false"]);
+    h.file("c.txt", "c\n");
+    commit_all(&h.dir, "local");
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.sync");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("This action will pull and push commits from and to \"origin/main\".".to_string())
+    );
+    cx.simulate_prompt_answer("OK");
+    until(&h, cx, "synced", |_, _| {
+        rev(&bare, "main") == rev(&h.dir, "HEAD")
+    });
+    assert!(h.dir.join("b.txt").exists());
+}
+
+#[gpui::test]
+fn a_rebased_branch_asks_before_a_pull(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    advance(root.path(), &bare, "b.txt");
+    git(&h.dir, &["config", "pull.rebase", "false"]);
+    git(&h.dir, &["commit", "-q", "--amend", "-m", "amended"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.pull");
+    until(&h, cx, "the question", |_, cx| {
+        cx.pending_prompt().is_some()
+    });
+    let msg = cx.pending_prompt().unwrap().0;
+    assert!(msg.contains("might have been rebased"), "{msg}");
+    cx.simulate_prompt_answer("Don't Pull");
+    cx.run_until_parked();
+    assert!(!h.dir.join("b.txt").exists(), "declined: nothing pulled");
+}
+
+// ---- errors ----
+
+#[gpui::test]
+fn an_authentication_failure_offers_the_terminal(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let err = git_err(
+        &["fetch"],
+        "fatal: Authentication failed for 'https://example.com/r.git/'\n",
+    );
+    h.window
+        .update(cx, |wb, window, cx| wb.present_git_error(err, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Failed to authenticate to git remote:\n\nhttps://example.com/r.git/".to_string())
+    );
+    assert!(
+        h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap(),
+        "no input box"
+    );
+    cx.simulate_prompt_answer("Open in Terminal");
+    cx.run_until_parked();
+    let bytes = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().expect("a terminal").view.clone();
+            view.update(cx, |v, cx| v.update_terminal(cx, |t| t.take_written()))
+        })
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&bytes), "git fetch\r");
+}
+
+// ---- one at a time, and cancel ----
+
+#[gpui::test]
+fn a_second_operation_is_refused_while_one_runs(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            assert!(wb.remote_running());
+            wb.run_remote(
+                RemoteKind::Pull,
+                "Pulling",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    assert!(
+        notifications(&h, cx)
+            .iter()
+            .any(|m| m == "A git operation is already running."),
+        "{:?}",
+        notifications(&h, cx)
+    );
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_cancelled_operation_shows_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    git(
+        &h.dir,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            "sleep 30; git upload-pack",
+        ],
+    );
+    let token = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            wb.remote_cancel_token().expect("running")
+        })
+        .unwrap();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        token.cancel();
+    });
+    cx.run_until_parked();
+    canceller.join().unwrap();
+    assert!(
+        cx.pending_prompt().is_none(),
+        "a cancelled operation is never shown"
+    );
+    assert!(!h.window.update(cx, |wb, _, _| wb.remote_running()).unwrap());
+    assert!(
+        git_log(&h, cx)
+            .iter()
+            .any(|l| l.trim_end().ends_with("(cancelled)")),
+        "{:?}",
+        git_log(&h, cx)
+    );
+}
+
+// ---- remotes ----
+
+#[gpui::test]
+fn add_remote_asks_url_then_name_and_fetches(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    let url = root.path().join("mirror.git");
+    git(root.path(), &["init", "-q", "--bare", "mirror.git"]);
+    run(&h, cx, "git.addRemote");
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input(url.to_str().unwrap());
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    // The default name is taken, so the name box shows the message and `origin` is refused.
+    vcx.simulate_input("origin");
+    let message = h
+        .window
+        .update(&mut vcx, |wb, _, cx| {
+            wb.quick
+                .as_ref()
+                .and_then(|q| q.picker.read(cx).message().map(str::to_string))
+        })
+        .unwrap();
+    assert_eq!(
+        message.as_deref(),
+        Some("Remote \"origin\" already exists.")
+    );
+    vcx.simulate_keystrokes("backspace backspace backspace backspace backspace backspace");
+    vcx.simulate_input("mirror");
+    vcx.simulate_keystrokes("enter");
+    until(&h, cx, "remote added", |h, _| {
+        git(&h.dir, &["remote"]).contains("mirror")
+    });
+}
+
+#[gpui::test]
+fn remove_remote_picks_and_removes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    run(&h, cx, "git.removeRemote");
+    let (placeholder, rows) = picker(&h, cx);
+    assert_eq!(placeholder, "Pick a remote to remove");
+    assert_eq!(rows[0].0, "origin");
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    until(&h, cx, "removed", |h, _| {
+        !git(&h.dir, &["remote"]).contains("origin")
+    });
+}

@@ -54,6 +54,8 @@ pub struct Scm {
     /// answer, kept for the session (VS Code writes `git.enableSmartCommit` /
     /// `git.suggestSmartCommit`).
     pub smart_commit: Option<bool>,
+    /// The network operation in flight (one at a time).
+    pub(crate) remote_op: Option<crate::git_remote::RemoteOp>,
     /// Bumped whenever the status is replaced, so what is derived from it (the tab
     /// decorations) is recomputed then and only then.
     revision: u64,
@@ -303,7 +305,10 @@ impl Workbench {
         }
         self.scm.refreshing = true;
         let generation = self.scm.generation;
-        let task = cx.background_executor().spawn(async move { repo.state() });
+        let scope = self.git_log_scope();
+        let task = cx
+            .background_executor()
+            .spawn(async move { scope.run(|| repo.state()) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -429,6 +434,31 @@ impl Workbench {
         // The commit input's scoped key: set while it has focus.
         let input = self.scm.view.as_ref().is_some_and(|v| v.input_focused);
         ctx.set_bool("scmRepository", input && self.scm.repository().is_some());
+        // The git extension's palette conditions (`config.git.enabled && !git.missing &&
+        // gitOpenRepositoryCount != 0`, and `git.allowForcePush` for the force variants).
+        let setting = |key: &str, default: bool| {
+            self.settings
+                .value(key)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(default)
+        };
+        ctx.set_bool("config.git.enabled", setting("git.enabled", true));
+        ctx.set_bool(
+            "config.git.allowForcePush",
+            setting("git.allowForcePush", false),
+        );
+        ctx.set_bool(
+            "git.missing",
+            matches!(self.scm.status, ScmStatus::GitMissing),
+        );
+        ctx.set(
+            "gitOpenRepositoryCount",
+            if self.scm.repository().is_some() {
+                "1"
+            } else {
+                "0"
+            },
+        );
     }
 }
 
@@ -455,6 +485,7 @@ pub const HIDDEN_SCM_COMMANDS: [&str; 1] = ["scm.acceptInput"];
 
 pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
     use nv_scm::GroupKind::*;
+    crate::git_remote::register_git_remote_commands(reg);
     register(
         reg,
         "git.stage",

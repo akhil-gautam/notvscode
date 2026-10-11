@@ -92,7 +92,10 @@ impl Workbench {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
-        let task = cx.background_executor().spawn(async move { op(&repo) });
+        let scope = self.git_log_scope();
+        let task = cx
+            .background_executor()
+            .spawn(async move { scope.run(|| op(&repo)) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {

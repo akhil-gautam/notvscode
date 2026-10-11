@@ -850,6 +850,7 @@ fn command_items(
                 || EXTENSION_PALETTE_WHEN
                     .iter()
                     .any(|(id, key)| *id == e.meta.id.0 && ctx.is_true(key))
+                || crate::git_remote::palette_lists(e.meta.id.0, ctx)
         })
         .map(|e| PaletteItem {
             id: e.meta.id.0,

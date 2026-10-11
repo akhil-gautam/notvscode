@@ -23,6 +23,7 @@ nv_jsonc.workspace = true
 nv_keymap.workspace = true
 nv_lsp.workspace = true
 nv_output.workspace = true
+nv_process.workspace = true
 nv_palette.workspace = true
 nv_scm.workspace = true
 nv_settings.workspace = true
@@ -36,6 +37,7 @@ nv_threads.workspace = true
 nv_widgets.workspace = true
 nv_workspace.workspace = true
 nv_icon_theme.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

@@ -116,6 +116,8 @@ pub enum PickAction {
     SaveWithEncoding(&'static str),
     /// Open the Output view on this channel (no document needed).
     ShowOutput(String),
+    /// A row of one of the git remote pickers.
+    Remote(crate::git_remote::RemoteChoice),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,7 +138,7 @@ impl PickItem {
             action,
         }
     }
-    fn described(mut self, description: Option<String>) -> Self {
+    pub(crate) fn described(mut self, description: Option<String>) -> Self {
         self.description = description;
         self
     }
@@ -792,9 +794,16 @@ impl Workbench {
         };
         let doc = pick.doc;
         self.close_quick(window, cx);
-        if let PickAction::ShowOutput(channel) = item.action {
-            self.show_output_channel(&nv_output::ChannelId(channel), window, cx);
-            return;
+        match item.action {
+            PickAction::ShowOutput(channel) => {
+                self.show_output_channel(&nv_output::ChannelId(channel), window, cx);
+                return;
+            }
+            PickAction::Remote(choice) => {
+                self.run_remote_choice(choice, window, cx);
+                return;
+            }
+            _ => {}
         }
         self.run_pick_action(doc, item.action, window, cx);
     }
@@ -810,7 +819,7 @@ impl Workbench {
             return;
         };
         match action {
-            PickAction::Nothing | PickAction::ShowOutput(_) => {}
+            PickAction::Nothing | PickAction::ShowOutput(_) | PickAction::Remote(_) => {}
             PickAction::SetLanguage(id) => self.choose_language(doc, id, cx),
             PickAction::AutoDetect => self.auto_detect_language(doc, cx),
             PickAction::ConfigureAssociation => self.pick_association(doc, window, cx),
