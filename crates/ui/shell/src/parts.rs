@@ -1176,6 +1176,12 @@ impl Workbench {
             .on_drop(cx.listener(move |wb, tab: &DraggedTab, window, cx| {
                 wb.drop_tab_from(tab.group, tab.doc, gi, None, window, cx)
             }))
+            // Files dropped from the OS open pinned in the group under the pointer.
+            .on_drop(
+                cx.listener(move |wb, paths: &gpui::ExternalPaths, window, cx| {
+                    wb.drop_external_paths(paths.paths().to_vec(), Some(gi), window, cx)
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |wb, _, window, cx| {
@@ -1588,6 +1594,10 @@ impl Render for Workbench {
             // A picker opened by a chord (Ctrl+Tab) accepts when the chord's key is released.
             .on_modifiers_changed(cx.listener(|wb, ev: &gpui::ModifiersChangedEvent, _, cx| {
                 wb.on_modifiers_changed(ev, cx)
+            }))
+            // Files and folders dropped on the window outside the editor groups.
+            .on_drop(cx.listener(|wb, paths: &gpui::ExternalPaths, window, cx| {
+                wb.drop_external_paths(paths.paths().to_vec(), None, window, cx)
             }))
             // The mouse's back and forward buttons (`workbench.editor.mouseBackForwardToNavigate`)
             // act on the press and swallow it, as the bundle's mousedown handler does.

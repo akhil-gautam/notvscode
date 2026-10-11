@@ -4,6 +4,7 @@
 //! each folder's editor history) in `storage.json`.
 use crate::{
     documents::update_workbench,
+    open_paths::OpenOrigin,
     settings::SettingsWatch,
     workbench::{MessageSource, Workbench},
 };
@@ -183,7 +184,7 @@ impl Workbench {
                 return;
             };
             update_workbench(&this, cx, |wb, window, cx| {
-                wb.open_paths_or_folder(paths, false, window, cx)
+                wb.open_paths_with_origin(paths, OpenOrigin::FileMenu, window, cx)
             })
             .await;
         })
@@ -279,7 +280,7 @@ impl Workbench {
     }
 
     /// Brings forward the other window that has `folder` open, and returns it.
-    fn focus_window_of(
+    pub(crate) fn focus_window_of(
         &self,
         folder: &std::path::Path,
         window: &Window,

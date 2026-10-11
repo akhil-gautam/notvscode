@@ -423,14 +423,24 @@ fn the_setting_decides_files_outside_the_trusted_set(cx: &mut TestAppContext) {
         );
         git::open_folder(&h, cx, &h.dir);
         assert!(trusted(&h, cx));
+        let windows_before = cx.update(|cx| cx.windows().len());
         open_paths(&h, cx, vec![untrusted_file(&env)]);
         assert_eq!(h.tabs(cx), tabs, "{setting}");
         assert_eq!(dialog_open(&h, cx), dialog, "{setting}");
         if setting == "newWindow" {
-            assert_eq!(
-                h.status_message(cx).as_deref(),
-                Some("Opening untrusted files in a new window needs multiple windows.")
-            );
+            // An empty window opens, and not the file.
+            let all = cx.update(|cx| cx.windows());
+            assert_eq!(all.len(), windows_before + 1);
+            let new = all
+                .last()
+                .unwrap()
+                .downcast::<nv_shell::Workbench>()
+                .unwrap();
+            let (docs, folder) = new
+                .update(cx, |wb, _, _| (wb.documents.len(), wb.folder.clone()))
+                .unwrap();
+            assert_eq!((docs, folder), (0, None));
+            assert_eq!(h.status_message(cx), None);
         }
         // A file inside the trusted folder never asks.
         let inside = h.file("inside.txt", "x\n");

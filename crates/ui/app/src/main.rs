@@ -1,6 +1,4 @@
-use gpui::{
-    App, AppContext, Bounds, Pixels, TitlebarOptions, WindowBounds, WindowOptions, point, px,
-};
+use gpui::{App, AppContext, Bounds, Pixels, WindowBounds};
 use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
 use nv_shell::{Workbench, window as nv_window};
 use nv_workspace::{
@@ -24,7 +22,14 @@ fn main() {
     // `--disable-workspace-trust` turns Workspace Trust off for the session; it is not a path.
     let trust_disabled = args.iter().any(|a| a == "--disable-workspace-trust");
     args.retain(|a| a != "--disable-workspace-trust");
-    gpui_platform::application().run(move |cx: &mut App| {
+    // The Dock and Finder hand paths over as `file://` URLs while the app runs; the callback
+    // has no `App`, so they wait in a channel for the task that opens them.
+    let (urls_tx, urls_rx) = async_channel::unbounded::<Vec<String>>();
+    let application = gpui_platform::application();
+    application.on_open_urls(move |urls| {
+        let _ = urls_tx.send_blocking(urls);
+    });
+    application.run(move |cx: &mut App| {
         nv_shell::init(cx);
         if trust_disabled {
             nv_shell::trust::disable_workspace_trust(cx);
@@ -89,6 +94,12 @@ fn main() {
             });
             nv_shell::instance::serve(instance, open, cx);
         }
+        cx.spawn(async move |cx| {
+            while let Ok(urls) = urls_rx.recv().await {
+                cx.update(|cx| nv_shell::open_paths::open_urls(cx, urls));
+            }
+        })
+        .detach();
         // Quit keeps every window's session (the quit command did already, before it asked
         // about unsaved changes; this is for the other ways out).
         cx.on_app_quit(|cx| {
@@ -162,21 +173,7 @@ fn open_window(
     };
     let window = cx
         .open_window(
-            WindowOptions {
-                window_bounds: Some(bounds),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("notvscode".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(
-                        px(nv_shell::layout::TRAFFIC_LIGHT_X),
-                        px(nv_shell::layout::TRAFFIC_LIGHT_Y),
-                    )),
-                }),
-                app_owns_titlebar_drag: true,
-                window_min_size: Some(nv_window::min_size()),
-                focus: !background,
-                ..Default::default()
-            },
+            nv_window::window_options(bounds, !background),
             |window, cx| cx.new(|cx| Workbench::new(window, cx)),
         )
         .expect("open window");

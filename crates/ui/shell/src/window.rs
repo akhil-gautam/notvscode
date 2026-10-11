@@ -1,5 +1,10 @@
 //! Where the first window opens.
-use gpui::{Bounds, Pixels, WindowBounds, point, px, size};
+use crate::Workbench;
+use gpui::{
+    App, AppContext, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
+};
+pub use nv_settings::NewWindowDimensions;
 use nv_workspace::session::{Rect, SavedBounds, WindowMode, restore_bounds};
 
 /// Environment variable with explicit initial bounds, `x,y,w,h` in points from the display's
@@ -99,4 +104,136 @@ pub fn restored_bounds(
         WindowMode::Fullscreen if restore_fullscreen => WindowBounds::Fullscreen(bounds),
         WindowMode::Normal | WindowMode::Fullscreen => WindowBounds::Windowed(bounds),
     }
+}
+
+/// How far `window.newWindowDimensions: offset` moves the new window right and down. The
+/// main process computes it and it is not in the renderer bundle (unverified constant).
+pub const NEW_WINDOW_OFFSET: f32 = 30.;
+
+/// The bounds of a new window opened while another is (`window.newWindowDimensions`, nls
+/// 24796, which only applies "when at least one window is already opened"). `active` is the
+/// last active window; `work_area` the display's visible frame; `size` the default size.
+/// - `default`: `size` centred on the work area.
+/// - `inherit`: the active window's bounds.
+/// - `offset`: the active window's bounds moved [`NEW_WINDOW_OFFSET`] right and down, kept
+///   inside the work area (the size shrinks first when it cannot fit).
+/// - `maximized`, `fullscreen`: that mode, restoring to the centred default size.
+///
+/// Without an active window every mode but the last two is `default`.
+pub fn window_bounds_for(
+    mode: NewWindowDimensions,
+    active: Option<Bounds<Pixels>>,
+    work_area: Bounds<Pixels>,
+    size: Size<Pixels>,
+) -> WindowBounds {
+    let (ax, ay) = (f32::from(work_area.origin.x), f32::from(work_area.origin.y));
+    let (aw, ah) = (
+        f32::from(work_area.size.width),
+        f32::from(work_area.size.height),
+    );
+    let centred = {
+        let w = f32::from(size.width).min(aw);
+        let h = f32::from(size.height).min(ah);
+        let x = (ax + aw / 2. - w / 2.).round();
+        let y = (ay + ah / 2. - h / 2.).round();
+        Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)))
+    };
+    match (mode, active) {
+        (NewWindowDimensions::Maximized, _) => WindowBounds::Maximized(centred),
+        (NewWindowDimensions::Fullscreen, _) => WindowBounds::Fullscreen(centred),
+        (NewWindowDimensions::Inherit, Some(active)) => WindowBounds::Windowed(active),
+        (NewWindowDimensions::Offset, Some(active)) => {
+            let w = f32::from(active.size.width).min(aw);
+            let h = f32::from(active.size.height).min(ah);
+            let x = (f32::from(active.origin.x) + NEW_WINDOW_OFFSET)
+                .min(ax + aw - w)
+                .max(ax);
+            let y = (f32::from(active.origin.y) + NEW_WINDOW_OFFSET)
+                .min(ay + ah - h)
+                .max(ay);
+            WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h))))
+        }
+        (
+            NewWindowDimensions::Default
+            | NewWindowDimensions::Inherit
+            | NewWindowDimensions::Offset,
+            _,
+        ) => WindowBounds::Windowed(centred),
+    }
+}
+
+/// The options every notvscode window opens with (the title bar is ours).
+pub fn window_options(bounds: WindowBounds, focus: bool) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(bounds),
+        titlebar: Some(TitlebarOptions {
+            title: Some("notvscode".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(
+                px(crate::layout::TRAFFIC_LIGHT_X),
+                px(crate::layout::TRAFFIC_LIGHT_Y),
+            )),
+        }),
+        app_owns_titlebar_drag: true,
+        window_min_size: Some(min_size()),
+        focus,
+        ..Default::default()
+    }
+}
+
+/// The bounds a new window opens with: `window.newWindowDimensions` applies when a window is
+/// already open (`anchor` is the one it is opened from, else the active one); the first window of
+/// the process takes the default bounds.
+pub fn new_window_bounds(cx: &mut App, anchor: Option<Bounds<Pixels>>) -> WindowBounds {
+    let primary = cx.primary_display();
+    let display = primary.as_ref().map(|d| d.bounds());
+    let work_area = primary.as_ref().map(|d| d.visible_bounds());
+    let another = cx
+        .windows()
+        .into_iter()
+        .any(|w| w.downcast::<Workbench>().is_some());
+    match (another, work_area) {
+        (true, Some(area)) => {
+            let mode = crate::settings::app_settings(cx)
+                .window
+                .new_window_dimensions;
+            let active = anchor.or_else(|| {
+                cx.active_window()
+                    .and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok())
+            });
+            window_bounds_for(mode, active, area, min_default_size())
+        }
+        _ => WindowBounds::Windowed(
+            initial_bounds(
+                display,
+                work_area.filter(|_| cx.displays().len() == 1),
+                None,
+            )
+            .expect("default bounds"),
+        ),
+    }
+}
+
+/// `workbench.action.newWindow`: an empty window (no restore, its own backup id, trusted by
+/// `security.workspace.trust.emptyWindow`). `anchor` is the bounds of the window it is opened
+/// from; the first window of the process ignores `window.newWindowDimensions`.
+pub fn open_new_window(
+    cx: &mut App,
+    anchor: Option<Bounds<Pixels>>,
+) -> Option<WindowHandle<Workbench>> {
+    let bounds = new_window_bounds(cx, anchor);
+    match cx.open_window(window_options(bounds, true), |window, cx| {
+        cx.new(|cx| Workbench::new(window, cx))
+    }) {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            tracing::error!(%err, "cannot open a window");
+            None
+        }
+    }
+}
+
+fn min_default_size() -> Size<Pixels> {
+    let (w, h) = crate::layout::DEFAULT_WINDOW;
+    size(px(w), px(h))
 }

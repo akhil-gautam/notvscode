@@ -244,10 +244,4 @@ impl Workbench {
         }
         self.open_paths(files, create_missing, window, cx);
     }
-
-    /// Until windows can be opened (Task 22) the file is not opened.
-    fn open_files_in_new_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.show_error("Opening untrusted files in a new window needs multiple windows.");
-        cx.notify();
-    }
 }

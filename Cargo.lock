@@ -3600,6 +3600,7 @@ dependencies = [
 name = "notvscode"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui",
  "gpui_platform",
  "nv_lsp",

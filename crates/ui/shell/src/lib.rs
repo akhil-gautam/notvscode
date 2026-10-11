@@ -48,6 +48,7 @@ pub mod minimap_menu;
 pub mod navigation;
 pub mod notifications;
 pub mod open_editors;
+pub mod open_paths;
 pub mod overflow_menus;
 pub mod palette_commands;
 pub mod panel;
