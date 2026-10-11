@@ -10,6 +10,14 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The Welcome page (welcome.rs): a start entry id, a file name and a setting.
+    "welcome.showNewFileEntries",
+    "readme.md",
+    "workbench.startupEditor",
+    // Settings and a Settings-editor id read by menus.rs and workbench.rs.
+    "security.workspace.trust.enabled",
+    "workbench.localHistory.enabled",
+    "workbench.editors.files.textFileEditor",
     // The sticky scroll menu's Breadcrumbs row (context_menus.rs): a command still to come.
     "breadcrumbs.toggle",
     // Save participants (save_actions.rs): settings and a code action kind.

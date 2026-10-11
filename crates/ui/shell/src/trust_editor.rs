@@ -311,6 +311,12 @@ impl Workbench {
                 let focus = editor.focus_handle(cx);
                 (editor.into(), focus)
             }
+            PaneKind::Welcome => {
+                let wb = cx.entity().downgrade();
+                let page = cx.new(|cx| crate::welcome::WelcomePage::new(wb, cx));
+                let focus = page.focus_handle(cx);
+                (page.into(), focus)
+            }
         };
         if let Some(doc) = self.doc_mut(id) {
             doc.pane = Some(PaneDoc { kind, view, focus });

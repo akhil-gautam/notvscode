@@ -733,6 +733,7 @@ const WINDOW: &[Item] = &[
 /// (Documentation, Release Notes, Tips and Tricks, Search Feature Requests, View License,
 /// Newsletter) are not shown.
 const HELP: &[Item] = &[
+    c("Welcome", "workbench.action.openWalkthrough"),
     c("Show All Commands", "workbench.action.showCommands"),
     SEP,
     c(

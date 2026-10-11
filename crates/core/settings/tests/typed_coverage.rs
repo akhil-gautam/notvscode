@@ -99,6 +99,7 @@ fn every_new_key_defaults_to_the_bundles_value() {
             "workbench.editor.restoreViewState",
             s.workbench.restore_view_state,
         ),
+        ("workbench.tips.enabled", s.workbench.tips_enabled),
         (
             "workbench.commandPalette.history",
             s.workbench.command_palette_history == 50,

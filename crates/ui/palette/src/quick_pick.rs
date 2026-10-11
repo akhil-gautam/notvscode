@@ -774,6 +774,23 @@ fn render_keycaps(
     focused: Option<Hsla>,
     hover: Option<(SharedString, Hsla)>,
 ) -> AnyElement {
+    keycap_row(label, st, focused, hover)
+        .debug_selector(move || format!("palette-row-{row}-keys"))
+        .into_any_element()
+}
+
+/// A keybinding label (`KeybindingLabel`: one cap per modifier and key) for a list or a page
+/// outside the quick input, in the plain `keybindingLabel.*` colours.
+pub fn keybinding_label(label: &str, st: KeybindingLabelStyle) -> gpui::Div {
+    keycap_row(label, st, None, None)
+}
+
+fn keycap_row(
+    label: &str,
+    st: KeybindingLabelStyle,
+    focused: Option<Hsla>,
+    hover: Option<(SharedString, Hsla)>,
+) -> gpui::Div {
     let chords = keycaps(label);
     let count: usize = chords.iter().map(Vec::len).sum();
     let mut n = 0;
@@ -800,12 +817,10 @@ fn render_keycaps(
         gap.into_iter().chain(caps)
     });
     div()
-        .debug_selector(move || format!("palette-row-{row}-keys"))
         .flex_none()
         .flex()
         .items_center()
         .children(caps.collect::<Vec<_>>())
-        .into_any_element()
 }
 
 /// One cap; `hovered` is the paint while the group (the row) is hovered.

@@ -51,6 +51,7 @@ pub enum PaneKind {
     WorkspaceTrust,
     Settings,
     Keybindings,
+    Welcome,
 }
 
 impl PaneKind {
@@ -60,6 +61,7 @@ impl PaneKind {
             PaneKind::WorkspaceTrust => crate::trust::strings::EDITOR_INPUT_NAME,
             PaneKind::Settings => crate::settings_commands::strings::EDITOR_TITLE,
             PaneKind::Keybindings => crate::keybindings_commands::strings::EDITOR_TITLE,
+            PaneKind::Welcome => crate::welcome::strings::TITLE,
         }
     }
 }

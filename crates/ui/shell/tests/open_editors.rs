@@ -518,8 +518,8 @@ fn the_context_menu_lists_vs_codes_items_in_order(cx: &mut TestAppContext) {
     vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     vcx.run_until_parked();
-    // A clean file: Save and Revert File are disabled (the bundle's precondition is a dirty
-    // editor). Compare with Saved has no command yet, so it is not shown.
+    // A clean file: Save, Revert File and Compare with Saved are disabled (the bundle's
+    // precondition is a dirty editor).
     assert_eq!(
         menu(&h, cx).unwrap(),
         [
@@ -530,6 +530,8 @@ fn the_context_menu_lists_vs_codes_items_in_order(cx: &mut TestAppContext) {
             "|",
             "Save~",
             "Revert File~",
+            "|",
+            "Compare with Saved~",
             "|",
             "Close",
             "Close Others",

@@ -93,6 +93,8 @@ pub mod trust;
 pub mod trust_editor;
 mod trust_lifecycle;
 pub mod user;
+pub mod watermark;
+pub mod welcome;
 pub mod window;
 pub mod word_highlights;
 pub mod workbench;

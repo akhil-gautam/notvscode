@@ -174,3 +174,4 @@ workbench.iconTheme
 workbench.sash.hoverDelay
 workbench.settings.editor
 workbench.startupEditor
+workbench.tips.enabled

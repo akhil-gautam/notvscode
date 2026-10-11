@@ -256,6 +256,8 @@ pub struct WorkbenchSettings {
     pub command_palette_history: usize,
     /// `workbench.commandPalette.preserveInput`: the palette reopens with its last input.
     pub command_palette_preserve_input: bool,
+    /// `workbench.tips.enabled`: the empty editor group shows its watermark.
+    pub tips_enabled: bool,
 }
 
 /// `files.eol`.
@@ -925,6 +927,7 @@ impl Settings {
             // VS Code: a number, whatever it is (`minimum: 0` only flags the value).
             command_palette_history: r.num("workbench.commandPalette.history").max(0.0) as usize,
             command_palette_preserve_input: r.bool("workbench.commandPalette.preserveInput"),
+            tips_enabled: r.bool("workbench.tips.enabled"),
         };
         let files = FilesSettings {
             auto_save: r.one_of(

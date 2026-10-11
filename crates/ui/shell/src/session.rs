@@ -128,6 +128,7 @@ fn pane_name(kind: &PaneKind) -> &'static str {
         PaneKind::WorkspaceTrust => "workspaceTrust",
         PaneKind::Settings => "settings",
         PaneKind::Keybindings => "keybindings",
+        PaneKind::Welcome => "welcome",
     }
 }
 
@@ -485,6 +486,9 @@ impl Workbench {
                     }
                     TabSession::Pane { pane } if pane == "keybindings" => {
                         Some(self.open_pane(PaneKind::Keybindings, window, cx))
+                    }
+                    TabSession::Pane { pane } if pane == "welcome" => {
+                        Some(self.open_pane(PaneKind::Welcome, window, cx))
                     }
                     // Untitled editors keep nothing yet, and an unknown pane is not ours.
                     TabSession::Untitled { .. } | TabSession::Pane { .. } => None,

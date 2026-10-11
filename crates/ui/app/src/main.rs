@@ -195,6 +195,8 @@ fn open_window(
                     wb.set_startup_files(plan.open_files.clone(), window, cx);
                 }
                 wb.open_paths_or_folder(plan.open_files, true, window, cx);
+            } else {
+                wb.apply_startup_editor(window, cx);
             }
         })
         .expect("window is open");

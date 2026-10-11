@@ -8,7 +8,7 @@ pub use filter::{
 pub use quick_pick::{
     DetailPart, Glyph, ItemButton, KeybindingLabelStyle, KeycapPaint, QUICK_INPUT_ROW_HEIGHT,
     QuickNavigate, QuickPick, QuickPickEvent, QuickPickItem, QuickPickStyle, ReleaseKey,
-    keycap_paint, keycaps, list_max_height, widget_frame,
+    keybinding_label, keycap_paint, keycaps, list_max_height, widget_frame,
 };
 
 /// `CommandsQuickAccessProvider.PREFIX`.

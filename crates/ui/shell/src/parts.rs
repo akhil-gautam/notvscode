@@ -1215,7 +1215,7 @@ impl Workbench {
             // (`MenuId.EmptyEditorGroup`).
             None => column
                 .relative()
-                .child(body)
+                .child(body.children(self.watermark(cx)))
                 .when(self.groups.is_maximized(), |d| {
                     d.child(
                         div()
@@ -1253,22 +1253,6 @@ impl Workbench {
             .border_1()
             .border_color(hsla_of(c.card_border))
             .rounded(px(l::CARD_RADIUS));
-        if self.documents.is_empty() && self.groups.len() == 1 {
-            return card
-                .flex_col()
-                .items_center()
-                .justify_center()
-                // `.editor-group-watermark .shortcuts dl{color:var(--vscode-descriptionForeground)}`.
-                .text_color(color(t, "descriptionForeground"))
-                .child("Show All Commands ⇧⌘P")
-                .relative()
-                .child(card_corners(
-                    hsla_of(c.shell),
-                    hsla_of(c.card_border),
-                    "editor-card-corners",
-                ))
-                .into_any_element();
-        }
         card.id("editor-groups")
             .child(self.render_grid(window, cx))
             .relative()

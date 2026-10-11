@@ -223,7 +223,7 @@ impl Workbench {
         }
     }
 
-    fn open_folder_in_new_window(
+    pub(crate) fn open_folder_in_new_window(
         &mut self,
         folder: PathBuf,
         anchor: Option<gpui::Bounds<gpui::Pixels>>,
