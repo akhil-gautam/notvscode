@@ -365,6 +365,9 @@ impl Workbench {
                     store.discard(&dir, &key);
                     wb.hot_exit.owned.remove(&(dir, key));
                 } else if written.is_ok() {
+                    // The document's own text is the backup now (a restored one that was not
+                    // applied to it, being older, is replaced).
+                    wb.hot_exit.unrestored.remove(&(dir.clone(), key.clone()));
                     wb.hot_exit.owned.insert((dir.clone(), key.clone()));
                     wb.retire_stale_backups(id, &store, &(dir, key));
                 }
@@ -380,10 +383,16 @@ impl Workbench {
     /// ended after it leaves them, so the text always has a backup.
     fn retire_stale_backups(&mut self, id: DocId, store: &BackupStore, written: &Located) {
         let current = (self.backup_id(), self.backup_key(id));
+        let Some(doc) = self.doc_mut(id) else { return };
         if current.1.as_ref() != Some(&written.1) || current.0 != written.0 {
+            // A write that began before the key or the folder changed and ended after: its
+            // backup is a stale one of the document too, and goes with the others once a
+            // write under the current ones completes.
+            if !doc.stale_backups.contains(written) {
+                doc.stale_backups.push(written.clone());
+            }
             return;
         }
-        let Some(doc) = self.doc_mut(id) else { return };
         for (dir, key) in std::mem::take(&mut doc.stale_backups) {
             if (&dir, &key) != (&written.0, &written.1) {
                 store.discard(&dir, &key);
@@ -894,11 +903,19 @@ impl Workbench {
                         // Nothing to open it as; the text stays in the backup.
                         continue;
                     }
-                    self.hot_exit.pending.insert(path.clone(), (meta, content));
                     if let Some(id) = self.doc_for_path(&path) {
-                        // Opened by the session already; its text may be here.
+                        // Already open. The bundle's `restoreBackups` (WB 19414370) only
+                        // resolves editors for working copies that are not open: an open
+                        // document that was edited keeps its text, and the backup stays
+                        // where it is, not brought back, with nothing deleted.
+                        if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {
+                            continue;
+                        }
+                        // Opened by the session and not edited; its text may be here.
+                        self.hot_exit.pending.insert(path.clone(), (meta, content));
                         self.apply_restored_backup(id, cx);
                     } else {
+                        self.hot_exit.pending.insert(path.clone(), (meta, content));
                         // A file the session did not bring back (gone, or not a tab): it
                         // opens, as a new file when it is missing.
                         self.open_paths_or_folder(vec![path], true, window, cx);

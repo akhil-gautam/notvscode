@@ -90,10 +90,12 @@ pub fn windows_to_open(args: &[OsString], storage: &Storage, env: &Env) -> Vec<W
 /// which `focusMainOrChildWindow`s it). Two windows on a folder would share its backup
 /// folder and its session, and one's shutdown would not know of the other's unsaved text.
 pub fn one_window_per_folder(plans: Vec<WindowPlan>) -> Vec<WindowPlan> {
+    // By the real path: a link or `/tmp` for `/private/tmp` names the same folder.
     let folder_of = |p: &WindowPlan| {
         p.open_folder
             .clone()
             .or_else(|| p.session.as_ref().and_then(|s| s.folder.clone()))
+            .map(|f| f.canonicalize().unwrap_or(f))
     };
     let mut kept: Vec<WindowPlan> = Vec::new();
     for plan in plans {

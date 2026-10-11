@@ -258,3 +258,34 @@ fn backups_never_leave_the_root() {
     );
     assert!(!found[0].to_string_lossy().contains(".."));
 }
+
+// R2-2 (c): a listing does not delete the temp file of a write in progress.
+
+#[test]
+fn listing_leaves_the_temp_file_of_a_write_in_progress() {
+    let (_d, s) = store();
+    let lister = s.clone();
+    s.write_with("w", &key(), &meta(1), 3, |w| {
+        w.write_all(b"ab")?;
+        // Another part of the app lists the folder while this write is half way.
+        assert!(lister.list("w").is_empty());
+        w.write_all(b"c")
+    })
+    .unwrap();
+    assert_eq!(
+        s.read("w", &key()).unwrap().1,
+        "abc",
+        "the listing removed the write's temp file"
+    );
+}
+
+#[test]
+fn startup_housekeeping_removes_the_temp_files_of_writes_that_never_finished() {
+    let (d, s) = store();
+    s.write("w", &key(), &meta(1), "kept").unwrap();
+    let stray = d.path().join("Backups/w/file-0.1-2.tmp");
+    std::fs::write(&stray, "half").unwrap();
+    s.prune_empty();
+    assert!(!stray.exists());
+    assert_eq!(s.read("w", &key()).unwrap().1, "kept");
+}

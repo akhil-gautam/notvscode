@@ -202,13 +202,26 @@ impl Workbench {
     ) {
         let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.into_iter().partition(|p| p.is_dir());
-        if let Some(folder) = folders.into_iter().next() {
-            self.open_folder(folder, window, cx);
-        }
         let files: Vec<PathBuf> = files
             .into_iter()
             .map(|p| std::path::absolute(&p).unwrap_or(p))
             .collect();
+        if let Some(folder) = folders.into_iter().next() {
+            // A folder another window has open takes the files too: that window is focused and
+            // opens them (MAIN 910500-911900 `doOpenFilesInExistingWindow` with the files).
+            let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+            if self.folder.as_ref() != Some(&canonical)
+                && let Some(other) = self.focus_window_of(&canonical, window, cx)
+            {
+                if !files.is_empty() {
+                    let _ = other.update(cx, |wb, window, cx| {
+                        wb.open_files_with_trust(files, create_missing, window, cx)
+                    });
+                }
+                return;
+            }
+            self.open_folder(folder, window, cx);
+        }
         if !files.is_empty() {
             // Files outside the trusted set may need the user's say (Workspace Trust).
             self.open_files_with_trust(files, create_missing, window, cx);
@@ -244,7 +257,9 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.folder.as_ref() != Some(&folder) && self.focus_window_of(&folder, window, cx) {
+        if self.folder.as_ref() != Some(&folder)
+            && self.focus_window_of(&folder, window, cx).is_some()
+        {
             // A folder is open in one window: that one is brought forward (MAIN 910900
             // `doOpenFolderOrWorkspace` skips a folder an open window shows, and
             // `focusMainOrChildWindow` focuses it).
@@ -263,13 +278,13 @@ impl Workbench {
         });
     }
 
-    /// Brings forward the other window that has `folder` open. Whether there was one.
+    /// Brings forward the other window that has `folder` open, and returns it.
     fn focus_window_of(
         &self,
         folder: &std::path::Path,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<gpui::WindowHandle<Workbench>> {
         let me = window.window_handle().window_id();
         let found = cx
             .windows()
@@ -280,13 +295,10 @@ impl Workbench {
                 w.read(cx)
                     .is_ok_and(|wb| wb.folder.as_deref() == Some(folder))
             });
-        match found {
-            Some(other) => {
-                let _ = other.update(cx, |_, window, _| window.activate_window());
-                true
-            }
-            None => false,
+        if let Some(other) = &found {
+            let _ = other.update(cx, |_, window, _| window.activate_window());
         }
+        found
     }
 
     pub(crate) fn open_folder_now(

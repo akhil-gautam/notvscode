@@ -1350,3 +1350,150 @@ fn a_write_under_an_old_key_does_not_retire_the_backup_of_an_older_one(cx: &mut 
         "the text had no other backup"
     );
 }
+
+// R2-1: Open Folder never applies a restored backup over an open document that was edited.
+
+#[gpui::test]
+fn open_folder_keeps_the_newer_text_of_an_edited_document_and_its_newer_backup(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let f = folder.join("f.txt");
+    std::fs::write(&f, "disk\n").unwrap();
+    // An earlier session left an unrestored backup of f in the folder's backup folder.
+    let dir = nv_workspace::backup::folder_dir(&folder.canonicalize().unwrap());
+    let store = write_backup(
+        &root,
+        &dir,
+        BackupKey::File(f.canonicalize().unwrap()),
+        "utf8",
+        "old backup\n",
+    );
+    // In an empty window f is opened and edited: that text is newer.
+    h.open(cx, &f);
+    cx.simulate_input(h.any, "newer ");
+    let own = backup_id(&h, cx);
+    open_folder_in(h.window, cx, &folder);
+    assert_eq!(
+        dirty_text(h.window, cx, "f.txt"),
+        Some(("newer disk\n".to_string(), true)),
+        "the open document's newer text was replaced by the old backup"
+    );
+    wait(cx, 1000);
+    settle(cx);
+    let key = BackupKey::File(f.canonicalize().unwrap());
+    assert_eq!(
+        store.read(&dir, &key).map(|b| b.1),
+        Some("newer disk\n".to_string()),
+        "the newer text is backed up under the folder"
+    );
+    assert!(
+        store.list(&own).is_empty(),
+        "left in the window's own folder: {:?}",
+        store.list(&own)
+    );
+    // Quit and relaunch: the newer text comes back.
+    assert!(shutdown(&h, cx, ShutdownReason::Quit).get());
+    let window = relaunch(&h, cx);
+    assert_eq!(
+        dirty_text(window, cx, "f.txt"),
+        Some(("newer disk\n".to_string(), true))
+    );
+}
+
+// R2-2 (a): a folder window restored from the session also finds the backups its window id
+// still holds (a crash between Open Folder and the rewrite).
+
+#[gpui::test]
+fn a_session_window_with_a_folder_recovers_text_left_under_its_window_id(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let f = folder.join("f.txt");
+    std::fs::write(&f, "disk\n").unwrap();
+    write_backup(
+        &root,
+        "w1",
+        BackupKey::File(f.canonicalize().unwrap()),
+        "utf8",
+        "typed before the crash\n",
+    );
+    let window = window_of_folder(cx, &folder, "w1");
+    window
+        .update(cx, |wb, window, cx| {
+            wb.open_paths_or_folder(vec![f.clone()], true, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert_eq!(
+        dirty_text(window, cx, "f.txt"),
+        Some(("typed before the crash\n".to_string(), true))
+    );
+}
+
+// R2-2 (b): a write that ended after the folder changed is a stale backup of the document.
+
+#[gpui::test]
+fn a_write_that_lands_in_the_old_folder_after_open_folder_goes_with_the_stale_ones(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    let old = backup_id(&h, cx);
+    let key = BackupKey::File(a.clone());
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    open_folder_in(h.window, cx, &folder);
+    // A timer write that began before the switch ends now, in the old folder.
+    let store = write_backup(&root, &old, key.clone(), "utf8", "xdisk\n");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.documents[0].id;
+            wb.backup_written_for_test(doc, &old, key.clone(), cx)
+        })
+        .unwrap();
+    wait(cx, 1000);
+    settle(cx);
+    assert!(
+        store.list(&old).is_empty(),
+        "left in the old folder: {:?}",
+        store.list(&old)
+    );
+    assert_eq!(
+        store.read(&backup_id(&h, cx), &key).map(|b| b.1),
+        Some("xdisk\n".to_string())
+    );
+}
+
+// R2-4: a folder with files, when another window has the folder, goes to that window.
+
+#[gpui::test]
+fn a_folder_with_files_dropped_on_another_window_opens_the_files_in_the_folders_window(
+    cx: &mut TestAppContext,
+) {
+    let (h, _root) = with_backups(cx);
+    let folder = h.dir.join("proj");
+    std::fs::create_dir_all(&folder).unwrap();
+    let f = folder.join("f.txt");
+    std::fs::write(&f, "disk\n").unwrap();
+    open_folder_in(h.window, cx, &folder);
+    let second = new_window(cx);
+    second
+        .update(cx, |wb, window, cx| {
+            wb.open_paths_or_folder(vec![folder.clone(), f.clone()], true, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert!(
+        dirty_text(h.window, cx, "f.txt").is_some(),
+        "the folder's window opened the file"
+    );
+    assert!(
+        dirty_text(second, cx, "f.txt").is_none(),
+        "the file opened in the window that was asked"
+    );
+}

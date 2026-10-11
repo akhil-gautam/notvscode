@@ -286,3 +286,21 @@ fn a_second_plan_for_a_folder_gives_its_files_to_the_first() {
         vec![PathBuf::from("/work/a/x.rs"), PathBuf::from("/work/a/y.rs")]
     );
 }
+
+// R2-3: the same folder by another name (a link, `/tmp` for `/private/tmp`) is one window.
+
+#[cfg(unix)]
+#[test]
+fn a_folder_named_through_a_link_opens_one_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let plan = |f: &PathBuf| WindowPlan {
+        open_folder: Some(f.clone()),
+        ..WindowPlan::default()
+    };
+    let plans = one_window_per_folder(vec![plan(&real), plan(&link)]);
+    assert_eq!(plans.len(), 1, "two windows on one folder");
+}

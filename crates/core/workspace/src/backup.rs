@@ -24,9 +24,14 @@ use std::{
 /// write whose ticket is older than what was recorded for its file (or its folder) does not
 /// rename into place: an older write never lands after a newer one, nor after the backup was
 /// discarded.
+///
+/// The maps only matter while a write is in flight (an older ticket can only land then): when
+/// the last one ends they are emptied, so they never grow with the backups ever written.
 #[derive(Default)]
 struct Fences {
     next: u64,
+    /// Writes between their ticket and their end.
+    active: usize,
     files: HashMap<PathBuf, u64>,
     dirs: HashMap<PathBuf, u64>,
 }
@@ -36,10 +41,36 @@ fn fences() -> &'static Mutex<Fences> {
     FENCES.get_or_init(Mutex::default)
 }
 
-fn ticket() -> u64 {
-    let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
-    f.next += 1;
-    f.next
+/// A write in flight: it holds a ticket until it is dropped.
+struct InFlight {
+    ticket: u64,
+}
+
+impl InFlight {
+    fn begin() -> Self {
+        let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
+        f.next += 1;
+        f.active += 1;
+        InFlight { ticket: f.next }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
+        f.active -= 1;
+        if f.active == 0 {
+            f.files.clear();
+            f.dirs.clear();
+        }
+    }
+}
+
+/// How many paths the ordering remembers. For tests.
+#[doc(hidden)]
+pub fn ordering_entries_for_test() -> usize {
+    let f = fences().lock().unwrap_or_else(|e| e.into_inner());
+    f.files.len() + f.dirs.len()
 }
 
 /// Records that everything before now is moot for `path` (a file).
@@ -47,7 +78,9 @@ fn fence_file(path: &Path) {
     let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
     f.next += 1;
     let now = f.next;
-    f.files.insert(path.to_path_buf(), now);
+    if f.active > 0 {
+        f.files.insert(path.to_path_buf(), now);
+    }
 }
 
 /// Records that everything before now is moot for every file in `dir`.
@@ -55,7 +88,9 @@ fn fence_dir(dir: &Path) {
     let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
     f.next += 1;
     let now = f.next;
-    f.dirs.insert(dir.to_path_buf(), now);
+    if f.active > 0 {
+        f.dirs.insert(dir.to_path_buf(), now);
+    }
 }
 
 /// What a backup is of: a file by its path, or an untitled document by its number.
@@ -177,7 +212,8 @@ impl BackupStore {
         let dir = self.dir(window);
         fs::create_dir_all(&dir)?;
         let target = self.path(window, key);
-        let started = ticket();
+        let write = InFlight::begin();
+        let started = write.ticket;
         // Unique per write (process and a counter): two writers of one key never share a
         // temp file, so neither can truncate or rename the other's.
         static WRITES: AtomicU64 = AtomicU64::new(0);
@@ -256,7 +292,9 @@ impl BackupStore {
         let mut f = fences().lock().unwrap_or_else(|e| e.into_inner());
         f.next += 1;
         let now = f.next;
-        f.files.insert(path.clone(), now);
+        if f.active > 0 {
+            f.files.insert(path.clone(), now);
+        }
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(self.dir(window));
     }
@@ -275,7 +313,8 @@ impl BackupStore {
     }
 
     /// The keys of the window's whole backups. A file that is not whole is removed (it is
-    /// from a write that never finished; the file on disk wins).
+    /// from a write that never finished; the file on disk wins). A temp file is left alone: it
+    /// may be a write in progress, and `prune_empty` removes the stale ones at startup.
     pub fn list(&self, window: &str) -> Vec<BackupKey> {
         let Ok(entries) = fs::read_dir(self.dir(window)) else {
             return Vec::new();
@@ -284,7 +323,6 @@ impl BackupStore {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "tmp") {
-                let _ = fs::remove_file(&path);
                 continue;
             }
             match read_file(&path, false) {
@@ -326,6 +364,15 @@ impl BackupStore {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
+            // Nothing writes yet at startup: a temp file here is from a write that never
+            // finished.
+            if let Ok(files) = fs::read_dir(entry.path()) {
+                for file in files.flatten() {
+                    if file.path().extension().is_some_and(|e| e == "tmp") {
+                        let _ = fs::remove_file(file.path());
+                    }
+                }
+            }
             if self.list(&name).is_empty() {
                 let _ = fs::remove_dir_all(entry.path());
             }
