@@ -210,7 +210,7 @@ impl Workbench {
             UntrustedFilesAction::Open => {
                 self.open_trusted_files(files, create_missing, window, cx)
             }
-            UntrustedFilesAction::NewWindow => self.open_files_in_new_window(window, cx),
+            UntrustedFilesAction::NewWindow => self.open_files_in_new_window(files, window, cx),
             UntrustedFilesAction::Prompt => {
                 let task = self.request_open_files_trust(files.clone(), window, cx);
                 cx.spawn_in(window, async move |this, cx| {
@@ -220,7 +220,9 @@ impl Workbench {
                             OpenFilesTrust::Open => {
                                 wb.open_trusted_files(files, create_missing, window, cx)
                             }
-                            OpenFilesTrust::NewWindow => wb.open_files_in_new_window(window, cx),
+                            OpenFilesTrust::NewWindow => {
+                                wb.open_files_in_new_window(files, window, cx)
+                            }
                             OpenFilesTrust::Cancel => {}
                         }
                     })

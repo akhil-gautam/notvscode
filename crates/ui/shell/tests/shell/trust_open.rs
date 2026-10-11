@@ -428,21 +428,16 @@ fn the_setting_decides_files_outside_the_trusted_set(cx: &mut TestAppContext) {
         assert_eq!(h.tabs(cx), tabs, "{setting}");
         assert_eq!(dialog_open(&h, cx), dialog, "{setting}");
         if setting == "newWindow" {
-            // An empty window opens, and not the file.
-            let all = cx.update(|cx| cx.windows());
-            assert_eq!(all.len(), windows_before + 1);
-            let new = all
-                .last()
-                .unwrap()
-                .downcast::<nv_shell::Workbench>()
-                .unwrap();
-            let (docs, folder) = new
-                .update(cx, |wb, _, _| {
-                    let files = wb.documents.iter().filter(|d| d.pane.is_none()).count();
-                    (files, wb.folder.clone())
-                })
-                .unwrap();
-            assert_eq!((docs, folder), (0, None));
+            // A new window opens the file (WB 7200236 `openWindow(files, {forceNewWindow})`).
+            assert_eq!(cx.update(|cx| cx.windows().len()), windows_before + 1);
+            assert_eq!(
+                files_of_new_window(cx),
+                (
+                    vec!["loose.txt".to_string()],
+                    Some("loose.txt".to_string()),
+                    None
+                )
+            );
             assert_eq!(h.status_message(cx), None);
         }
         // A file inside the trusted folder never asks.
@@ -453,6 +448,50 @@ fn the_setting_decides_files_outside_the_trusted_set(cx: &mut TestAppContext) {
         open_paths(&h, cx, vec![inside]);
         assert!(!dialog_open(&h, cx), "{setting}");
     }
+}
+
+/// The newest window's files (not panes), its active document and its folder.
+fn files_of_new_window(cx: &mut TestAppContext) -> (Vec<String>, Option<String>, Option<PathBuf>) {
+    let new = cx
+        .update(|cx| cx.windows())
+        .last()
+        .unwrap()
+        .downcast::<nv_shell::Workbench>()
+        .unwrap();
+    new.update(cx, |wb, _, _| {
+        let files = wb
+            .documents
+            .iter()
+            .filter(|d| d.pane.is_none())
+            .map(|d| d.file_name())
+            .collect();
+        let active = wb.active_document().map(|d| d.file_name());
+        (files, active, wb.folder.clone())
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn choosing_open_in_new_window_opens_the_files_in_a_new_window(cx: &mut TestAppContext) {
+    let (h, env) = window(cx, "{}");
+    git::open_folder(&h, cx, &h.dir);
+    let windows_before = cx.update(|cx| cx.windows().len());
+    open_paths(&h, cx, vec![untrusted_file(&env)]);
+    assert!(dialog_open(&h, cx));
+    // The dialog's second button, "Open in New Window".
+    press(&h, cx, "tab enter");
+    assert!(!dialog_open(&h, cx));
+    assert_eq!(h.tabs(cx), 0, "this window does not open it");
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows_before + 1);
+    assert_eq!(
+        files_of_new_window(cx),
+        (
+            vec!["loose.txt".to_string()],
+            Some("loose.txt".to_string()),
+            None
+        ),
+        "the new window has the file"
+    );
 }
 
 #[gpui::test]

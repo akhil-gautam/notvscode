@@ -248,7 +248,7 @@ fn a_dropped_file_opens_pinned_in_the_group_under_the_pointer_and_joins_recents(
 }
 
 #[gpui::test]
-fn dropped_files_with_untrusted_files_new_window_open_an_empty_window_and_not_the_files(
+fn dropped_files_with_untrusted_files_new_window_open_in_a_new_window_and_not_here(
     cx: &mut TestAppContext,
 ) {
     let outside = tempfile::tempdir().unwrap();
@@ -265,18 +265,27 @@ fn dropped_files_with_untrusted_files_new_window_open_an_empty_window_and_not_th
         })
         .unwrap();
     cx.run_until_parked();
-    drop_on(&h, cx, vec![loose], Some(0));
+    drop_on(&h, cx, vec![loose.clone()], Some(0));
     assert_eq!(h.tabs(cx), 0, "the file did not open here");
     let new = others(&h, cx);
-    assert_eq!(new.len(), 1, "an empty window opened");
-    let (docs, folder) = new[0]
+    assert_eq!(new.len(), 1, "a new window opened");
+    let (files, folder) = new[0]
         .update(cx, |wb, _, _| {
-            // The startup editor's Welcome tab is a pane, not a file.
-            let files = wb.documents.iter().filter(|d| d.pane.is_none()).count();
+            let files: Vec<_> = wb
+                .documents
+                .iter()
+                .filter(|d| d.pane.is_none())
+                .map(|d| d.path.clone())
+                .collect();
             (files, wb.folder.clone())
         })
         .unwrap();
-    assert_eq!((docs, folder), (0, None), "and it has not opened the file");
+    // `handleWorkspaceTrust` (WB 7200236): `openWindow(files, {forceNewWindow: true})`.
+    assert_eq!(
+        (files, folder),
+        (vec![Some(loose)], None),
+        "the new window has the file"
+    );
 }
 
 #[gpui::test]

@@ -357,10 +357,20 @@ impl Workbench {
         self.open_paths_with_origin(paths, origin, window, cx);
     }
 
-    /// `security.workspace.trust.untrustedFiles: newWindow`: the files do not open here; an
-    /// empty window opens instead (VS Code's `newWindow` choice opens an empty window, where
-    /// the files are then outside any trusted folder).
-    pub(crate) fn open_files_in_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::window::open_new_window(cx, Some(window.window_bounds()));
+    /// `security.workspace.trust.untrustedFiles: newWindow`, or the dialog's "Open in New
+    /// Window": the files do not open here but in a new window (`handleWorkspaceTrust`, WB
+    /// 7200236: `openWindow(files, {forceNewWindow: true})`). They are that window's startup
+    /// files, so it is trusted only if they are.
+    pub(crate) fn open_files_in_new_window(
+        &mut self,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = WindowPlan {
+            open_files: files,
+            ..WindowPlan::default()
+        };
+        crate::window::open_workbench_window(cx, plan, Some(window.window_bounds()));
     }
 }
