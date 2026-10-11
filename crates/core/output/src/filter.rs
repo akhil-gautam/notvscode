@@ -46,11 +46,12 @@ pub struct Filter {
     pub levels: LevelMask,
 }
 
-/// A comma separates terms; a term starting with `!` excludes lines containing the rest
+/// A comma outside double quotes separates terms (VS Code's `splitByCommaRespectingQuotes`: the
+/// quotes stay in the term); a term starting with `!` excludes lines containing the rest
 /// (case-insensitive); the other terms include. Empty terms are ignored.
 pub fn parse(input: &str) -> Filter {
     let mut filter = Filter::default();
-    for term in input.split(',') {
+    for term in split_respecting_quotes(input) {
         let term = term.trim();
         match term.strip_prefix('!') {
             Some(rest) => {
@@ -82,4 +83,23 @@ impl Filter {
         }
         self.includes.is_empty() || self.includes.iter().any(|t| lower.contains(t.as_str()))
     }
+}
+
+/// Split at commas outside `"…"`; an empty piece is dropped, as in VS Code.
+fn split_respecting_quotes(input: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (at, c) in input.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                pieces.push(&input[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push(&input[start..]);
+    pieces
 }

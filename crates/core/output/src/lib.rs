@@ -7,8 +7,8 @@ mod clock;
 mod filter;
 
 pub use channel::{
-    Channel, ChannelId, ChannelInfo, ChannelKind, Line, MAX_CHANNEL_BYTES, MAX_LINE_BYTES,
-    MAX_TOTAL_BYTES, OutputHub,
+    Channel, ChannelId, ChannelInfo, ChannelKind, LINE_OVERHEAD, Line, MAX_CHANNEL_BYTES,
+    MAX_LINE_BYTES, MAX_TOTAL_BYTES, OutputHub,
 };
 pub use clock::{LOG_LINE_FORMAT, format_log_line, format_log_line_at};
 pub use filter::{Filter, LevelMask, parse};

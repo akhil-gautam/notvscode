@@ -106,3 +106,19 @@ fn level_labels_and_tags() {
     assert!(LogLevel::Trace < LogLevel::Error);
     assert_eq!(LogLevel::Warning as u8, 4);
 }
+
+#[test]
+fn a_comma_inside_quotes_does_not_split() {
+    // VS Code: `splitByCommaRespectingQuotes`: the quotes stay part of the term.
+    let f = parse("\"a,b\"");
+    assert!(f.matches("say \"a,b\" now", None));
+    assert!(!f.matches("a", None) && !f.matches("b\"", None));
+    let g = parse("\"x,y\",z,!\"p,q\"");
+    assert!(g.matches("z", None));
+    assert!(g.matches("\"x,y\"", None));
+    assert!(!g.matches("z \"p,q\"", None));
+    assert!(!g.matches("y", None));
+    // An unterminated quote runs to the end.
+    assert!(parse("\"a,b").matches("\"a,b", None));
+    assert!(!parse("\"a,b").matches("b", None));
+}

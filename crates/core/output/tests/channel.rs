@@ -1,5 +1,6 @@
 use nv_output::{
-    ChannelId, ChannelKind, LogLevel, MAX_CHANNEL_BYTES, MAX_LINE_BYTES, MAX_TOTAL_BYTES, OutputHub,
+    ChannelId, ChannelKind, LINE_OVERHEAD, LogLevel, MAX_CHANNEL_BYTES, MAX_LINE_BYTES,
+    MAX_TOTAL_BYTES, OutputHub,
 };
 
 fn hub_with(id: &str) -> (OutputHub, ChannelId) {
@@ -133,4 +134,118 @@ fn all_channels_together_stay_within_the_total_bound() {
     // Writes to an unknown channel are dropped, not created.
     hub.append_text(&ChannelId("nope".into()), b"x");
     assert!(hub.get(&ChannelId("nope".into())).is_none());
+}
+
+/// Every line costs its text plus a fixed overhead, so blank lines and one-byte lines are
+/// bounded by the byte bound too (a flood of `\n` once kept every line).
+#[test]
+fn a_flood_of_blank_and_tiny_lines_stays_within_the_bound() {
+    let (mut hub, id) = hub_with("flood");
+    // 10 MB of newlines, in the sizes a pipe delivers.
+    let chunk = vec![b'\n'; 64 * 1024];
+    for _ in 0..40 {
+        hub.append_text(&id, &chunk);
+    }
+    let ch = hub.get(&id).unwrap();
+    assert!(ch.byte_len() <= MAX_CHANNEL_BYTES);
+    assert!(
+        ch.len() <= MAX_CHANNEL_BYTES / LINE_OVERHEAD,
+        "{}",
+        ch.len()
+    );
+    assert!(
+        ch.len() > MAX_CHANNEL_BYTES / LINE_OVERHEAD - 2,
+        "the ring is kept full"
+    );
+    // The memory really held (deque slots and text capacity) is within a small multiple of the bound.
+    assert!(
+        ch.heap_bytes() <= 2 * MAX_CHANNEL_BYTES,
+        "{}",
+        ch.heap_bytes()
+    );
+
+    // One-byte lines.
+    hub.clear(&id);
+    let ones: Vec<u8> = b"x\n".repeat(32 * 1024);
+    for _ in 0..40 {
+        hub.append_text(&id, &ones);
+    }
+    let ch = hub.get(&id).unwrap();
+    assert!(ch.byte_len() <= MAX_CHANNEL_BYTES);
+    assert_eq!(ch.byte_len(), ch.len() * (1 + LINE_OVERHEAD));
+    assert!(
+        ch.heap_bytes() <= 2 * MAX_CHANNEL_BYTES,
+        "{}",
+        ch.heap_bytes()
+    );
+}
+
+#[test]
+fn the_whole_hub_bounds_its_real_memory_under_a_line_flood() {
+    let mut hub = OutputHub::new();
+    let ids: Vec<ChannelId> = (0..20).map(|i| ChannelId(format!("c{i}"))).collect();
+    for id in &ids {
+        hub.channel(id.clone(), &id.0, ChannelKind::Plain);
+    }
+    let chunk = b"\n".repeat(64 * 1024);
+    for _ in 0..8 {
+        for id in &ids {
+            hub.append_text(id, &chunk);
+        }
+    }
+    let accounted: usize = ids.iter().map(|i| hub.get(i).unwrap().byte_len()).sum();
+    let heap: usize = ids.iter().map(|i| hub.get(i).unwrap().heap_bytes()).sum();
+    assert!(accounted <= MAX_TOTAL_BYTES, "{accounted}");
+    assert!(heap <= 2 * MAX_TOTAL_BYTES, "{heap}");
+}
+
+#[test]
+fn a_lone_carriage_return_ends_a_line_too() {
+    let (mut hub, id) = hub_with("cr");
+    hub.append_text(&id, b"a\rb\r\nc\r\rd\n");
+    assert_eq!(texts(&hub, &id), ["a", "b", "c", "", "d"]);
+}
+
+#[test]
+fn trimming_moves_the_generation_and_counts_dropped_lines() {
+    let mut hub = OutputHub::new();
+    let ids: Vec<ChannelId> = (0..10).map(|i| ChannelId(format!("c{i}"))).collect();
+    for id in &ids {
+        hub.channel(id.clone(), &id.0, ChannelKind::Plain);
+    }
+    let line = vec![b'z'; 8000];
+    let snapshot = |hub: &OutputHub| -> Vec<(u64, u64)> {
+        ids.iter()
+            .map(|i| {
+                let c = hub.get(i).unwrap();
+                (c.generation(), c.dropped_lines())
+            })
+            .collect()
+    };
+    // The first channel is full, so it is the largest when the others push the total over.
+    for _ in 0..(MAX_CHANNEL_BYTES / 8000 + 5) {
+        hub.append_text(&ids[0], &line);
+    }
+    let mut foreign_trims = 0;
+    for round in 0..(MAX_CHANNEL_BYTES / 8000 + 5) {
+        for (n, id) in ids.iter().enumerate().skip(1) {
+            let before = snapshot(&hub);
+            hub.append_text(id, &line);
+            let after = snapshot(&hub);
+            for (m, (b, a)) in before.iter().zip(&after).enumerate() {
+                if a.1 != b.1 {
+                    assert_ne!(
+                        a.0, b.0,
+                        "round {round}: dropped lines without a new generation"
+                    );
+                    if m != n {
+                        foreign_trims += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(foreign_trims > 0, "the total bound trimmed another channel");
+    let total: usize = ids.iter().map(|i| hub.get(i).unwrap().byte_len()).sum();
+    assert!(total <= MAX_TOTAL_BYTES);
 }

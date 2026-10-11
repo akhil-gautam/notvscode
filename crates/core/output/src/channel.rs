@@ -10,6 +10,9 @@ pub const MAX_LINE_BYTES: usize = 16 * 1024;
 /// channel go.
 pub const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 
+/// What a line costs besides its text: its slot in the ring and the allocator's quantum for
+/// its text. Charged to the byte bounds, so blank and tiny lines are bounded too.
+pub const LINE_OVERHEAD: usize = std::mem::size_of::<Line>() + 16;
 const ELLIPSIS: &str = "…";
 
 /// `"git"`, `"lsp:rust-analyzer"`, `"agents"`.
@@ -41,6 +44,7 @@ pub struct Channel {
     lines: VecDeque<Line>,
     bytes: usize,
     generation: u64,
+    dropped: u64,
 }
 
 impl Channel {
@@ -56,9 +60,21 @@ impl Channel {
         self.lines.is_empty()
     }
 
-    /// The bytes of text held (the bound is on this).
+    /// The bytes held: each line's text plus [`LINE_OVERHEAD`] (the bound is on this).
     pub fn byte_len(&self) -> usize {
         self.bytes
+    }
+
+    /// The memory the lines really hold: the ring's slots and the capacity of each text.
+    pub fn heap_bytes(&self) -> usize {
+        self.lines.capacity() * std::mem::size_of::<Line>()
+            + self.lines.iter().map(|l| l.text.capacity()).sum::<usize>()
+    }
+
+    /// How many lines have been dropped from the front, ever: a view that holds line indices
+    /// subtracts the change to keep them.
+    pub fn dropped_lines(&self) -> u64 {
+        self.dropped
     }
 
     /// Bumped by every append that adds a line and every clear: a view re-reads when it moved.
@@ -67,15 +83,25 @@ impl Channel {
     }
 
     fn push(&mut self, line: Line) {
-        self.bytes += line.text.len();
+        self.bytes += line.text.len() + LINE_OVERHEAD;
         self.lines.push_back(line);
         while self.bytes > MAX_CHANNEL_BYTES && self.drop_oldest() {}
+        self.compact();
+    }
+
+    /// A ring that shrank gives its slots back (a deque keeps its peak capacity).
+    fn compact(&mut self) {
+        let len = self.lines.len();
+        if self.lines.capacity() > 1024 && self.lines.capacity() > len * 2 {
+            self.lines.shrink_to(len + len / 2);
+        }
     }
 
     fn drop_oldest(&mut self) -> bool {
         match self.lines.pop_front() {
             Some(line) => {
-                self.bytes -= line.text.len();
+                self.bytes -= line.text.len() + LINE_OVERHEAD;
+                self.dropped += 1;
                 true
             }
             None => false,
@@ -83,6 +109,7 @@ impl Channel {
     }
 
     fn clear(&mut self) {
+        self.dropped += self.lines.len() as u64;
         self.lines = VecDeque::new();
         self.bytes = 0;
         self.generation += 1;
@@ -106,6 +133,7 @@ fn line_text(bytes: &[u8]) -> String {
     }
     text.truncate(end);
     text.push_str(ELLIPSIS);
+    text.shrink_to_fit();
     text
 }
 
@@ -147,11 +175,14 @@ impl OutputHub {
         let mut rest = text;
         let mut added = false;
         while !rest.is_empty() {
-            let (line, next) = match rest.iter().position(|&b| b == b'\n') {
-                Some(at) => (&rest[..at], &rest[at + 1..]),
+            // CR, LF and CRLF all end a line, as in the editor's text buffer.
+            let (line, next) = match rest.iter().position(|&b| b == b'\n' || b == b'\r') {
+                Some(at) => {
+                    let crlf = rest[at] == b'\r' && rest.get(at + 1) == Some(&b'\n');
+                    (&rest[..at], &rest[at + 1 + usize::from(crlf)..])
+                }
                 None => (rest, &rest[rest.len()..]),
             };
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
             channel.push(Line {
                 level: None,
                 text: line_text(line),
@@ -169,9 +200,15 @@ impl OutputHub {
     pub fn append_log(&mut self, id: &ChannelId, level: LogLevel, message: &str, now_unix_ms: i64) {
         let Some(channel) = self.slot(id) else { return };
         let text = clock::format_log_line(now_unix_ms, level, message);
+        // Moved, not copied, unless it must be cut.
+        let text = if text.len() <= MAX_LINE_BYTES {
+            text
+        } else {
+            line_text(text.as_bytes())
+        };
         channel.push(Line {
             level: Some(level),
-            text: line_text(text.as_bytes()),
+            text,
         });
         channel.generation += 1;
         self.trim_total();
@@ -187,6 +224,9 @@ impl OutputHub {
             if !largest.drop_oldest() {
                 return;
             }
+            // A view of that channel must re-read: its first line moved.
+            largest.generation += 1;
+            largest.compact();
             total -= before - largest.bytes;
         }
     }
