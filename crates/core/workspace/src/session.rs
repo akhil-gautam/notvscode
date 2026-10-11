@@ -85,6 +85,21 @@ pub struct LayoutSession {
     pub panel_height: Option<f32>,
     pub panel_maximized: bool,
     pub aux_visible: bool,
+    /// Zen Mode's exit information while the window is in Zen Mode (`ZEN_MODE_EXIT_INFO`):
+    /// a window reopened in Zen Mode still knows what leaving it must bring back.
+    pub zen: Option<ZenSession>,
+}
+
+/// What entering Zen Mode changed (the bundle's `ZEN_MODE_EXIT_INFO`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ZenSession {
+    pub transitioned_to_full_screen: bool,
+    pub transitioned_to_centered_layout: bool,
+    pub handle_notification_do_not_disturb: bool,
+    pub was_visible_sidebar: bool,
+    pub was_visible_panel: bool,
+    pub was_visible_aux: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

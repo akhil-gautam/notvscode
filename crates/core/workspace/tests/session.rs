@@ -73,6 +73,7 @@ fn full_state() -> SessionState {
             panel_height: None,
             panel_maximized: false,
             aux_visible: true,
+            zen: None,
         },
         groups: vec![
             group(

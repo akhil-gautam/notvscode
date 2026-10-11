@@ -12,6 +12,7 @@ use crate::{
     panel::PanelView,
     search_view::SidebarView,
     workbench::Workbench,
+    zen::{ZenExit, ZenSettings},
 };
 use gpui::{App, Context, Entity, Global, Window};
 use nv_editor_view::EditorView;
@@ -83,6 +84,7 @@ fn default_layout() -> LayoutSession {
         panel_height: None,
         panel_maximized: false,
         aux_visible: true,
+        zen: None,
     }
 }
 
@@ -278,6 +280,7 @@ impl Workbench {
             panel_height: None,
             panel_maximized: self.panel_maximized,
             aux_visible: self.aux_visible,
+            zen: self.zen_exit_info().map(|exit| exit.to_session()),
         }
     }
 
@@ -321,6 +324,13 @@ impl Workbench {
             self.open_folder_now(folder, window, cx);
         }
         self.apply_layout_state(&ws.layout);
+        if let Some(saved) = &ws.layout.zen {
+            if ZenSettings::read(&self.settings).restore {
+                self.restore_zen_mode(Some(ZenExit::from_session(saved)), window, cx);
+            } else {
+                self.drop_saved_zen_mode(saved);
+            }
+        }
         let empty = self.groups.groups().iter().all(|g| g.tabs().is_empty());
         if restore_editors && empty {
             self.restore_groups(&ws, window, cx);

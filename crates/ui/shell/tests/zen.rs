@@ -427,7 +427,7 @@ fn the_focused_part_is_focused_again_after_zen_mode(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "cmd-shift-e");
     assert!(h.context_true(cx, "sideBarFocus"));
     h.window
-        .update(cx, |wb, window, cx| wb.restore_zen_mode(window, cx))
+        .update(cx, |wb, window, cx| wb.restore_zen_mode(None, window, cx))
         .unwrap();
     cx.run_until_parked();
     run(&h, cx, "workbench.action.toggleZenMode");
@@ -436,11 +436,13 @@ fn the_focused_part_is_focused_again_after_zen_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn restore_zen_mode_enters_without_recording_exit_info(cx: &mut TestAppContext) {
+fn restore_zen_mode_without_stored_info_enters_and_exits_re_showing_nothing(
+    cx: &mut TestAppContext,
+) {
     let h = setup(cx);
     open_a(&h, cx);
     h.window
-        .update(cx, |wb, window, cx| wb.restore_zen_mode(window, cx))
+        .update(cx, |wb, window, cx| wb.restore_zen_mode(None, window, cx))
         .unwrap();
     cx.run_until_parked();
     assert!(h.context_true(cx, "inZenMode"));
@@ -451,6 +453,81 @@ fn restore_zen_mode_enters_without_recording_exit_info(cx: &mut TestAppContext) 
     assert_eq!(parts(&h, cx), (false, false, false), "nothing was recorded");
     assert!(centered(&h, cx), "centered stays on");
     assert!(full(&h, cx), "full screen is not toggled back off");
+}
+
+#[gpui::test]
+fn a_restored_zen_mode_keeps_the_exit_info_and_leaving_it_shows_the_parts_again(
+    cx: &mut TestAppContext,
+) {
+    // Bundle `ZEN_MODE_EXIT_INFO` is persisted in the workspace state and read back by
+    // `toggleZenMode(false, true)`: Zen Mode that survives a restart still knows what to show.
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.togglePanel");
+    let before = parts(&h, cx);
+    assert_eq!(before, (true, true, true));
+    run(&h, cx, "workbench.action.toggleZenMode");
+    // What the session file would hold: through JSON, as 7C writes it.
+    let saved = h.window.update(cx, |wb, _, _| wb.layout_state()).unwrap();
+    assert!(saved.zen.is_some(), "the exit info is in the layout state");
+    let saved: nv_workspace::session::LayoutSession =
+        serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    // A fresh window in the same state.
+    run(&h, cx, "workbench.action.toggleZenMode");
+    h.window
+        .update(cx, |wb, window, cx| {
+            let ws = nv_workspace::session::WindowSession {
+                layout: saved,
+                ..Default::default()
+            };
+            wb.restore_session(ws, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        h.context_true(cx, "inZenMode"),
+        "the window starts in Zen Mode"
+    );
+    assert_eq!(parts(&h, cx), (false, false, false));
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.zen_exit_info())
+            .unwrap()
+            .map(|e| (e.was_sidebar, e.was_panel, e.was_aux)),
+        Some((true, true, true)),
+        "the stored exit info came back"
+    );
+    run(&h, cx, "workbench.action.toggleZenMode");
+    assert!(!h.context_true(cx, "inZenMode"));
+    assert_eq!(
+        parts(&h, cx),
+        before,
+        "the parts shown before Zen Mode are back"
+    );
+}
+
+#[gpui::test]
+fn a_saved_zen_mode_with_restore_off_does_not_start_in_it_but_shows_the_parts(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    let saved = h.window.update(cx, |wb, _, _| wb.layout_state()).unwrap();
+    run(&h, cx, "workbench.action.toggleZenMode");
+    set(&h, cx, r#"{"zenMode.restore": false}"#);
+    h.window
+        .update(cx, |wb, window, cx| {
+            let ws = nv_workspace::session::WindowSession {
+                layout: saved,
+                ..Default::default()
+            };
+            wb.restore_session(ws, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "inZenMode"));
+    assert!(parts(&h, cx).0, "the side bar is not left hidden for good");
 }
 
 #[gpui::test]

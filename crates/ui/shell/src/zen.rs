@@ -9,6 +9,7 @@ use crate::{
 use gpui::{Context, Window};
 use nv_command::Registry;
 use nv_settings::SettingsStore;
+use nv_workspace::session::ZenSession;
 
 /// The `zenMode.*` settings (`registerConfiguration({ id: "zenMode", order: 9 })`).
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +67,31 @@ pub struct ZenExit {
     pub was_sidebar: bool,
     pub was_panel: bool,
     pub was_aux: bool,
+}
+
+impl ZenExit {
+    /// The persisted form (`ZEN_MODE_EXIT_INFO`, a runtime state key of the workspace).
+    pub fn to_session(&self) -> ZenSession {
+        ZenSession {
+            transitioned_to_full_screen: self.to_full_screen,
+            transitioned_to_centered_layout: self.to_centered,
+            handle_notification_do_not_disturb: self.handle_dnd,
+            was_visible_sidebar: self.was_sidebar,
+            was_visible_panel: self.was_panel,
+            was_visible_aux: self.was_aux,
+        }
+    }
+
+    pub fn from_session(saved: &ZenSession) -> ZenExit {
+        ZenExit {
+            to_full_screen: saved.transitioned_to_full_screen,
+            to_centered: saved.transitioned_to_centered_layout,
+            handle_dnd: saved.handle_notification_do_not_disturb,
+            was_sidebar: saved.was_visible_sidebar,
+            was_panel: saved.was_visible_panel,
+            was_aux: saved.was_visible_aux,
+        }
+    }
 }
 
 /// Zen Mode while it is on.
@@ -170,27 +196,54 @@ impl Workbench {
         if self.zen.is_some() {
             self.leave_zen_mode(window, cx);
         } else {
-            self.enter_zen_mode(false, window, cx);
+            self.enter_zen_mode(None, window, cx);
         }
     }
 
-    /// A window closed in Zen Mode starts in it again (`toggleZenMode(false, true)`): the exit
-    /// information is not recorded, so leaving it re-shows nothing and undoes no transition.
-    /// Call it only when `zenMode.restore` holds.
-    pub fn restore_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What leaving Zen Mode would bring back, while the window is in it: the part of the
+    /// session that survives a restart (`ZEN_MODE_EXIT_INFO`).
+    pub fn zen_exit_info(&self) -> Option<ZenExit> {
+        self.zen.as_ref().map(|zen| zen.exit.clone())
+    }
+
+    /// A window closed in Zen Mode starts in it again (`toggleZenMode(false, true)`): nothing
+    /// is recorded, the stored exit information is read back (`getRuntimeValue(
+    /// ZEN_MODE_EXIT_INFO)`), so leaving Zen Mode brings back the parts that were shown before
+    /// it, un-centres and leaves full screen as the first session would have. Without stored
+    /// information leaving re-shows nothing. Call it only when `zenMode.restore` holds.
+    pub fn restore_zen_mode(
+        &mut self,
+        exit: Option<ZenExit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.zen.is_none() {
-            self.enter_zen_mode(true, window, cx);
+            self.enter_zen_mode(Some(exit.unwrap_or_default()), window, cx);
         }
     }
 
-    fn enter_zen_mode(&mut self, restoring: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// A saved Zen Mode state with `zenMode.restore` off: the window does not start in Zen
+    /// Mode, but the parts Zen Mode had hidden come back.
+    pub(crate) fn drop_saved_zen_mode(&mut self, saved: &ZenSession) {
+        let exit = ZenExit::from_session(saved);
+        self.panel_visible |= exit.was_panel;
+        self.aux_visible |= exit.was_aux;
+        self.sidebar_visible |= exit.was_sidebar;
+    }
+
+    fn enter_zen_mode(
+        &mut self,
+        restored: Option<ZenExit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let settings = ZenSettings::read(&self.settings);
         let focused = self.focused_part(window, cx).unwrap_or(FocusPart::Editor);
         // `r = !mainWindowFullscreen && zenMode.fullScreen`, also for a restore (where it is
         // not recorded).
         let to_full_screen = !window.is_fullscreen() && settings.full_screen;
-        let exit = if restoring {
-            ZenExit::default()
+        let exit = if let Some(stored) = restored {
+            stored
         } else {
             ZenExit {
                 to_full_screen,
