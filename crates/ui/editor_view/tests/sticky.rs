@@ -751,3 +751,26 @@ fn the_pointer_over_the_widget_reports_no_hover_and_a_right_click_asks_for_its_m
     );
     assert_eq!(cursor(&view, cx), before, "the caret stays put");
 }
+
+#[test]
+fn a_sticky_line_keeps_its_bracket_pair_colours() {
+    // `fn main() {`: the braces and parentheses carry their pair colour, as in the text.
+    let style = style();
+    assert!(style.brackets.enabled);
+    let mut ed = editor_with(STICKY, Some("rust"), EditorOptions::default());
+    ed.set_viewport_rows(20);
+    ed.refresh_folding();
+    let s = sticky_at(&mut ed, 3.0, &style, &ViewState::default());
+    let line = &s.lines[0];
+    assert_eq!(line.text, "fn main() {");
+    let mut coloured = Vec::new();
+    let mut at = 0;
+    for r in &line.runs {
+        if r.bracket.is_some() {
+            coloured.extend(at..at + r.len);
+        }
+        at += r.len;
+    }
+    // `(`, `)` and `{` at 7, 8 and 10.
+    assert_eq!(coloured, [7, 8, 10]);
+}

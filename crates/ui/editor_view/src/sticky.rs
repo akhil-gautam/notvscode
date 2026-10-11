@@ -144,11 +144,18 @@ pub fn build_sticky(
         let line = editor.display_lines(row..row + 1).pop();
         let (text, runs) = match &line {
             Some(l) => {
+                // The line's bracket-pair colours, read from the text around it.
+                let brackets = if style.brackets.enabled {
+                    editor
+                        .bracket_marks_in_rows(row..row + 1, style.brackets.independent_color_pool)
+                } else {
+                    Vec::new()
+                };
                 let inline = line_inline(
                     l,
                     editor.diagnostics(),
                     editor.semantic_tokens(),
-                    &[],
+                    &brackets,
                     None,
                     &[],
                 );
