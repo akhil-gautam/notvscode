@@ -1,6 +1,8 @@
 //! `askpass::set` is process-wide, and so is the login environment: this binary has both to
 //! itself.
 #![cfg(unix)]
+mod support;
+
 use std::{ffi::OsStr, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
 use nv_git::askpass::Askpass;
@@ -17,6 +19,7 @@ const PROBE: &str = r#"alias.v=!printf '%s
 
 #[test]
 fn every_git_process_gets_the_empty_askpass_whatever_the_login_shell_exports() {
+    support::isolate();
     let dir = tempfile::tempdir().unwrap();
     // The login shell exports its own askpass and editor, and an agent socket.
     let mark = nv_shell_env::MARK;

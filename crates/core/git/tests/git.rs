@@ -1,7 +1,10 @@
+mod support;
+
 use nv_git::{ChangeKind, FileChange, Repo};
 use std::{fs, path::Path, process::Command};
 
 fn git(dir: &Path, args: &[&str]) -> String {
+    support::isolate();
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -46,6 +49,7 @@ fn text(repo: &Repo, tree: &str, path: &Path) -> Option<String> {
 
 #[test]
 fn discover_finds_the_root_from_a_subdirectory() {
+    support::isolate();
     let (_d, repo) = repo();
     let sub = repo.root().join("src");
     fs::create_dir(&sub).expect("mkdir");
@@ -61,6 +65,7 @@ fn discover_finds_the_root_from_a_subdirectory() {
 
 #[test]
 fn checkpoints_see_edits_new_and_deleted_files() {
+    support::isolate();
     let (_d, repo) = repo();
     let root = repo.root().to_path_buf();
     let before = repo.checkpoint().expect("checkpoint");
@@ -106,6 +111,7 @@ fn checkpoints_see_edits_new_and_deleted_files() {
 
 #[test]
 fn checkpoints_leave_the_users_index_alone() {
+    support::isolate();
     let (_d, repo) = repo();
     let root = repo.root().to_path_buf();
     fs::write(root.join("main.rs"), "staged\n").expect("write");
@@ -124,6 +130,7 @@ fn checkpoints_leave_the_users_index_alone() {
 
 #[test]
 fn checkpoints_work_before_the_first_commit() {
+    support::isolate();
     let dir = tempfile::tempdir().expect("tempdir");
     git(dir.path(), &["init", "-q"]);
     fs::write(dir.path().join("a.txt"), "a\n").expect("write");
@@ -138,6 +145,7 @@ fn checkpoints_work_before_the_first_commit() {
 
 #[test]
 fn session_worktrees_live_beside_the_repo() {
+    support::isolate();
     let (_d, repo) = repo();
     let path = repo.worktree_dir("t1");
     assert_eq!(
@@ -172,6 +180,7 @@ fn session_worktrees_live_beside_the_repo() {
 
 #[test]
 fn an_unmerged_session_branch_is_kept() {
+    support::isolate();
     let (_d, repo) = repo();
     let path = repo.worktree_dir("t2");
     repo.add_worktree(&path, "notvscode/t2", &repo.head().expect("head"))
@@ -192,6 +201,7 @@ fn an_unmerged_session_branch_is_kept() {
 
 #[test]
 fn reads_give_exact_bytes_and_absent_is_not_an_error() {
+    support::isolate();
     let (_d, repo) = repo();
     fs::write(repo.root().join("latin1.txt"), b"caf\xe9\n").expect("write");
     let cp = repo.checkpoint().expect("checkpoint");
@@ -208,6 +218,7 @@ fn reads_give_exact_bytes_and_absent_is_not_an_error() {
 
 #[test]
 fn a_git_command_that_hangs_is_cut_off() {
+    support::isolate();
     let (_d, repo) = repo();
     let root = repo.root().to_path_buf();
     // An fsmonitor hook that never answers: `git add` waits on it.

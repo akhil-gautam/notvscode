@@ -24,7 +24,8 @@ use std::{
 pub fn command(dir: Option<&Path>) -> Command {
     let mut cmd = Command::new("git");
     nv_shell_env::apply(&mut cmd);
-    cmd.env("LC_ALL", "en_US.UTF-8")
+    cmd.env("LANGUAGE", "en")
+        .env("LC_ALL", "en_US.UTF-8")
         .env("LANG", "en_US.UTF-8")
         .env("GIT_PAGER", "cat")
         .env("GIT_OPTIONAL_LOCKS", "0")

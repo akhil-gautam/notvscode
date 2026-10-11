@@ -1,4 +1,6 @@
 #![cfg(unix)]
+mod support;
+
 use std::{fs, os::unix::fs::MetadataExt, os::unix::fs::PermissionsExt, process::Command};
 
 use nv_git::askpass::{ASKPASS, Askpass, DIR_NAME, EDITOR};
@@ -11,6 +13,7 @@ const FILES: [(&str, &str); 3] = [
 
 #[test]
 fn install_writes_executable_scripts_with_vs_codes_content() {
+    support::isolate();
     let base = tempfile::tempdir().unwrap();
     let a = Askpass::install(base.path()).unwrap();
     assert_eq!(a.dir(), base.path().join(DIR_NAME));
@@ -33,6 +36,7 @@ fn install_writes_executable_scripts_with_vs_codes_content() {
 
 #[test]
 fn install_twice_rewrites_nothing() {
+    support::isolate();
     let base = tempfile::tempdir().unwrap();
     let a = Askpass::install(base.path()).unwrap();
     let stat = |name: &str| {
@@ -61,6 +65,7 @@ fn install_twice_rewrites_nothing() {
 
 #[test]
 fn git_never_runs_with_a_credential_helper_override() {
+    support::isolate();
     let cmd = nv_git::command(None);
     assert_eq!(cmd.get_args().count(), 0);
 }

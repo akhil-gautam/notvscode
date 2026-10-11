@@ -2,6 +2,8 @@
 //! `PATH` has (`node` for husky, Homebrew's `git-lfs` and `gpg`), not only the Dock's short
 //! one. The capture is the process's one, so this test binary has it to itself.
 #![cfg(unix)]
+mod support;
+
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
 
 fn script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
@@ -13,6 +15,7 @@ fn script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
 
 #[test]
 fn git_runs_with_the_login_shells_path_and_environment() {
+    support::isolate();
     let dir = tempfile::tempdir().unwrap();
     let tools = dir.path().join("login-bin");
     fs::create_dir(&tools).unwrap();
