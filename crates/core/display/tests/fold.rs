@@ -183,3 +183,27 @@ fn ranges_are_split_where_a_fold_hides_rows() {
     assert_eq!(map.column_ranges(&rope, 0..3, 80), ranges);
     assert!(map.render_ranges(&rope, 7..9).is_empty());
 }
+
+#[test]
+fn the_row_of_an_offset_is_the_row_of_its_display_point_under_folds_and_wraps() {
+    use nv_display::{WordBreak, WrapIndent, WrapSpec};
+    let rope = Rope::from_str("one two three four five\nb\nc\nd longer line to wrap around\ne");
+    let mut map = DisplayMap::new(4);
+    map.set_hidden(&rope, vec![1..3]);
+    map.set_wrap(
+        &rope,
+        Some(WrapSpec {
+            column: 8,
+            indent: WrapIndent::None,
+            word_break: WordBreak::Normal,
+            tab_size: 4,
+        }),
+    );
+    for offset in 0..=rope.to_string().len() {
+        assert_eq!(
+            map.to_display_row(&rope, offset),
+            map.to_display(&rope, offset).row,
+            "offset {offset}"
+        );
+    }
+}

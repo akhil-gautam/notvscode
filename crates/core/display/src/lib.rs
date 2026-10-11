@@ -803,6 +803,25 @@ impl DisplayMap {
         DisplayPoint::new(self.first_row_of(rope, visible) + wrap_index, column)
     }
 
+    /// The display row of a buffer offset (`to_display` without the column walk).
+    pub fn to_display_row(&self, rope: &Rope, offset: usize) -> u32 {
+        let p = rope.offset_to_point(rope.clip(offset, Bias::Left));
+        let visible = self.visible_at_or_above(rope, p.row as u32);
+        let wrap_index = match self.breaks(rope, visible) {
+            Some(b) => {
+                let range = rope.line_range(visible as usize);
+                let col = if visible == p.row as u32 {
+                    p.col.min(range.len())
+                } else {
+                    range.len()
+                };
+                b.offsets.partition_point(|&o| o as usize <= col) as u32
+            }
+            None => 0,
+        };
+        self.first_row_of(rope, visible) + wrap_index
+    }
+
     /// The visual column of `offset` in its buffer line: tabs to stops, one column per code
     /// point otherwise (VS Code `toStatusbarColumn`), wrapping ignored.
     pub fn buffer_visual_column(&self, rope: &Rope, offset: usize) -> u32 {

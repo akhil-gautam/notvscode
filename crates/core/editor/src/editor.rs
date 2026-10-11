@@ -779,6 +779,11 @@ impl Editor {
         self.display_map.to_display(&self.rope(), offset)
     }
 
+    /// The display row of a buffer offset, without the column.
+    pub fn display_row(&self, offset: usize) -> u32 {
+        self.display_map.to_display_row(&self.rope(), offset)
+    }
+
     pub fn offset_at(&self, point: DisplayPoint, bias: Bias) -> usize {
         self.display_map.to_buffer(&self.rope(), point, bias)
     }

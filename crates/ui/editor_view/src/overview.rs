@@ -288,7 +288,7 @@ pub fn overview_items(
     style: &EditorStyle,
 ) -> Vec<OverviewItem> {
     let o = &style.overview;
-    let row = |offset: usize| editor.display_point(offset).row;
+    let row = |offset: usize| editor.display_row(offset);
     let mut items = Vec::new();
     let mut push = |colour: Option<u32>, z: i32, lane: Lane, range: &std::ops::Range<usize>| {
         if let Some(rgba) = colour {
@@ -394,29 +394,33 @@ pub fn build_overview_with(
     } else {
         let sels = editor.selections();
         let many = sels.len() > 1;
-        let primary = sels.primary_index();
-        let mut at: Vec<(usize, u32, u32)> = sels
-            .ranges()
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let colour = if !many {
-                    style.overview.cursor
-                } else if i == primary {
-                    style.overview.cursor_primary
-                } else {
-                    style.overview.cursor_secondary
-                };
-                (
-                    r.head,
-                    editor.display_point(r.head).row,
-                    colour.unwrap_or(0),
-                )
-            })
-            .collect();
-        at.sort_by_key(|&(head, ..)| head);
-        let rows: Vec<(u32, u32)> = at.iter().map(|&(_, row, c)| (row, c)).collect();
-        layout_cursors_at(&rows, &line_top, total, height, ratio)
+        if !many {
+            // One cursor: no list to build or sort.
+            let r = sels.primary();
+            let one = [(
+                editor.display_row(r.head),
+                style.overview.cursor.unwrap_or(0),
+            )];
+            layout_cursors_at(&one, &line_top, total, height, ratio)
+        } else {
+            let primary = sels.primary_index();
+            let mut at: Vec<(usize, u32, u32)> = sels
+                .ranges()
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let colour = if i == primary {
+                        style.overview.cursor_primary
+                    } else {
+                        style.overview.cursor_secondary
+                    };
+                    (r.head, editor.display_row(r.head), colour.unwrap_or(0))
+                })
+                .collect();
+            at.sort_by_key(|&(head, ..)| head);
+            let rows: Vec<(u32, u32)> = at.iter().map(|&(_, row, c)| (row, c)).collect();
+            layout_cursors_at(&rows, &line_top, total, height, ratio)
+        }
     };
     let border = if style.display.overview_ruler_border {
         style.overview.border
