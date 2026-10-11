@@ -9,7 +9,7 @@ use nv_editor_view::{EditorStyle, EditorView};
 use nv_text::{SelRange, Selections};
 use nv_theme::Theme;
 
-fn open<'a>(cx: &'a mut TestAppContext) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+fn open(cx: &mut TestAppContext) -> (Entity<EditorView>, &mut VisualTestContext) {
     let text = format!("|{}", "let a = (1, 2);\n".repeat(30));
     let (view, cx) = cx.add_window_view(move |window, cx| {
         let style = EditorStyle {

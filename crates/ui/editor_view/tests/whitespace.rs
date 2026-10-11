@@ -292,10 +292,10 @@ use nv_editor_view::{EditorStyle, EditorView};
 use nv_text::{SelRange, Selections};
 use nv_theme::Theme;
 
-fn open_with<'a>(
-    cx: &'a mut TestAppContext,
+fn open_with(
+    cx: &mut TestAppContext,
     mode: RenderWhitespace,
-) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+) -> (Entity<EditorView>, &mut VisualTestContext) {
     let text = format!("|{}", "a b \tc  \n".repeat(30));
     let (view, cx) = cx.add_window_view(move |window, cx| {
         let style = EditorStyle {

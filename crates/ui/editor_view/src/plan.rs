@@ -544,7 +544,7 @@ pub fn scroll_height(editor: &Editor, m: &Metrics, max_line_width: f32) -> f32 {
     if editor.options.scroll_beyond_last_line {
         return rows + m.height;
     }
-    let total = editor.display_row_count().max(1) as u32;
+    let total = editor.display_row_count().max(1);
     let bar = if m.scroll_width(total, max_line_width) > m.content_width(total) {
         HORIZONTAL_SCROLLBAR_HEIGHT
     } else {
@@ -1158,13 +1158,16 @@ fn whitespace_rows(
     })
 }
 
+/// A planned row's display row, text and runs.
+type CachedRow = (u32, std::rc::Rc<str>, std::rc::Rc<[Run]>);
+
 /// The text and style runs of the planned rows, kept from the last frame while the rows are
 /// the same (`ViewState::rows_epoch`): a blink or a hover frame derives none of them.
 #[derive(Debug, Default)]
 pub struct RowTextCache {
     epoch: std::cell::Cell<Option<u64>>,
     /// By display row, ascending.
-    rows: std::cell::RefCell<Vec<(u32, std::rc::Rc<str>, std::rc::Rc<[Run]>)>>,
+    rows: std::cell::RefCell<Vec<CachedRow>>,
     builds: std::cell::Cell<usize>,
 }
 
@@ -1369,10 +1372,10 @@ impl MinimapCache {
         key: MinimapKey,
         build: impl FnOnce() -> (Vec<MinimapMark>, Vec<MinimapDeco>),
     ) -> (Rc<[MinimapMark]>, Rc<[MinimapDeco]>) {
-        if let Some((k, marks, decos)) = &*self.last.borrow() {
-            if *k == key {
-                return (marks.clone(), decos.clone());
-            }
+        if let Some((k, marks, decos)) = &*self.last.borrow()
+            && *k == key
+        {
+            return (marks.clone(), decos.clone());
         }
         self.builds.set(self.builds.get() + 1);
         let (marks, decos) = build();

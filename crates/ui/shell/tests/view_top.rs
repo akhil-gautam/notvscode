@@ -185,8 +185,7 @@ fn a_session_restore_keeps_a_top_on_a_wrapped_rows_continuation(cx: &mut TestApp
     let tops = |h: &Harness, cx: &mut TestAppContext| {
         h.window
             .update(cx, |wb, _, cx| {
-                let ed = wb.active_view().unwrap().read(cx).editor().view_top();
-                ed
+                wb.active_view().unwrap().read(cx).editor().view_top()
             })
             .unwrap()
     };

@@ -224,10 +224,10 @@ impl WhitespaceCache {
         key: WhitespaceKey,
         build: impl FnOnce() -> Vec<WhitespaceRow>,
     ) -> std::rc::Rc<[WhitespaceRow]> {
-        if let Some((k, rows)) = &*self.last.borrow() {
-            if *k == key {
-                return rows.clone();
-            }
+        if let Some((k, rows)) = &*self.last.borrow()
+            && *k == key
+        {
+            return rows.clone();
         }
         self.builds.set(self.builds.get() + 1);
         let rows: std::rc::Rc<[WhitespaceRow]> = build().into();
