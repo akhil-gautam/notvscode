@@ -1671,3 +1671,107 @@ fn a_folder_with_files_dropped_on_another_window_opens_the_files_in_the_folders_
         "the file opened in the window that was asked"
     );
 }
+
+// P7C-FWA-2 (I2): a restored backup opens the way the bundle's `restoreBackups` resolves it
+// (WB 19414370: `openEditors(…, {pinned: true, preserveFocus: true, inactive: true})`, no
+// `validateTrust`): no trust prompt, no recents entry, not activated, no window routing. An
+// empty window keeps at its clean shutdown a backup whose text never reached a document.
+
+/// A folder outside every trusted one, kept for the test.
+fn untrusted_dir() -> PathBuf {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    KEEP.with(|k| k.borrow_mut().push(dir));
+    path
+}
+
+#[gpui::test]
+fn a_restored_backup_outside_the_trusted_folders_opens_inactive_with_no_prompt_and_no_recents(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    let notes = untrusted_dir().join("notes.txt");
+    std::fs::write(&notes, "disk\n").unwrap();
+    let session = h
+        .window
+        .update(cx, |wb, window, cx| capture_window(wb, window, cx))
+        .unwrap();
+    write_backup(
+        &root,
+        &session.backup_id,
+        BackupKey::File(notes.clone()),
+        "utf8",
+        "unsaved\n",
+    );
+    let window = new_window(cx);
+    window
+        .update(cx, |wb, window, cx| {
+            wb.restore_session(session, true, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert!(
+        !window.update(cx, |wb, _, _| wb.dialog_open()).unwrap(),
+        "a restored backup is never asked about"
+    );
+    assert_eq!(
+        dirty_text(window, cx, "notes.txt"),
+        Some(("unsaved\n".to_string(), true)),
+        "the text is back, dirty"
+    );
+    let active = window
+        .update(cx, |wb, _, _| wb.active_document().map(|d| d.file_name()))
+        .unwrap();
+    assert_eq!(
+        active.as_deref(),
+        Some("a.txt"),
+        "the session's active editor stays active"
+    );
+    let recents = cx.update(|cx| nv_shell::folder::storage(cx).unwrap().recent_files.clone());
+    assert!(!recents.contains(&notes), "{recents:?}");
+}
+
+#[gpui::test]
+fn an_empty_window_keeps_a_backup_whose_text_never_reached_a_document_at_a_clean_shutdown(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let notes = h.file("notes.txt", "disk\n");
+    let store = write_backup(
+        &root,
+        "w1",
+        BackupKey::File(notes.clone()),
+        "utf8",
+        "unsaved\n",
+    );
+    let window = new_window(cx);
+    let session = nv_workspace::session::WindowSession {
+        backup_id: "w1".to_string(),
+        ..Default::default()
+    };
+    // The restored tab is closed before its file has loaded: the text never reached it.
+    window
+        .update(cx, |wb, window, cx| {
+            wb.restore_session(session, false, window, cx);
+            assert_eq!(wb.documents.len(), 1, "the restored file has a tab");
+            wb.run_command("workbench.action.closeActiveEditor", window, cx);
+        })
+        .unwrap();
+    settle(cx);
+    assert!(
+        window
+            .update(cx, |wb, _, _| wb.documents.is_empty())
+            .unwrap()
+    );
+    assert!(
+        shutdown_of(window, cx, ShutdownReason::Quit).get(),
+        "nothing dirty"
+    );
+    assert_eq!(
+        store.list("w1"),
+        [BackupKey::File(notes)],
+        "the only copy of the unsaved text was deleted"
+    );
+}

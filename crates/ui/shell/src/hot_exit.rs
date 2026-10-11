@@ -844,16 +844,33 @@ impl Workbench {
     /// Nothing is unsaved: the backups that served go (`onBeforeShutdownWithoutModified`:
     /// `discardBackups({except: workbenchState === EMPTY ? [] : unrestoredBackups})`, WB
     /// 19419540).
-    /// - An empty window owns its folder: everything in it goes, a backup that was never
-    ///   brought back too, so a window with nothing to show does not reopen for ever.
+    /// - An empty window owns its folder: everything in it goes, a backup that cannot be
+    ///   brought back too (a path that is a folder now, an unreadable file), so a window with
+    ///   nothing to show does not reopen for ever. A file's backup whose text is still waiting
+    ///   for its document stays: the bundle had opened every backup before the window could
+    ///   close, and here a tab closed before its file loaded never showed the text.
     /// - A folder window shares its folder's backups with whoever else has that folder open
     ///   (another window of it, a crashed one): only the backups this window wrote or
     ///   brought back go, and never one that was not brought back.
     fn discard_for_clean_shutdown(&mut self, store: &BackupStore, backup_id: &str) {
         if self.folder.is_none() {
-            store.discard_window_except(backup_id, &[]);
+            let pending = &self.hot_exit.pending;
+            let waiting: Vec<BackupKey> = self
+                .hot_exit
+                .unrestored
+                .iter()
+                .filter(|(dir, key)| {
+                    dir == backup_id
+                        && matches!(key, BackupKey::File(p)
+                            if pending.contains_key(&crate::documents::absolute_clean(p.clone())))
+                })
+                .map(|(_, key)| key.clone())
+                .collect();
+            store.discard_window_except(backup_id, &waiting);
             self.hot_exit.owned.clear();
-            self.hot_exit.unrestored.clear();
+            self.hot_exit
+                .unrestored
+                .retain(|(dir, key)| dir == backup_id && waiting.contains(key));
             return;
         }
         let owned: Vec<Located> = self.hot_exit.owned.drain().collect();
@@ -888,6 +905,7 @@ impl Workbench {
         if !self.hot_exit.restored_dirs.insert(backup_id.clone()) {
             return;
         }
+        let mut opened = false;
         for key in store.list(&backup_id) {
             let located = (backup_id.clone(), key.clone());
             let Some((meta, content)) = store.read(&backup_id, &key) else {
@@ -918,11 +936,38 @@ impl Workbench {
                         self.hot_exit.pending.insert(path.clone(), (meta, content));
                         // A file the session did not bring back (gone, or not a tab): it
                         // opens, as a new file when it is missing.
-                        self.open_paths_or_folder(vec![path], true, window, cx);
+                        self.open_restored_file(path, window, cx);
+                        opened = true;
                     }
                 }
                 BackupKey::Untitled(n) => self.restore_untitled(n, &meta, content, window, cx),
             }
+        }
+        if opened {
+            self.sync_editor_state(window, cx);
+        }
+    }
+
+    /// A backed-up file comes back the way the bundle's `restoreBackups` resolves it (WB
+    /// 19414370: `openEditors` with `pinned`, `preserveFocus` and `inactive`, and no
+    /// `validateTrust`): a pinned tab in this window that does not take the active one's place.
+    /// It is not a user's open: no trust prompt (the text was this window's before), no recent
+    /// file, and no other window that has the file's folder takes it.
+    fn open_restored_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.groups.active_index();
+        let active = self.groups.active_group().active_doc();
+        let id = self.start_open_at(
+            path,
+            nv_workspace::OpenMode::Pinned,
+            true,
+            (None, false),
+            window,
+            cx,
+        );
+        if let Some(active) = active.filter(|a| *a != id)
+            && let Some(tab) = self.groups.groups()[group].index_of(active)
+        {
+            self.groups.activate(group, tab);
         }
     }
 
