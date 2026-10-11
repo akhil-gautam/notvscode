@@ -89,9 +89,26 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_git_op(None, op, done, window, cx)
+    }
+
+    /// [`run_git`](Self::run_git) as a checkout or a commit, which the status bar's sync item
+    /// and the publish / sync button wait for.
+    pub(crate) fn run_git_op(
+        &mut self,
+        local: Option<crate::scm_sync::LocalOp>,
+        op: impl FnOnce(&Repository) -> Result<(), ScmError> + Send + 'static,
+        done: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
+        if local.is_some() {
+            self.scm.local_op = local;
+            cx.notify();
+        }
         let scope = self.git_log_scope();
         let task = cx
             .background_executor()
@@ -99,6 +116,9 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
+                if local.is_some() {
+                    wb.scm.local_op = None;
+                }
                 match result {
                     Ok(()) => done(wb, window, cx),
                     Err(err) => wb.show_error(err.to_string()),
@@ -584,7 +604,8 @@ impl Workbench {
         } else {
             Vec::new()
         };
-        self.run_git(
+        self.run_git_op(
+            Some(crate::scm_sync::LocalOp::Commit),
             move |r| {
                 if !untracked.is_empty() {
                     r.stage(&untracked)?;

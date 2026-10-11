@@ -67,6 +67,20 @@ pub const VIEW_TITLE_CONTEXT: MenuId = MenuId("ViewTitleContext");
 pub const PANEL_TITLE: MenuId = MenuId("PanelTitle");
 /// The Output view's filter dropdown (`submenu.view.filter`): the log level toggles.
 pub const OUTPUT_FILTER_MENU: MenuId = MenuId("submenu.view.filter");
+/// The Source Control view's "..." menu (`MenuId.SCMTitle`).
+pub const SCM_TITLE: MenuId = MenuId("SCMTitle");
+/// The git extension's Commit submenu.
+pub const GIT_COMMIT_MENU: MenuId = MenuId("git.commit");
+/// The Changes submenu.
+pub const GIT_CHANGES_MENU: MenuId = MenuId("git.changes");
+/// The "Pull, Push" submenu.
+pub const GIT_PULLPUSH_MENU: MenuId = MenuId("git.pullpush");
+/// The Branch submenu.
+pub const GIT_BRANCH_MENU: MenuId = MenuId("git.branch");
+/// The Remote submenu.
+pub const GIT_REMOTES_MENU: MenuId = MenuId("git.remotes");
+/// The Tags submenu.
+pub const GIT_TAGS_MENU: MenuId = MenuId("git.tags");
 /// A single-line text input (VS Code's `TextInputActionsProvider`).
 pub const TEXT_INPUT_CONTEXT: MenuId = MenuId("TextInputContext");
 
@@ -1239,6 +1253,260 @@ pub const MENU_ITEMS: &[MenuItem] = &[
             "",
         )
     },
+    // MenuId.SCMTitle and the git extension's submenus (package.json `menus`). Rows of
+    // commands that are not registered yet are hidden by `build_menu`.
+    cmd(
+        SCM_TITLE,
+        "git.pull",
+        "Pull",
+        "1_header",
+        1.,
+        "scmProvider == git",
+        "",
+    ),
+    cmd(
+        SCM_TITLE,
+        "git.push",
+        "Push",
+        "1_header",
+        2.,
+        "scmProvider == git",
+        "",
+    ),
+    cmd(
+        SCM_TITLE,
+        "git.clone",
+        "Clone",
+        "1_header",
+        3.,
+        "scmProvider == git",
+        "",
+    ),
+    cmd(
+        SCM_TITLE,
+        "git.checkout",
+        "Checkout to...",
+        "1_header",
+        4.,
+        "scmProvider == git",
+        "",
+    ),
+    cmd(
+        SCM_TITLE,
+        "git.fetch",
+        "Fetch",
+        "1_header",
+        5.,
+        "scmProvider == git",
+        "",
+    ),
+    MenuItem {
+        when: "scmProvider == git",
+        ..sub(SCM_TITLE, GIT_COMMIT_MENU, "Commit", "2_main", 1.)
+    },
+    MenuItem {
+        when: "scmProvider == git",
+        ..sub(SCM_TITLE, GIT_CHANGES_MENU, "Changes", "2_main", 2.)
+    },
+    MenuItem {
+        when: "scmProvider == git",
+        ..sub(SCM_TITLE, GIT_PULLPUSH_MENU, "Pull, Push", "2_main", 3.)
+    },
+    MenuItem {
+        when: "scmProvider == git",
+        ..sub(SCM_TITLE, GIT_BRANCH_MENU, "Branch", "2_main", 4.)
+    },
+    MenuItem {
+        when: "scmProvider == git",
+        ..sub(SCM_TITLE, GIT_REMOTES_MENU, "Remote", "2_main", 5.)
+    },
+    MenuItem {
+        when: "scmProvider == git",
+        ..sub(SCM_TITLE, GIT_TAGS_MENU, "Tags", "2_main", 7.)
+    },
+    cmd(
+        SCM_TITLE,
+        "git.showOutput",
+        "Show Git Output",
+        "3_footer",
+        0.,
+        "scmProvider == git",
+        "",
+    ),
+    cmd(
+        GIT_COMMIT_MENU,
+        "git.commit",
+        "Commit",
+        "1_commit",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_CHANGES_MENU,
+        "git.stageAll",
+        "Stage All Changes",
+        "changes",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_CHANGES_MENU,
+        "git.unstageAll",
+        "Unstage All Changes",
+        "changes",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_CHANGES_MENU,
+        "git.cleanAll",
+        "Discard All Changes",
+        "changes",
+        3.,
+        "",
+        "",
+    ),
+    cmd(GIT_PULLPUSH_MENU, "git.sync", "Sync", "1_sync", 1., "", ""),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.syncRebase",
+        "Sync (Rebase)",
+        "1_sync",
+        2.,
+        "gitState == idle",
+        "",
+    ),
+    cmd(GIT_PULLPUSH_MENU, "git.pull", "Pull", "2_pull", 1., "", ""),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.pullRebase",
+        "Pull (Rebase)",
+        "2_pull",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.pullFrom",
+        "Pull from...",
+        "2_pull",
+        3.,
+        "",
+        "",
+    ),
+    cmd(GIT_PULLPUSH_MENU, "git.push", "Push", "3_push", 1., "", ""),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.pushForce",
+        "Push (Force)",
+        "3_push",
+        2.,
+        "config.git.allowForcePush",
+        "",
+    ),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.pushTo",
+        "Push to...",
+        "3_push",
+        3.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.pushToForce",
+        "Push to... (Force)",
+        "3_push",
+        4.,
+        "config.git.allowForcePush",
+        "",
+    ),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.fetch",
+        "Fetch",
+        "4_fetch",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.fetchPrune",
+        "Fetch (Prune)",
+        "4_fetch",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_PULLPUSH_MENU,
+        "git.fetchAll",
+        "Fetch From All Remotes",
+        "4_fetch",
+        3.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_BRANCH_MENU,
+        "git.branch",
+        "Create Branch...",
+        "2_branch",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_BRANCH_MENU,
+        "git.branchFrom",
+        "Create Branch From...",
+        "2_branch",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_BRANCH_MENU,
+        "git.publish",
+        "Publish Branch...",
+        "4_publish",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_REMOTES_MENU,
+        "git.addRemote",
+        "Add Remote...",
+        "remote",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_REMOTES_MENU,
+        "git.removeRemote",
+        "Remove Remote",
+        "remote",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        GIT_TAGS_MENU,
+        "git.pushTags",
+        "Push Tags",
+        "2_tags",
+        1.,
+        "",
+        "",
+    ),
 ];
 
 /// The context keys the rows' `when` and `precondition` clauses read besides the ones the

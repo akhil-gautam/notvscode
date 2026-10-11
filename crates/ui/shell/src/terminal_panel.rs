@@ -515,6 +515,55 @@ impl Workbench {
         }
     }
 
+    /// The terminal ids in tabs order (groups in order, each group's terminals).
+    fn tab_ids(&self) -> Vec<u32> {
+        self.terminals.all().map(|i| i.id).collect()
+    }
+
+    /// `workbench.action.terminal.focusTabs`: the keyboard goes to the tabs list, on the
+    /// active terminal's row.
+    pub fn focus_terminal_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminals.count() < 2 {
+            // The list shows with more than one terminal; with fewer the terminal is focused.
+            return self.focus_terminal(window, cx);
+        }
+        self.panel_visible = true;
+        self.panel_view = PanelView::Terminal;
+        self.tabs_cursor = self.terminals.active().map(|i| i.id);
+        window.focus(&self.tabs_focus, cx);
+        cx.notify();
+    }
+
+    /// A `list.*` command on the terminal tabs: moves over the rows, Enter shows that
+    /// terminal and focuses it.
+    pub(crate) fn terminal_tabs_list_command(
+        &mut self,
+        command: crate::lists::ListCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::lists::ListCommand as C;
+        let ids = self.tab_ids();
+        let current = self
+            .tabs_cursor
+            .and_then(|c| ids.iter().position(|id| *id == c));
+        match command {
+            C::Move(mv) => {
+                if let Some(ix) = crate::lists::move_row(current, ids.len(), mv) {
+                    self.tabs_cursor = Some(ids[ix]);
+                }
+            }
+            C::Select => {
+                if let Some(id) = current.map(|ix| ids[ix]) {
+                    self.focus_terminal_instance(id, window, cx);
+                }
+            }
+            // A plain list: no folds, and the selection is the active terminal.
+            C::Expand | C::Collapse | C::CollapseAll | C::ToggleExpand | C::Clear => {}
+        }
+        cx.notify();
+    }
+
     /// `workbench.action.terminal.focus`: show the terminal view and focus its active
     /// terminal, creating one if there is none.
     pub fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -701,6 +750,7 @@ impl Workbench {
             .map(crate::theme_ext::hsla_of)
             .unwrap_or(fg);
         let hover = color(t, "list.hoverBackground");
+        let focus_bg = color(t, "list.activeSelectionBackground");
         let active_border = color(t, "terminal.tab.activeBorder");
         let active_id = self.terminals.active().map(|i| i.id);
         let mut rows = Vec::new();
@@ -716,6 +766,8 @@ impl Workbench {
                 let row = rows.len();
                 let id = instance.id;
                 let active = active_id == Some(id);
+                // The row the keyboard is on while the list has the focus.
+                let cursor = self.tabs_focused && self.tabs_cursor == Some(id);
                 let text = if active { selected_fg } else { fg };
                 rows.push(
                     div()
@@ -732,7 +784,8 @@ impl Workbench {
                         .text_size(px(l::PANEL_TAB_FONT))
                         .text_color(text)
                         .when(active, |d| d.bg(selected_bg))
-                        .when(!active, |d| d.hover(|d| d.bg(hover)))
+                        .when(cursor, |d| d.bg(focus_bg))
+                        .when(!active && !cursor, |d| d.hover(|d| d.bg(hover)))
                         .when(!prefix.is_empty(), |d| {
                             d.child(div().flex_none().child(prefix))
                         })
@@ -762,6 +815,8 @@ impl Workbench {
             }
         }
         div()
+            .id("terminal-tabs")
+            .track_focus(&self.tabs_focus)
             .debug_selector(|| "terminal-tabs".into())
             .flex_none()
             .w(px(l::TERMINAL_TABS_WIDTH))
@@ -1044,6 +1099,12 @@ pub fn register_terminal_commands(reg: &mut Registry<AppHandler>) {
         "workbench.action.terminal.focus",
         "Focus Terminal",
         |wb, window, cx| wb.focus_terminal(window, cx),
+    );
+    register(
+        reg,
+        "workbench.action.terminal.focusTabs",
+        "Focus Terminal Tabs View",
+        |wb, window, cx| wb.focus_terminal_tabs(window, cx),
     );
     register(
         reg,

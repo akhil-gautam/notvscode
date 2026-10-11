@@ -75,6 +75,7 @@ pub mod save_actions;
 pub mod save_errors;
 pub mod scm;
 pub mod scm_ops;
+pub mod scm_sync;
 pub mod scm_view;
 pub mod search_view;
 pub mod semantic_tokens;
@@ -127,7 +128,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 181] = [
+pub const CONTEXT_KEYS: [&str; 183] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -231,6 +232,8 @@ pub const CONTEXT_KEYS: [&str; 181] = [
     "config.git.allowForcePush",
     "git.missing",
     "gitOpenRepositoryCount",
+    "scmProvider",
+    "gitState",
     "outputFilterFocus",
     "outputView.scrollLock",
     "activeOutputChannel",

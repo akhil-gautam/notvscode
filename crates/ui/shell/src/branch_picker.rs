@@ -388,7 +388,8 @@ impl Workbench {
                 window,
                 cx,
             ),
-            (PickPurpose::Checkout, CheckoutItem::Ref(r)) => self.run_git(
+            (PickPurpose::Checkout, CheckoutItem::Ref(r)) => self.run_git_op(
+                Some(crate::scm_sync::LocalOp::Checkout),
                 move |repo| match r.kind {
                     // A remote branch checks out the local branch tracking it, else a new one.
                     RefKind::RemoteHead => match repo.tracking_branches(&r.name)?.first() {

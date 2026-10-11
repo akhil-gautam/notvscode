@@ -196,6 +196,14 @@ pub struct Workbench {
     /// The Explorer's folder tree (with a folder open).
     pub explorer: Option<crate::explorer::Explorer>,
     pub explorer_focus: FocusHandle,
+    /// The Problems tree and the terminal tabs list take the keyboard focus like the Explorer
+    /// (their `list.*` commands act on them: see `lists.rs`).
+    pub(crate) problems_focus: FocusHandle,
+    pub(crate) problems_focused: bool,
+    pub(crate) tabs_focus: FocusHandle,
+    pub(crate) tabs_focused: bool,
+    /// The terminal tabs row that has the list's focus (by instance id).
+    pub tabs_cursor: Option<u32>,
     /// The Open Editors view above the Folders view.
     pub(crate) open_editors: crate::open_editors::OpenEditors,
     /// Tab decorations by document, recomputed when their inputs change.
@@ -435,6 +443,8 @@ impl Workbench {
                 .unwrap_or(true)
         });
         let explorer_focus = cx.focus_handle();
+        let problems_focus = cx.focus_handle();
+        let tabs_focus = cx.focus_handle();
         let open_editors = crate::open_editors::OpenEditors::new(cx);
         let open_editors_focus = open_editors.focus.clone();
         let picker_focus = cx.focus_handle();
@@ -469,6 +479,22 @@ impl Workbench {
             }),
             cx.on_blur(&explorer_focus, window, |wb: &mut Self, _, cx| {
                 wb.explorer_focused = false;
+                cx.notify();
+            }),
+            cx.on_focus(&problems_focus, window, |wb: &mut Self, _, cx| {
+                wb.problems_focused = true;
+                cx.notify();
+            }),
+            cx.on_blur(&problems_focus, window, |wb: &mut Self, _, cx| {
+                wb.problems_focused = false;
+                cx.notify();
+            }),
+            cx.on_focus(&tabs_focus, window, |wb: &mut Self, _, cx| {
+                wb.tabs_focused = true;
+                cx.notify();
+            }),
+            cx.on_blur(&tabs_focus, window, |wb: &mut Self, _, cx| {
+                wb.tabs_focused = false;
                 cx.notify();
             }),
             cx.on_focus(&open_editors_focus, window, |wb: &mut Self, _, cx| {
@@ -612,6 +638,11 @@ impl Workbench {
             watermark_cache: std::cell::RefCell::new(None),
             explorer: None,
             explorer_focus,
+            problems_focus,
+            problems_focused: false,
+            tabs_focus,
+            tabs_focused: false,
+            tabs_cursor: None,
             open_editors,
             decorations: Default::default(),
             grid_geometry: Default::default(),

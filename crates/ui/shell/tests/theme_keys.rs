@@ -10,6 +10,15 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The sync item and the Source Control "..." menu (scm_sync.rs, statusbar.rs,
+    // context_menus.rs): a setting, a status entry id and the git extension's menu ids.
+    "git.enableStatusBarSync",
+    "status.scm.1",
+    "git.changes",
+    "git.pullpush",
+    "git.remotes",
+    "git.tags",
+    "git.clone",
     // The remote commands (git_remote.rs, scm.rs): git settings.
     "git.ignoreRebaseWarning",
     "git.confirmForcePush",

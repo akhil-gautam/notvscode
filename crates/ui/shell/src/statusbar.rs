@@ -311,6 +311,19 @@ impl Workbench {
                 kind: Kind::Standard,
             });
         }
+        if let Some(item) = self.scm_sync_item() {
+            model.set(StatusEntry {
+                id: "status.scm.1",
+                name: "Git Sync",
+                align: Align::Left,
+                // Right after the checkout item (`Zm.commands`: checkout, then sync).
+                priority: 9999.,
+                text: item.text,
+                tooltip: Some(item.tooltip),
+                command: item.command,
+                kind: Kind::Standard,
+            });
+        }
         let counts = self.problem_counts();
         let mut text = format!(
             "$(error) {} $(warning) {}",
@@ -530,6 +543,7 @@ fn content_selector(id: &str) -> String {
     match id {
         "status.problems" => "status-problems",
         "status.scm.0" => "status-branch",
+        "status.scm.1" => "status-sync",
         "status.workspaceTrust" => "status-restricted-mode",
         other => other,
     }
@@ -575,7 +589,10 @@ impl Workbench {
                     .into_iter()
                     .map(|part| match part {
                         TextPart::Text(text) => SharedString::from(text).into_any_element(),
-                        TextPart::Icon(name) => match Icon::by_name(&name) {
+                        // `$(sync~spin)`: the icon without its spin (it is not animated).
+                        TextPart::Icon(name) => match Icon::by_name(
+                            name.split_once('~').map_or(name.as_str(), |(base, _)| base),
+                        ) {
                             Some(i) => {
                                 let selector = icon_selector(&name);
                                 icon(i, px(l::STATUS_ICON), fg)

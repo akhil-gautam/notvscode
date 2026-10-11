@@ -9,7 +9,7 @@ use crate::{
 use gpui::{Context, Focusable, Window};
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_icons::Icon;
-use nv_scm::{RepoState, Repository, ScmError};
+use nv_scm::{BranchInfo, Remote, RepoState, Repository, ScmError};
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -56,6 +56,13 @@ pub struct Scm {
     pub smart_commit: Option<bool>,
     /// The network operation in flight (one at a time).
     pub(crate) remote_op: Option<crate::git_remote::RemoteOp>,
+    /// The checked-out branch and its upstream, and the remotes, from the last refresh (the
+    /// sync item and the publish / sync button read them).
+    pub branch: Option<BranchInfo>,
+    pub remotes: Vec<Remote>,
+    /// A checkout or commit the window started and is waiting for.
+    pub(crate) local_op: Option<crate::scm_sync::LocalOp>,
+    pub(crate) sync: std::cell::RefCell<crate::scm_sync::SyncCache>,
     /// Bumped whenever the status is replaced, so what is derived from it (the tab
     /// decorations) is recomputed then and only then.
     revision: u64,
@@ -173,6 +180,12 @@ impl Workbench {
             }
         };
         self.scm.touch();
+        if !matches!(self.scm.status, ScmStatus::Open { .. }) {
+            self.scm.branch = None;
+            self.scm.remotes.clear();
+        } else if !refresh {
+            self.load_branch_info(window, cx);
+        }
         self.sync_scm_input(cx);
         self.refresh_quick_diffs(window, cx);
         self.refresh_diffs(window, cx);
@@ -180,6 +193,33 @@ impl Workbench {
             self.refresh_scm(window, cx);
         }
         cx.notify();
+    }
+
+    /// Read the branch and the remotes of a repository that was just found (a refresh reads
+    /// them with the status).
+    fn load_branch_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.scm.repository().cloned() else {
+            return;
+        };
+        let generation = self.scm.generation;
+        let scope = self.git_log_scope();
+        let task = cx.background_executor().spawn(async move {
+            scope.run(|| (repo.branch_info().ok(), repo.remotes().unwrap_or_default()))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (branch, remotes) = task.await;
+            update_workbench(&this, cx, |wb, _, cx| {
+                if wb.scm.generation != generation {
+                    return;
+                }
+                wb.scm.branch = branch;
+                wb.scm.remotes = remotes;
+                wb.scm.touch();
+                cx.notify();
+            })
+            .await;
+        })
+        .detach();
     }
 
     /// The folder changed: find its repository on a background thread.
@@ -306,9 +346,17 @@ impl Workbench {
         self.scm.refreshing = true;
         let generation = self.scm.generation;
         let scope = self.git_log_scope();
-        let task = cx
-            .background_executor()
-            .spawn(async move { scope.run(|| repo.state()) });
+        let task = cx.background_executor().spawn(async move {
+            scope.run(|| -> Result<_, ScmError> {
+                let state = repo.state()?;
+                // The sync item reads these: with the status, never a second hop.
+                Ok((
+                    state,
+                    repo.branch_info().ok(),
+                    repo.remotes().unwrap_or_default(),
+                ))
+            })
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -317,10 +365,12 @@ impl Workbench {
                 }
                 wb.scm.refreshing = false;
                 match result {
-                    Ok(new) => {
+                    Ok((new, branch, remotes)) => {
                         if let ScmStatus::Open { state, .. } = &mut wb.scm.status {
                             *state = new;
                         }
+                        wb.scm.branch = branch;
+                        wb.scm.remotes = remotes;
                     }
                     // The repository may have gone (`.git` deleted, the folder moved), or git
                     // failed once: look again, keeping it unless it is really gone.
@@ -443,6 +493,23 @@ impl Workbench {
                 .unwrap_or(default)
         };
         ctx.set_bool("config.git.enabled", setting("git.enabled", true));
+        // The Source Control title menu's rows (`scmProvider == git`, `gitState == idle`).
+        ctx.set(
+            "scmProvider",
+            if self.scm.repository().is_some() {
+                "git"
+            } else {
+                ""
+            },
+        );
+        ctx.set(
+            "gitState",
+            if self.scm.remote_op.is_some() || self.scm.local_op.is_some() {
+                "running"
+            } else {
+                "idle"
+            },
+        );
         ctx.set_bool(
             "config.git.allowForcePush",
             setting("git.allowForcePush", false),

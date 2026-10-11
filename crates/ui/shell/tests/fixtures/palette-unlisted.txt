@@ -280,6 +280,7 @@ workbench.action.terminal.focusNext
 workbench.action.terminal.focusNextPane
 workbench.action.terminal.focusPrevious
 workbench.action.terminal.focusPreviousPane
+workbench.action.terminal.focusTabs
 workbench.action.terminal.kill
 workbench.action.terminal.killAll
 workbench.action.terminal.new

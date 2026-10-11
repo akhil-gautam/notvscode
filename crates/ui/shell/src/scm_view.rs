@@ -226,6 +226,8 @@ pub struct ScmView {
     pub collapsed: HashSet<GroupKind>,
     /// The selected row's file.
     pub selected: Option<(GroupKind, PathBuf)>,
+    /// The group row that has the list's focus (the keyboard moves onto group rows too).
+    pub selected_group: Option<GroupKind>,
     /// The row under the pointer (its actions show, as on the selected row).
     pub(crate) hovered: Option<usize>,
     pub(crate) scroll: UniformListScrollHandle,
@@ -284,6 +286,7 @@ impl Workbench {
             input_focused: false,
             collapsed: HashSet::new(),
             selected: None,
+            selected_group: None,
             hovered: None,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -351,11 +354,14 @@ impl Workbench {
     ) {
         let Some(v) = &mut self.scm.view else { return };
         window.focus(&v.list_focus, cx);
+        v.selected_group = None;
         match row {
             ScmRow::Group(kind) => {
                 if !v.collapsed.remove(&kind) {
                     v.collapsed.insert(kind);
                 }
+                v.selected_group = Some(kind);
+                v.selected = None;
             }
             ScmRow::Resource(kind, ix) => {
                 let Some(r) = self.scm_resource(kind, ix).cloned() else {
@@ -426,7 +432,9 @@ impl Workbench {
                     .overflow_hidden()
                     .child(div().flex_1().min_w_0().child(v.input.clone())),
             );
-        let button = div()
+        let action = self.scm_action_button();
+        let commit_shown = self.scm_commit_button_shown();
+        let commit_button = div()
             .flex_none()
             .h(px(l::SCM_BUTTON_ROW_HEIGHT))
             .pl(px(l::SCM_INPUT_PADDING_LEFT))
@@ -459,6 +467,11 @@ impl Workbench {
                     ))
                     .child("Commit"),
             );
+        let button = match action {
+            Some(a) => Some(self.render_scm_action_button(a, cx)),
+            None if commit_shown => Some(commit_button.into_any_element()),
+            None => None,
+        };
         let count = self.scm_rows().len();
         let list = uniform_list(
             "scm-list",
@@ -482,8 +495,174 @@ impl Workbench {
             .flex_col()
             .child(header)
             .child(input)
-            .child(button)
+            .children(button)
             .child(list)
+            .into_any_element()
+    }
+
+    /// The Changes list has the keyboard focus (the Source Control view is showing).
+    pub(crate) fn scm_list_focused(&self) -> bool {
+        self.sidebar_visible
+            && self.sidebar_view == crate::search_view::SidebarView::Scm
+            && self.scm.view.as_ref().is_some_and(|v| v.list_focused)
+    }
+
+    /// The focused row of the Changes list: the selected file or group.
+    fn scm_focused_row(&self, rows: &[ScmRow]) -> Option<usize> {
+        let v = self.scm.view.as_ref()?;
+        rows.iter().position(|row| match *row {
+            ScmRow::Group(kind) => v.selected_group == Some(kind),
+            ScmRow::Resource(kind, i) => v.selected.as_ref().is_some_and(|(k, path)| {
+                *k == kind && self.scm_resource(kind, i).is_some_and(|r| &r.path == path)
+            }),
+        })
+    }
+
+    /// Put the focus on `row` (a move does not open the file; Enter does).
+    fn scm_focus_row(&mut self, row: ScmRow, index: usize) {
+        let path = match row {
+            ScmRow::Resource(kind, i) => self.scm_resource(kind, i).map(|r| (kind, r.path.clone())),
+            ScmRow::Group(_) => None,
+        };
+        let Some(v) = &mut self.scm.view else { return };
+        match row {
+            ScmRow::Group(kind) => {
+                v.selected_group = Some(kind);
+                v.selected = None;
+            }
+            ScmRow::Resource(..) => {
+                v.selected_group = None;
+                v.selected = path;
+            }
+        }
+        v.scroll
+            .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+    }
+
+    /// A `list.*` command on the Changes tree: moves over the group and file rows, Enter
+    /// opens the file or folds the group, left and right fold and unfold a group (left on a
+    /// file goes to its group).
+    pub(crate) fn scm_list_command(
+        &mut self,
+        command: crate::lists::ListCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::lists::ListCommand as C;
+        let rows = self.scm_rows();
+        let current = self.scm_focused_row(&rows);
+        match command {
+            C::Move(mv) => {
+                if let Some(ix) = crate::lists::move_row(current, rows.len(), mv) {
+                    self.scm_focus_row(rows[ix], ix);
+                }
+            }
+            C::Select | C::ToggleExpand => {
+                if let Some(ix) = current {
+                    self.click_scm_row(rows[ix], false, window, cx);
+                    return;
+                }
+            }
+            C::Expand | C::Collapse => {
+                let Some(ix) = current else { return };
+                match rows[ix] {
+                    ScmRow::Group(kind) => {
+                        if let Some(v) = &mut self.scm.view {
+                            if command == C::Collapse {
+                                v.collapsed.insert(kind);
+                            } else {
+                                v.collapsed.remove(&kind);
+                            }
+                        }
+                    }
+                    ScmRow::Resource(kind, _) if command == C::Collapse => {
+                        if let Some(g) = rows.iter().position(|r| *r == ScmRow::Group(kind)) {
+                            self.scm_focus_row(rows[g], g);
+                        }
+                    }
+                    ScmRow::Resource(..) => {}
+                }
+            }
+            C::CollapseAll => {
+                if let Some(v) = &mut self.scm.view {
+                    v.collapsed.extend(GroupKind::ALL);
+                    // The focus follows onto the group of a file that is now hidden.
+                    if let Some((kind, _)) = v.selected.take() {
+                        v.selected_group = Some(kind);
+                    }
+                }
+            }
+            C::Clear => {
+                if let Some(v) = &mut self.scm.view {
+                    v.selected = None;
+                    v.selected_group = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The publish or sync button (`getPublishBranchActionButton`, `getSyncChangesActionButton`):
+    /// the commit button's box with the button's title.
+    fn render_scm_action_button(
+        &self,
+        button: crate::scm_sync::ActionButton,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use crate::statusbar::{TextPart, parse_icon_text};
+        let t = cx.theme();
+        let fg = color(t, "button.foreground");
+        let command = button.command;
+        let enabled = button.enabled;
+        let tooltip = button.tooltip.clone();
+        let parts = parse_icon_text(&button.title)
+            .into_iter()
+            .map(|part| match part {
+                TextPart::Text(text) => {
+                    SharedString::from(text.trim().to_string()).into_any_element()
+                }
+                TextPart::Icon(name) => {
+                    // `$(sync~spin)`: the icon without its spin.
+                    let base = name.split_once('~').map_or(name.as_str(), |(b, _)| b);
+                    match Icon::by_name(base) {
+                        Some(i) => icon(i, px(l::TOOLBAR_ICON), fg).into_any_element(),
+                        None => SharedString::from(format!("$({name})")).into_any_element(),
+                    }
+                }
+            });
+        div()
+            .flex_none()
+            .h(px(l::SCM_BUTTON_ROW_HEIGHT))
+            .pl(px(l::SCM_INPUT_PADDING_LEFT))
+            .pr(px(l::LIST_ROW_INSET + l::SCM_ROW_PADDING_RIGHT))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("scm-action-button")
+                    .debug_selector(|| "scm-action-button".into())
+                    .flex_1()
+                    .h(px(l::SCM_BUTTON_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(l::tokens::SPACING_4))
+                    .rounded(px(l::tokens::RADIUS_SMALL))
+                    .bg(color(t, "button.background"))
+                    .text_color(fg)
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| crate::code_actions::ReasonTip(tooltip.clone()))
+                            .into()
+                    })
+                    .when(!enabled, |d| d.opacity(0.4))
+                    .when(enabled, |d| {
+                        d.hover(|d| d.bg(color(t, "button.hoverBackground")))
+                            .on_click(cx.listener(move |wb, _, window, cx| {
+                                wb.run_command(command, window, cx)
+                            }))
+                    })
+                    .children(parts),
+            )
             .into_any_element()
     }
 
@@ -502,7 +681,7 @@ impl Workbench {
                 let path = self.scm_resource(kind, i).map(|r| r.path.clone());
                 path.is_some() && view.and_then(|v| v.selected.clone()) == path.map(|p| (kind, p))
             }
-            ScmRow::Group(_) => false,
+            ScmRow::Group(kind) => view.is_some_and(|v| v.selected_group == Some(kind)),
         };
         let base = div()
             .id(("scm-row", ix))
@@ -793,6 +972,53 @@ impl Workbench {
                 .on_click(cx.listener(move |wb, _, window, cx| wb.run_command(command, window, cx)))
                 .into_any_element()
         })
+        .chain(std::iter::once(
+            div()
+                .id("scm-title-more")
+                .debug_selector(|| "scm-title-more".into())
+                .relative()
+                .size(px(l::TOOLBAR_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(l::LIST_ROW_RADIUS))
+                .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+                .child(icon(
+                    Icon::Ellipsis,
+                    px(l::TOOLBAR_ICON),
+                    color(t, "icon.foreground"),
+                ))
+                .child(self.track_bounds("scm-title-more", 0))
+                .on_click(cx.listener(|wb, ev: &gpui::ClickEvent, window, cx| {
+                    let anchor = wb.button_anchor("scm-title-more", 0, ev.position());
+                    wb.show_scm_menu(anchor, window, cx)
+                }))
+                .into_any_element(),
+        ))
         .collect()
+    }
+
+    /// The "..." menu of the view's title (`MenuId.SCMTitle`).
+    pub(crate) fn show_scm_menu(
+        &mut self,
+        anchor: nv_widgets::context_menu::Rect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut keys = self.overflow_keys();
+        self.write_scm_context(&mut keys);
+        self.show_context_menu(
+            crate::context_menus::MenuRequest {
+                menu: crate::context_menus::SCM_TITLE,
+                keys,
+                args: nv_command::Args::none(),
+                anchor,
+                restore: crate::context_menus::Restore::Previous,
+                label_arg: None,
+                target: crate::context_menus::MenuTarget::Global,
+            },
+            window,
+            cx,
+        );
     }
 }

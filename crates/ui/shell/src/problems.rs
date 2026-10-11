@@ -25,7 +25,7 @@ pub struct ProblemsView {
     pub collapsed: HashSet<PathBuf>,
     /// The selected row: a file, or one of its markers.
     pub selected: Option<(PathBuf, Option<usize>)>,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
     cache: RefCell<Option<ProblemsCache>>,
     /// How often the files' markers were sorted (they are again only when the store's
     /// version changes).
@@ -130,6 +130,77 @@ impl Workbench {
         file.markers.get(index).cloned()
     }
 
+    /// A `list.*` command on the Problems tree: moves over the rows, Enter opens the problem
+    /// or folds the file, left and right fold and unfold a file (left on a problem goes to its
+    /// file).
+    pub(crate) fn problems_list_command(
+        &mut self,
+        command: crate::lists::ListCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::lists::ListCommand as C;
+        let rows = self.problem_rows();
+        let current = self.problems.selected.as_ref().and_then(|(path, marker)| {
+            rows.iter().position(|row| match row {
+                ProblemRow::File(p) => marker.is_none() && p == path,
+                ProblemRow::Marker(p, i) => p == path && *marker == Some(*i),
+            })
+        });
+        let select = |wb: &mut Workbench, ix: usize| {
+            wb.problems.selected = Some(match &rows[ix] {
+                ProblemRow::File(p) => (p.clone(), None),
+                ProblemRow::Marker(p, i) => (p.clone(), Some(*i)),
+            });
+            wb.problems
+                .scroll
+                .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
+        };
+        match command {
+            C::Move(mv) => {
+                if let Some(ix) = crate::lists::move_row(current, rows.len(), mv) {
+                    select(self, ix);
+                }
+            }
+            C::Select | C::ToggleExpand => {
+                if let Some(ix) = current {
+                    self.open_problem_row(rows[ix].clone(), false, window, cx);
+                }
+            }
+            C::Expand => {
+                if let Some(ProblemRow::File(p)) = current.map(|ix| &rows[ix]) {
+                    self.problems.collapsed.remove(p);
+                }
+            }
+            C::Collapse => match current.map(|ix| &rows[ix]) {
+                Some(ProblemRow::File(p)) => {
+                    self.problems.collapsed.insert(p.clone());
+                }
+                Some(ProblemRow::Marker(p, _)) => {
+                    if let Some(g) = rows.iter().position(|r| *r == ProblemRow::File(p.clone())) {
+                        select(self, g);
+                    }
+                }
+                None => {}
+            },
+            C::CollapseAll => {
+                let files: Vec<PathBuf> = rows
+                    .iter()
+                    .filter_map(|r| match r {
+                        ProblemRow::File(p) => Some(p.clone()),
+                        ProblemRow::Marker(..) => None,
+                    })
+                    .collect();
+                if let Some((path, Some(_))) = self.problems.selected.clone() {
+                    self.problems.selected = Some((path, None));
+                }
+                self.problems.collapsed.extend(files);
+            }
+            C::Clear => self.problems.selected = None,
+        }
+        cx.notify();
+    }
+
     /// A click on a row: a file row toggles, a marker row opens its file at the problem.
     pub fn open_problem_row(
         &mut self,
@@ -138,6 +209,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        window.focus(&self.problems_focus, cx);
         match row {
             ProblemRow::File(path) => {
                 if !self.problems.collapsed.remove(&path) {
@@ -159,7 +231,7 @@ impl Workbench {
     pub(crate) fn render_problems(&self, cx: &Context<Self>) -> AnyElement {
         let (_, rows) = self.problems_cache();
         let count = rows.len();
-        uniform_list(
+        let list = uniform_list(
             "problems",
             count,
             cx.processor(
@@ -171,9 +243,15 @@ impl Workbench {
             ),
         )
         .track_scroll(&self.problems.scroll)
-        .debug_selector(|| "problems-view".into())
-        .flex_1()
-        .into_any_element()
+        .size_full();
+        div()
+            .id("problems-focus")
+            .track_focus(&self.problems_focus)
+            .debug_selector(|| "problems-view".into())
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .into_any_element()
     }
 
     fn render_problem_row(
@@ -201,7 +279,11 @@ impl Workbench {
             .items_center()
             .rounded(px(l::LIST_ROW_RADIUS))
             .text_color(fg)
-            .when(selected, |d| {
+            .when(selected && self.problems_focused, |d| {
+                d.bg(color(t, "list.activeSelectionBackground"))
+                    .text_color(color(t, "list.activeSelectionForeground"))
+            })
+            .when(selected && !self.problems_focused, |d| {
                 d.bg(color(t, "list.inactiveSelectionBackground"))
             })
             .when(!selected, |d| {

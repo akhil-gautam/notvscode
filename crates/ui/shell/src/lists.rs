@@ -3,10 +3,12 @@
 //! act on that list alone (`accessor.get(IListService).lastFocusedList`) and do nothing on a
 //! list that does not support them.
 //!
-//! The other lists of the workbench (search results, source control, problems, references,
-//! peek, the breadcrumb picker, quick input, the terminal tabs) take their keys in their own
-//! element's key handler, which only runs while that element has the focus, and never set
-//! `listFocus`; the `list.*` commands find no list there and do nothing.
+//! The Changes list of Source Control, the Problems tree and the terminal tabs list are
+//! registered here too (they hold the keyboard focus like the Explorer's tree). The other
+//! lists of the workbench (search results, references, peek, the breadcrumb picker, quick
+//! input) take their keys in their own element's key handler, which only runs while that
+//! element has the focus, and never set `listFocus`; the `list.*` commands find no list there
+//! and do nothing.
 use crate::commands::register_on_workbench as register;
 use crate::globals::AppHandler;
 use crate::workbench::Workbench;
@@ -27,6 +29,34 @@ pub enum FocusedList {
     NotificationToast,
     /// The Keyboard Shortcuts editor's table.
     Keybindings,
+    /// The Source Control view's Changes tree (group rows and files).
+    Scm,
+    /// The Problems panel's tree (files and their markers).
+    Problems,
+    /// The terminal tabs list.
+    TerminalTabs,
+}
+
+/// How many rows `list.focusPageDown` and `list.focusPageUp` move.
+const PAGE_ROWS: usize = 10;
+
+/// The row a move lands on, with `len` rows and `current` the focused one (none: the first
+/// row for a move down, the last for a move up). `None` when there are no rows.
+pub(crate) fn move_row(current: Option<usize>, len: usize, mv: ListMove) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    Some(match (mv, current) {
+        (ListMove::First, _) => 0,
+        (ListMove::Last, _) => last,
+        (ListMove::Down, None) | (ListMove::PageDown, None) => 0,
+        (ListMove::Up, None) | (ListMove::PageUp, None) => last,
+        (ListMove::Down, Some(i)) => (i + 1).min(last),
+        (ListMove::Up, Some(i)) => i.saturating_sub(1),
+        (ListMove::PageDown, Some(i)) => (i + PAGE_ROWS).min(last),
+        (ListMove::PageUp, Some(i)) => i.saturating_sub(PAGE_ROWS),
+    })
 }
 
 /// A move of the focus within a list (the `list.focus*` commands).
@@ -68,6 +98,12 @@ impl Workbench {
             Some(FocusedList::OpenEditors)
         } else if self.explorer_focused && self.explorer.is_some() {
             Some(FocusedList::Explorer)
+        } else if self.scm_list_focused() {
+            Some(FocusedList::Scm)
+        } else if self.problems_focused && self.panel_visible {
+            Some(FocusedList::Problems)
+        } else if self.tabs_focused && self.panel_visible {
+            Some(FocusedList::TerminalTabs)
         } else {
             None
         }
@@ -87,8 +123,11 @@ impl Workbench {
             Some(
                 FocusedList::NotificationCenter
                 | FocusedList::NotificationToast
-                | FocusedList::Keybindings,
+                | FocusedList::Keybindings
+                | FocusedList::TerminalTabs,
             ) => true,
+            Some(FocusedList::Scm) => !self.scm_rows().is_empty(),
+            Some(FocusedList::Problems) => !self.problem_rows().is_empty(),
             None => false,
         };
         keys.set_bool("listHasSelectionOrFocus", has_selection_or_focus);
@@ -119,6 +158,9 @@ impl Workbench {
             // The table moves its selection; Enter (`list.select`) opens the row, which is
             // what the table's `onDidOpen` does with it.
             Some(FocusedList::Keybindings) => self.keybindings_list_command(command, window, cx),
+            Some(FocusedList::Scm) => self.scm_list_command(command, window, cx),
+            Some(FocusedList::Problems) => self.problems_list_command(command, window, cx),
+            Some(FocusedList::TerminalTabs) => self.terminal_tabs_list_command(command, window, cx),
         }
     }
 }
