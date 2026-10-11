@@ -4035,6 +4035,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_output"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nv_palette"
 version = "0.1.0"
 dependencies = [
@@ -4124,6 +4131,7 @@ dependencies = [
  "nv_jsonrpc",
  "nv_keymap",
  "nv_lsp",
+ "nv_output",
  "nv_palette",
  "nv_review",
  "nv_scm",

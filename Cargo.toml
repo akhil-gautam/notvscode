@@ -71,6 +71,7 @@ nv_display = { path = "crates/core/display" }
 nv_editor = { path = "crates/core/editor" }
 nv_fs = { path = "crates/core/fs" }
 nv_git = { path = "crates/core/git" }
+nv_output = { path = "crates/core/output" }
 nv_syntax = { path = "crates/core/syntax" }
 nv_regex = { path = "crates/core/regex" }
 nv_jsonc = { path = "crates/core/jsonc" }

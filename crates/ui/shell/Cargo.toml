@@ -21,6 +21,7 @@ nv_icons.workspace = true
 nv_jsonc.workspace = true
 nv_keymap.workspace = true
 nv_lsp.workspace = true
+nv_output.workspace = true
 nv_palette.workspace = true
 nv_scm.workspace = true
 nv_settings.workspace = true
