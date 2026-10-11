@@ -677,8 +677,8 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
             "Open Editors",
             "✓ Folders~",
             "|",
-            "Move Primary Side Bar Right",
             "Activity Bar Position > [✓ Default, Hidden]",
+            "Move Primary Side Bar Right",
             "Hide Primary Side Bar"
         ]
     );
@@ -696,8 +696,8 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
             "Open Editors",
             "✓ Folders~",
             "|",
-            "Move Primary Side Bar Left",
             "Activity Bar Position > [✓ Default, Hidden]",
+            "Move Primary Side Bar Left",
             "Hide Primary Side Bar"
         ]
     );

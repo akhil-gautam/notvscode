@@ -309,18 +309,6 @@ const APPEARANCE: &[Item] = &[
     ),
     t("Panel", "workbench.action.togglePanel", "panelVisible"),
     SEP,
-    // Group 3_workbench_layout_move, order 2: one item that runs `toggleSidebarPosition`, its
-    // title naming the side the bar moves to (by `config.workbench.sideBar.location`).
-    v(
-        "Move Primary Side Bar Right",
-        "workbench.action.toggleSidebarPosition",
-        "config.workbench.sideBar.location != right",
-    ),
-    v(
-        "Move Primary Side Bar Left",
-        "workbench.action.toggleSidebarPosition",
-        "config.workbench.sideBar.location == right",
-    ),
     sub(
         "Activity Bar Position",
         &[
@@ -345,6 +333,18 @@ const APPEARANCE: &[Item] = &[
                 "config.workbench.activityBar.location == hidden",
             ),
         ],
+    ),
+    // Group 3_workbench_layout_move, order 2, after Activity Bar Position (equal order: `compareMenuItems` goes on to the title): one item that runs `toggleSidebarPosition`, its
+    // title naming the side the bar moves to (by `config.workbench.sideBar.location`).
+    v(
+        "Move Primary Side Bar Right",
+        "workbench.action.toggleSidebarPosition",
+        "config.workbench.sideBar.location != right",
+    ),
+    v(
+        "Move Primary Side Bar Left",
+        "workbench.action.toggleSidebarPosition",
+        "config.workbench.sideBar.location == right",
     ),
     sub(
         "Panel Position",

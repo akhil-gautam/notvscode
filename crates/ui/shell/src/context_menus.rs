@@ -149,6 +149,13 @@ const fn sub(
 }
 
 /// The registry: VS Code's rows for the commands this app implements.
+/// `String.prototype.localeCompare` for menu titles: case-insensitive first, the case breaking
+/// a tie (lower case first, as ICU does).
+fn locale_compare(a: &str, b: &str) -> Ordering {
+    let fold = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<Vec<_>>();
+    fold(a).cmp(&fold(b)).then_with(|| b.cmp(a))
+}
+
 pub const MENU_ITEMS: &[MenuItem] = &[
     // MenuId.EditorContext
     cmd(
@@ -1052,8 +1059,8 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "config.workbench.sideBar.location == right",
         "",
     ),
-    // "Activity Bar Position" (`3_workbench_layout_move`, order 1, registered after the move
-    // rows) and "Hide Primary Side Bar" (`toggleSidebarVisibility`, order 2, `sideBarVisible`).
+    // "Activity Bar Position" (`3_workbench_layout_move`, order 1, ahead of the move row: equal
+    // orders are broken by title) and "Hide Primary Side Bar" (`toggleSidebarVisibility`, order 2, `sideBarVisible`).
     sub(
         VIEW_CONTAINER_TITLE_CONTEXT,
         ACTIVITY_BAR_POSITION_MENU,
@@ -1231,7 +1238,10 @@ pub fn build_menu(
         })
         .collect();
     rows.sort_by(|a, b| {
-        group_cmp(a.group, b.group).then(a.order.partial_cmp(&b.order).unwrap_or(Ordering::Equal))
+        // `compareMenuItems`: group, then order, then the titles (`localeCompare`).
+        group_cmp(a.group, b.group)
+            .then(a.order.partial_cmp(&b.order).unwrap_or(Ordering::Equal))
+            .then_with(|| locale_compare(a.title, b.title))
     });
     let mut entries = Vec::with_capacity(rows.len() * 2);
     let mut previous: Option<&str> = None;
