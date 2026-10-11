@@ -57,6 +57,8 @@ pub const VIEW_CONTAINER_TITLE: MenuId = MenuId("ViewContainerTitle");
 pub const VIEWS_SUBMENU: MenuId = MenuId("Views");
 /// Right click on a view container's title (`MenuId.ViewContainerTitleContext`).
 pub const VIEW_CONTAINER_TITLE_CONTEXT: MenuId = MenuId("ViewContainerTitleContext");
+/// The "Activity Bar Position" submenu (`MenuId.ActivityBarPositionMenu`).
+pub const ACTIVITY_BAR_POSITION_MENU: MenuId = MenuId("ActivityBarPositionMenu");
 /// Right click on a view's header (`MenuId.ViewTitleContext`).
 pub const VIEW_TITLE_CONTEXT: MenuId = MenuId("ViewTitleContext");
 /// The panel title's "..." (`MenuId.PanelTitle` minus its `navigation` group).
@@ -1048,6 +1050,42 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "3_workbench_layout_move",
         1.,
         "config.workbench.sideBar.location == right",
+        "",
+    ),
+    // "Activity Bar Position" (`3_workbench_layout_move`, order 1, registered after the move
+    // rows) and "Hide Primary Side Bar" (`toggleSidebarVisibility`, order 2, `sideBarVisible`).
+    sub(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        ACTIVITY_BAR_POSITION_MENU,
+        "Activity Bar Position",
+        "3_workbench_layout_move",
+        1.,
+    ),
+    cmd(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        "workbench.action.toggleSidebarVisibility",
+        "Hide Primary Side Bar",
+        "3_workbench_layout_move",
+        2.,
+        "sideBarVisible",
+        "",
+    ),
+    toggle(
+        ACTIVITY_BAR_POSITION_MENU,
+        "workbench.action.activityBarLocation.default",
+        "Default",
+        "",
+        1.,
+        "config.workbench.activityBar.location == default",
+        "",
+    ),
+    toggle(
+        ACTIVITY_BAR_POSITION_MENU,
+        "workbench.action.activityBarLocation.hide",
+        "Hidden",
+        "",
+        4.,
+        "config.workbench.activityBar.location == hidden",
         "",
     ),
     // MenuId.ViewTitleContext: "Hide '<view>'" (`1_hide`, `view == X && X.visible`; `{0}` is

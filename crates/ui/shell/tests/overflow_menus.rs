@@ -677,7 +677,9 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
             "Open Editors",
             "✓ Folders~",
             "|",
-            "Move Primary Side Bar Right"
+            "Move Primary Side Bar Right",
+            "Activity Bar Position > [✓ Default, Hidden]",
+            "Hide Primary Side Bar"
         ]
     );
     choose(&h, cx, "Move Primary Side Bar Right");
@@ -694,8 +696,15 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
             "Open Editors",
             "✓ Folders~",
             "|",
-            "Move Primary Side Bar Left"
+            "Move Primary Side Bar Left",
+            "Activity Bar Position > [✓ Default, Hidden]",
+            "Hide Primary Side Bar"
         ]
+    );
+    choose(&h, cx, "Hide Primary Side Bar");
+    assert!(
+        !h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap(),
+        "the row runs toggleSidebarVisibility"
     );
 }
 

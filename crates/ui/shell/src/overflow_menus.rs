@@ -91,6 +91,11 @@ impl Workbench {
             "config.workbench.sideBar.location",
             self.sidebar_position().as_str(),
         );
+        keys.set(
+            "config.workbench.activityBar.location",
+            self.activity_bar_location.as_str(),
+        );
+        keys.set_bool("sideBarVisible", self.sidebar_visible);
         keys.set_bool("editorPartMultipleEditorGroups", self.groups.len() > 1);
         keys.set_bool("editorPartMaximizedEditorGroup", self.groups.is_maximized());
         let visible_views = self.visible_explorer_views();
