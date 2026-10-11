@@ -494,7 +494,7 @@ fn push_sends_the_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_force_push_asks_and_uses_the_lease(cx: &mut TestAppContext) {
+fn a_force_push_is_refused_until_the_setting_allows_it(cx: &mut TestAppContext) {
     let h = setup(cx);
     let root = scratch();
     let bare = with_origin(&h, cx, root.path());
@@ -506,7 +506,35 @@ fn a_force_push_asks_and_uses_the_lease(cx: &mut TestAppContext) {
         "off by default: {:?}",
         notifications(&h, cx)
     );
-    let _ = bare;
+    assert!(
+        cx.pending_prompt().is_none(),
+        "refused, so nothing to confirm"
+    );
+    assert!(!log_has(&h, cx, "--force"), "nothing was pushed");
+    assert_ne!(rev(&bare, "main"), rev(&h.dir, "HEAD"));
+}
+
+/// A window with `git.allowForcePush` and `extra`, a pushed repository whose last commit was
+/// then rewritten (so a plain push is refused and a force push is needed).
+fn rewritten(
+    cx: &mut TestAppContext,
+    extra: &str,
+) -> (Harness, [tempfile::TempDir; 2], PathBuf, PathBuf) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(
+        &settings,
+        format!(r#"{{"git.allowForcePush": true{extra}}}"#),
+    )
+    .unwrap();
+    let s = settings.clone();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, s));
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    git(&h.dir, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    open_folder(&h, cx, &h.dir);
+    // The folders live as long as the caller holds them.
+    (h, [dir, root], bare, settings)
 }
 
 #[gpui::test]
@@ -542,7 +570,82 @@ fn force_push_confirms_and_can_stop_asking(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn declining_the_force_push_confirmation_pushes_nothing(cx: &mut TestAppContext) {
+    let (h, _root, bare, settings) = rewritten(cx, "");
+    run(&h, cx, "git.pushForce");
+    assert!(cx.pending_prompt().is_some(), "asked first");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(!log_has(&h, cx, "--force"));
+    assert_ne!(rev(&bare, "main"), rev(&h.dir, "HEAD"));
+    let written = std::fs::read_to_string(&settings).unwrap();
+    assert!(!written.contains("confirmForcePush"), "{written}");
+}
+
+#[gpui::test]
+fn after_dont_ask_again_the_next_force_push_runs_without_asking(cx: &mut TestAppContext) {
+    let (h, _root, bare, _settings) = rewritten(cx, "");
+    run(&h, cx, "git.pushForce");
+    cx.simulate_prompt_answer("OK, Don't Ask Again");
+    until(&h, cx, "force pushed", |h, cx| {
+        log_has(h, cx, "--force-with-lease")
+    });
+    git(&h.dir, &["commit", "-q", "--amend", "-m", "again"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.pushForce");
+    until(&h, cx, "pushed again", |_, _| {
+        rev(&bare, "main") == rev(&h.dir, "HEAD")
+    });
+    assert!(cx.pending_prompt().is_none(), "no second question");
+}
+
+#[gpui::test]
+fn without_the_lease_setting_a_force_push_uses_plain_force(cx: &mut TestAppContext) {
+    let (h, _root, bare, _settings) = rewritten(
+        cx,
+        r#", "git.useForcePushWithLease": false, "git.confirmForcePush": false"#,
+    );
+    run(&h, cx, "git.pushForce");
+    until(&h, cx, "pushed", |_, _| {
+        rev(&bare, "main") == rev(&h.dir, "HEAD")
+    });
+    let pushes: Vec<String> = git_log(&h, cx)
+        .into_iter()
+        .filter(|l| l.contains("> git push"))
+        .collect();
+    assert!(pushes.iter().any(|l| l.contains("--force")), "{pushes:?}");
+    assert!(
+        pushes.iter().all(|l| !l.contains("--force-with-lease")),
+        "{pushes:?}"
+    );
+}
+
 // ---- publish and sync ----
+
+#[gpui::test]
+fn sync_to_a_read_only_remote_pulls_without_asking_and_pushes_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let bare = with_origin(&h, cx, root.path());
+    advance(root.path(), &bare, "b.txt");
+    git(&h.dir, &["config", "pull.rebase", "false"]);
+    git(&h.dir, &["config", "remote.origin.pushurl", "no_push"]);
+    h.file("c.txt", "c\n");
+    commit_all(&h.dir, "local");
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.sync");
+    assert!(
+        cx.pending_prompt().is_none(),
+        "a read-only remote needs no confirmation"
+    );
+    until(&h, cx, "pulled", |h, _| h.dir.join("b.txt").exists());
+    cx.run_until_parked();
+    assert!(!log_has(&h, cx, "> git push"));
+    assert_ne!(rev(&bare, "main"), rev(&h.dir, "HEAD"));
+}
 
 #[gpui::test]
 fn sync_on_a_detached_head_asks_for_a_branch(cx: &mut TestAppContext) {
