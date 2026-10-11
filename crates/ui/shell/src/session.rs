@@ -328,7 +328,7 @@ impl Workbench {
             if ZenSettings::read(&self.settings).restore {
                 self.restore_zen_mode(Some(ZenExit::from_session(saved)), window, cx);
             } else {
-                self.drop_saved_zen_mode(saved);
+                self.drop_saved_zen_mode(saved, window, cx);
             }
         }
         let empty = self.groups.groups().iter().all(|g| g.tabs().is_empty());

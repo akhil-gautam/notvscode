@@ -223,12 +223,29 @@ impl Workbench {
     }
 
     /// A saved Zen Mode state with `zenMode.restore` off: the window does not start in Zen
-    /// Mode, but the parts Zen Mode had hidden come back.
-    pub(crate) fn drop_saved_zen_mode(&mut self, saved: &ZenSession) {
+    /// Mode, and the exit that would have run does: the parts Zen Mode had hidden come back,
+    /// the layout is un-centred, Do Not Disturb goes off and full screen is left
+    /// (`toggleZenMode` leaving, with the stored `ZEN_MODE_EXIT_INFO`).
+    pub(crate) fn drop_saved_zen_mode(
+        &mut self,
+        saved: &ZenSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let exit = ZenExit::from_session(saved);
         self.panel_visible |= exit.was_panel;
         self.aux_visible |= exit.was_aux;
         self.sidebar_visible |= exit.was_sidebar;
+        if exit.to_centered {
+            self.set_centered(false, window, cx);
+        }
+        if exit.handle_dnd {
+            self.set_do_not_disturb(false, cx);
+        }
+        if exit.to_full_screen && window.is_fullscreen() {
+            window.toggle_fullscreen();
+            self.fullscreen = window.is_fullscreen();
+        }
     }
 
     fn enter_zen_mode(

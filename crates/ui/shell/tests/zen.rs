@@ -577,6 +577,46 @@ fn a_saved_zen_mode_with_restore_off_does_not_start_in_it_but_shows_the_parts(
     assert!(parts(&h, cx).0, "the side bar is not left hidden for good");
 }
 
+/// `zenMode.restore` off: the saved Zen Mode runs the whole exit (`toggleZenMode` leaving):
+/// Do Not Disturb goes off and full screen is left, not only the parts shown again.
+#[gpui::test]
+fn a_saved_zen_mode_with_restore_off_runs_the_full_exit(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a(&h, cx);
+    run(&h, cx, "workbench.action.toggleZenMode");
+    let saved = h.window.update(cx, |wb, _, _| wb.layout_state()).unwrap();
+    assert!(
+        saved
+            .zen
+            .as_ref()
+            .is_some_and(|z| z.handle_notification_do_not_disturb && z.transitioned_to_full_screen)
+    );
+    // What the first session left behind: Do Not Disturb on and the window full screen.
+    set(&h, cx, r#"{"zenMode.restore": false}"#);
+    assert!(dnd(&h, cx));
+    assert!(full(&h, cx));
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.toggle_zen_mode(window, cx);
+            wb.set_do_not_disturb(true, cx);
+            window.toggle_fullscreen();
+        })
+        .unwrap();
+    assert!(full(&h, cx));
+    h.window
+        .update(cx, |wb, window, cx| {
+            let ws = nv_workspace::session::WindowSession {
+                layout: saved,
+                ..Default::default()
+            };
+            wb.restore_session(ws, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!dnd(&h, cx), "Do Not Disturb is off");
+    assert!(!full(&h, cx), "full screen is left");
+}
+
 #[gpui::test]
 fn toggling_zen_mode_with_a_quick_pick_open_does_not_steal_the_keyboard(cx: &mut TestAppContext) {
     let h = setup(cx);
