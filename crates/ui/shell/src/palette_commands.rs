@@ -1,7 +1,10 @@
-//! The commands VS Code 1.140.0 lists in its Command Palette, generated from its bundle by
+//! The commands VS Code lists in its Command Palette, generated from its bundle by
 //! `scripts/gen_palette_fixture.py` into `palette_commands.tsv` (one row per command id:
-//! category, title, source, state). The palette shows a registered command only when VS Code
-//! shows its id, under VS Code's own "Category: Title" label.
+//! category, title, source, state, when). The palette shows a registered command only when VS
+//! Code shows its id, under VS Code's own "Category: Title" label, and a `conditional` one only
+//! while its `when` (the menu item's `when` and the command's `precondition`, joined) holds in
+//! the live context keys: a key nothing set is false.
+use nv_keymap::{ContextKeys, WhenExpr};
 use std::{collections::HashMap, sync::OnceLock};
 
 /// Where VS Code gets the entry from.
@@ -30,6 +33,9 @@ pub struct VsCodeCommand {
     pub title: &'static str,
     pub source: Source,
     pub state: State,
+    /// The clause of a `conditional` entry in VS Code's serialised form; empty for the others
+    /// and for the entries whose clause the generator could not read.
+    pub when: &'static str,
 }
 
 impl VsCodeCommand {
@@ -47,7 +53,7 @@ const TSV: &str = include_str!("palette_commands.tsv");
 
 type Table = HashMap<&'static str, VsCodeCommand>;
 
-/// The rows of a fixture: `id, category, title, source, state` separated by tabs.
+/// The rows of a fixture: `id, category, title, source, state, when` separated by tabs.
 fn parse(tsv: &'static str) -> Table {
     tsv.lines()
         .filter(|l| !l.starts_with('#') && !l.is_empty())
@@ -63,6 +69,7 @@ fn parse(tsv: &'static str) -> Table {
                 "conditional" => State::Conditional,
                 _ => State::Always,
             };
+            let when = f.next().unwrap_or("");
             Some((
                 id,
                 VsCodeCommand {
@@ -71,6 +78,7 @@ fn parse(tsv: &'static str) -> Table {
                     title,
                     source,
                     state,
+                    when,
                 },
             ))
         })
@@ -95,50 +103,70 @@ pub fn get(id: &str) -> Option<&'static VsCodeCommand> {
 /// view container (VS Code's `~remote.forwardedPorts` is the remote "Open..." action).
 pub const NOT_VS_CODES_COMMAND: [&str; 1] = ["~remote.forwardedPorts"];
 
-/// Commands whose palette entry has a `precondition` (VS Code lists an entry only while it
-/// holds): the symbol navigation actions, until the language server provides them, and the
-/// Workspace Trust commands while trust is on, and the workspace settings while a folder is open.
-pub const REQUIRES_CONTEXT: [(&str, &str); 13] = [
-    (
-        "editor.action.revealDefinition",
-        "editorHasDefinitionProvider",
-    ),
-    (
-        "editor.action.peekDefinition",
-        "editorHasDefinitionProvider",
-    ),
-    (
-        "editor.action.goToImplementation",
-        "editorHasImplementationProvider",
-    ),
-    (
-        "editor.action.peekImplementation",
-        "editorHasImplementationProvider",
-    ),
-    ("editor.action.goToReferences", "editorHasReferenceProvider"),
-    (
-        "editor.action.referenceSearch.trigger",
-        "editorHasReferenceProvider",
-    ),
-    // `precondition: isWorkspaceTrustEnabled && config.security.workspace.trust.enabled == true`;
-    // the key is false when the setting is off.
-    ("workbench.trust.manage", "isWorkspaceTrustEnabled"),
-    ("workbench.trust.configure", "isWorkspaceTrustEnabled"),
-    // `precondition: workbenchState != empty`: a folder is open.
-    (
-        "workbench.action.openWorkspaceSettings",
-        "workspaceFolderCount",
-    ),
-    (
-        "workbench.action.openWorkspaceSettingsFile",
-        "workspaceFolderCount",
-    ),
-    // `when: notificationCenterVisible` / `when: notificationToastsVisible` of the palette entries.
-    ("notifications.hideList", "notificationCenterVisible"),
-    ("notifications.focusToasts", "notificationToastsVisible"),
-    // `menu: [{ id: CommandPalette, when: inKeybindings }]`: only in the Keyboard Shortcuts editor.
-    ("keybindings.editor.clearSearchHistory", "inKeybindings"),
-];
+/// The serialised `when` of the `conditional` row `id`, when the generator could read it.
+pub fn when_of(id: &str) -> Option<&'static str> {
+    table()
+        .get(id)
+        .filter(|c| c.state == State::Conditional && !c.when.is_empty())
+        .map(|c| c.when)
+}
+
+/// Every readable clause, parsed once on first use (the clauses are small; nothing is parsed
+/// until the palette first lists commands).
+fn parsed() -> &'static HashMap<&'static str, WhenExpr> {
+    static PARSED: OnceLock<HashMap<&'static str, WhenExpr>> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        table()
+            .values()
+            .filter(|c| c.state == State::Conditional && !c.when.is_empty())
+            .filter_map(|c| match WhenExpr::parse(c.when) {
+                Ok(e) => Some((c.id, e)),
+                Err(err) => {
+                    tracing::warn!(id = c.id, when = c.when, %err, "palette when does not parse");
+                    None
+                }
+            })
+            .collect()
+    })
+}
+
+/// Whether the entry `id` is listed under the context `ctx`: its clause holds (a clause the
+/// fixture could not read, or no clause, always holds).
+pub fn when_holds(id: &str, ctx: &ContextKeys) -> bool {
+    parsed().get(id).is_none_or(|e| e.eval(ctx))
+}
+
+/// One entry of the Command Palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteRow {
+    pub id: &'static str,
+    /// "Category: Title".
+    pub label: String,
+    /// Its `when` holds in the context: only these rows are listed.
+    pub enabled: bool,
+    /// The keybinding label, filled in by whoever has the keymap.
+    pub keybinding: Option<String>,
+    /// The command is in the history (recently used).
+    pub recent: bool,
+}
+
+/// Every command VS Code can list (not a hidden one), in id order, with whether its `when`
+/// holds in `ctx` and whether `history` (most recent first) has it.
+pub fn palette_rows(ctx: &ContextKeys, history: &[String]) -> Vec<PaletteRow> {
+    let mut rows: Vec<PaletteRow> = table()
+        .values()
+        .filter(|c| c.state != State::Hidden)
+        .map(|c| PaletteRow {
+            id: c.id,
+            label: c.label(),
+            enabled: when_holds(c.id, ctx),
+            keybinding: None,
+            recent: history.iter().any(|h| h == c.id),
+        })
+        .collect();
+    rows.sort_by_key(|r| r.id);
+    rows
+}
 
 /// Whether VS Code can list `id` in the Command Palette.
 pub fn shown_by_vs_code(id: &str) -> bool {
@@ -160,7 +188,7 @@ mod tests {
         let t = parse(
             "# comment\n\
              always_cmd\tCat\tAlways\tmenu\talways\n\
-             when_cmd\t\tConditional\tmenu\tconditional\n\
+             when_cmd\t\tConditional\tmenu\tconditional\ta && !b\n\
              off_cmd\tCat\tOff\tmenu\thidden\n\
              editor_cmd\t\tFormat\teditor\tconditional\n\
              broken\n",

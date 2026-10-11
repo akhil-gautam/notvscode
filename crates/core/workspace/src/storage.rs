@@ -13,8 +13,6 @@ use std::{
 pub const MAX_RECENT: usize = 500;
 /// Editor history entries per folder (VS Code `HistoryService` `MAX_HISTORY_ITEMS`).
 pub const MAX_EDITOR_HISTORY: usize = 200;
-/// `workbench.commandPalette.history`: commands remembered as recently used.
-pub const COMMAND_HISTORY: usize = 50;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -206,10 +204,17 @@ impl Storage {
         self.recent_files.retain(|p| p != path);
     }
 
-    pub fn add_recent_command(&mut self, id: &str) {
+    /// Remember `id` as the most recently used command; `limit` is
+    /// `workbench.commandPalette.history` (0 remembers none).
+    pub fn add_recent_command(&mut self, id: &str, limit: usize) {
         self.recent_commands.retain(|c| c != id);
         self.recent_commands.insert(0, id.to_string());
-        self.recent_commands.truncate(COMMAND_HISTORY);
+        self.recent_commands.truncate(limit);
+    }
+
+    /// The palette's "Remove from Recently Used".
+    pub fn remove_recent_command(&mut self, id: &str) {
+        self.recent_commands.retain(|c| c != id);
     }
 
     /// `workbench.action.clearRecentFiles`: the recent folders and files, and every folder's

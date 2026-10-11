@@ -299,18 +299,13 @@ fn the_trust_commands_are_registered_with_their_titles_and_preconditions(cx: &mu
             && labels.contains(&"Workspaces: Configure Workspace Trust Settings".to_string()),
         "{labels:?}"
     );
-    assert!(
-        nv_shell::palette_commands::REQUIRES_CONTEXT
-            .iter()
-            .any(|(id, key)| *id == "workbench.trust.manage" && *key == "isWorkspaceTrustEnabled")
-    );
-    assert!(
-        nv_shell::palette_commands::REQUIRES_CONTEXT
-            .iter()
-            .any(
-                |(id, key)| *id == "workbench.trust.configure" && *key == "isWorkspaceTrustEnabled"
-            )
-    );
+    for id in ["workbench.trust.manage", "workbench.trust.configure"] {
+        assert!(
+            nv_shell::palette_commands::when_of(id)
+                .is_some_and(|w| w.contains("isWorkspaceTrustEnabled")),
+            "{id}"
+        );
+    }
     set_user_settings(&h, cx, r#"{"security.workspace.trust.enabled": false}"#);
     let labels = listed(&h, cx);
     assert!(

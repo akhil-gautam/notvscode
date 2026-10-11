@@ -28,6 +28,7 @@ fn style() -> QuickPickStyle {
             foreground: c,
             border: c,
             bottom_border: c,
+            row_border_hc: None,
         },
         input_border: c,
         input: TextInputStyle {

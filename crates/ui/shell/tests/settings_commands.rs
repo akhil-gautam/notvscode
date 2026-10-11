@@ -77,7 +77,7 @@ const NOT_REGISTERED: &[&str] = &[
 fn fixture(id: &str) -> Option<(String, String)> {
     TSV.lines().find_map(|l| {
         let f: Vec<&str> = l.split('\t').collect();
-        (f.len() == 5 && f[0] == id).then(|| (f[1].to_string(), f[2].to_string()))
+        (f.len() == 6 && f[0] == id).then(|| (f[1].to_string(), f[2].to_string()))
     })
 }
 
@@ -208,9 +208,7 @@ fn open_workspace_settings_is_unavailable_without_a_folder(cx: &mut TestAppConte
     let h = setup(cx);
     user_settings(cx, &h, "{\n}");
     let gated = |id: &str| {
-        nv_shell::palette_commands::REQUIRES_CONTEXT
-            .iter()
-            .any(|(gated, key)| *gated == id && *key == "workspaceFolderCount")
+        nv_shell::palette_commands::when_of(id).is_some_and(|w| w.contains("workbenchState"))
     };
     assert!(gated("workbench.action.openWorkspaceSettings"));
     assert!(gated("workbench.action.openWorkspaceSettingsFile"));

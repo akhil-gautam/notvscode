@@ -26,7 +26,7 @@ fn fixture() -> BTreeMap<&'static str, Row> {
         .filter(|l| !l.starts_with('#') && !l.is_empty())
         .map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            assert_eq!(f.len(), 5, "{l:?}");
+            assert_eq!(f.len(), 6, "{l:?}");
             let label = if f[1].is_empty() || f[3] == "editor" {
                 f[2].to_string()
             } else {
@@ -136,7 +136,6 @@ const VS_CODE_LISTS_THESE: &[(&str, &str)] = &[
     ),
     ("workbench.action.closeActiveEditor", "View: Close Editor"),
     ("workbench.action.gotoLine", "Go to Line/Column..."),
-    ("editor.action.formatDocument", "Format Document"),
     ("editor.action.commentLine", "Toggle Line Comment"),
     ("copyFilePath", "File: Copy Path of Active File"),
     ("revealFileInOS", "File: Reveal in Finder"),
@@ -200,16 +199,13 @@ fn every_implemented_command_vs_code_lists_is_listed(cx: &mut TestAppContext) {
     let fixture = fixture();
     let registered = registered(cx);
     let listed: BTreeSet<String> = palette(cx, true).into_iter().map(|(id, _)| id).collect();
+    let ctx = support::setup(cx).context(cx);
     let missing: Vec<&String> = registered
         .keys()
         .filter(|id| fixture.get(id.as_str()).is_some_and(|r| !r.hidden))
         .filter(|id| !nv_shell::palette_commands::NOT_VS_CODES_COMMAND.contains(&id.as_str()))
-        // Listed only while a language server provides them (tests/palette.rs checks that).
-        .filter(|id| {
-            !nv_shell::palette_commands::REQUIRES_CONTEXT
-                .iter()
-                .any(|(gated, _)| gated == id)
-        })
+        // Listed only while their `when` holds (tests/palette_when.rs checks that).
+        .filter(|id| nv_shell::palette_commands::when_holds(id, &ctx))
         .filter(|id| !listed.contains(*id))
         .collect();
     assert!(missing.is_empty(), "{missing:#?}");
@@ -275,7 +271,12 @@ fn editor_actions_need_an_open_editor(cx: &mut TestAppContext) {
     );
     let without: BTreeSet<String> = palette(cx, false).into_iter().map(|(id, _)| id).collect();
     let with: BTreeSet<String> = palette(cx, true).into_iter().map(|(id, _)| id).collect();
+    let ctx = support::setup(cx).context(cx);
     for id in &editor_actions {
+        // Listed only while its `when` holds (tests/palette_when.rs).
+        if !nv_shell::palette_commands::when_holds(id, &ctx) {
+            continue;
+        }
         assert!(!without.contains(*id), "{id} is listed without an editor");
         assert!(with.contains(*id), "{id} is not listed with an editor");
     }

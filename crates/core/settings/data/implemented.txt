@@ -161,6 +161,8 @@ window.restoreWindows
 window.zoomLevel
 window.zoomPerWindow
 workbench.colorTheme
+workbench.commandPalette.history
+workbench.commandPalette.preserveInput
 workbench.editor.closeOnFileDelete
 workbench.editor.decorations.badges
 workbench.editor.decorations.colors

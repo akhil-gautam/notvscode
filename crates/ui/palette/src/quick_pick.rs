@@ -97,6 +97,44 @@ pub struct KeybindingLabelStyle {
     pub foreground: Hsla,
     pub border: Hsla,
     pub bottom_border: Hsla,
+    /// `widget.shadow` in the high contrast kinds: the border of a cap in a hovered or focused
+    /// row. `None` in the light and dark kinds, where it is the row's text colour at 30%.
+    pub row_border_hc: Option<Hsla>,
+}
+
+/// How one key cap is painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeycapPaint {
+    /// `None`: no fill.
+    pub background: Option<Hsla>,
+    pub border: Hsla,
+    pub bottom_border: Hsla,
+    /// `None`: the row's text colour.
+    pub foreground: Option<Hsla>,
+}
+
+/// The caps of a row (`.monaco-keybinding-key`): the label's colours, or, in a hovered or
+/// focused row (`row_fg` is its text colour), no fill and the row border.
+pub fn keycap_paint(st: &KeybindingLabelStyle, row_fg: Hsla, in_active_row: bool) -> KeycapPaint {
+    if !in_active_row {
+        return KeycapPaint {
+            background: Some(st.background),
+            border: st.border,
+            bottom_border: st.bottom_border,
+            foreground: Some(st.foreground),
+        };
+    }
+    // `color-mix(in srgb, currentColor 30%, transparent)`.
+    let border = st.row_border_hc.unwrap_or(Hsla {
+        a: row_fg.a * 0.3,
+        ..row_fg
+    });
+    KeycapPaint {
+        background: None,
+        border,
+        bottom_border: border,
+        foreground: None,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +225,14 @@ impl QuickPickItem {
         Self {
             label: label.into(),
             ..Self::default()
+        }
+    }
+
+    /// The row's accessible name: the label, then the keybinding (the bundle's `"{0}, {1}"`).
+    pub fn aria_label(&self) -> String {
+        match &self.keybinding {
+            Some(k) => format!("{}, {k}", self.label),
+            None => self.label.clone(),
         }
     }
 }
@@ -314,6 +360,13 @@ impl QuickPick {
     pub fn set_query(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
         self.input.update(cx, |i, cx| i.set_text(text, cx));
+    }
+
+    /// Select the query's text from byte `start` (VS Code `valueSelection`).
+    pub fn select_query_from(&mut self, start: usize, cx: &mut Context<Self>) {
+        let end = self.input.read(cx).text().len();
+        self.input
+            .update(cx, |i, cx| i.select_range(start.min(end)..end, cx));
     }
 
     pub fn select_query(&mut self, cx: &mut Context<Self>) {
@@ -538,6 +591,7 @@ impl QuickPick {
             st.highlight
         };
         let group_id = SharedString::from(format!("palette-row-{row}-group"));
+        let hover_group = SharedString::from(format!("palette-row-{row}-hover"));
         let detail_id = SharedString::from(format!("palette-row-{row}-detail"));
         let label_row = div()
             .h(px(QUICK_INPUT_ROW_HEIGHT))
@@ -622,11 +676,15 @@ impl QuickPick {
                         cx.stop_propagation();
                     }))
             }))
-            .children(
-                item.keybinding
-                    .as_deref()
-                    .map(|kb| render_keycaps(row, kb, st.keybinding, focused.then_some(fg))),
-            );
+            .children(item.keybinding.as_deref().map(|kb| {
+                render_keycaps(
+                    row,
+                    kb,
+                    st.keybinding,
+                    focused.then_some(fg),
+                    (!focused).then(|| (hover_group.clone(), st.hover_foreground)),
+                )
+            }));
         // `.quick-input-list-label-meta{opacity:.7;line-height:normal}`, opaque when focused;
         // its codicons are `16px/1`.
         let detail = item.detail.as_ref().map(|parts| {
@@ -686,6 +744,7 @@ impl QuickPick {
             }));
         div()
             .id(row)
+            .group(hover_group)
             .debug_selector(move || format!("palette-row-{row}"))
             .h(px(row_height(item)))
             .rounded(px(ROW_RADIUS))
@@ -705,14 +764,15 @@ impl QuickPick {
 }
 
 /// VS Code `KeybindingLabel`: one cap per modifier and key. In the focused row (`focused`
-/// holds its text colour) the caps take that colour with no fill and a 30% `currentColor`
-/// border (`:is(.vs,.vs-dark) .quick-input-list .monaco-list-row.focused
-/// .monaco-keybinding-key`).
+/// holds its text colour) and in a hovered one (`:hover` through `hover_group`, whose text is
+/// `hover_fg`) the caps have no fill and the row border (`.quick-input-list
+/// .monaco-list-row:hover .monaco-keybinding-key` and its `.focused` twin).
 fn render_keycaps(
     row: usize,
     label: &str,
     st: KeybindingLabelStyle,
     focused: Option<Hsla>,
+    hover: Option<(SharedString, Hsla)>,
 ) -> AnyElement {
     let chords = keycaps(label);
     let count: usize = chords.iter().map(Vec::len).sum();
@@ -723,22 +783,14 @@ fn render_keycaps(
             .map(|cap| {
                 let (first, last) = (n == 0, n + 1 == count);
                 n += 1;
-                let colors = match focused {
-                    Some(fg) => {
-                        let border = Hsla {
-                            a: fg.a * 0.3,
-                            ..fg
-                        };
-                        (None, border, border, None)
-                    }
-                    None => (
-                        Some(st.background),
-                        st.border,
-                        st.bottom_border,
-                        Some(st.foreground),
-                    ),
+                let paint = match focused {
+                    Some(fg) => keycap_paint(&st, fg, true),
+                    None => keycap_paint(&st, st.foreground, false),
                 };
-                keycap(cap, colors)
+                let hovered = hover
+                    .as_ref()
+                    .map(|(group, fg)| (group.clone(), keycap_paint(&st, *fg, true)));
+                keycap(cap, paint, hovered)
                     .when(!first, |d| d.ml(px(KEY_MARGIN)))
                     .when(!last, |d| d.mr(px(KEY_MARGIN)))
                     .into_any_element()
@@ -756,13 +808,19 @@ fn render_keycaps(
         .into_any_element()
 }
 
-/// One cap: (fill, border, bottom border, text colour; `None` inherits the row's).
+/// One cap; `hovered` is the paint while the group (the row) is hovered.
 fn keycap(
     text: String,
-    (background, border, bottom, foreground): (Option<Hsla>, Hsla, Hsla, Option<Hsla>),
+    paint: KeycapPaint,
+    hovered: Option<(SharedString, KeycapPaint)>,
 ) -> gpui::Div {
     // gpui borders have one colour: the top/left/right border is the cap's, and an overlay
     // draws the bottom border in `keybindingLabel.bottomBorder`.
+    let (group, over) = match hovered {
+        Some((g, p)) => (Some(g), Some(p)),
+        None => (None, None),
+    };
+    let bottom_group = group.clone();
     div()
         .relative()
         .min_w(px(KEY_MIN_WIDTH + 2. * KEY_PADDING.0 + 2.))
@@ -772,15 +830,21 @@ fn keycap(
         .border_t_1()
         .border_l_1()
         .border_r_1()
-        .border_color(border)
+        .border_color(paint.border)
         .rounded(px(KEY_RADIUS))
-        .when_some(background, |d, bg| d.bg(bg))
+        .when_some(paint.background, |d, bg| d.bg(bg))
+        .when_some(group.zip(over), |d, (g, p)| {
+            d.group_hover(g, move |s| {
+                s.border_color(p.border)
+                    .bg(p.background.unwrap_or(gpui::transparent_black()))
+            })
+        })
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(KEY_FONT))
         .line_height(px(KEY_LINE))
-        .when_some(foreground, |d, fg| d.text_color(fg))
+        .when_some(paint.foreground, |d, fg| d.text_color(fg))
         .child(text)
         .child(
             div()
@@ -791,7 +855,10 @@ fn keycap(
                 .bottom_0()
                 .rounded(px(KEY_RADIUS))
                 .border_b_1()
-                .border_color(bottom),
+                .border_color(paint.bottom_border)
+                .when_some(bottom_group.zip(over), |d, (g, p)| {
+                    d.group_hover(g, move |s| s.border_color(p.bottom_border))
+                }),
         )
 }
 

@@ -421,6 +421,13 @@ pub(crate) const MENU_SETTINGS: &[(&str, SettingDefault)] = &[
     ("workbench.sideBar.location", SettingDefault::Str("left")),
     ("workbench.editor.showTabs", SettingDefault::Str("multiple")),
     ("zenMode.showTabs", SettingDefault::Str("multiple")),
+    // Read by the palette's `when` clauses.
+    (
+        "security.workspace.trust.enabled",
+        SettingDefault::Bool(true),
+    ),
+    ("workbench.editor.enablePreview", SettingDefault::Bool(true)),
+    ("workbench.localHistory.enabled", SettingDefault::Bool(true)),
     (
         "workbench.activityBar.location",
         SettingDefault::Str("default"),

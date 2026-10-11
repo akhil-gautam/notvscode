@@ -1177,7 +1177,7 @@ impl Workbench {
         .collect()
     }
 
-    pub(crate) fn write_search_context(&self, ctx: &mut nv_keymap::ContextKeys) {
+    pub(crate) fn write_search_context(&self, ctx: &mut nv_keymap::ContextKeys, cx: &App) {
         let s = self.search.as_ref();
         let visible = self.sidebar_visible && self.sidebar_view == SidebarView::Search;
         ctx.set_bool("searchViewletVisible", visible);
@@ -1187,6 +1187,23 @@ impl Workbench {
             visible && s.is_some_and(|s| s.replace_visible),
         );
         ctx.set_bool("hasSearchResult", s.is_some_and(|s| !s.results.is_empty()));
+        // `SearchContext`: what the view's inputs hold, and whether Collapse All has an effect.
+        let filled = |i: fn(&SearchView) -> &Entity<TextInput>| {
+            s.is_some_and(|s| !i(s).read(cx).text().is_empty())
+        };
+        ctx.set_bool("viewHasSearchPattern", filled(|s| &s.query));
+        ctx.set_bool("viewHasReplacePattern", filled(|s| &s.replace));
+        ctx.set_bool(
+            "viewHasFilePattern",
+            filled(|s| &s.include) || filled(|s| &s.exclude),
+        );
+        ctx.set_bool(
+            "viewHasSomeCollapsibleResult",
+            s.is_some_and(|s| s.results.iter().any(|f| !s.collapsed.contains(&f.path))),
+        );
+        // The Search view is always there; the Search Editor is not implemented.
+        ctx.set_bool("workbench.view.search.active", true);
+        ctx.set_bool("inSearchEditor", false);
         // The focused result row, as VS Code's `Constants.SearchContext` keys name it.
         let row = s
             .filter(|s| visible && s.results_focused)

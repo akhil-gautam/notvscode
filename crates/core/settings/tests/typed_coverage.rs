@@ -100,6 +100,14 @@ fn every_new_key_defaults_to_the_bundles_value() {
             s.workbench.restore_view_state,
         ),
         (
+            "workbench.commandPalette.history",
+            s.workbench.command_palette_history == 50,
+        ),
+        (
+            "workbench.commandPalette.preserveInput",
+            !s.workbench.command_palette_preserve_input,
+        ),
+        (
             "workbench.editor.restoreEditors",
             s.workbench.restore_editors,
         ),

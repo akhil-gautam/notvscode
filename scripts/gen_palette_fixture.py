@@ -24,15 +24,22 @@ The Command Palette ("Show All Commands") of VS Code lists two sources
 Commands that are only keybindings or only registered with `CommandsRegistry` (Cursor Left, Type,
 the find widget toggles, ...) are in neither source, so VS Code never lists them.
 
-Usage: scripts/gen_palette_fixture.py [--check] [-v] [bundle] [out]
+Usage: scripts/gen_palette_fixture.py [--check] [--check-coverage=IDS] [-v] [bundle] [out]
   -v       list every registration the reader could not resolve (chat, browser, remote, ...)
   --check  regenerate in memory and fail when the checked-in file differs (needs the VS Code app)
-Columns of the TSV: id, category, title, source (menu|editor), state (always|conditional|hidden).
-A `when` / `precondition` is not evaluated: "conditional" entries are listed as if it held.
+  --check-coverage=IDS  fail when a command id listed in the file IDS (the ids the app registers,
+           one per line) is an `f1` command of the bundle that the table does not have
+Columns of the TSV: id, category, title, source (menu|editor), state (always|conditional|hidden),
+when. `when` is the clause under which VS Code lists a "conditional" entry: the palette `when` and
+the command `precondition` joined with `&&`, in VS Code's serialised form (`a == 'x' && !b`), read
+from the `ContextKeyExpr` calls of the bundle; empty for the entries whose clause the reader cannot
+follow (it lists them with `-v`: chat, MCP, debug, agents windows, profiles).
 Registrations the reader cannot resolve (chat, integrated browser, remote, settings sync:
 parameterised by values that only exist at run time) are skipped; `-v` lists them. A `category`
-that is a short local bound to a localized string in the same function (`const t = O(n, "..")`,
-the notification commands) is resolved.
+or title that is a short local bound to a localized string in the same function
+(`const t = O(n, "..")`, the notification commands), a command registered in a `list.forEach(...)`
+loop over helper calls (the panel position and alignment commands) and a command a base action
+class registers for its subclasses' `super(...)` arguments (the editor tab modes) are resolved.
 Entries registered by built-in extensions (package.json `contributes.commands`) are not in the
 workbench bundle and not covered.
 """
@@ -331,15 +338,17 @@ class Bundle:
         self.cache = {}
         self.env = {}
         self.sites_cache = {}
+        self.static_cache = {}
+        self.enum_ends = {}
         self.def_cache = {}
         self.warnings = []
+        self.unresolved_whens = 0
+        # False: a `when` that cannot be read raises, so `with_bindings` tries the call sites of
+        # the function that holds it. True: it is a warning and the row has no clause.
+        self.lenient = False
 
     # ---- symbols ------------------------------------------------------------------------
     LOCAL_REACH = 4000
-    # Only these local strings are read for now. The same shape also hides other palette entries
-    # (Show Multiple Editor Tabs, Open Keyboard Shortcuts (JSON), Remote, ...): they belong to
-    # whoever owns those commands and are left out here on purpose.
-    LOCAL_STRINGS = {"Notifications", "Preferences"}
 
     def local_string(self, name, pos):
         """The value of a short local `name` when its nearest definition before `pos`, within
@@ -357,7 +366,7 @@ class Bundle:
         except Unresolved:
             return None
         text = value["value"] if isinstance(value, dict) else value
-        return value if text in self.LOCAL_STRINGS else None
+        return value if isinstance(text, str) else None
 
     def definition(self, name, pos):
         """The expression assigned to `name`, nearest definition before `pos` (module-level
@@ -402,21 +411,27 @@ class Bundle:
                 m = re.search(r"static\{this\." + re.escape(member) + r"=", text)
                 if m:
                     return Parser(text).expr(m.end())[0]
-        pat = re.compile(r"static\{this\." + re.escape(member) + r"=")
+        starts = self.static_cache.get(member)
+        if starts is None:
+            pat = re.compile(r"static\{this\." + re.escape(member) + r"=")
+            starts = [m.start() for m in pat.finditer(self.s)]
+            self.static_cache[member] = starts
         best = None
-        for m in pat.finditer(self.s):
-            if m.start() <= pos:
-                best = m
+        for st in starts:
+            if st <= pos:
+                best = st
             else:
                 break
         if best is None:
             raise Unresolved(f"no static {member}")
-        node, _ = self.p.expr(best.end())
+        node, _ = self.p.expr(best + len("static{this." + member + "="))
         return node
 
     def enum_member(self, name, member):
         """`X.member` of an enum filled by `(r=>(r.member=...,...))(X||={})`."""
-        end = self.s.find("(" + name + "||={})")
+        end = self.enum_ends.get(name)
+        if end is None:
+            end = self.enum_ends[name] = self.s.find("(" + name + "||={})")
         if end < 0:
             raise Unresolved(f"no enum {name}")
         start = max(0, end - 20000)
@@ -426,6 +441,109 @@ class Bundle:
             raise Unresolved(f"no enum member {name}.{member}")
         node, _ = self.p.expr(i + len(needle))
         return node
+
+    _fn_cache = None
+
+    def inline_function(self, name):
+        """`function NAME(a,b){return EXPR}` or `NAME=(a,b)=>EXPR`: (params, body node, at)."""
+        if self._fn_cache is None:
+            self._fn_cache = {}
+        if name in self._fn_cache:
+            return self._fn_cache[name]
+        found = None
+        for pat in (r"function " + re.escape(name) + r"\(([^()]*)\)\{return\s*",
+                    r"(?<![\w$.])" + re.escape(name) + r"=\(([^()]*)\)=>(?!\{)",
+                    r"(?<![\w$.])" + re.escape(name) + r"=([\w$]+)=>(?!\{)"):
+            m = re.search(pat, self.s)
+            if m:
+                try:
+                    body, _ = self.p.expr(m.end())
+                except (Unresolved, IndexError, ValueError):
+                    continue
+                params = [x.strip() for x in m.group(1).split(",") if x.strip()]
+                found = (params, body, m.end())
+                break
+        self._fn_cache[name] = found
+        return found
+
+    def bind_call(self, name, args, pos):
+        """The env of calling the inline function `name` with `args` (evaluated in the caller's
+        scope where they are plain values), and its body."""
+        fn = self.inline_function(name)
+        if not fn:
+            raise Unresolved(f"call {name}")
+        params, body, at = fn
+        env = {}
+        for prm, a in zip(params, args):
+            try:
+                v = self.value(a, pos)
+                if isinstance(v, (str, float, bool)):
+                    a = ("str", v) if isinstance(v, str) else ("num", v) if isinstance(v, float) else ("bool", v)
+            except Unresolved:
+                pass
+            env[prm] = (a, at)
+        return env, body, at
+
+    def template(self, text, pos):
+        """A template literal: `${...}` parts that are names or members evaluated."""
+        out = []
+        i = 1
+        while i < len(text) - 1:
+            if text.startswith("${", i):
+                j = self.p.close_bracket(i + 1) if False else None
+                depth, k = 1, i + 2
+                while depth:
+                    c = text[k]
+                    depth += (c == "{") - (c == "}")
+                    k += 1
+                inner = text[i + 2 : k - 1]
+                node, _ = Parser(inner).expr(0)
+                v = self.value(node, pos)
+                if isinstance(v, dict):
+                    v = v.get("original") or v.get("value")
+                if not isinstance(v, str):
+                    raise Unresolved(f"template part {inner!r}")
+                out.append(v)
+                i = k
+            else:
+                out.append(text[i])
+                i += 1
+        return "".join(out)
+
+    def subst(self, node, env):
+        """`node` with the names in `env` replaced by their expression nodes."""
+        k = node[0]
+        if k == "id":
+            return env.get(node[1], node)
+        if k == "obj":
+            return ("obj", {key: ([self.subst(x, env) for x in v] if key == "..." else self.subst(v, env))
+                            for key, v in node[1].items()})
+        if k == "arr":
+            return ("arr", [self.subst(x, env) for x in node[1]])
+        if k == "call":
+            return ("call", self.subst(node[1], env), [self.subst(a, env) for a in node[2]])
+        if k == "mem":
+            return ("mem", self.subst(node[1], env), node[2])
+        if k == "cond":
+            return ("cond", self.subst(node[1], env), self.subst(node[2], env), self.subst(node[3], env))
+        if k == "not":
+            return ("not", self.subst(node[1], env))
+        return node
+
+    def expand(self, node, depth=0):
+        """A list element written as a call of small helper functions
+        (`Dni(id, title, ...)` -> `pnn(...)` -> `{id, title, ...}`) as the object literal it makes."""
+        if depth > 6:
+            raise Unresolved("helper chain too deep")
+        if node[0] == "obj":
+            return node
+        if node[0] == "call" and node[1][0] == "id":
+            fn = self.inline_function(node[1][1])
+            if not fn:
+                raise Unresolved(f"helper {node[1][1]}")
+            params, body, _ = fn
+            return self.expand(self.subst(body, dict(zip(params, node[2]))), depth + 1)
+        raise Unresolved(f"list element {node[0]}")
 
     # ---- evaluation ---------------------------------------------------------------------
     def message(self, idx, fallback=None):
@@ -483,7 +601,16 @@ class Bundle:
                 return self.value(args[0], pos, depth + 1)
             if callee[0] == "mem" and callee[2] == "registerViewContainer":
                 return self.value(args[0], pos, depth + 1)
+            if callee[0] == "id" and len(callee[1]) > 1:
+                env, body, at = self.bind_call(callee[1], args, pos)
+                saved, self.env = self.env, env
+                try:
+                    return self.value(body, at, depth + 1)
+                finally:
+                    self.env = saved
             raise Unresolved(f"call {callee}")
+        if kind == "raw" and isinstance(node[1], str) and node[1].startswith("`") and node[1].endswith("`"):
+            return self.template(node[1], pos)
         if kind == "id":
             name = node[1]
             if name in self.env:
@@ -576,6 +703,295 @@ class Bundle:
             v = v.get("value") or v.get("original")
         return v if isinstance(v, str) else None
 
+    # ---- context key expressions ----------------------------------------------------------
+    _ck = None
+
+    def ck_names(self):
+        """Minified names of the `ContextKeyExpr` class (`static false()`, `static and(...)`) and
+        of `RawContextKey` (`static all()` over `_info`)."""
+        if self._ck is None:
+            s = self.s
+            m = re.search(r"([\w$]+)=class\{static false\(\)\{return [\w$]+\.INSTANCE\}", s)
+            m2 = re.search(r"([\w$]+)=class [\w$]+ extends [\w$]+\{static\{this\._info=\[\]\}static all\(\)", s)
+            if not m or not m2:
+                raise Unresolved("ContextKeyExpr / RawContextKey classes not found")
+            self._ck = (m.group(1), m2.group(1))
+        return self._ck
+
+    def member_node(self, base, member, pos):
+        """The expression a member `base.member` is assigned, and the position to read it from: a
+        property of an object literal bound to the name, a class static, an enum member
+        (`(r=>{r.m=...})(X||={})`), or, for the alias an enum's own body uses for itself, the
+        nearest `.member=` before `pos`."""
+        if base[0] == "id":
+            name = base[1]
+            try:
+                node, at = self.definition(name, pos)
+                if node[0] == "call" and node[1] == ("mem", ("id", "Object"), "freeze"):
+                    node = node[2][0]
+                if node[0] == "obj" and member in node[1]:
+                    return node[1][member], at
+                # `Cc=(()=>{let s=...;return{member:s,...}})()`: an object a function returns.
+                if node[0] == "raw" and isinstance(node[1], str) and node[1].startswith("(()=>{"):
+                    k = node[1].find("return{")
+                    if k >= 0:
+                        obj, _ = Parser(node[1]).obj(k + 6)
+                        if member in obj[1]:
+                            return obj[1][member], at + len(name) + 1 + k
+            except (Unresolved, IndexError, ValueError):
+                pass
+            try:
+                return self.static_member(member, pos, name), pos
+            except Unresolved:
+                pass
+            try:
+                return self.enum_member_at(name, member)
+            except Unresolved:
+                pass
+        return self.near_assignment(member, pos)
+
+    def enum_member_at(self, name, member):
+        end = self.s.find("(" + name + "||={})")
+        if end < 0:
+            raise Unresolved(f"no enum {name}")
+        return self.near_assignment(member, end, 20000)
+
+    def near_assignment(self, member, pos, reach=30000):
+        needle = "." + member + "="
+        i = self.s.rfind(needle, max(0, pos - reach), pos)
+        while i >= 0 and (i == 0 or not (self.s[i - 1].isalnum() or self.s[i - 1] in "_$")):
+            i = self.s.rfind(needle, max(0, pos - reach), i)
+        if i < 0:
+            raise Unresolved(f"no assignment of .{member}")
+        at = i + len(needle)
+        node, _ = self.p.expr(at)
+        return node, at
+
+    def raw_key(self, node, pos, depth=0):
+        """The key string of a `new RawContextKey("key", ...)`, followed through names and
+        static members."""
+        if depth > 8:
+            raise Unresolved("too deep")
+        kind = node[0]
+        if kind == "raw":
+            text = node[1] if isinstance(node[1], str) else node[1][1]
+            raw = node[1] if isinstance(node[1], str) else None
+            if raw and raw.startswith("new " + self.ck_names()[1] + "("):
+                args, _ = Parser(raw).args(len("new " + self.ck_names()[1]))
+                return self.text(args[0], pos)
+            if raw is None and isinstance(node[1], tuple):
+                inner, rest = node[1]
+                return self.raw_key(inner, pos, depth + 1)
+            raise Unresolved(f"raw key {text[:60]!r}")
+        if kind == "mem":
+            n2, at = self.member_node(node[1], node[2], pos)
+            return self.raw_key(n2, at, depth + 1)
+        if kind == "id":
+            if node[1] in self.env:
+                n2, at = self.env[node[1]]
+                saved, self.env = self.env, {}
+                try:
+                    return self.raw_key(n2, at, depth + 1)
+                finally:
+                    self.env = saved
+            n2, at = self.definition(node[1], pos)
+            return self.raw_key(n2, at, depth + 1)
+        if kind == "str":
+            return node[1]
+        raise Unresolved(f"key {kind}")
+
+    def key_arg(self, node, pos):
+        """A key argument: a string, or `RawContextKey.key`."""
+        if node[0] == "mem" and node[2] == "key":
+            return self.raw_key(node[1], pos)
+        try:
+            v = self.value(node, pos)
+            if isinstance(v, str):
+                return v
+        except Unresolved:
+            pass
+        return self.raw_key(node, pos)
+
+    def literal(self, node, pos):
+        """A value argument of `equals` and the like: string, number or boolean."""
+        v = self.value(node, pos)
+        if isinstance(v, dict):
+            v = v.get("original") or v.get("value")
+        return v
+
+    def ckx(self, node, pos, depth=0):
+        """A context key expression node as a tuple tree:
+        ('true',) ('false',) ('has', k) ('not', k) ('eq', k, v) ('ne', k, v) ('re', k, text)
+        ('in', k, k2) ('nin', k, k2) ('cmp', op, k, n) ('and', [..]) ('or', [..]) ('text', str)."""
+        if depth > 20:
+            raise Unresolved("too deep")
+        ck, raw = self.ck_names()
+        kind = node[0]
+        if kind == "undef":
+            return None
+        if kind == "cond":
+            return self.ckx(node[2] if self.truthy(node[1], pos) else node[3], pos, depth + 1)
+        if kind == "str":
+            return ("text", node[1])
+        if kind == "call":
+            callee, args = node[1], node[2]
+            if callee[0] == "mem":
+                owner, method = callee[1], callee[2]
+                if owner == ("id", ck):
+                    return self.ckx_static(method, args, pos, depth)
+                # RawContextKey / expression instance methods
+                if method in ("toNegated", "negate") and not args:
+                    return self.negate(self.ckx(owner, pos, depth + 1))
+                if method == "isEqualTo":
+                    return ("eq", self.raw_key(owner, pos), self.literal(args[0], pos))
+                if method == "notEqualsTo":
+                    return ("ne", self.raw_key(owner, pos), self.literal(args[0], pos))
+                if method in ("greater", "greaterEquals", "smaller", "smallerEquals"):
+                    op = {"greater": ">", "greaterEquals": ">=", "smaller": "<", "smallerEquals": "<="}[method]
+                    return ("cmp", op, self.raw_key(owner, pos), self.literal(args[0], pos))
+            raise Unresolved(f"context call {callee}")
+        if kind == "mem":
+            n2, at = self.member_node(node[1], node[2], pos)
+            return self.ckx(n2, at, depth + 1)
+        if kind == "id":
+            if node[1] in self.env:
+                n2, at = self.env[node[1]]
+                saved, self.env = self.env, {}
+                try:
+                    return self.ckx(n2, at, depth + 1)
+                finally:
+                    self.env = saved
+            n2, at = self.definition(node[1], pos)
+            return self.ckx(n2, at, depth + 1)
+        if kind == "raw":
+            text = node[1] if isinstance(node[1], str) else node[1][1] if isinstance(node[1], tuple) else ""
+            if isinstance(node[1], str) and node[1].startswith("new " + raw + "("):
+                return ("has", self.raw_key(node, pos))
+            if isinstance(node[1], str) and node[1].startswith(ck + "."):
+                return self.ckx(Parser(node[1]).expr(0)[0], pos, depth + 1)
+        raise Unresolved(f"context expression {kind}")
+
+    def ckx_static(self, method, args, pos, depth):
+        k = lambda n: self.key_arg(n, pos)
+        if method == "true":
+            return ("true",)
+        if method == "false":
+            return ("false",)
+        if method == "has":
+            return ("has", k(args[0]))
+        if method == "not":
+            return ("not", k(args[0]))
+        if method in ("equals", "notEquals"):
+            v = self.literal(args[1], pos)
+            if isinstance(v, bool):
+                return ("has" if v == (method == "equals") else "not", k(args[0]))
+            return ("eq" if method == "equals" else "ne", k(args[0]), v)
+        if method == "regex":
+            rx = args[1]
+            text = rx[1] if rx[0] == "raw" and isinstance(rx[1], str) else None
+            if text is None or not text.startswith("/"):
+                raise Unresolved("regex argument")
+            return ("re", k(args[0]), text)
+        if method in ("in", "notIn"):
+            return ("in" if method == "in" else "nin", k(args[0]), k(args[1]))
+        if method in ("greater", "greaterEquals", "smaller", "smallerEquals"):
+            op = {"greater": ">", "greaterEquals": ">=", "smaller": "<", "smallerEquals": "<="}[method]
+            return ("cmp", op, k(args[0]), self.literal(args[1], pos))
+        if method in ("and", "or"):
+            parts = []
+            for a in args:
+                x = self.ckx(a, pos, depth + 1)
+                if x is not None:
+                    parts.append(x)
+            return (method, parts)
+        if method == "deserialize":
+            text = self.literal(args[0], pos)
+            return ("text", text) if isinstance(text, str) else None
+        raise Unresolved(f"ContextKeyExpr.{method}")
+
+    def negate(self, x):
+        tag = x[0]
+        if tag == "has":
+            return ("not", x[1])
+        if tag == "not":
+            return ("has", x[1])
+        if tag == "eq":
+            return ("ne",) + x[1:]
+        if tag == "ne":
+            return ("eq",) + x[1:]
+        if tag == "in":
+            return ("nin",) + x[1:]
+        if tag == "nin":
+            return ("in",) + x[1:]
+        if tag == "true":
+            return ("false",)
+        if tag == "false":
+            return ("true",)
+        raise Unresolved(f"negate {tag}")
+
+    @staticmethod
+    def quote(v):
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, float) and v == int(v):
+            return str(int(v))
+        return "'" + str(v) + "'"
+
+    def ck_serialize(self, x):
+        """The expression the way VS Code's `serialize()` writes it."""
+        tag = x[0]
+        if tag in ("true", "false"):
+            return tag
+        if tag == "has":
+            return x[1]
+        if tag == "not":
+            return "!" + x[1]
+        if tag == "eq":
+            return f"{x[1]} == {self.quote(x[2])}"
+        if tag == "ne":
+            return f"{x[1]} != {self.quote(x[2])}"
+        if tag == "re":
+            return f"{x[1]} =~ {x[2]}"
+        if tag == "in":
+            return f"{x[1]} in '{x[2]}'"
+        if tag == "nin":
+            return f"{x[1]} not in '{x[2]}'"
+        if tag == "cmp":
+            return f"{x[2]} {x[1]} {self.quote(x[3]) if not isinstance(x[3], float) else self.quote(x[3])}"
+        if tag == "text":
+            return x[1]
+        if tag == "and":
+            return " && ".join(f"({self.ck_serialize(p)})" if p[0] == "or" else self.ck_serialize(p) for p in x[1])
+        if tag == "or":
+            return " || ".join(self.ck_serialize(p) for p in x[1])
+        raise Unresolved(f"serialize {tag}")
+
+    def when_clause(self, nodes, pos, cid=""):
+        """The serialised conjunction of the `when` / `precondition` nodes, or "" when they
+        cannot be read (the row is then listed unconditionally; the reason is a warning), or None
+        when there is no condition at all."""
+        parts, seen = [], set()
+        unreadable = False
+        for n in nodes:
+            try:
+                x = self.ckx(n, pos)
+                if x is None or x == ("true",):
+                    continue
+                text = self.ck_serialize(x)
+            except (Unresolved, IndexError, ValueError, KeyError) as e:
+                if not self.lenient:
+                    raise Unresolved(str(e))
+                self.warnings.append(f"when of {cid} at {pos}: {e} :: {str(n)[:230]}")
+                self.unresolved_whens += 1
+                unreadable = True
+                continue
+            if text not in seen:
+                seen.add(text)
+                parts.append(x)
+        if not parts:
+            return "" if unreadable else None
+        return self.ck_serialize(parts[0] if len(parts) == 1 else ("and", parts))
+
     # ---- parameter binding ----------------------------------------------------------------
     def split_params(self, text):
         """['s', '{id:s,title:o}'] -> param nodes: ('id', name) or ('obj', {key: ('id', local)})."""
@@ -636,6 +1052,24 @@ class Bundle:
                 found.append((cls.group(1) or cls.group(2) if cls else None, params, "ctor", st))
             else:
                 found.append((m.group(1) or m.group(2), params, "fn", st))
+        # `ARRAY.forEach((s,o)=>{let{id:e,title:t}=s; ...register(e, t)...})`: one binding per element.
+        for m in re.finditer(r"([\w$]+)\.forEach\(\(?([\w$]+)(?:,[\w$]+)?\)?=>\{", s[lo:pos]):
+            st = lo + m.start()
+            body = lo + m.end() - 1
+            try:
+                if self.p.close_bracket(body) <= pos:
+                    continue
+            except (IndexError, ValueError):
+                continue
+            param = ("id", m.group(2))
+            d = re.match(r"let(\{[^}]*\})=" + re.escape(m.group(2)) + ";", s[body + 1 : body + 400])
+            if d:
+                try:
+                    param, _ = Parser(d.group(1)).obj(0)
+                except (Unresolved, IndexError, ValueError):
+                    pass
+            found.append((m.group(1), [param], "loop", st))
+        found.sort(key=lambda f: f[3])
         return list(reversed(found))
 
     def call_sites(self, name, kind, ctor_pos):
@@ -645,7 +1079,16 @@ class Bundle:
             return self.sites_cache[key]
         s = self.s
         sites = []
-        if kind == "fn":
+        if kind == "loop":
+            node, at = self.definition(name, ctor_pos)
+            if node[0] != "arr":
+                raise Unresolved(f"{name} is not a list")
+            for el in node[1]:
+                try:
+                    sites.append(([self.expand(el)], at))
+                except Unresolved as e:
+                    self.warnings.append(f"loop element of {name}: {e}")
+        elif kind == "fn":
             for m in re.finditer(r"(?<![\w$.])" + re.escape(name) + r"\(", s):
                 if s[max(0, m.start() - 9) : m.start()].endswith("function "):
                     continue
@@ -677,7 +1120,10 @@ class Bundle:
         env = {}
         for i, prm in enumerate(params):
             if i >= len(args):
-                break
+                # A parameter the call leaves out is `undefined` (`KF({id,...})` has no `when`).
+                if prm[0] == "id":
+                    env[prm[1]] = (("undef",), at)
+                continue
             if prm[0] == "id":
                 env[prm[1]] = (args[i], at)
             elif prm[0] == "obj" and args[i][0] == "obj":
@@ -685,6 +1131,33 @@ class Bundle:
                     if key in args[i][1] and local[0] == "id":
                         env[local[1]] = (args[i][1][key], at)
         return env
+
+    MAX_ATTEMPTS = 200_000
+    MAX_SITES = 5_000
+    MAX_WARNINGS = 20_000
+    attempts = 0
+
+    def warn(self, text):
+        if len(self.warnings) < self.MAX_WARNINGS:
+            self.warnings.append(text)
+
+    def attempt(self, fn):
+        """Run `fn()` reading every `when` strictly (an unreadable one raises, which lets the
+        caller try another binding); when that fails run it once more leniently, so a clause
+        that cannot be read is a warning and the command still gets its row."""
+        self.attempts += 1
+        if self.attempts > self.MAX_ATTEMPTS:
+            raise SystemExit("gen_palette_fixture: more than %d binding attempts; the reader is looping" % self.MAX_ATTEMPTS)
+        try:
+            fn()
+            return
+        except Unresolved:
+            pass
+        self.lenient = True
+        try:
+            fn()
+        finally:
+            self.lenient = False
 
     def with_bindings(self, pos, fn):
         """Run `fn()`; if it cannot resolve a parameter, run it once per call site of the
@@ -700,18 +1173,20 @@ class Bundle:
                 continue
             sites = self.call_sites(name, kind, st)
             done = 0
-            for args, at in sites:
+            for args, at in sites[: self.MAX_SITES]:
                 self.env = self.bind(params, args, at)
                 try:
-                    fn()
+                    self.attempt(fn)
                     done += 1
                 except Unresolved as e:
-                    self.warnings.append(f"call site of {name} at {at} ({s_[at:at+70]!r}): {e}")
+                    self.warn(f"call site of {name} at {at} ({s_[at:at+70]!r}): {e}")
                 finally:
                     self.env = {}
             if done:
                 return True
-        raise first
+        # Nothing binds it: keep the command, with the clause it could not read left out.
+        self.attempt(fn)
+        return True
 
     # ---- object discovery ---------------------------------------------------------------
     def enclosing(self, pos, want):
@@ -749,17 +1224,25 @@ class Bundle:
         s = self.s
         items = {}
 
-        def add(cid, category, title, source, cond, hidden, pos):
+        def add(cid, category, title, source, whens, hidden, pos):
+            """`whens`: the palette `when` and the command `precondition` nodes (those given);
+            both must hold, so the row's clause is their conjunction."""
             row = items.get(cid)
-            state = "hidden" if hidden else ("conditional" if cond else "always")
+            whens = [w for w in whens if w is not None and w != ("undef",)]
+            clause = self.when_clause(whens, pos, cid) if whens else None
+            # No clause: every condition was absent (an `undefined` argument) or trivially true.
+            state = "hidden" if hidden else ("conditional" if clause is not None else "always")
+            clause = clause or ""
             if row is None:
                 items[cid] = {
                     "id": cid, "category": category, "title": title, "source": source, "state": state,
+                    "when": clause,
                 }
                 return
             order = {"always": 0, "conditional": 1, "hidden": 2}
             if order[state] < order[row["state"]]:
                 row["state"] = state
+                row["when"] = clause
 
         def command_row(cmd, when_node, pos, source="menu", extra_pre=None):
             """cmd: evaluated dict with id/title/category; when_node: palette `when` node."""
@@ -877,7 +1360,13 @@ class Bundle:
                 base = self.strict(title_node, at, "title")
                 where = self.container_location(ostart, od)
                 verb = "Show" if where == 0 else "Toggle"
-                add(cid, "View", f"{verb} {base}", "menu", True, False, at)
+                # `precondition: T.has(`viewContainer.${id}.enabled`)` for a container (`kno`),
+                # `T.has(`${id}.active`)` for a view.
+                owner_id = self.strict(od["id"], at, "owner id")
+                is_container = "ctorDescriptor" in od and "name" not in od
+                key = f"viewContainer.{owner_id}.enabled" if is_container else f"{owner_id}.active"
+                has = ("call", ("mem", ("id", self.ck_names()[0]), "has"), [("str", key)])
+                add(cid, "View", f"{verb} {base}", "menu", [has], False, at)
             except (Unresolved, KeyError, IndexError, ValueError) as e:
                 self.warnings.append(f"openView {s[at:at+100]!r}: {e}")
 
@@ -990,7 +1479,7 @@ class Bundle:
             cat, pre = self.command_text(v.get("category")) or "", None
         when = d.get("when")
         hidden = self.static_false(when, at) or self.static_false(pre, at)
-        add(cid, cat, title, "menu", when is not None or pre is not None, hidden, at)
+        add(cid, cat, title, "menu", [when, pre], hidden, at)
 
     def emit_menu_opts(self, d, at, add):
         """`{id, precondition, menuOpts: [{menuId, title, when}, ...]}`: each palette entry."""
@@ -1004,14 +1493,13 @@ class Bundle:
             title = self.strict(o["title"], at, "title")
             when = o.get("when")
             hidden = self.static_false(when, at) or self.static_false(pre, at)
-            cond = (when is not None) or (pre is not None and pre != ("undef",))
-            add(cid, "", title, "menu", cond, hidden, at)
+            add(cid, "", title, "menu", [when, pre], hidden, at)
 
     def emit_editor(self, d, at, add):
         cid = self.strict(d["id"], at, "id")
         label = self.strict(d["label"], at, "label")
         pre = d.get("precondition")
-        add(cid, "", label, "editor", pre is not None and pre != ("undef",), self.static_false(pre, at), at)
+        add(cid, "", label, "editor", [pre], self.static_false(pre, at), at)
 
     def emit_action(self, d, at, items, add, f1):
         cid = self.strict(d["id"], at, "id")
@@ -1033,7 +1521,7 @@ class Bundle:
             return
         for when in entries:
             hidden = self.static_false(when, at) or self.static_false(pre, at)
-            add(cid, cat, title, "menu", when is not None or pre is not None, hidden, at)
+            add(cid, cat, title, "menu", [when, pre], hidden, at)
 
 
 # Registrations whose `id` is a local of the registering function (`i="workbench.action..."`), which
@@ -1047,8 +1535,60 @@ HAND_READ = [
 ]
 
 
+# Clauses the reader cannot follow because they are built at run time; each was read by hand from
+# 1.141.0's workbench.desktop.main.js. `Cht(kind)` (offset 2459000) is
+# `T.regex(supportedCodeAction.key, new RegExp("(\\s|^)" + escapeRegExpCharacters(kind.value) + "\\b"))`,
+# `ke.writable` is `ke.readOnly.toNegated()` (offset 678203), and the kinds are `quickfix`,
+# `source.fixAll` and `source.organizeImports` (CodeActionKind, offset 2447740).
+HAND_WHEN = {
+    "editor.action.autoFix": r"!editorReadonly && supportedCodeAction =~ /(\s|^)quickfix\b/",
+    "editor.action.fixAll": r"!editorReadonly && supportedCodeAction =~ /(\s|^)source\.fixAll\b/",
+    "editor.action.organizeImports": r"!editorReadonly && supportedCodeAction =~ /(\s|^)source\.organizeImports\b/",
+}
+
+
+def bundle_f1_ids(b, wanted):
+    """Of the command ids `wanted`, those the bundle registers with `f1: true` (the palette
+    lists them), found without the expression reader: an `id:` that is the string or a name bound
+    to it, with `f1:!0` before the next class registration. A cross-check of the reader."""
+    s = b.s
+    # One pass over the registrations: the id of each class registration with `f1:!0`, a string
+    # literal or a name. A name means the nearest binding before it (minified names repeat from
+    # one module to the next).
+    ids = set()
+    for m in re.finditer(r'(?<=super\(\{)id:("[^"\\]*"|[\w$]+)[,}]', s):
+        window = s[m.end() : m.end() + 1500]
+        cuts = [c for c in (window.find("B(class"), window.find("super({")) if c >= 0]
+        if "f1:!0" not in (window[: min(cuts)] if cuts else window):
+            continue
+        token = m.group(1)
+        if token.startswith('"'):
+            ids.add(json.loads(token))
+            continue
+        at = s.rfind(token + '="', 0, m.start())
+        while at > 0 and re.match(r"[\w$.]", s[at - 1]):
+            at = s.rfind(token + '="', 0, at)
+        if at > 0:
+            end = s.find('"', at + len(token) + 2)
+            ids.add(s[at + len(token) + 2 : end])
+    return ids & set(wanted)
+
+
+def limit_memory(gigabytes=4):
+    """A guard of its own: the reader aborts (MemoryError) instead of filling the machine."""
+    try:
+        import resource
+
+        cap = gigabytes << 30
+        resource.setrlimit(resource.RLIMIT_DATA, (cap, cap))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
 def main():
-    argv = [a for a in sys.argv[1:] if a not in ("--check", "-v")]
+    limit_memory()
+    argv = [a for a in sys.argv[1:] if a not in ("--check", "-v") and not a.startswith("--check-coverage")]
+    coverage = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--check-coverage=")), None)
     check = "--check" in sys.argv
     verbose = "-v" in sys.argv
     bundle = argv[0] if len(argv) > 0 else BUNDLE
@@ -1057,14 +1597,28 @@ def main():
     items = b.gather()
     for row in HAND_READ:
         items.setdefault(row["id"], dict(row))
+    for cid, clause in HAND_WHEN.items():
+        if cid in items:
+            items[cid]["when"] = clause
+            items[cid]["state"] = "conditional"
+    if coverage:
+        # Every f1 command in the bundle whose id the app registers (the ids, one per line, in
+        # the file) must be a row of the table.
+        wanted = [l.strip() for l in Path(coverage).read_text().splitlines() if l.strip()]
+        missing = sorted(bundle_f1_ids(b, wanted) - set(items))
+        if missing:
+            sys.exit("f1 commands of the bundle that the reader left out:\n  " + "\n  ".join(missing))
+        print(f"{len(wanted)} registered ids checked; every f1 command is in the table")
+        return
     if verbose:
         for w in b.warnings:
             print("warning:", w, file=sys.stderr)
     rows = sorted(items.values(), key=lambda r: (r["id"]))
-    lines = ["# Generated by scripts/gen_palette_fixture.py from VS Code 1.140.0. Do not edit.",
-             "# id\tcategory\ttitle\tsource\tstate"]
+    version = json.loads(Path(APP + "/../product.json").read_text()).get("version", "?")
+    lines = [f"# Generated by scripts/gen_palette_fixture.py from VS Code {version}. Do not edit.",
+             "# id\tcategory\ttitle\tsource\tstate\twhen"]
     for r in rows:
-        lines.append("\t".join([r["id"], r["category"], r["title"], r["source"], r["state"]]))
+        lines.append("\t".join([r["id"], r["category"], r["title"], r["source"], r["state"], r.get("when", "")]))
     text = "\n".join(lines) + "\n"
     if check:
         if out.read_text() != text:
@@ -1076,7 +1630,7 @@ def main():
     by_state = {}
     for r in rows:
         by_state[(r["source"], r["state"])] = by_state.get((r["source"], r["state"]), 0) + 1
-    print(f"{len(rows)} commands, {len(b.warnings)} warnings: {by_state}")
+    print(f"{len(rows)} commands, {len(b.warnings)} warnings, {b.unresolved_whens} unreadable when clauses: {by_state}")
 
 
 if __name__ == "__main__":

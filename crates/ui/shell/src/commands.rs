@@ -318,7 +318,11 @@ fn show_about(window: &mut gpui::Window, cx: &mut App) {
 /// folders in one panel; `openFile`'s binding has `when: false`).
 fn register_file_commands(reg: &mut Registry<AppHandler>) {
     reg.register(
-        meta("workbench.action.newWindow", "New Window", "File"),
+        CommandMeta {
+            id: CommandId("workbench.action.newWindow"),
+            title: "New Window",
+            category: None,
+        },
         Rc::new(|_, _window, cx| {
             Workbench::update_active(cx, |_, window, cx| {
                 crate::window::open_new_window(cx, Some(window.bounds()));

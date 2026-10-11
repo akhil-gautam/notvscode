@@ -121,7 +121,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 157] = [
+pub const CONTEXT_KEYS: [&str; 166] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -199,6 +199,13 @@ pub const CONTEXT_KEYS: [&str; 157] = [
     "searchViewletFocus",
     "replaceActive",
     "hasSearchResult",
+    "viewHasSearchPattern",
+    "viewHasReplacePattern",
+    "viewHasFilePattern",
+    "viewHasSomeCollapsibleResult",
+    "workbench.view.search.active",
+    "inSearchEditor",
+    "resourceScheme",
     "fileMatchFocus",
     "matchFocus",
     "fileMatchOrMatchFocus",
@@ -239,6 +246,7 @@ pub const CONTEXT_KEYS: [&str; 157] = [
     "isInDiffEditor",
     "editorHasCodeActionsProvider",
     "editorHasCompletionItemProvider",
+    "editorHasDeclarationProvider",
     "editorHasDefinitionProvider",
     "editorHasDocumentFormattingProvider",
     "editorHasDocumentSelectionFormattingProvider",
@@ -246,6 +254,7 @@ pub const CONTEXT_KEYS: [&str; 157] = [
     "editorHasReferenceProvider",
     "editorHasRenameProvider",
     "editorHasSignatureHelpProvider",
+    "editorHasTypeDefinitionProvider",
     "markersNavigationVisible",
     "messageVisible",
     "referenceSearchVisible",

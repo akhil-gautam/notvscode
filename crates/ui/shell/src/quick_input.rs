@@ -92,6 +92,11 @@ pub fn quick_pick_style(cx: &App) -> QuickPickStyle {
             foreground: color(t, "keybindingLabel.foreground"),
             border: color(t, "keybindingLabel.border"),
             bottom_border: color(t, "keybindingLabel.bottomBorder"),
+            row_border_hc: matches!(
+                t.kind,
+                nv_theme::ThemeKind::HighContrastDark | nv_theme::ThemeKind::HighContrastLight
+            )
+            .then(|| color(t, "widget.shadow")),
         },
         input_border: color(t, "input.border"),
         input: TextInputStyle {
@@ -291,7 +296,16 @@ impl Workbench {
             QuickPickEvent::QueryChanged(q) => self.refresh_quick(q, cx),
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
             QuickPickEvent::Submitted(text) => self.submit_input(text, window, cx),
-            QuickPickEvent::ItemButton(row) => self.close_picked_editor(row, window, cx),
+            QuickPickEvent::ItemButton(row) => {
+                if matches!(
+                    self.quick.as_ref().map(|q| &q.kind),
+                    Some(QuickKind::Access(_))
+                ) {
+                    self.remove_recent_command(row, cx);
+                } else {
+                    self.close_picked_editor(row, window, cx);
+                }
+            }
             QuickPickEvent::TitleButton => self.configure_auto_detect(window, cx),
             QuickPickEvent::ActiveChanged(Some(row)) => {
                 self.preview_access_row(row, cx);

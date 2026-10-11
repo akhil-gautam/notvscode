@@ -9,12 +9,12 @@ use crate::{
     globals::{Commands, KeymapGlobal, ThemeExt, dispatch_command},
     quick_input::{QuickKind, byte_ranges, file_glyph},
     theme_ext::color,
-    workbench::{CommandHistory, Workbench},
+    workbench::{CommandHistory, LastAcceptedInput, Workbench},
 };
 use gpui::{App, Context, Window};
 use nv_icons::Icon;
 use nv_keymap::ContextKeys;
-use nv_palette::{Glyph, PaletteItem, QuickPickItem, filter_suggested, separators};
+use nv_palette::{Glyph, ItemButton, PaletteItem, QuickPickItem, filter_suggested, separators};
 use nv_text::{SelRange, Selections};
 use nv_workspace::{FileIndex, MAX_FILE_RESULTS, fuzzy, parse_quick_open_query};
 use std::{
@@ -138,6 +138,23 @@ impl Workbench {
             previewed: false,
         };
         self.show_quick(FILES_PLACEHOLDER, QuickKind::Access(access), window, cx);
+        // `workbench.commandPalette.preserveInput`: the commands picker reopens with what it
+        // last accepted (selected after its prefix, so typing replaces it).
+        let value = (prefix == ">"
+            && crate::settings::app_settings(cx)
+                .workbench
+                .command_palette_preserve_input)
+            .then(|| cx.try_global::<LastAcceptedInput>()?.0.get(prefix).cloned())
+            .flatten();
+        if let (Some(value), Some(q)) = (&value, &self.quick) {
+            let (picker, from) = (q.picker.clone(), prefix.len());
+            picker.update(cx, |p, cx| {
+                p.set_query(value.clone(), cx);
+                p.select_query_from(from, cx);
+            });
+            self.refresh_quick(value.clone(), cx);
+            return;
+        }
         if !prefix.is_empty()
             && let Some(q) = &self.quick
         {
@@ -165,7 +182,7 @@ impl Workbench {
                 // Key caps as VS Code's `lookupKeybinding` shows them: in this window's context.
                 // The palette has the focus, but the commands that need a provider are
                 // listed by the editor it was opened from.
-                let mut ctx = self.context(cx);
+                let mut ctx = self.menu_context(cx);
                 if let Some(id) = self.active_document().map(|d| d.id) {
                     let mut editor = nv_keymap::ContextKeys::new();
                     self.write_lsp_context(id, &mut editor);
@@ -445,6 +462,35 @@ impl Workbench {
         }
     }
 
+    /// The commands picker's text, kept for `workbench.commandPalette.preserveInput`.
+    fn remember_accepted_input(&mut self, prefix: &str, cx: &mut Context<Self>) {
+        let Some(q) = &self.quick else { return };
+        let value = q.picker.read(cx).query(cx);
+        cx.default_global::<LastAcceptedInput>()
+            .0
+            .insert(prefix.to_string(), value);
+    }
+
+    /// A recent command's button: it leaves the history and the picker stays open, on the
+    /// same row (VS Code `TriggerAction.REFRESH_PICKER`).
+    pub(crate) fn remove_recent_command(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(QuickKind::Access(a)) = self.quick.as_ref().map(|q| &q.kind) else {
+            return;
+        };
+        let Some(AccessRow::Command(id)) = a.rows.get(row).cloned() else {
+            return;
+        };
+        cx.default_global::<CommandHistory>().remove(id);
+        folder::update_storage(cx, |s| s.remove_recent_command(id));
+        let picker = self.quick.as_ref().map(|q| q.picker.clone()).expect("open");
+        let (query, active) = {
+            let p = picker.read(cx);
+            (p.query(cx), p.active())
+        };
+        self.refresh_quick(query, cx);
+        picker.update(cx, |p, cx| p.set_active(active, cx));
+    }
+
     pub(crate) fn accept_access_row(
         &mut self,
         row: AccessRow,
@@ -458,9 +504,13 @@ impl Workbench {
                 self.activate_editor_row(row, window, cx);
             }
             AccessRow::Command(id) => {
+                self.remember_accepted_input(">", cx);
                 self.close_quick(window, cx);
-                cx.default_global::<CommandHistory>().push(id);
-                folder::update_storage(cx, |s| s.add_recent_command(id));
+                let limit = crate::settings::app_settings(cx)
+                    .workbench
+                    .command_palette_history;
+                cx.default_global::<CommandHistory>().push(id, limit);
+                folder::update_storage(cx, |s| s.add_recent_command(id, limit));
                 dispatch_command(id, &nv_command::Args::none(), window, cx);
             }
             AccessRow::Offset(offset) => {
@@ -727,7 +777,11 @@ fn command_history(ids: &[&'static str], cx: &App) -> Vec<&'static str> {
             history.push(id);
         }
     }
-    history.truncate(CommandHistory::LENGTH);
+    history.truncate(
+        crate::settings::app_settings(cx)
+            .workbench
+            .command_palette_history,
+    );
     history
 }
 
@@ -745,6 +799,21 @@ const EXTENSION_PALETTE_WHEN: [(&str, &str); 2] = [
     ("references-view.refresh", "reference-list.hasResult"),
 ];
 
+/// A recently used command's button (VS Code adds a close button to each of them).
+fn remove_from_history_button() -> ItemButton {
+    ItemButton {
+        glyph: Glyph {
+            font_family: nv_icons::FONT_FAMILY.into(),
+            character: char::from_u32(Icon::Close.codepoint()).unwrap_or(' '),
+            size: 16.,
+            color: None,
+        },
+        tooltip: REMOVE_FROM_RECENTLY_USED.into(),
+    }
+}
+
+pub const REMOVE_FROM_RECENTLY_USED: &str = "Remove from Recently Used";
+
 /// `>`: every palette command ranked like VS Code's (recently used, commonly used, then
 /// the rest), with keybindings.
 fn command_items(
@@ -759,9 +828,7 @@ fn command_items(
         .iter()
         .filter(|e| {
             (palette_lists(e.meta.id.0, text_editor)
-                && crate::palette_commands::REQUIRES_CONTEXT
-                    .iter()
-                    .all(|(id, key)| *id != e.meta.id.0 || ctx.is_true(key)))
+                && crate::palette_commands::when_holds(e.meta.id.0, ctx))
                 || EXTENSION_PALETTE_WHEN
                     .iter()
                     .any(|(id, key)| *id == e.meta.id.0 && ctx.is_true(key))
@@ -789,6 +856,7 @@ fn command_items(
             description: m.show_id.then(|| it.id.to_string()),
             keybinding: it.keybinding.clone(),
             separator: group.map(str::to_string),
+            button: m.recent.then(remove_from_history_button),
             ..QuickPickItem::default()
         });
         rows.push(AccessRow::Command(it.id));

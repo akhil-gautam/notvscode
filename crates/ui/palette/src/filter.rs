@@ -146,11 +146,22 @@ pub fn word_filter(word: &str, target: &str) -> Option<Vec<Range<usize>>> {
     )
 }
 
-/// VS Code lower-cases both sides (it also strips diacritics after NFD, which needs a
-/// Unicode normalization table this crate does not have). One char per char, so indices
-/// stay aligned with the target's chars.
-fn normalize(s: &str) -> Vec<char> {
-    s.chars()
+/// VS Code `gpt`: NFD-normalise, remove the combining marks U+0300..U+036F (kept only when the
+/// length stays the same, else the original text is used) and lower-case. One char per char
+/// of `s`, so indices stay aligned with the target's chars.
+pub fn fold_for_match(s: &str) -> Vec<char> {
+    use unicode_normalization::UnicodeNormalization;
+    let stripped: String = if s.is_ascii() {
+        s.to_string()
+    } else {
+        s.nfd()
+            .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
+            .collect()
+    };
+    let same_length = stripped.encode_utf16().count() == s.encode_utf16().count()
+        && stripped.chars().count() == s.chars().count();
+    let base = if same_length { stripped.as_str() } else { s };
+    base.chars()
         .map(|c| {
             let mut l = c.to_lowercase();
             match (l.next(), l.next()) {
@@ -159,6 +170,10 @@ fn normalize(s: &str) -> Vec<char> {
             }
         })
         .collect()
+}
+
+fn normalize(s: &str) -> Vec<char> {
+    fold_for_match(s)
 }
 
 /// `matchesContiguousSubString`.

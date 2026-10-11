@@ -86,7 +86,7 @@ const COMMANDS: &[(&str, Option<&str>)] = &[
 fn fixture(id: &str) -> Option<(String, String)> {
     TSV.lines().find_map(|l| {
         let f: Vec<&str> = l.split('\t').collect();
-        (f.len() == 5 && f[0] == id).then(|| (f[1].to_string(), f[2].to_string()))
+        (f.len() == 6 && f[0] == id).then(|| (f[1].to_string(), f[2].to_string()))
     })
 }
 

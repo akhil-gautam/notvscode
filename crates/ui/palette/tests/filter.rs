@@ -1,7 +1,8 @@
 // Highlight ranges are compared as lists; a one-range list is not a range.
 #![allow(clippy::single_range_in_vec_init)]
 use nv_palette::{
-    PaletteItem, filter, filter_suggested, keycaps, list_max_height, separators, widget_frame,
+    PaletteItem, filter, filter_suggested, fold_for_match, keycaps, list_max_height, separators,
+    widget_frame,
 };
 
 fn item(id: &'static str, label: &str) -> PaletteItem {
@@ -158,4 +159,42 @@ fn the_widget_is_sized_like_vs_code() {
     assert_eq!(widget_frame(800.), (152., 496.));
     // floor(900 * .4 / 44) * 44 + 6.
     assert_eq!(list_max_height(900.), 358.);
+}
+
+fn found(query: &str, label: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    nv_palette::word_filter(query, label)
+}
+
+#[test]
+fn cafe_matches_cafe_with_accent() {
+    assert_eq!(found("cafe", "Open Café"), Some(vec![5..10]));
+    assert_eq!(found("CAFÉ", "cafe"), Some(vec![0..4]));
+}
+
+#[test]
+fn an_accented_query_matches_the_plain_label() {
+    assert!(found("résumé", "Resume").is_some());
+    assert!(found("resume", "Résumé: Open").is_some());
+    assert!(found("rèsume", "Resume").is_some());
+    assert!(found("resumé", "Rezume").is_none());
+}
+
+#[test]
+fn normalisation_never_changes_highlight_indices_of_ascii_labels() {
+    for label in ["View: Toggle Panel Visibility", "A-b c", "x"] {
+        assert_eq!(fold_for_match(label).len(), label.chars().count());
+    }
+    assert_eq!(found("pan", "View: Toggle Panel"), Some(vec![13..16]));
+    // Highlights are byte ranges of the label: 'é' is two bytes.
+    assert_eq!(found("e", "Café Est"), Some(vec![3..5]));
+}
+
+#[test]
+fn a_length_changing_normalisation_falls_back_to_plain_lowercase() {
+    // "e" + combining acute is 2 UTF-16 units, the stripped text 1: VS Code keeps the
+    // original, so the mark stays.
+    let decomposed = "e\u{301}";
+    assert_eq!(fold_for_match(decomposed), vec!['e', '\u{301}']);
+    assert_eq!(fold_for_match("\u{e9}"), vec!['e']);
+    assert_eq!(fold_for_match("ÀB"), vec!['a', 'b']);
 }

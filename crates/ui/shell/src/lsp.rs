@@ -39,7 +39,7 @@ pub fn enable_language_servers(cx: &mut App) {
 }
 
 /// The `editorHas*Provider` keys the default keymap reads, from the focused editor's server.
-pub const PROVIDER_KEYS: [&str; 9] = [
+pub const PROVIDER_KEYS: [&str; 11] = [
     "editorHasCodeActionsProvider",
     "editorHasCompletionItemProvider",
     "editorHasDefinitionProvider",
@@ -49,6 +49,8 @@ pub const PROVIDER_KEYS: [&str; 9] = [
     "editorHasReferenceProvider",
     "editorHasRenameProvider",
     "editorHasSignatureHelpProvider",
+    "editorHasDeclarationProvider",
+    "editorHasTypeDefinitionProvider",
 ];
 
 /// A window's language servers and the problems they reported.
@@ -161,7 +163,7 @@ fn one_of<T>(c: &Option<lsp::OneOf<bool, T>>) -> bool {
 }
 
 /// VS Code's providers for a server's capabilities, by `editorHas*Provider` key.
-pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool); 9] {
+pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool); 11] {
     use lsp::{
         CodeActionProviderCapability as CodeAction,
         ImplementationProviderCapability as Implementation,
@@ -198,6 +200,22 @@ pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool)
         (PROVIDER_KEYS[6], one_of(&c.references_provider)),
         (PROVIDER_KEYS[7], one_of(&c.rename_provider)),
         (PROVIDER_KEYS[8], c.signature_help_provider.is_some()),
+        (
+            PROVIDER_KEYS[9],
+            match &c.declaration_provider {
+                Some(lsp::DeclarationCapability::Simple(b)) => *b,
+                Some(_) => true,
+                None => false,
+            },
+        ),
+        (
+            PROVIDER_KEYS[10],
+            match &c.type_definition_provider {
+                Some(lsp::TypeDefinitionProviderCapability::Simple(b)) => *b,
+                Some(_) => true,
+                None => false,
+            },
+        ),
     ]
 }
 

@@ -1692,8 +1692,8 @@ pub(crate) fn register_notification_commands(reg: &mut Registry<AppHandler>) {
     register_on_workbench(
         reg,
         "workbench.action.remote.showMenu",
-        "Open a Remote Window",
-        None,
+        "Show Remote Menu",
+        Some("Remote"),
         |wb, _, cx| {
             wb.notify_info(REMOTE_UNAVAILABLE, cx);
         },

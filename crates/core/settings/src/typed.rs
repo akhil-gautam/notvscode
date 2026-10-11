@@ -252,6 +252,10 @@ pub struct WorkbenchSettings {
     /// `workbench.editor.restoreViewState` (scope 6: a language can turn it off): a file
     /// reopens with its cursor and scroll position.
     pub restore_view_state: bool,
+    /// `workbench.commandPalette.history`: recently used commands kept (0 keeps none).
+    pub command_palette_history: usize,
+    /// `workbench.commandPalette.preserveInput`: the palette reopens with its last input.
+    pub command_palette_preserve_input: bool,
 }
 
 /// `files.eol`.
@@ -918,6 +922,9 @@ impl Settings {
             enable_preview: r.bool("workbench.editor.enablePreview"),
             restore_editors: r.bool("workbench.editor.restoreEditors"),
             restore_view_state: r.bool("workbench.editor.restoreViewState"),
+            // VS Code: a number, whatever it is (`minimum: 0` only flags the value).
+            command_palette_history: r.num("workbench.commandPalette.history").max(0.0) as usize,
+            command_palette_preserve_input: r.bool("workbench.commandPalette.preserveInput"),
         };
         let files = FilesSettings {
             auto_save: r.one_of(

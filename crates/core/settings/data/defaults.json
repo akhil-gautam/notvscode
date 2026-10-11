@@ -160,6 +160,8 @@
 "window.zoomLevel":0,
 "window.zoomPerWindow":true,
 "workbench.colorTheme":"Dark 2026",
+"workbench.commandPalette.history":50,
+"workbench.commandPalette.preserveInput":false,
 "workbench.editor.closeOnFileDelete":false,
 "workbench.editor.decorations.badges":true,
 "workbench.editor.decorations.colors":true,

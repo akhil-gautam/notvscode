@@ -34,7 +34,6 @@ workbench.action.editorActionsTitleBar
 workbench.action.hideEditorActions
 workbench.action.keybindingsReference
 workbench.action.moveEditorToNewWindow
-workbench.action.newWindow
 workbench.action.nextEditorInGroup
 workbench.action.openIssueReporter
 workbench.action.openNextRecentlyUsedEditor

@@ -29,14 +29,24 @@ pub struct CommandHistory(pub Vec<&'static str>);
 impl Global for CommandHistory {}
 
 impl CommandHistory {
-    pub const LENGTH: usize = 50;
-
-    pub fn push(&mut self, id: &'static str) {
+    /// `limit` is `workbench.commandPalette.history`.
+    pub fn push(&mut self, id: &'static str, limit: usize) {
         self.0.retain(|&r| r != id);
         self.0.insert(0, id);
-        self.0.truncate(Self::LENGTH);
+        self.0.truncate(limit);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.0.retain(|&r| r != id);
     }
 }
+
+/// What each Quick Access provider last accepted, by prefix, for
+/// `workbench.commandPalette.preserveInput` (VS Code `lastAcceptedPickerValues`; kept for the
+/// session).
+#[derive(Default)]
+pub struct LastAcceptedInput(pub std::collections::HashMap<String, String>);
+impl Global for LastAcceptedInput {}
 
 pub struct Workbench {
     pub focus_handle: FocusHandle,
@@ -718,7 +728,7 @@ impl Workbench {
         let mut view = ContextKeys::new();
         crate::groups::write_group_context(self, &mut view);
         self.write_explorer_context(&mut view, cx);
-        self.write_search_context(&mut view);
+        self.write_search_context(&mut view, cx);
         self.write_panel_context(&mut view);
         self.write_terminal_context(&mut view, cx);
         self.write_scm_context(&mut view);
@@ -752,6 +762,13 @@ impl Workbench {
             );
         }
         self.write_diff_context(&mut view, cx);
+        // The active editor's resource, for the commands that act on "the active file".
+        if let Some(d) = self.active_document() {
+            view.set(
+                "resourceScheme",
+                if d.path.is_some() { "file" } else { "untitled" },
+            );
+        }
         ContextKeys::layered(&[
             &cx.global::<ContextKeysGlobal>().0,
             &self.context,

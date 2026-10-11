@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test keymap_coverage
 # commands: 366 implemented, 637 deferred
-# when keys: 125 implemented, 310 deferred
+# when keys: 128 implemented, 307 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -1064,6 +1064,7 @@ when-implemented inEditorsPicker
 when-implemented inKeybindings
 when-implemented inKeybindingsSearch
 when-implemented inQuickOpen
+when-implemented inSearchEditor
 when-implemented inSettingsEditor
 when-implemented inSettingsJSONEditor
 when-implemented inSettingsSearch
@@ -1092,6 +1093,7 @@ when-implemented referenceSearchVisible
 when-implemented references-view.canNavigate
 when-implemented replaceActive
 when-implemented replaceInputFocussed
+when-implemented resourceScheme
 when-implemented scmRepository
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
@@ -1129,6 +1131,7 @@ when-implemented workbench.panel.markers.view.active
 when-implemented workbench.panel.output.active
 when-implemented workbench.panel.repl.view.active
 when-implemented workbench.scm.active
+when-implemented workbench.view.search.active
 when-implemented workbenchState
 when-deferred LinkedEditingInputVisible
 when-deferred accessibilityHelpIsShown
@@ -1289,7 +1292,6 @@ when-deferred inInlineEditsPreviewEditor
 when-deferred inQuickInput
 when-deferred inRecentFilesPicker
 when-deferred inReferenceSearchEditor
-when-deferred inSearchEditor
 when-deferred inViewsPicker
 when-deferred inWelcome
 when-deferred inlineChatAffordanceVisible
@@ -1372,7 +1374,6 @@ when-deferred renameInputVisible
 when-deferred replaceInputBoxFocus
 when-deferred resource
 when-deferred resourceLangId
-when-deferred resourceScheme
 when-deferred resourceSet
 when-deferred scmInputHasValidationMessage
 when-deferred scmInputIsInFirstPosition
@@ -1439,4 +1440,3 @@ when-deferred webviewFindWidgetFocused
 when-deferred webviewFindWidgetVisible
 when-deferred withinEditSessionDiff
 when-deferred workbench.panel.chat.view.copilot.active
-when-deferred workbench.view.search.active
