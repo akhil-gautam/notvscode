@@ -202,41 +202,29 @@ fn the_vertical_panel_default_is_a_quarter_of_the_window_width() {
 }
 
 #[test]
-fn a_vertical_panel_takes_its_300_pixels_out_of_the_row() {
+fn a_vertical_panel_takes_its_300_pixels_out_of_the_row_and_nothing_is_ever_hidden() {
     use nv_shell::layout::PanelPosition::{Left, Right};
     for pos in [Left, Right] {
-        // Roomy: nothing hides, the editor keeps its minimum by shrinking the side bars.
+        // Roomy: the editor keeps its minimum by shrinking the side bars.
         let mut s = PartSizes::defaults((1440.0, 900.0));
-        let drawn = s.fit_row_pos(900.0, SIDE_BY_SIDE, pos);
-        assert_eq!(drawn, SIDE_BY_SIDE, "the minimums (864) fit in 900");
+        s.fit_row_pos(900.0, SIDE_BY_SIDE, pos);
         let editor = 900.0 - s.sidebar - s.aux - s.panel_width - 4.0;
         assert!(editor >= EDITOR_MIN_WIDTH - 0.01, "{editor}");
         assert!(s.panel_width >= 300.0);
-        // Too narrow for the minimums: the secondary side bar goes first.
-        let mut s = PartSizes::defaults((1440.0, 900.0));
-        let drawn = s.fit_row_pos(700.0, SIDE_BY_SIDE, pos);
-        assert_eq!((drawn.sidebar, drawn.aux, drawn.panel), (true, false, true));
-        // The hidden secondary side bar gives its gap (4) back to the row.
-        let editor = 704.0 - s.sidebar - s.panel_width - 4.0;
-        assert!(editor >= EDITOR_MIN_WIDTH - 0.01, "{editor}");
-        // Narrower still: the side bar goes too; the panel and the editor never do.
-        let mut s = PartSizes::defaults((1440.0, 900.0));
-        let drawn = s.fit_row_pos(540.0, SIDE_BY_SIDE, pos);
-        assert_eq!(
-            (drawn.sidebar, drawn.aux, drawn.panel),
-            (false, false, true)
-        );
-        assert!(s.panel_width >= 300.0);
-        // A row below even the panel and the editor: the panel keeps its minimum.
-        let mut s = PartSizes::defaults((1440.0, 900.0));
-        let drawn = s.fit_row_pos(300.0, SIDE_BY_SIDE, pos);
-        assert!(drawn.panel);
-        assert_eq!(s.panel_width, 300.0);
+        // Too narrow for the minimums: they all stay at their minimums (VS Code's split view
+        // clamps and clips; the editor is what gives way).
+        for row in [700.0, 540.0, 300.0] {
+            let mut s = PartSizes::defaults((1440.0, 900.0));
+            s.fit_row_pos(row, SIDE_BY_SIDE, pos);
+            assert_eq!(s.sidebar, SIDEBAR_MIN, "{row}");
+            assert_eq!(s.aux, AUX_BAR_MIN, "{row}");
+            assert_eq!(s.panel_width, 300.0, "{row}");
+        }
     }
     // A panel below the editor changes none of this.
     let mut s = PartSizes::defaults((1440.0, 900.0));
-    let drawn = s.fit_row_pos(300.0, SIDE_BY_SIDE, Bottom);
-    assert_eq!(drawn, SIDE_BY_SIDE);
+    s.fit_row_pos(300.0, SIDE_BY_SIDE, Bottom);
+    assert_eq!((s.sidebar, s.aux), (SIDEBAR_MIN, AUX_BAR_MIN));
 }
 
 #[test]

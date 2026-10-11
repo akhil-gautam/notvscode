@@ -58,9 +58,6 @@ pub struct Workbench {
     /// last seen (only a change of the setting moves the bar after a command did).
     pub(crate) sidebar_position: crate::layout::SideBarPosition,
     pub(crate) sidebar_seen: crate::layout::SideBarPosition,
-    /// The side bar and the secondary side bar the window is too narrow to draw (a panel at
-    /// the left or right takes their room): shown by the user, not drawn.
-    pub(crate) squeezed: (bool, bool),
     /// Where the "..." buttons were last drawn (the menus open under them).
     pub(crate) chrome_bounds: crate::overflow_menus::ChromeBounds,
     /// The panel's active view.
@@ -516,7 +513,6 @@ impl Workbench {
             panel_position_stored: false,
             sidebar_position,
             sidebar_seen: sidebar_position,
-            squeezed: (false, false),
             chrome_bounds: Default::default(),
             panel_view: Default::default(),
             panel_maximized: false,

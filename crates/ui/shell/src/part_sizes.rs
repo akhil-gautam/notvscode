@@ -173,49 +173,29 @@ impl PartSizes {
 
     /// [`PartSizes::fit_row`] with the panel at `pos`. A panel at the left or right shares the
     /// row (its width, at least [`PANEL_MIN_WIDTH`], and a card gap), so the row must give it
-    /// room too: the parts shrink toward their minimums first, and when even those do not fit
-    /// the secondary side bar, then the side bar, stop being drawn. The panel and the editor
-    /// are never hidden. `width` is the row after the activity bar, the gap before the middle
-    /// section and the secondary side bar's gap when it is shown. The result says which of the
-    /// parts are drawn; the shown flags themselves are the user's.
-    pub fn fit_row_pos(&mut self, width: f32, shown: Shown, pos: PanelPosition) -> Shown {
+    /// room too: the side bars shrink toward their minimums first and then the panel toward its
+    /// own. Nothing is hidden when even those do not fit: as in VS Code 1.141.0's split view
+    /// the parts keep their minimums and the editor is what is squeezed. `width` is the row
+    /// after the activity bar, the gap before the middle section and the secondary side bar's
+    /// gap when it is shown.
+    pub fn fit_row_pos(&mut self, width: f32, shown: Shown, pos: PanelPosition) {
         if !(shown.panel && pos.is_vertical()) {
             self.fit_side_bars(width, shown, 0.0);
-            return shown;
+            return;
         }
         self.panel_width = finite_or(self.panel_width, PANEL_MIN_WIDTH).max(PANEL_MIN_WIDTH);
         let gap = CARD_MARGIN;
-        let mut drawn = shown;
-        let mut row = finite_or(width, 0.0);
-        loop {
-            let mins = [(drawn.sidebar, SIDEBAR_MIN), (drawn.aux, AUX_BAR_MIN)]
-                .into_iter()
-                .filter(|(on, _)| *on)
-                .map(|(_, min)| min)
-                .sum::<f32>();
-            if mins + PANEL_MIN_WIDTH + gap + EDITOR_MIN_WIDTH <= row {
-                break;
-            }
-            if drawn.aux {
-                drawn.aux = false;
-                row += CARD_MARGIN;
-            } else if drawn.sidebar {
-                drawn.sidebar = false;
-            } else {
-                break;
-            }
-        }
-        self.fit_side_bars(row, drawn, self.panel_width + gap);
+        let row = finite_or(width, 0.0);
+        self.fit_side_bars(row, shown, self.panel_width + gap);
         // The panel itself gives way last, down to its own minimum, when the editor would
         // otherwise be squeezed.
-        let sides: f32 = [(drawn.sidebar, self.sidebar), (drawn.aux, self.aux)]
+        let sides: f32 = [(shown.sidebar, self.sidebar), (shown.aux, self.aux)]
             .into_iter()
             .filter(|(on, _)| *on)
             .map(|(_, v)| v)
             .sum();
         let room = row - sides - gap - EDITOR_MIN_WIDTH;
         self.panel_width = self.panel_width.min(room.max(PANEL_MIN_WIDTH));
-        drawn
     }
 
     /// Shrink the side bars (and the panel's `reserved` width) as [`PartSizes::fit_row`] says.

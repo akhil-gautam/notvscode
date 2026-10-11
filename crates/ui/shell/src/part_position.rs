@@ -227,14 +227,16 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
 /// The geometry of the cards across the window, shared by the layout, the sashes and
 /// `editor_extent`.
 impl Workbench {
-    /// The primary side bar is drawn: shown, and the window leaves room for it.
+    /// The primary side bar is drawn: exactly when it is shown. VS Code 1.141.0 never hides a
+    /// part for want of room (its split view clamps every view to its minimum and clips), so
+    /// no command can reach a part that is not on screen.
     pub(crate) fn sidebar_drawn(&self) -> bool {
-        self.sidebar_visible && !self.squeezed.0
+        self.sidebar_visible
     }
 
-    /// The secondary side bar is drawn.
+    /// The secondary side bar is drawn: exactly when it is shown.
     pub(crate) fn aux_drawn(&self) -> bool {
-        self.aux_visible && !self.squeezed.1
+        self.aux_visible
     }
 
     /// The left card (the activity bar and the side bar): its width.

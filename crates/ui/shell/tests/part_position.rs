@@ -561,9 +561,6 @@ fn every_combination_of_positions_keeps_editor_extent_equal_to_the_painted_card(
                             );
                             assert!(close(w, cw - 2.0), "{what}: width {w} vs card {cw}");
                             assert!(close(hgt, ch - 2.0), "{what}: height {hgt} vs card {ch}");
-                            if panel && pos.ends_with("Left") || panel && pos.ends_with("Right") {
-                                assert!(cw >= 219.0, "{what}: the editor is {cw} wide");
-                            }
                         }
                     }
                 }
@@ -631,33 +628,68 @@ fn with_no_activity_bar_and_no_side_bar_the_outer_cards_are_four_px_from_both_ed
 }
 
 #[gpui::test]
-fn shrinking_the_window_with_a_side_panel_hides_the_aux_then_the_side_bar_but_never_the_panel(
+fn a_side_panel_in_a_narrow_window_never_hides_a_part_nor_lets_a_command_act_on_one_not_drawn(
     cx: &mut TestAppContext,
 ) {
+    // VS Code 1.141.0 does not auto-hide a part that does not fit: its split view clamps every
+    // view to its minimum and clips. Neither flag nor draw state changes with the window, so
+    // F6, Cmd+0, `sideBarFocus` and Cmd+Backspace can only ever reach a part that is drawn.
     let h = setup(cx);
+    let file = h.file("a.txt", "a");
+    h.open(cx, &file);
     reference_window(&h, cx);
     show_panel(&h, cx);
     run(&h, cx, "workbench.action.positionPanelLeft");
-    assert!(h.bounds(cx, "aux-card").is_some() && h.bounds(cx, "sidebar").is_some());
-    resize(&h, cx, (800.0, 600.0));
+    for window in [
+        (1440.0, 900.0),
+        (900.0, 600.0),
+        (700.0, 600.0),
+        (500.0, 500.0),
+    ] {
+        resize(&h, cx, window);
+        let what = format!("{window:?}");
+        assert!(h.bounds(cx, "sidebar").is_some(), "{what}: side bar drawn");
+        assert!(h.bounds(cx, "aux-card").is_some(), "{what}: aux bar drawn");
+        assert!(h.bounds(cx, "panel-card").is_some(), "{what}: panel drawn");
+        assert!(
+            h.bounds(cx, "editor-card").is_some(),
+            "{what}: editor drawn"
+        );
+        let keys = h.context(cx);
+        assert!(keys.is_true("sideBarVisible") && keys.is_true("auxiliaryBarVisible"));
+        for focus in [
+            "workbench.action.focusSideBar",
+            "workbench.action.focusAuxiliaryBar",
+        ] {
+            run(&h, cx, focus);
+            let (side, aux) = (
+                h.context_true(cx, "sideBarFocus"),
+                h.context_true(cx, "auxiliaryBarFocus"),
+            );
+            assert!(
+                !side || h.bounds(cx, "sidebar").is_some(),
+                "{what}: Explorer focused but not drawn"
+            );
+            assert!(
+                !aux || h.bounds(cx, "aux-card").is_some(),
+                "{what}: aux focused but not drawn"
+            );
+            assert!(side || aux, "{what}: {focus} focused nothing");
+        }
+    }
+    // Cmd+Backspace in the Explorer only ever deletes what the user can see selected.
+    resize(&h, cx, (700.0, 600.0));
+    cx.simulate_keystrokes(h.any, "cmd-0");
+    assert!(h.context_true(cx, "sideBarFocus"));
     assert!(
-        h.bounds(cx, "aux-card").is_none(),
-        "the secondary side bar goes first"
+        h.bounds(cx, "sidebar").is_some(),
+        "the Explorer is on screen"
     );
-    assert!(h.bounds(cx, "sidebar").is_some());
-    assert!(h.bounds(cx, "panel-card").is_some());
-    resize(&h, cx, (600.0, 600.0));
-    assert!(h.bounds(cx, "sidebar").is_none(), "then the side bar");
-    assert!(h.bounds(cx, "panel-card").is_some() && h.bounds(cx, "editor-card").is_some());
-    assert!(rect(&h, cx, "editor-card").2 >= 219.0);
-    // They are only squeezed out: the choice to show them is kept, and they come back.
     assert!(
         h.window
             .update(cx, |wb, _, _| wb.sidebar_visible && wb.aux_visible)
             .unwrap()
     );
-    resize(&h, cx, (1440.0, 900.0));
-    assert!(h.bounds(cx, "aux-card").is_some() && h.bounds(cx, "sidebar").is_some());
 }
 
 #[gpui::test]
