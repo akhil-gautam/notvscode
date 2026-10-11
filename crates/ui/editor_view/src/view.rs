@@ -1494,7 +1494,7 @@ impl EditorView {
                 origin: 0.0,
                 visible: m.height,
                 opposite: 0.0,
-                scroll_size: plan::scroll_height(&self.editor, m),
+                scroll_size: plan::scroll_height(&self.editor, m, self.max_line_width),
                 position: self.editor.scroll_row() * m.line_height,
             };
             let shown = self.scrollbars.vertical().is_visible();

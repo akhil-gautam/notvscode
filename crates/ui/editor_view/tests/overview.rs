@@ -1,6 +1,6 @@
 //! The overview ruler: its lanes, the collector and canvas arithmetic of VS Code's renderer,
 //! the sources it reads, and the cursor marks. Fixture `R`: 100 plain rows at 20px with a 400px
-//! viewport, so the scroll height is 99 x 20 + 400 = 2380 and the scale 400 / 2380.
+//! viewport, so the layout tests use the scroll height 2380 and the scale 400 / 2380.
 #![allow(clippy::single_range_in_vec_init)]
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
 use nv_editor::{Diagnostic, Editor, EditorOptions, Severity, testing::editor_with};
@@ -402,8 +402,9 @@ fn marks_in_folded_rows_land_on_the_header_and_wrapped_rows_on_their_row() {
         end_row: 10,
     };
     let line_top = |r: u32| ed.layout_row(r) * 20.0;
-    let total = nv_editor_view::plan::scroll_height(&ed, &M);
-    let expected = layout_marks(&[header], &line_top, total, 400.0, 20.0);
+    // 52 display rows (60 lines, the last empty, nine folded away): 51 x 20 + 400, written out.
+    assert_eq!(ed.display_row_count(), 52);
+    let expected = layout_marks(&[header], &line_top, 1420.0, 400.0, 20.0);
     assert_eq!(folded.marks, expected);
 }
 
@@ -458,12 +459,63 @@ fn a_match_on_a_wrapped_continuation_row_sits_at_that_rows_top() {
     let row = ed.display_point(at).row;
     assert!(row > 0, "{row}");
     let line_top = |r: u32| ed.layout_row(r) * 20.0;
-    let total = nv_editor_view::plan::scroll_height(&ed, &M);
+    // Five rows for the wrapped line, `next` and the empty last line: 6 x 20 + 400.
+    assert_eq!(ed.display_row_count(), 7);
     let item = item(0xd186167e, 10, Lane::Center, row, row);
     assert_eq!(
         plan.marks,
-        layout_marks(&[item], &line_top, total, 400.0, 20.0)
+        layout_marks(&[item], &line_top, 520.0, 400.0, 20.0)
     );
+}
+
+// ---- editor.scrollBeyondLastLine: false (`_getContentHeight`, option 119) -------------
+
+fn no_overscroll(rows: usize, last_row_match: bool) -> (Editor, ViewState) {
+    let text: String = (0..rows).map(|i| format!("line {i}\n")).collect();
+    let mut ed = editor_with(
+        &format!("|{text}"),
+        None,
+        EditorOptions {
+            scroll_beyond_last_line: false,
+            ..EditorOptions::default()
+        },
+    );
+    ed.set_viewport_rows(20);
+    let st = if last_row_match {
+        let at = ed.rope().line_to_byte(rows - 1);
+        ViewState {
+            find_matches: Arc::from(vec![at..at + 4]),
+            ..state()
+        }
+    } else {
+        state()
+    };
+    (ed, st)
+}
+
+#[test]
+fn the_scroll_height_adds_a_viewport_only_with_scroll_beyond_last_line() {
+    use nv_editor_view::plan::scroll_height;
+    // 100 lines and the empty one after the last newline: 101 rows of 20 px in a 400 px
+    // viewport. On: 100 x 20 + 400.
+    assert_eq!(rows().display_row_count(), 101);
+    assert_eq!(scroll_height(&rows(), &M, 0.0), 2400.0);
+    // Off: 101 x 20, or the horizontal scrollbar's 12 px more when the text is wider.
+    let (ed, _) = no_overscroll(100, false);
+    assert_eq!(scroll_height(&ed, &M, 0.0), 2020.0);
+    assert_eq!(scroll_height(&ed, &M, 5000.0), 2032.0);
+    // A short document is never shorter than the viewport.
+    let (short, _) = no_overscroll(3, false);
+    assert_eq!(scroll_height(&short, &M, 0.0), 400.0);
+}
+
+#[test]
+fn without_scroll_beyond_last_line_the_last_row_reaches_the_bottom_of_the_ruler() {
+    let (ed, st) = no_overscroll(100, true);
+    let plan = overview(&ed, &style(), &st);
+    // Row 99 of 101 (top 1980) on a 2020 px scroll height: 392..396 of 400 px, widened about
+    // its middle to the 6 px minimum.
+    assert_eq!(ys(&plan.marks), [(391.0, 6.0)]);
 }
 
 // ---- in a window ---------------------------------------------------------------------

@@ -535,11 +535,22 @@ pub fn editor_rows_to_shape(editor: &Editor, m: &Metrics) -> Range<u32> {
     rows.start.saturating_sub(1)..rows.end.saturating_add(1).min(total)
 }
 
-/// The scrollable height: every row and zone plus a viewport below the last row
-/// (scrollBeyondLastLine).
-pub fn scroll_height(editor: &Editor, m: &Metrics) -> f32 {
+/// The scrollable height (`_getContentHeight`, at least the viewport): every row and zone, plus
+/// a viewport less a line below the last row with `editor.scrollBeyondLastLine` (the last line
+/// scrolls to the top), else the horizontal scrollbar's height when it is shown.
+pub fn scroll_height(editor: &Editor, m: &Metrics, max_line_width: f32) -> f32 {
     let last = editor.display_row_count().saturating_sub(1);
-    editor.layout_row(last) * m.line_height + m.height
+    let rows = editor.layout_row(last) * m.line_height;
+    if editor.options.scroll_beyond_last_line {
+        return rows + m.height;
+    }
+    let total = editor.display_row_count().max(1) as u32;
+    let bar = if m.scroll_width(total, max_line_width) > m.content_width(total) {
+        HORIZONTAL_SCROLLBAR_HEIGHT
+    } else {
+        0.0
+    };
+    ((rows + m.line_height) + bar).max(m.height)
 }
 
 /// x of a text index in a shaped line, from the line's start.
@@ -2470,7 +2481,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         }
     }
     // Scrollbar: content is every row plus a viewport below the last (scrollBeyondLastLine).
-    let content = scroll_height(editor, m);
+    let content = scroll_height(editor, m, state.max_line_width);
     if let Some((h, y)) = slider(m.height, 0.0, content, scroll * m.line_height) {
         rects.push(Rect::slider(
             RectKind::ScrollbarThumb,

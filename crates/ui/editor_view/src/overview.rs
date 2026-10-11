@@ -383,7 +383,7 @@ pub fn build_overview_with(
     };
     let width = SCROLLBAR_WIDTH;
     let height = m.height;
-    let total = scroll_height(editor, m);
+    let total = scroll_height(editor, m, state.max_line_width);
     let line_top = |row: u32| editor.layout_row(row) * m.line_height;
     let marks = marks.unwrap_or_else(|| {
         let items = overview_items(editor, state, style);
@@ -498,7 +498,7 @@ pub fn overview_key(editor: &Editor, state: &ViewState, m: &Metrics) -> Overview
         sizes: [
             m.height.to_bits(),
             m.line_height.to_bits(),
-            scroll_height(editor, m).to_bits(),
+            scroll_height(editor, m, state.max_line_width).to_bits(),
         ],
     }
 }

@@ -1030,7 +1030,7 @@ impl Element for EditorElement {
                 top: view.editor.scroll_row() * metrics.line_height,
                 left: view.scroll_x,
                 height: metrics.height,
-                scroll_height: plan::scroll_height(&view.editor, &metrics),
+                scroll_height: plan::scroll_height(&view.editor, &metrics, view.max_line_width),
                 width: metrics.width,
                 scroll_width: metrics.scroll_width(lines, view.max_line_width),
             };
