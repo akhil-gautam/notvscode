@@ -201,6 +201,21 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_paths_or_folder_with(paths, create_missing, false, window, cx)
+    }
+
+    /// [`Workbench::open_paths_or_folder`] for a window that is asked to open them: with
+    /// `startup_editor`, a folder that really replaces this window's workspace (no other
+    /// window has it, this one does not already, a chat was not left running, and no file
+    /// came along) is followed by `workbench.startupEditor`, as a reloaded window would be.
+    pub(crate) fn open_paths_or_folder_with(
+        &mut self,
+        paths: Vec<PathBuf>,
+        create_missing: bool,
+        startup_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.into_iter().partition(|p| p.is_dir());
         let files: Vec<PathBuf> = files
@@ -221,7 +236,7 @@ impl Workbench {
                 }
                 return;
             }
-            self.open_folder(folder, window, cx);
+            self.open_folder_with(folder, startup_editor && files.is_empty(), window, cx);
         }
         if !files.is_empty() {
             // Files outside the trusted set may need the user's say (Workspace Trust).
@@ -247,6 +262,19 @@ impl Workbench {
     /// Make `folder` this window's workspace. Open editors stay open (VS Code reloads the
     /// window and restores the new folder's editors instead).
     pub fn open_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_folder_with(folder, false, window, cx)
+    }
+
+    /// [`Workbench::open_folder`]; with `startup_editor`, `workbench.startupEditor` runs once
+    /// the window has switched to the folder (not when the folder was only brought forward,
+    /// was already this window's, is not a folder, or the switch waits on an answer).
+    pub(crate) fn open_folder_with(
+        &mut self,
+        folder: PathBuf,
+        startup_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let folder = folder
             .canonicalize()
             .unwrap_or_else(|_| std::path::absolute(&folder).unwrap_or(folder));
@@ -276,6 +304,9 @@ impl Workbench {
             wb.open_folder_now(folder, window, cx);
             // The folder's unsaved text comes back (`restoreBackups` of the new workspace).
             wb.restore_backups(window, cx);
+            if startup_editor {
+                wb.apply_startup_editor(window, cx);
+            }
         });
     }
 

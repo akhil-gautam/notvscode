@@ -271,9 +271,8 @@ impl Workbench {
         for (folder, target) in plan.folders {
             match target {
                 OpenTarget::ThisWindow => {
-                    self.open_paths_or_folder(vec![folder], false, window, cx);
                     // A reload of the window runs the startup editor again.
-                    self.apply_startup_editor(window, cx);
+                    self.open_paths_or_folder_with(vec![folder], false, true, window, cx);
                 }
                 OpenTarget::NewWindow => self.open_folder_in_new_window(folder, anchor, window, cx),
             }

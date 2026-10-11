@@ -457,3 +457,66 @@ fn each_drop_site_has_its_own_allow_workspace_open(cx: &mut TestAppContext) {
     os_drop_at(&h, cx, editor, std::slice::from_ref(&folder));
     assert_eq!(others(&h, cx).len(), 1, "an editor group takes the folder");
 }
+
+/// How many Welcome tabs the window has (a pane, not a file).
+fn welcome_tabs(w: WindowHandle<Workbench>, cx: &mut TestAppContext) -> usize {
+    w.update(cx, |wb, _, _| {
+        wb.documents.iter().filter(|d| d.pane.is_some()).count()
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn the_startup_editor_runs_only_when_a_same_window_folder_open_switched_the_window(
+    cx: &mut TestAppContext,
+) {
+    let outside = tempfile::tempdir().unwrap();
+    let root = outside.path().canonicalize().unwrap();
+    let folder = root.join("repo");
+    std::fs::create_dir(&folder).unwrap();
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    let h = support::setup(cx);
+
+    // The folder is open in another window: that one comes forward, and this window, still
+    // empty, gets no Welcome tab.
+    cx.update(|cx| {
+        nv_shell::window::open_workbench_window(
+            cx,
+            nv_workspace::session::WindowPlan {
+                open_folder: Some(folder.clone()),
+                ..Default::default()
+            },
+            None,
+        )
+    })
+    .expect("the other window opens");
+    cx.run_until_parked();
+    drop_on(&h, cx, vec![folder.clone()], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 0, "folder open elsewhere");
+    assert_eq!(
+        h.window.read_with(cx, |wb, _| wb.folder.clone()).unwrap(),
+        None
+    );
+
+    // A path that is not a folder is a file here, not a switch.
+    drop_on(&h, cx, vec![file], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 0, "a file");
+
+    // A folder that really replaces this window's workspace runs it (the positive case)...
+    drop_on(&h, cx, vec![other.clone()], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 1, "a switch");
+    // ... and the same folder again, already this window's, does not run it a second time
+    // once the tab is closed.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let ids: Vec<_> = wb.documents.iter().map(|d| d.id).collect();
+            wb.close_docs(0, ids, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    drop_on(&h, cx, vec![other], Some(0));
+    assert_eq!(welcome_tabs(h.window, cx), 0, "its own folder");
+}

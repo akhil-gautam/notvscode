@@ -128,7 +128,7 @@ fn open_in(target: WindowHandle<Workbench>, paths: Vec<PathBuf>, cx: &mut App) {
     let _ = target.update(cx, |wb, window, cx| {
         window.activate_window();
         if !paths.is_empty() {
-            wb.open_paths_or_folder(paths, true, window, cx);
+            wb.open_paths_or_folder_with(paths, true, true, window, cx);
         }
     });
 }
