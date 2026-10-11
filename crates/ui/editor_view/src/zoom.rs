@@ -30,6 +30,39 @@ impl EditorZoom {
 
 impl gpui::Global for EditorZoom {}
 
+/// `NWt.setZoomLevel` clamps to this range.
+pub const MIN_WINDOW_ZOOM: f64 = -8.0;
+pub const MAX_WINDOW_ZOOM: f64 = 8.0;
+
+/// The window zoom (`window.zoomLevel`), a gpui global apart from the editor font zoom. The
+/// scale is `1.2^level` (`ZoomFactor`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowZoom(pub f64);
+
+impl WindowZoom {
+    pub fn level(&self) -> f64 {
+        self.0
+    }
+
+    pub fn factor(&self) -> f32 {
+        1.2f64.powf(self.0) as f32
+    }
+
+    /// Clamps to the range; true when the level changed.
+    pub fn set(&mut self, level: f64) -> bool {
+        let level = if level.is_nan() {
+            self.0
+        } else {
+            level.clamp(MIN_WINDOW_ZOOM, MAX_WINDOW_ZOOM)
+        };
+        let changed = level != self.0;
+        self.0 = level;
+        changed
+    }
+}
+
+impl gpui::Global for WindowZoom {}
+
 /// `FontInfo._create` with zoom: `u = 1 + level / 10` scales the font size (not rounded) and
 /// the line height (truncated).
 pub fn zoomed(font_size: f32, line_height: f32, level: f64) -> (f32, f32) {

@@ -624,7 +624,10 @@ impl Element for EditorElement {
             let level = cx
                 .try_global::<crate::zoom::EditorZoom>()
                 .map_or(0.0, crate::zoom::EditorZoom::level);
-            view.apply_zoom(level);
+            let scale = cx
+                .try_global::<crate::zoom::WindowZoom>()
+                .map_or(1.0, crate::zoom::WindowZoom::factor);
+            view.apply_zoom(level, scale);
             let mut style = view.style.clone();
             // The zoomed font and row height are what every size below is made from.
             (style.font_size, style.line_height) = view.font_at(level);

@@ -2790,10 +2790,25 @@ impl Workbench {
     }
 
     /// Re-apply the merged settings (and the current theme) to every open editor.
+    /// `window.zoomLevel` (a number; absent is 0) is the window zoom, live.
+    fn apply_window_zoom_setting(&mut self, cx: &mut Context<Self>) {
+        use nv_editor_view::zoom::WindowZoom;
+        let level = self
+            .settings
+            .value("window.zoomLevel")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let mut zoom = *cx.default_global::<WindowZoom>();
+        if zoom.set(level) {
+            cx.set_global(zoom);
+        }
+    }
+
     pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
         self.sync_chrome_settings();
         self.apply_zen_settings(window, cx);
+        self.apply_window_zoom_setting(cx);
         self.sync_split_sizing();
         // The languages follow `files.associations` (VS Code re-evaluates its language
         // selection when the associations change), not every settings change.

@@ -61,6 +61,8 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "editor.action.toggleTabFocusMode",
     "editor.action.toggleOvertypeInsertMode",
     "files.associations",
+    // The window zoom setting (documents.rs, editor_commands.rs).
+    "window.zoomLevel",
     // Theme-choice settings (theming.rs, icon_theme_picker.rs).
     "workbench.iconTheme",
     "window.autoDetectColorScheme",

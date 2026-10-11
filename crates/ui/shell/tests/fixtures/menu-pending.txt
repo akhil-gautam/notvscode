@@ -53,6 +53,3 @@ workbench.action.terminal.runActiveFile
 workbench.action.terminal.runSelectedText
 workbench.action.toggleDevTools
 workbench.action.toggleMultiCursorModifier
-workbench.action.zoomIn
-workbench.action.zoomOut
-workbench.action.zoomReset

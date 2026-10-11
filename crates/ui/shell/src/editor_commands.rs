@@ -145,8 +145,44 @@ fn register_zoom_commands(reg: &mut Registry<AppHandler>) {
     }
 }
 
+/// `workbench.action.zoomIn/Out/Reset`: step the window zoom (`WindowZoom`, 1.2^level), and
+/// write it to `window.zoomLevel` when there is a settings file. The editor text follows; the
+/// chrome's pixel sizes do not (gpui has no window-wide scale).
+fn register_window_zoom_commands(reg: &mut Registry<AppHandler>) {
+    use nv_editor_view::zoom::WindowZoom;
+    type Step = fn(f64) -> f64;
+    let commands: [(&'static str, &'static str, Step); 3] = [
+        ("workbench.action.zoomIn", "Zoom In", |l| l + 1.0),
+        ("workbench.action.zoomOut", "Zoom Out", |l| l - 1.0),
+        ("workbench.action.zoomReset", "Reset Zoom", |_| 0.0),
+    ];
+    for (id, title, step) in commands {
+        reg.register(
+            CommandMeta {
+                id: CommandId(id),
+                title,
+                category: Some("View"),
+            },
+            Rc::new(move |_, _window, cx| {
+                let mut zoom = *cx.default_global::<WindowZoom>();
+                if zoom.set(step(zoom.level())) {
+                    cx.set_global(zoom);
+                    // Without a settings file the level lives in the global only.
+                    let _ = crate::settings::write_user_setting(
+                        cx,
+                        "window.zoomLevel",
+                        &zoom.level().to_string(),
+                    );
+                }
+            }),
+        )
+        .expect("window zoom command ids are unique");
+    }
+}
+
 pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
     register_setting_toggles(reg);
+    register_window_zoom_commands(reg);
     register_zoom_commands(reg);
     crate::large_file::register_large_file_commands(reg);
     for cmd in nv_editor::COMMANDS
