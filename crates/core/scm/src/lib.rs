@@ -4,11 +4,19 @@
 //! discarding, committing and branches, line diffs for quick diff,
 //! and the rows of the side-by-side and inline diff editor.
 pub mod diff;
+mod error_code;
 mod git;
 pub mod layout;
+mod log;
 mod ops;
+mod remote;
+mod settings;
 pub mod status;
 
+pub use error_code::{ForceMode, GitErrorCode, Operation, classify};
 pub use git::{Repository, ScmError};
+pub use log::{CommandLog, CommandLogLine};
 pub use ops::{CommitDetails, Ref, RefKind, Rev, Track, from_now, sanitize_branch_name};
+pub use remote::{BranchInfo, Remote, Upstream, git_version, parse_git_version};
+pub use settings::{ActionButtons, Autofetch, GitSettings, OpenAfterClone, SettingSource};
 pub use status::{GroupKind, Head, RepoState, Resource, Status};

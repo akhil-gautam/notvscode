@@ -1,0 +1,219 @@
+//! The `git.*` settings the remote operations read (`extensions/git/package.json`), with
+//! VS Code's defaults. A value of the wrong type falls back to its default.
+use std::collections::BTreeMap;
+
+/// Where the values come from: the app's settings, or a map in a test.
+pub trait SettingSource {
+    fn bool(&self, key: &str) -> Option<bool>;
+    fn u64(&self, key: &str) -> Option<u64>;
+    fn string(&self, key: &str) -> Option<String>;
+    fn strings(&self, key: &str) -> Option<Vec<String>>;
+    /// An object of booleans (`git.showActionButton`). A source without objects says `None`.
+    fn bool_map(&self, _key: &str) -> Option<BTreeMap<String, bool>> {
+        None
+    }
+}
+
+/// `git.autofetch`: `false`, `true` or `"all"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Autofetch {
+    Off,
+    On,
+    All,
+}
+
+/// `git.openAfterClone`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenAfterClone {
+    Always,
+    AlwaysNewWindow,
+    WhenNoFolderOpen,
+    Prompt,
+}
+
+/// `git.showActionButton`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionButtons {
+    pub commit: bool,
+    pub publish: bool,
+    pub sync: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitSettings {
+    pub autofetch: Autofetch,
+    pub autofetch_period_secs: u64,
+    pub auto_stash: bool,
+    pub allow_force_push: bool,
+    pub confirm_force_push: bool,
+    pub confirm_sync: bool,
+    pub fetch_on_pull: bool,
+    pub follow_tags_when_sync: bool,
+    pub prune_on_fetch: bool,
+    pub pull_tags: bool,
+    pub rebase_when_sync: bool,
+    pub show_push_success_notification: bool,
+    pub use_force_push_with_lease: bool,
+    pub use_force_push_if_includes: bool,
+    pub default_clone_directory: Option<String>,
+    pub open_after_clone: OpenAfterClone,
+    pub ignore_rebase_warning: bool,
+    pub replace_tags_when_pull: bool,
+    pub show_action_button: ActionButtons,
+    pub commands_to_log: Vec<String>,
+}
+
+impl GitSettings {
+    pub fn read(src: &dyn SettingSource) -> GitSettings {
+        let flag = |key: &str, default: bool| src.bool(&format!("git.{key}")).unwrap_or(default);
+        let autofetch = match (src.bool("git.autofetch"), src.string("git.autofetch")) {
+            (Some(true), _) => Autofetch::On,
+            (Some(false), _) => Autofetch::Off,
+            (None, Some(s)) if s == "all" => Autofetch::All,
+            _ => Autofetch::Off,
+        };
+        let open_after_clone = match src.string("git.openAfterClone").as_deref() {
+            Some("always") => OpenAfterClone::Always,
+            Some("alwaysNewWindow") => OpenAfterClone::AlwaysNewWindow,
+            Some("whenNoFolderOpen") => OpenAfterClone::WhenNoFolderOpen,
+            _ => OpenAfterClone::Prompt,
+        };
+        let buttons = src.bool_map("git.showActionButton").unwrap_or_default();
+        let button = |name: &str| buttons.get(name).copied().unwrap_or(true);
+        GitSettings {
+            autofetch,
+            autofetch_period_secs: src.u64("git.autofetchPeriod").unwrap_or(180),
+            auto_stash: flag("autoStash", false),
+            allow_force_push: flag("allowForcePush", false),
+            confirm_force_push: flag("confirmForcePush", true),
+            confirm_sync: flag("confirmSync", true),
+            fetch_on_pull: flag("fetchOnPull", false),
+            follow_tags_when_sync: flag("followTagsWhenSync", false),
+            prune_on_fetch: flag("pruneOnFetch", false),
+            pull_tags: flag("pullTags", true),
+            rebase_when_sync: flag("rebaseWhenSync", false),
+            show_push_success_notification: flag("showPushSuccessNotification", false),
+            use_force_push_with_lease: flag("useForcePushWithLease", true),
+            use_force_push_if_includes: flag("useForcePushIfIncludes", true),
+            default_clone_directory: src.string("git.defaultCloneDirectory"),
+            open_after_clone,
+            ignore_rebase_warning: flag("ignoreRebaseWarning", false),
+            replace_tags_when_pull: flag("replaceTagsWhenPull", false),
+            show_action_button: ActionButtons {
+                commit: button("commit"),
+                publish: button("publish"),
+                sync: button("sync"),
+            },
+            commands_to_log: src.strings("git.commandsToLog").unwrap_or_default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Map {
+        bools: HashMap<&'static str, bool>,
+        nums: HashMap<&'static str, u64>,
+        strs: HashMap<&'static str, String>,
+        lists: HashMap<&'static str, Vec<String>>,
+        objects: HashMap<&'static str, BTreeMap<String, bool>>,
+    }
+
+    impl SettingSource for Map {
+        fn bool(&self, key: &str) -> Option<bool> {
+            self.bools.get(key).copied()
+        }
+        fn u64(&self, key: &str) -> Option<u64> {
+            self.nums.get(key).copied()
+        }
+        fn string(&self, key: &str) -> Option<String> {
+            self.strs.get(key).cloned()
+        }
+        fn strings(&self, key: &str) -> Option<Vec<String>> {
+            self.lists.get(key).cloned()
+        }
+        fn bool_map(&self, key: &str) -> Option<BTreeMap<String, bool>> {
+            self.objects.get(key).cloned()
+        }
+    }
+
+    #[test]
+    fn defaults_are_vs_codes() {
+        assert_eq!(
+            GitSettings::read(&Map::default()),
+            GitSettings {
+                autofetch: Autofetch::Off,
+                autofetch_period_secs: 180,
+                auto_stash: false,
+                allow_force_push: false,
+                confirm_force_push: true,
+                confirm_sync: true,
+                fetch_on_pull: false,
+                follow_tags_when_sync: false,
+                prune_on_fetch: false,
+                pull_tags: true,
+                rebase_when_sync: false,
+                show_push_success_notification: false,
+                use_force_push_with_lease: true,
+                use_force_push_if_includes: true,
+                default_clone_directory: None,
+                open_after_clone: OpenAfterClone::Prompt,
+                ignore_rebase_warning: false,
+                replace_tags_when_pull: false,
+                show_action_button: ActionButtons {
+                    commit: true,
+                    publish: true,
+                    sync: true
+                },
+                commands_to_log: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn values_override_and_wrong_types_fall_back() {
+        let mut m = Map::default();
+        m.strs.insert("git.autofetch", "all".into());
+        m.strs.insert("git.openAfterClone", "bogus".into());
+        m.strs.insert("git.defaultCloneDirectory", "/work".into());
+        // A number where a boolean belongs is no boolean for the source: the default stays.
+        m.nums.insert("git.pullTags", 3);
+        m.bools.insert("git.confirmSync", false);
+        m.bools.insert("git.rebaseWhenSync", true);
+        m.lists.insert("git.commandsToLog", vec!["push".into()]);
+        m.objects.insert(
+            "git.showActionButton",
+            BTreeMap::from([("publish".to_string(), false)]),
+        );
+        let s = GitSettings::read(&m);
+        assert_eq!(s.autofetch, Autofetch::All);
+        assert_eq!(s.autofetch_period_secs, 180);
+        assert_eq!(s.open_after_clone, OpenAfterClone::Prompt);
+        assert_eq!(s.default_clone_directory.as_deref(), Some("/work"));
+        assert!(s.pull_tags);
+        assert!(!s.confirm_sync);
+        assert!(s.rebase_when_sync);
+        assert_eq!(s.commands_to_log, ["push"]);
+        assert!(s.show_action_button.commit && !s.show_action_button.publish);
+
+        let mut m = Map::default();
+        m.bools.insert("git.autofetch", true);
+        assert_eq!(GitSettings::read(&m).autofetch, Autofetch::On);
+        for (v, want) in [
+            ("always", OpenAfterClone::Always),
+            ("alwaysNewWindow", OpenAfterClone::AlwaysNewWindow),
+            ("whenNoFolderOpen", OpenAfterClone::WhenNoFolderOpen),
+        ] {
+            let mut m = Map::default();
+            m.strs.insert("git.openAfterClone", v.into());
+            assert_eq!(GitSettings::read(&m).open_after_clone, want);
+        }
+        let mut m = Map::default();
+        m.strs.insert("git.autofetch", "sometimes".into());
+        assert_eq!(GitSettings::read(&m).autofetch, Autofetch::Off);
+    }
+}

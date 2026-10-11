@@ -5,7 +5,28 @@
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    sync::{Once, OnceLock},
 };
+
+static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+static ISOLATE: Once = Once::new();
+
+/// Every git of this test binary (the test's and the library's) runs with a temp HOME, no
+/// system config and an empty global config: nothing of the user's reaches a test.
+pub fn isolate() {
+    ISOLATE.call_once(|| {
+        let home = HOME.get_or_init(|| tempfile::tempdir().unwrap());
+        let global = home.path().join("gitconfig");
+        std::fs::write(&global, "").unwrap();
+        // SAFETY: runs once, before any test of this binary starts a git process or thread
+        // that reads the environment (every test calls `isolate` first).
+        unsafe {
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+        }
+    });
+}
 
 pub struct TestRepo {
     _dir: tempfile::TempDir,
@@ -13,6 +34,7 @@ pub struct TestRepo {
 }
 
 pub fn git(root: &Path, args: &[&str]) -> String {
+    isolate();
     let out = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -28,6 +50,7 @@ pub fn git(root: &Path, args: &[&str]) -> String {
 
 impl TestRepo {
     pub fn new() -> TestRepo {
+        isolate();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         for args in [
