@@ -14,6 +14,10 @@ use crate::{
     workbench::Workbench,
     zen::{ZenExit, ZenSettings},
 };
+use crate::{
+    layout::{PanelPosition, SideBarPosition},
+    part_sizes::Part,
+};
 use gpui::{App, Context, Entity, Global, Window};
 use nv_editor_view::EditorView;
 use nv_text::{Point, SelRange, Selections};
@@ -83,6 +87,11 @@ fn default_layout() -> LayoutSession {
         panel_view: "terminal".into(),
         panel_height: None,
         panel_maximized: false,
+        aux_width: None,
+        panel_width: None,
+        panel_position: Some("bottom".into()),
+        sidebar_position: Some("left".into()),
+        centered: Some(false),
         aux_visible: true,
         zen: None,
     }
@@ -256,11 +265,14 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
     if total > f32::EPSILON {
         groups.iter_mut().for_each(|g| g.share /= total);
     }
+    // The tree is kept only while every group is in `groups`: its leaves are those groups.
+    let grid = (groups.len() == wb.groups.len()).then(|| wb.groups.get_layout());
     WindowSession {
         folder: wb.folder.clone(),
         bounds: Some(bounds),
         mode,
         layout: wb.layout_state(),
+        grid,
         groups,
         active_group,
         backup_id: wb.session.backup_id.clone(),
@@ -268,16 +280,22 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
 }
 
 impl Workbench {
-    /// The part sizes and visibility the window keeps today. Widths are `None`: the
-    /// workbench does not keep them yet, so they are not saved.
+    /// The part sizes, positions and visibility the window keeps. A size is saved only once
+    /// the user sized the part (a part nobody sized follows the window's defaults).
     pub fn layout_state(&self) -> LayoutSession {
+        let sized = |part: Part| self.sized.contains(&part).then(|| self.sizes.get(part));
         LayoutSession {
             sidebar_visible: self.sidebar_visible,
             sidebar_view: sidebar_name(self.sidebar_view).into(),
-            sidebar_width: None,
+            sidebar_width: sized(Part::SideBar),
+            aux_width: sized(Part::AuxBar),
             panel_visible: self.panel_visible,
             panel_view: panel_name(self.panel_view).into(),
-            panel_height: None,
+            panel_height: sized(Part::Panel),
+            panel_width: self.panel_width_sized.then_some(self.sizes.panel_width),
+            panel_position: Some(self.panel_position.as_str().into()),
+            sidebar_position: Some(self.sidebar_position.as_str().into()),
+            centered: Some(self.centered_flag()),
             panel_maximized: self.panel_maximized,
             aux_visible: self.aux_visible,
             zen: self.zen_exit_info().map(|exit| exit.to_session()),
@@ -303,6 +321,33 @@ impl Workbench {
         }
         self.panel_maximized = layout.panel_maximized;
         self.aux_visible = layout.aux_visible;
+        // The sizes and positions of 7C-T9b; a session from before them has none of these.
+        let finite = |v: Option<f32>| v.filter(|v| v.is_finite() && *v >= 0.0);
+        for (part, saved) in [
+            (Part::SideBar, finite(layout.sidebar_width)),
+            (Part::AuxBar, finite(layout.aux_width)),
+            (Part::Panel, finite(layout.panel_height)),
+        ] {
+            if let Some(size) = saved {
+                self.sizes.set(part, size);
+                self.sized.insert(part);
+            }
+        }
+        if let Some(width) = finite(layout.panel_width) {
+            self.sizes.panel_width = width;
+            self.panel_width_sized = true;
+        }
+        if let Some(pos) = &layout.panel_position {
+            self.panel_position =
+                PanelPosition::parse(Some(&serde_json::Value::from(pos.as_str())));
+        }
+        if let Some(side) = &layout.sidebar_position {
+            self.sidebar_position =
+                SideBarPosition::parse(Some(&serde_json::Value::from(side.as_str())));
+        }
+        if let Some(centered) = layout.centered {
+            self.centered = centered;
+        }
     }
 
     /// Open the folder, put the layout back and open the tabs of `ws` in this (new) window.
@@ -367,6 +412,15 @@ impl Workbench {
         for _ in 1..groups.len() {
             self.groups.split_right();
         }
+        // The saved tree (2D layouts, nested sizes) replaces the columns just made, when its
+        // leaves are exactly the groups that come back.
+        let grid = ws
+            .grid
+            .as_ref()
+            .filter(|g| nv_workspace::grid::leaf_count(g) == groups.len());
+        if let Some(grid) = grid {
+            self.groups.apply_layout(grid);
+        }
         let mut shares = Vec::new();
         for (i, saved) in groups.iter().enumerate() {
             self.groups.focus_group(i);
@@ -423,7 +477,7 @@ impl Workbench {
             }
             shares.push(saved.share);
         }
-        if self.groups.len() == shares.len() {
+        if grid.is_none() && self.groups.len() == shares.len() {
             self.groups.set_sizes(&shares);
         }
         self.groups.focus_group(active_group);

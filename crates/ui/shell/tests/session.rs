@@ -928,3 +928,155 @@ fn a_corrupt_session_opens_an_empty_window(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!((folder, docs), (None, 0));
 }
+
+fn grid_json(window: WindowHandle<Workbench>, cx: &mut TestAppContext) -> serde_json::Value {
+    window
+        .update(cx, |wb, _, _| {
+            serde_json::to_value(wb.groups.get_layout()).unwrap()
+        })
+        .unwrap()
+}
+
+/// 7C-T9b: the editor grid's tree comes back (Split Down is rows, `[A | B/C]` keeps C inside
+/// B's column), not one column per group.
+#[gpui::test]
+fn a_two_dimensional_grid_survives_a_relaunch(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let b = h.file("b.txt", "b\n");
+    let c = h.file("c.txt", "c\n");
+    for p in [&a, &b, &c] {
+        h.open(cx, p);
+    }
+    run(&h, cx, "workbench.action.splitEditorRight");
+    run(&h, cx, "workbench.action.splitEditorDown");
+    let before = grid_json(h.window, cx);
+    assert_eq!(before["orientation"], 0);
+    assert!(before["groups"][1]["groups"].is_array(), "{before}");
+    let session = capture(h.window, cx);
+    assert!(session.grid.is_some());
+    assert_eq!(session.groups.len(), 3);
+
+    let w2 = new_window(cx);
+    restore(w2, cx, session, true);
+    cx.run_until_parked();
+    let after = grid_json(w2, cx);
+    assert_eq!(after["orientation"], 0);
+    assert_eq!(after["groups"].as_array().unwrap().len(), 2, "{after}");
+    assert_eq!(
+        after["groups"][1]["groups"].as_array().map(Vec::len),
+        Some(2),
+        "C stays inside B's column: {after}"
+    );
+}
+
+/// Split Down alone is two rows after a restart (it used to come back as two columns).
+#[gpui::test]
+fn split_down_comes_back_as_rows(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    h.open(cx, &a);
+    run(&h, cx, "workbench.action.splitEditorDown");
+    assert_eq!(grid_json(h.window, cx)["orientation"], 1);
+    let session = capture(h.window, cx);
+    let w2 = new_window(cx);
+    restore(w2, cx, session, true);
+    cx.run_until_parked();
+    assert_eq!(grid_json(w2, cx)["orientation"], 1);
+}
+
+/// 7C-T9b: sizes the user set, the panel's and side bar's positions and the centered flag are
+/// saved and put back; a part nobody sized stays unsaved (it follows the window's defaults).
+#[gpui::test]
+fn part_sizes_positions_and_centering_survive_a_relaunch(cx: &mut TestAppContext) {
+    use nv_shell::{
+        layout::{PanelPosition, SideBarPosition},
+        part_sizes::PartSizes,
+    };
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    h.open(cx, &a);
+    h.window
+        .update(cx, |wb, window, cx| {
+            let mut sizes = wb.part_sizes();
+            sizes = PartSizes {
+                sidebar: 333.0,
+                aux: 311.0,
+                panel: 222.0,
+                ..sizes
+            };
+            wb.set_part_sizes(sizes, cx);
+            wb.set_panel_position(PanelPosition::Right, window, cx);
+            wb.set_sidebar_position(SideBarPosition::Right, cx);
+            wb.set_centered(true, window, cx);
+        })
+        .unwrap();
+    let session = capture(h.window, cx);
+    let l = &session.layout;
+    assert_eq!(
+        (l.sidebar_width, l.aux_width, l.panel_height),
+        (Some(333.0), Some(311.0), Some(222.0))
+    );
+    assert_eq!(l.panel_position.as_deref(), Some("right"));
+    assert_eq!(l.sidebar_position.as_deref(), Some("right"));
+    assert_eq!(l.centered, Some(true));
+
+    let w2 = new_window(cx);
+    restore(w2, cx, session, true);
+    cx.run_until_parked();
+    let (sizes, panel, side, centered) = w2
+        .update(cx, |wb, _, _| {
+            (
+                wb.part_sizes(),
+                wb.panel_position(),
+                wb.sidebar_position(),
+                wb.centered_flag(),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        (sizes.sidebar, sizes.aux, sizes.panel),
+        (333.0, 311.0, 222.0)
+    );
+    assert_eq!(panel, PanelPosition::Right);
+    assert_eq!(side, SideBarPosition::Right);
+    assert!(centered);
+}
+
+/// A session written before the sizes and positions were kept restores with none of them.
+#[gpui::test]
+fn an_old_layout_session_changes_no_size_or_position(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let w = h.window;
+    let before = w
+        .update(cx, |wb, _, _| {
+            (
+                wb.part_sizes(),
+                wb.panel_position(),
+                wb.sidebar_position(),
+                wb.centered_flag(),
+            )
+        })
+        .unwrap();
+    let ws = WindowSession {
+        layout: LayoutSession {
+            sidebar_visible: true,
+            sidebar_view: "explorer".into(),
+            ..LayoutSession::default()
+        },
+        ..WindowSession::default()
+    };
+    restore(w, cx, ws, true);
+    cx.run_until_parked();
+    let after = w
+        .update(cx, |wb, _, _| {
+            (
+                wb.part_sizes(),
+                wb.panel_position(),
+                wb.sidebar_position(),
+                wb.centered_flag(),
+            )
+        })
+        .unwrap();
+    assert_eq!(before, after);
+}
