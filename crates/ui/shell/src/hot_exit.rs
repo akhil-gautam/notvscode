@@ -224,6 +224,25 @@ pub fn empty_window_backups(cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The app is quitting, whatever started it (gpui's quit observers run for every way out).
+/// The Quit command closed its windows through [`Workbench::confirm_shutdown`] first, so
+/// none is left here. A quit the OS starts (Dock > Quit, logout, restart, Activity Monitor)
+/// reaches no shutdown of the windows: gpui's delegate has no `applicationShouldTerminate:`,
+/// so AppKit terminates at once (Electron turns it into `before-quit`, MAIN 456837, and the
+/// windows unload with reason QUIT). Nothing can be asked then: every dirty document of
+/// every window is backed up now, on this thread, whatever `files.hotExit` says (its text
+/// comes back dirty at the next launch, as after a crash), then storage is written and the
+/// session kept.
+pub fn on_app_quit(cx: &mut App) {
+    for handle in cx.windows() {
+        if let Some(wb) = handle.downcast::<Workbench>() {
+            let _ = wb.update(cx, |wb, _, cx| wb.back_up_dirty_now(cx));
+        }
+    }
+    crate::folder::flush_storage(cx);
+    crate::session::save_all_windows(cx);
+}
+
 /// Tests only: backups of a shutdown take `delay` of the test clock.
 #[doc(hidden)]
 pub fn slow_backups_for_tests(cx: &mut App, delay: Duration) {
@@ -877,6 +896,37 @@ impl Workbench {
         for located in owned {
             if !self.hot_exit.unrestored.contains(&located) {
                 store.discard(&located.0, &located.1);
+            }
+        }
+    }
+
+    /// Every dirty document's backup, written now on this thread (the app is ending: no
+    /// background write would finish). The timers go first, so none writes after.
+    fn back_up_dirty_now(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.backup_store(cx) else {
+            return;
+        };
+        for doc in &mut self.documents {
+            doc.backup_timer = None;
+        }
+        let dirty: Vec<DocId> = self
+            .documents
+            .iter()
+            .filter(|d| d.is_dirty(cx))
+            .map(|d| d.id)
+            .collect();
+        for id in dirty {
+            let Some(job) = self.backup_job(id, cx) else {
+                continue;
+            };
+            let located = (job.window.clone(), job.key.clone());
+            match job.run() {
+                Ok(()) => {
+                    self.hot_exit.unrestored.remove(&located);
+                    self.hot_exit.owned.insert(located.clone());
+                    self.retire_stale_backups(id, &store, &located);
+                }
+                Err(err) => tracing::error!(%err, "backing up at quit failed"),
             }
         }
     }

@@ -1775,3 +1775,68 @@ fn an_empty_window_keeps_a_backup_whose_text_never_reached_a_document_at_a_clean
         "the only copy of the unsaved text was deleted"
     );
 }
+
+// P7C-FWA-4 (I4): a quit started by the OS (Dock > Quit, logout, restart) reaches only gpui's
+// quit observers, not `confirm_shutdown`: the observer writes every dirty document's backup
+// there and then, timer or not.
+
+fn untitled_with(window: WindowHandle<Workbench>, cx: &mut TestAppContext, text: &str) {
+    window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.files.newUntitledFile", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(window.into(), text);
+}
+
+fn an_os_quit_backs_up_now(cx: &mut TestAppContext, hot_exit_off: bool) {
+    let (h, root) = with_backups(cx);
+    if hot_exit_off {
+        hot_exit_off_everywhere(&h, cx);
+    }
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "unsaved ");
+    untitled_with(h.window, cx, "scratch");
+    let other = new_window(cx);
+    untitled_with(other, cx, "other");
+    // The edits' backup timers have not fired.
+    wait(cx, 500);
+    let (id, other_id) = (
+        backup_id(&h, cx),
+        other.update(cx, |wb, _, _| wb.backup_id()).unwrap(),
+    );
+    let store = BackupStore::new(root);
+    assert!(store.list(&id).is_empty() && store.list(&other_id).is_empty());
+    cx.update(nv_shell::hot_exit::on_app_quit);
+    // Written before the observer returned: the process ends right after it.
+    assert_eq!(
+        store.read(&id, &BackupKey::File(a.clone())).map(|b| b.1),
+        Some("unsaved disk\n".to_string())
+    );
+    assert_eq!(
+        store.read(&id, &BackupKey::Untitled(1)).map(|b| b.1),
+        Some("scratch".to_string())
+    );
+    assert_eq!(
+        store.read(&other_id, &BackupKey::Untitled(1)).map(|b| b.1),
+        Some("other".to_string())
+    );
+    // The timers that were pending write nothing more.
+    store.discard(&id, &BackupKey::File(a));
+    wait(cx, 1500);
+    assert_eq!(store.list(&id), [BackupKey::Untitled(1)]);
+}
+
+#[gpui::test]
+fn an_os_quit_backs_up_every_dirty_document_of_every_window_at_once(cx: &mut TestAppContext) {
+    an_os_quit_backs_up_now(cx, false);
+}
+
+/// With hot exit off the Quit command asks; an OS quit cannot, so the text is kept rather than
+/// lost (it comes back dirty, as after a crash).
+#[gpui::test]
+fn an_os_quit_with_hot_exit_off_still_keeps_the_unsaved_text(cx: &mut TestAppContext) {
+    an_os_quit_backs_up_now(cx, true);
+}

@@ -95,10 +95,10 @@ fn main() {
             }
         })
         .detach();
-        // Quit keeps every window's session (the quit command did already, before it asked
-        // about unsaved changes; this is for the other ways out).
+        // Every way out ends here, the OS's too (Dock > Quit, logout, restart), which reach no
+        // shutdown of the windows: their unsaved text is backed up and the session kept.
         cx.on_app_quit(|cx| {
-            nv_shell::session::save_all_windows(cx);
+            nv_shell::hot_exit::on_app_quit(cx);
             async {}
         })
         .detach();
