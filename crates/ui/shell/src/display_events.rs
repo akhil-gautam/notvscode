@@ -44,10 +44,12 @@ impl Workbench {
             .value("editor.stickyScroll.enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let value = if on { "false" } else { "true" };
-        if let Err(err) =
-            crate::settings::write_user_setting(cx, "editor.stickyScroll.enabled", value)
-        {
+        if let Err(err) = self.write_setting_where_defined(
+            "editor.stickyScroll.enabled",
+            serde_json::Value::Bool(!on),
+            window,
+            cx,
+        ) {
             self.show_error(err);
             return;
         }

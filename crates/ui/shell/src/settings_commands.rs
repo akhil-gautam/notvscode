@@ -424,6 +424,36 @@ impl Workbench {
         .map(|_| ())
     }
 
+    /// `updateValue(key, value)` with no target: the value goes into the most specific layer
+    /// that defines `key` (`deriveConfigurationTargets`: the workspace file if it has the key,
+    /// else the user's), so a workspace override is changed and not shadowed. Nothing is
+    /// written when the value in effect already is `value`.
+    pub fn write_setting_where_defined(
+        &mut self,
+        key: &str,
+        value: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.settings.value(key).as_ref() == Some(&value) {
+            return Ok(());
+        }
+        let in_workspace = self.folder.is_some()
+            && !nv_settings::is_application_scoped(key)
+            && self.settings.workspace_file_value(key).is_some();
+        if in_workspace {
+            return self
+                .edit_settings(
+                    Scope::Workspace,
+                    &Change::Set(key.to_string(), value),
+                    window,
+                    cx,
+                )
+                .map(|_| ());
+        }
+        settings::write_user_setting(cx, key, &value.to_string())
+    }
+
     /// Write `change` into the settings file of `scope` and apply it. The file is refused while
     /// it is open with unsaved changes, while it is not a JSONC object, and an application-scope
     /// key is never written into the workspace file; the error is VS Code's text. Whether the

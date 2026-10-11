@@ -86,15 +86,13 @@ fn register_setting_toggles(reg: &mut Registry<AppHandler>) {
                 category: (!id.starts_with("nv.")).then_some("View"),
             },
             Rc::new(move |_, _window, cx| {
-                Workbench::update_active(cx, move |wb, _, cx| {
+                Workbench::update_active(cx, move |wb, window, cx| {
                     let Some((key, value)) =
                         nv_settings::display_toggles::change(id, wb.settings.settings())
                     else {
                         return;
                     };
-                    if let Err(err) =
-                        crate::settings::write_user_setting(cx, key, &value.to_string())
-                    {
+                    if let Err(err) = wb.write_setting_where_defined(key, value, window, cx) {
                         wb.show_error(err);
                     }
                 })

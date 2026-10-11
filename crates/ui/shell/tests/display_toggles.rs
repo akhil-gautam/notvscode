@@ -96,3 +96,58 @@ fn a_changed_setting_reaches_open_editors(cx: &mut TestAppContext) {
     dispatch(&h, cx, "editor.action.toggleRenderControlCharacter");
     assert_eq!(state(&h, cx), (1, false));
 }
+
+/// A folder whose `.vscode/settings.json` is `workspace`, opened in the window.
+fn folder_with(h: &Harness, cx: &mut TestAppContext, workspace: &str) -> std::path::PathBuf {
+    let ws = h.dir.join("ws");
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    let file = ws.join(".vscode").join("settings.json");
+    std::fs::write(&file, workspace).unwrap();
+    let ws2 = ws.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(ws2, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    file
+}
+
+#[gpui::test]
+fn a_display_toggle_writes_into_the_layer_that_defines_the_setting(cx: &mut TestAppContext) {
+    // `updateValue(key, value)` with no target: `deriveConfigurationTargets` picks the most
+    // specific layer that has a value, so a workspace override is not shadowed by a user write.
+    let h = setup(cx);
+    let user = user_settings(cx, &h, "{}\n");
+    let ws = folder_with(&h, cx, "{ \"editor.minimap.enabled\": false }\n");
+    let minimap = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.settings.settings().editor.minimap.enabled)
+            .unwrap()
+    };
+    assert!(!minimap(&h, cx), "the workspace turns it off");
+    dispatch(&h, cx, "editor.action.toggleMinimap");
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), "{}\n");
+    let text = std::fs::read_to_string(&ws).unwrap();
+    assert!(text.contains(r#""editor.minimap.enabled": true"#), "{text}");
+    assert!(minimap(&h, cx), "and the toggle took effect");
+    // A setting the workspace does not define still goes to the user's file.
+    dispatch(&h, cx, "nv.minimap.toggleRenderCharacters");
+    let text = std::fs::read_to_string(&user).unwrap();
+    assert!(
+        text.contains(r#""editor.minimap.renderCharacters": false"#),
+        "{text}"
+    );
+}
+
+#[gpui::test]
+fn toggle_sticky_scroll_writes_where_it_is_defined(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let user = user_settings(cx, &h, "{}\n");
+    let ws = folder_with(&h, cx, "{ \"editor.stickyScroll.enabled\": false }\n");
+    dispatch(&h, cx, "editor.action.toggleStickyScroll");
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), "{}\n");
+    let text = std::fs::read_to_string(&ws).unwrap();
+    assert!(
+        text.contains(r#""editor.stickyScroll.enabled": true"#),
+        "{text}"
+    );
+}
