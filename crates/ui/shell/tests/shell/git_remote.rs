@@ -662,3 +662,55 @@ fn remove_remote_picks_and_removes(cx: &mut TestAppContext) {
         !git(&h.dir, &["remote"]).contains("origin")
     });
 }
+
+// ---- every git spawn of the window is logged (chunk-2 review I-1) ----
+
+#[gpui::test]
+fn opening_a_repository_logs_the_discovery(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    until(&h, cx, "the discovery is logged", |h, cx| {
+        log_has(h, cx, "> git rev-parse --show-toplevel")
+    });
+}
+
+#[gpui::test]
+fn the_branch_picker_logs_its_ref_listing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    // Let the status and branch reads that opening starts finish and log first.
+    until(&h, cx, "the branch is read", |h, cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm.branch.is_some())
+            .unwrap()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let count = |h: &Harness, cx: &mut TestAppContext| {
+        git_log(h, cx)
+            .iter()
+            .filter(|l| l.contains("> git for-each-ref"))
+            .count()
+    };
+    let before = count(&h, cx);
+    run(&h, cx, "git.checkout");
+    until(&h, cx, "the ref listing is logged", |h, cx| {
+        count(h, cx) > before
+    });
+}
+
+#[gpui::test]
+fn git_init_logs_its_command(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.init");
+    until(&h, cx, "init is logged", |h, cx| {
+        log_has(h, cx, "> git init")
+    });
+}

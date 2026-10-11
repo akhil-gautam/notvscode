@@ -449,11 +449,14 @@ impl Workbench {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
+        let scope = self.git_log_scope();
         let task = cx.background_executor().spawn(async move {
-            if !staged.is_empty() {
-                repo.stage(&staged)?;
-            }
-            repo.state()
+            scope.run(|| {
+                if !staged.is_empty() {
+                    repo.stage(&staged)?;
+                }
+                repo.state()
+            })
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;

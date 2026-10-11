@@ -240,9 +240,10 @@ impl Workbench {
         self.scm.touch();
         self.scm.rediscovering = false;
         let generation = self.scm.generation;
+        let scope = self.git_log_scope();
         let task = cx
             .background_executor()
-            .spawn(async move { discover(&folder) });
+            .spawn(async move { scope.run(|| discover(&folder)) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -289,9 +290,10 @@ impl Workbench {
         };
         self.scm.rediscovering = true;
         let generation = self.scm.generation;
+        let scope = self.git_log_scope();
         let task = cx
             .background_executor()
-            .spawn(async move { discover(&folder) });
+            .spawn(async move { scope.run(|| discover(&folder)) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -403,9 +405,10 @@ impl Workbench {
         if self.scm.status != ScmStatus::NoRepository || !self.is_workspace_trusted() {
             return;
         }
+        let scope = self.git_log_scope();
         let task = cx
             .background_executor()
-            .spawn(async move { Repository::init(&folder) });
+            .spawn(async move { scope.run(|| Repository::init(&folder)) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {

@@ -678,9 +678,10 @@ impl Workbench {
         let live = self.live_texts(&change, &mut Snapshots::new(), cx);
         let ignore_trim = self.settings.settings().diff_editor.ignore_trim_whitespace;
         let read = change.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { lay_out(repo.as_ref(), &read, &live, ignore_trim, None) });
+        let scope = self.git_log_scope();
+        let task = cx.background_executor().spawn(async move {
+            scope.run(|| lay_out(repo.as_ref(), &read, &live, ignore_trim, None))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let laid = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -797,9 +798,10 @@ impl Workbench {
                 let base = keep_git_sides.then(|| d.laid.base.clone()).flatten();
                 (d.generation, base)
             });
-            let task = cx
-                .background_executor()
-                .spawn(async move { lay_out(repo.as_ref(), &read, &live, ignore_trim, base) });
+            let scope = self.git_log_scope();
+            let task = cx.background_executor().spawn(async move {
+                scope.run(|| lay_out(repo.as_ref(), &read, &live, ignore_trim, base))
+            });
             cx.spawn_in(window, async move |this, cx| {
                 let laid = task.await;
                 update_workbench(&this, cx, |wb, _, cx| {

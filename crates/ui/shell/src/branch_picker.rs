@@ -299,9 +299,12 @@ impl Workbench {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
+        let scope = self.git_log_scope();
         let task = cx.background_executor().spawn(async move {
-            let head = repo.head().ok().and_then(|h| h.commit).unwrap_or_default();
-            repo.refs().map(|refs| (refs, head))
+            scope.run(|| {
+                let head = repo.head().ok().and_then(|h| h.commit).unwrap_or_default();
+                repo.refs().map(|refs| (refs, head))
+            })
         });
         cx.spawn_in(window, async move |this, cx| {
             let refs = task.await;
@@ -431,7 +434,10 @@ impl Workbench {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
-        let task = cx.background_executor().spawn(async move { repo.refs() });
+        let scope = self.git_log_scope();
+        let task = cx
+            .background_executor()
+            .spawn(async move { scope.run(|| repo.refs()) });
         cx.spawn_in(window, async move |this, cx| {
             let refs = task.await;
             update_workbench(&this, cx, |wb, window, cx| {

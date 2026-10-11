@@ -194,10 +194,12 @@ impl Workbench {
             self.quick_diffs.originals.get(&id).cloned()
         };
         let epoch = self.quick_diffs.bump(id);
+        let scope = self.git_log_scope();
         let task = cx.background_executor().spawn(async move {
             let opened = opened.unwrap_or_else(|| path.clone());
-            let originals =
-                known.unwrap_or_else(|| Originals::read(&repo, &path, &opened, conflicted, staged));
+            let originals = known.unwrap_or_else(|| {
+                scope.run(|| Originals::read(&repo, &path, &opened, conflicted, staged))
+            });
             let marks = originals.marks(&text);
             (originals, marks)
         });
