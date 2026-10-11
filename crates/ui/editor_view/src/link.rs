@@ -39,7 +39,11 @@ impl EditorView {
     }
 
     fn link_hover_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(offset) = self.text_offset_at(position) else {
+        // The sticky widget covers the text under it.
+        let Some(offset) = self
+            .text_offset_at(position)
+            .filter(|_| self.sticky_hit(position).is_none())
+        else {
             self.end_link_hover(cx);
             return;
         };

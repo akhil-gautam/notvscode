@@ -85,6 +85,10 @@ impl EditorView {
     }
 
     pub(crate) fn sticky_hit(&self, position: Point<Pixels>) -> Option<StickyHit> {
+        // `.minimap{z-index:5}` is above `.sticky-widget{z-index:4}`: the minimap takes its points.
+        if self.minimap_at(position).is_some() {
+            return None;
+        }
         let l = self.layout.as_ref()?;
         let s = l.plan.sticky.as_ref()?;
         let x = (position.x - l.bounds.origin.x).as_f32();

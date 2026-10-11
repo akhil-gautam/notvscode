@@ -69,6 +69,9 @@ pub struct Prepaint {
     animating: bool,
     /// The shown scrollbars and the minimap, where the pointer is the arrow.
     arrow_hitboxes: Vec<Hitbox>,
+    /// The sticky widget, where the pointer is a hand (the minimap's arrow is inserted after
+    /// it, so the minimap wins where they overlap).
+    sticky_hitbox: Option<Hitbox>,
     /// Each zone arrow's colour.
     zone_arrows: Vec<(nv_editor::ZoneId, Hsla)>,
 }
@@ -1044,6 +1047,10 @@ impl Element for EditorElement {
                 (bars.horizontal().opacity(now), h),
             ];
             let animating = bars.animating(now);
+            let sticky_hitbox = plan.sticky.as_ref().map(|s| {
+                let r = Bounds::new(bounds.origin, size(px(s.width), px(s.height)));
+                window.insert_hitbox(r, HitboxBehavior::Normal)
+            });
             let arrow_hitboxes = view
                 .arrow_regions()
                 .map(|r| window.insert_hitbox(r, HitboxBehavior::Normal))
@@ -1066,6 +1073,7 @@ impl Element for EditorElement {
                 sliders,
                 animating,
                 arrow_hitboxes,
+                sticky_hitbox,
                 zone_arrows: view.zone_arrows.clone(),
             }
         })
@@ -1367,6 +1375,20 @@ impl Element for EditorElement {
                     tracing::warn!(%err, "failed to paint a folding control");
                 }
             }
+            if let Some(ruler) = &plan.overview {
+                paint_overview(window, origin, ruler);
+            }
+            if let (Some(widget), Some(paints)) = (&plan.sticky, &prepaint.sticky) {
+                paint_sticky(window, cx, style, origin, lh, widget, paints);
+                for r in plan
+                    .rects
+                    .iter()
+                    .filter(|r| r.kind == RectKind::StickyBorder)
+                {
+                    paint(window, r);
+                }
+            }
+            // `.minimap{z-index:5}` is above `.sticky-widget{z-index:4}`.
             if let Some(mm) = &plan.minimap {
                 if prepaint.minimap_visible {
                     let runs = (mm.start_row..)
@@ -1420,19 +1442,6 @@ impl Element for EditorElement {
                     window.paint_quad(q);
                 }
             }
-            if let Some(ruler) = &plan.overview {
-                paint_overview(window, origin, ruler);
-            }
-            if let (Some(widget), Some(paints)) = (&plan.sticky, &prepaint.sticky) {
-                paint_sticky(window, cx, style, origin, lh, widget, paints);
-                for r in plan
-                    .rects
-                    .iter()
-                    .filter(|r| r.kind == RectKind::StickyBorder)
-                {
-                    paint(window, r);
-                }
-            }
             for r in &plan.rects {
                 let (opacity, state) = match r.kind {
                     RectKind::ScrollbarThumb => prepaint.sliders[0],
@@ -1446,6 +1455,9 @@ impl Element for EditorElement {
                 }
             }
         });
+        if let Some(hitbox) = &prepaint.sticky_hitbox {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
         for hitbox in &prepaint.arrow_hitboxes {
             window.set_cursor_style(CursorStyle::Arrow, hitbox);
         }

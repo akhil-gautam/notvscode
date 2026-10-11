@@ -157,11 +157,17 @@ fn toggling_the_minimap_off_and_on_leaves_no_explicit_key(cx: &mut TestAppContex
     let path = user_settings(cx, &h, "{ // mine\n  \"files.autoSave\": \"off\"\n}\n");
     dispatch(&h, cx, "editor.action.toggleMinimap");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains(r#""editor.minimap.enabled": false"#), "{text}");
+    assert!(
+        text.contains(r#""editor.minimap.enabled": false"#),
+        "{text}"
+    );
     dispatch(&h, cx, "editor.action.toggleMinimap");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("editor.minimap.enabled"), "{text}");
-    assert!(text.contains("// mine") && text.contains("files.autoSave"), "{text}");
+    assert!(
+        text.contains("// mine") && text.contains("files.autoSave"),
+        "{text}"
+    );
     // Render Whitespace > Selection is the default too.
     dispatch(&h, cx, "editor.action.renderWhitespace.all");
     dispatch(&h, cx, "editor.action.renderWhitespace.selection");

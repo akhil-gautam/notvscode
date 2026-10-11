@@ -1,6 +1,10 @@
 //! Events and commands of the display features (sticky scroll, and later the overview ruler
 //! and the render toggles) that need the app's settings, not just the view.
-use crate::{documents::DocId, workbench::Workbench};
+use crate::{
+    context_menus::{MenuRequest, MenuTarget, Restore, STICKY_SCROLL_CONTEXT, pointer_anchor},
+    documents::DocId,
+    workbench::Workbench,
+};
 use gpui::{Context, EntityId, Focusable, Window};
 use nv_editor_view::EditorEvent;
 
@@ -27,8 +31,50 @@ impl Workbench {
                 self.show_scrollbar_context_menu(id, from, *position, window, cx);
                 true
             }
+            EditorEvent::StickyScrollContextMenu(position) => {
+                self.show_sticky_scroll_context_menu(id, from, *position, window, cx);
+                true
+            }
             _ => false,
         }
+    }
+
+    /// `StickyScrollController._onContextMenu`: the widget's two toggles at the pointer. The
+    /// cursor did not move; the focus returns to the editor when the menu goes away.
+    fn show_sticky_scroll_context_menu(
+        &mut self,
+        id: DocId,
+        from: EntityId,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(group) = self
+            .doc(id)
+            .and_then(|d| d.group_of_view(from))
+            .and_then(|g| self.groups.index_of_group(g))
+        {
+            self.groups.focus_group(group);
+        }
+        let mut keys = nv_keymap::ContextKeys::new();
+        for (key, value) in nv_settings::display_toggles::config_keys(self.settings.settings()) {
+            if let serde_json::Value::Bool(b) = value {
+                keys.set_bool(key, b);
+            }
+        }
+        self.show_context_menu(
+            MenuRequest {
+                menu: STICKY_SCROLL_CONTEXT,
+                keys,
+                args: nv_command::Args::none(),
+                anchor: pointer_anchor(position),
+                restore: Restore::ActiveEditor,
+                label_arg: None,
+                target: MenuTarget::Doc(id),
+            },
+            window,
+            cx,
+        );
     }
 
     /// `editor.action.toggleStickyScroll`: write the opposite of `editor.stickyScroll.enabled`

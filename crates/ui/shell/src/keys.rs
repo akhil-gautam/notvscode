@@ -213,7 +213,9 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // handles cmd+a/c/v/x).
     // The find widget's commands also claim theirs while its inputs have focus (VS Code
     // binds them `when: editorFocus`).
-    let editor_focus = ctx.is_true("editorTextFocus");
+    // The focused sticky widget is part of the editor (`editorTextFocus` is false while it
+    // has the focus, so only its own bindings match).
+    let editor_focus = ctx.is_true("editorTextFocus") || ctx.is_true("stickyScrollFocused");
     let widget_focus = ctx.is_true("editorFocus");
     let keep = |command: &str| {
         editor_focus || !is_editor_command(command) || (widget_focus && is_find_command(command))

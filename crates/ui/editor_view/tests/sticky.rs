@@ -621,3 +621,133 @@ fn a_sticky_fold_click_scrolls_by_the_zoomed_row_height(cx: &mut TestAppContext)
         cx.set_global(zoom);
     });
 }
+
+// ---- minimap, focus release and pointer events (final review I1-I3) -------------------
+
+fn open_with_minimap<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let text = text.to_string();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+        style.display.sticky_scroll.default_model = StickyModel::Indentation;
+        EditorView::new(
+            editor_with(&text, None, EditorOptions::default()),
+            style,
+            window,
+            cx,
+        )
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// A window point on the first sticky line, over the minimap (`.minimap{z-index:5}` is above
+/// `.sticky-widget{z-index:4}`).
+fn over_minimap(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> Point<Pixels> {
+    view.read_with(cx, |v, _| {
+        let mm = v.last_plan().and_then(|p| p.minimap).expect("a minimap");
+        let b = v.last_bounds().expect("bounds");
+        point(b.origin.x + px(mm.x + mm.width / 2.0), b.origin.y + px(5.0))
+    })
+}
+
+#[gpui::test]
+fn the_minimap_takes_the_points_it_covers_from_the_sticky_widget(cx: &mut TestAppContext) {
+    let (view, cx) = open_with_minimap(cx, STICKY);
+    scroll_to(&view, cx, 3.0);
+    assert_eq!(view.read_with(cx, |v, _| v.sticky_height()), 2.0 * ROW);
+    // The widget is as wide as the text area plus the minimap, so the point is inside it.
+    let over = over_minimap(&view, cx);
+    let text = at_line(0, TEXT_X + 5.0);
+    assert_eq!(view.read_with(cx, |v, _| v.sticky_line_at(text)), Some(0));
+    assert_eq!(view.read_with(cx, |v, _| v.sticky_line_at(over)), None);
+}
+
+#[gpui::test]
+fn the_widget_focus_is_not_text_focus(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, STICKY);
+    scroll_to(&view, cx, 3.0);
+    assert_eq!(key(&view, cx, "editorTextFocus"), Some(Value::Bool(true)));
+    run(&view, cx, "editor.action.focusStickyScroll");
+    assert_eq!(key(&view, cx, "editorTextFocus"), Some(Value::Bool(false)));
+    assert_eq!(
+        key(&view, cx, "stickyScrollFocused"),
+        Some(Value::Bool(true))
+    );
+}
+
+#[gpui::test]
+fn a_press_in_the_text_releases_the_widget_focus(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, STICKY);
+    scroll_to(&view, cx, 3.0);
+    run(&view, cx, "editor.action.focusStickyScroll");
+    press(cx, at_line(4, TEXT_X + 5.0), Modifiers::default());
+    assert_eq!(view.read_with(cx, |v, _| v.sticky_focused()), None);
+    assert_eq!(
+        key(&view, cx, "stickyScrollFocused"),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(key(&view, cx, "editorTextFocus"), Some(Value::Bool(true)));
+}
+
+#[gpui::test]
+fn blurring_the_editor_releases_the_widget_focus(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, STICKY);
+    scroll_to(&view, cx, 3.0);
+    run(&view, cx, "editor.action.focusStickyScroll");
+    assert_eq!(view.read_with(cx, |v, _| v.sticky_focused()), Some(1));
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.sticky_focused()), None);
+}
+
+#[gpui::test]
+fn the_pointer_over_the_widget_reports_no_hover_and_a_right_click_asks_for_its_menu(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = open(cx, STICKY);
+    scroll_to(&view, cx, 3.0);
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            if matches!(
+                ev,
+                EditorEvent::ContextMenu(_)
+                    | EditorEvent::StickyScrollContextMenu(_)
+                    | EditorEvent::MouseHover(_)
+            ) {
+                sink.borrow_mut().push(ev.clone());
+            }
+        })
+    });
+    let before = cursor(&view, cx);
+    // Row 3 is under the widget (its lines cover rows 0 and 1 of the window).
+    let over = at_line(0, TEXT_X + 5.0);
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, EditorEvent::MouseHover(Some(_)))),
+        "{:?}",
+        events.borrow()
+    );
+    events.borrow_mut().clear();
+    cx.simulate_mouse_down(over, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(over, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        events.borrow().clone(),
+        [EditorEvent::StickyScrollContextMenu(over)]
+    );
+    assert_eq!(cursor(&view, cx), before, "the caret stays put");
+}

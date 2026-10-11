@@ -35,6 +35,8 @@ const MINIMAP_ON: &str = "config.editor.minimap.enabled";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuId(pub &'static str);
 
+/// A right click on the editor's sticky scroll widget (`MenuId.StickyScrollContext`).
+pub const STICKY_SCROLL_CONTEXT: MenuId = MenuId("StickyScrollContext");
 /// The editor's context menu.
 pub const EDITOR_CONTEXT: MenuId = MenuId("EditorContext");
 /// The editor tab's context menu.
@@ -90,6 +92,10 @@ pub struct MenuItem {
     pub precondition: &'static str,
     /// The row is checked when this holds (`toggled`; "" = never).
     pub toggled: &'static str,
+    /// The label while the row is checked (the action's `toggled.title`; "" = the title).
+    pub toggled_title: &'static str,
+    /// The label otherwise, where the menu renders short titles ("" = the title).
+    pub short_title: &'static str,
 }
 
 const fn cmd(
@@ -110,6 +116,8 @@ const fn cmd(
         when,
         precondition,
         toggled: "",
+        toggled_title: "",
+        short_title: "",
     }
 }
 
@@ -145,6 +153,8 @@ const fn sub(
         when: "",
         precondition: "",
         toggled: "",
+        toggled_title: "",
+        short_title: "",
     }
 }
 
@@ -801,6 +811,33 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "",
         "",
     ),
+    // The sticky widget's menu (`MenuId.StickyScrollContext`, rendered with short titles): the
+    // two toggles, both without a group, so they sort by their titles.
+    MenuItem {
+        toggled_title: "Sticky Scroll",
+        ..toggle(
+            STICKY_SCROLL_CONTEXT,
+            "editor.action.toggleStickyScroll",
+            "Toggle Editor Sticky Scroll",
+            "",
+            0.0,
+            "config.editor.stickyScroll.enabled",
+            "",
+        )
+    },
+    MenuItem {
+        toggled_title: "Breadcrumbs",
+        short_title: "Breadcrumbs",
+        ..toggle(
+            STICKY_SCROLL_CONTEXT,
+            "breadcrumbs.toggle",
+            "Toggle Breadcrumbs",
+            "",
+            0.0,
+            "config.breadcrumbs.enabled",
+            "",
+        )
+    },
     // The scrollbar's menu (`ContextMenuController._showScrollbarContextMenu`): Minimap, then
     // the options, which are disabled while the minimap is off.
     toggle(
@@ -1248,7 +1285,15 @@ pub fn build_menu(
     for row in rows {
         let entry = match row.kind {
             Kind::Command(id) => {
-                let mut e = Entry::item(id, row.title);
+                // `MenuItemAction`: a checked row takes `toggled.title`; with `renderShortTitle`
+                // the label is the short title.
+                let checked = !row.toggled.is_empty() && holds(row.toggled, ctx);
+                let label = match (checked, row.toggled_title, row.short_title) {
+                    (true, t, _) if !t.is_empty() => t,
+                    (_, _, s) if !s.is_empty() => s,
+                    _ => row.title,
+                };
+                let mut e = Entry::item(id, label);
                 if let Some(binding) = keymap.primary_binding_for(id, ctx) {
                     e = e.with_keybinding(mac_label(&binding));
                 }
@@ -1256,7 +1301,7 @@ pub fn build_menu(
                     e = e.disabled();
                 }
                 if !row.toggled.is_empty() {
-                    e = e.checked(holds(row.toggled, ctx));
+                    e = e.checked(checked);
                 }
                 e
             }

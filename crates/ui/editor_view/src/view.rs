@@ -95,6 +95,9 @@ pub enum EditorEvent {
     /// scrollbar's context menu (Minimap, Render Characters, Vertical size, ...) at this
     /// window position. The cursor does not move.
     ScrollbarContextMenu(gpui::Point<gpui::Pixels>),
+    /// A right click on the sticky scroll widget (`MenuId.StickyScrollContext`: Sticky Scroll
+    /// and Breadcrumbs toggles) at this window position. The cursor does not move.
+    StickyScrollContextMenu(gpui::Point<gpui::Pixels>),
     /// An editor with a large file (`editor.largeFileOptimizations`: over 20 MiB or 300 000
     /// lines) was attached to the view: the host warns once that the display features are
     /// off (VS Code's `largeFileOptimizationsWarner` runs on every model change).
@@ -377,6 +380,8 @@ impl EditorView {
             // gpui blurs on window deactivation too, so an inactive window paints unfocused.
             cx.on_blur(&focus_handle, window, |this, window, cx| {
                 this.focused = false;
+                // `onDidBlur` disposes the focus store (`_disposeFocusStickyScrollStore`).
+                this.sticky.focused = None;
                 this.cursor_visible = false;
                 this.close_message(cx);
                 this.track_widget_focus(window, cx);
@@ -1119,7 +1124,8 @@ impl EditorView {
     pub fn write_context(&self, ctx: &mut ContextKeys) {
         let focused = self.focused;
         let w = &self.find_widget;
-        ctx.set_bool("editorTextFocus", focused);
+        // The focused widget is its own DOM tree: the text has no focus while it has.
+        ctx.set_bool("editorTextFocus", focused && self.sticky.focused.is_none());
         ctx.set_bool("editorFocus", self.contains_focus());
         ctx.set_bool(
             "textInputFocus",
@@ -1439,8 +1445,10 @@ impl EditorView {
         if self.sticky_pointer_moved(Some(ev.position), ev.modifiers.shift) {
             cx.notify();
         }
+        // The widget covers the text under it: no hover for that (no link either).
+        let over_sticky = self.sticky_hit(ev.position).is_some();
         self.link_mouse_move(ev, cx);
-        let hover = if ev.pressed_button.is_some() {
+        let hover = if ev.pressed_button.is_some() || over_sticky {
             None
         } else {
             self.text_offset_at(ev.position)
@@ -1767,7 +1775,7 @@ impl EditorView {
     }
 
     /// The minimap under a window position, and the position relative to its top-left.
-    fn minimap_at(
+    pub(crate) fn minimap_at(
         &self,
         position: Point<Pixels>,
     ) -> Option<(crate::plan::MinimapLayout, f32, f32)> {
@@ -1869,6 +1877,13 @@ impl EditorView {
             return;
         }
         window.focus(&self.focus_handle, cx);
+        // The widget over the text has its own menu (`MenuId.StickyScrollContext`); the text
+        // under it is not touched.
+        if self.sticky_hit(ev.position).is_some() {
+            cx.emit(EditorEvent::StickyScrollContextMenu(ev.position));
+            return;
+        }
+        self.sticky.focused = None;
         self.marked = None;
         let offset = self.offset_for_position(ev.position);
         let inside = self
@@ -1898,6 +1913,8 @@ impl EditorView {
         if self.sticky_mouse_down(ev.position, ev.modifiers, cx) {
             return;
         }
+        // A press anywhere else in the editor takes the focus from the widget.
+        self.sticky.focused = None;
         // The scrollbars scroll; they never move the cursor or start a text drag.
         if let Some((bar, pointer)) = self.scrollbar_at(ev.position) {
             self.autoscroll = None;

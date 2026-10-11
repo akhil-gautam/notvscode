@@ -101,3 +101,99 @@ fn the_focus_commands_and_their_keys_move_between_the_sticky_lines(cx: &mut Test
     cx.simulate_keystrokes(h.any, "escape");
     assert!(!h.context_true(cx, "stickyScrollFocused"));
 }
+
+fn first_sticky_line(h: &Harness, cx: &mut TestAppContext) -> gpui::Point<gpui::Pixels> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            let b = v.last_bounds().unwrap();
+            // Over the text of the first sticky line (past the gutter).
+            gpui::point(b.origin.x + gpui::px(120.0), b.origin.y + gpui::px(5.0))
+        })
+        .unwrap()
+}
+
+fn right_click(h: &Harness, cx: &mut TestAppContext, at: gpui::Point<gpui::Pixels>) {
+    let vcx = &mut gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    vcx.run_until_parked();
+}
+
+fn menu(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
+    use nv_widgets::context_menu::Entry;
+    h.window
+        .update(cx, |wb, _, cx| wb.context_menu_entries(cx))
+        .unwrap()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|e| match e {
+                    Entry::Separator => "|".to_string(),
+                    Entry::Item(i) => format!("{}{}", if i.checked { "+ " } else { "" }, i.label),
+                    Entry::Submenu(s) => format!("{} >", s.label),
+                })
+                .collect()
+        })
+}
+
+#[gpui::test]
+fn a_right_click_on_the_widget_shows_the_sticky_scroll_menu_and_leaves_the_caret(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    user_settings(cx, &h, INDENTATION);
+    let p = h.file("a.txt", SCOPES);
+    h.open(cx, &p);
+    scroll_to(&h, cx, 3.0);
+    let before = cursor_row(&h, cx);
+    let at = first_sticky_line(&h, cx);
+    right_click(&h, cx, at);
+    let entries = menu(&h, cx).expect("a menu opened");
+    // Checked, the row shows the toggled title ("Sticky Scroll"), as MenuItemAction does.
+    // The Breadcrumbs row (`breadcrumbs.toggle`) joins it when that command is registered.
+    assert_eq!(entries, ["+ Sticky Scroll"], "{entries:?}");
+    assert!(
+        !entries.iter().any(|e| e.starts_with("Cut")),
+        "not the editor menu: {entries:?}"
+    );
+    assert_eq!(cursor_row(&h, &mut *cx), before, "the caret did not move");
+}
+
+#[test]
+fn the_sticky_menu_has_the_two_rows_of_the_bundle() {
+    use nv_shell::context_menus::{MENU_ITEMS, STICKY_SCROLL_CONTEXT};
+    let rows: Vec<&str> = MENU_ITEMS
+        .iter()
+        .filter(|i| i.menu == STICKY_SCROLL_CONTEXT)
+        .map(|i| i.title)
+        .collect();
+    assert_eq!(rows, ["Toggle Editor Sticky Scroll", "Toggle Breadcrumbs"]);
+}
+
+#[gpui::test]
+fn after_a_click_in_the_text_the_arrows_move_the_cursor_again(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, INDENTATION);
+    let p = h.file("a.txt", SCOPES);
+    h.open(cx, &p);
+    scroll_to(&h, cx, 3.0);
+    dispatch(&h, cx, "editor.action.focusStickyScroll");
+    assert!(h.context_true(cx, "stickyScrollFocused"));
+    // A press well below the two sticky lines, in the text.
+    let at = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let b = wb.active_view().unwrap().read(cx).last_bounds().unwrap();
+            gpui::point(b.origin.x + gpui::px(120.0), b.origin.y + gpui::px(100.0))
+        })
+        .unwrap();
+    let vcx = &mut gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(!h.context_true(cx, "stickyScrollFocused"));
+    assert!(h.context_true(cx, "editorTextFocus"));
+    let row = cursor_row(&h, cx);
+    cx.simulate_keystrokes(h.any, "down");
+    assert_eq!(cursor_row(&h, cx), row + 1);
+}
