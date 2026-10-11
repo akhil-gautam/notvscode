@@ -932,24 +932,54 @@ fn an_empty_windows_clean_shutdown_discards_every_backup_even_one_not_brought_ba
     assert!(kept.empty_window_ids().is_empty(), "no window to reopen");
 }
 
-#[gpui::test]
-fn with_hot_exit_off_no_empty_window_reopens_for_backups(cx: &mut TestAppContext) {
-    let (h, root) = with_backups(cx);
-    write_backup(&root, "w1", BackupKey::Untitled(1), "utf8", "scratch");
-    assert_eq!(
-        cx.update(|cx| nv_shell::hot_exit::empty_window_backups(cx)),
-        ["w1"]
-    );
+// P7C-FWA-1: `files.hotExit: off` only selects what a shutdown backs up (WB 19416065). Backups
+// are still scheduled (WB 19411162) and restored (WB 19414370), so a crash loses nothing.
+
+/// `files.hotExit: off` in the user's settings, for every window (open now or later).
+fn hot_exit_off_everywhere(h: &Harness, cx: &mut TestAppContext) {
     let file = h.dir.join("user-settings.json");
     std::fs::write(&file, r#"{"files.hotExit": "off"}"#).unwrap();
     cx.update(|cx| nv_shell::settings::load_user_settings(cx, file));
-    assert!(
-        cx.update(|cx| nv_shell::hot_exit::empty_window_backups(cx))
-            .is_empty(),
-        "with hot exit off the backups wait: nothing could restore or clean them"
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn with_hot_exit_off_empty_windows_still_reopen_for_their_backups(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    write_backup(&root, "w1", BackupKey::Untitled(1), "utf8", "scratch");
+    hot_exit_off_everywhere(&h, cx);
+    assert_eq!(
+        cx.update(|cx| nv_shell::hot_exit::empty_window_backups(cx)),
+        ["w1"],
+        "the window that left the text comes back (getEmptyWindowBackups ignores the setting)"
     );
-    assert_eq!(BackupStore::new(root).list("w1").len(), 1, "and stay");
-    drop(h);
+    let window = launch_with_backup_id(cx, "w1");
+    assert_eq!(text_of(window, cx), "scratch", "and restores it");
+}
+
+#[gpui::test]
+fn with_hot_exit_off_an_edit_is_still_backed_up_and_a_crash_brings_it_back(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    hot_exit_off_everywhere(&h, cx);
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "unsaved ");
+    let id = backup_id(&h, cx);
+    wait(cx, 1000);
+    let store = BackupStore::new(root);
+    assert_eq!(
+        store.read(&id, &BackupKey::File(a.clone())).map(|b| b.1),
+        Some("unsaved disk\n".to_string()),
+        "the edit is backed up one second later, hot exit or not"
+    );
+    // A crash: no shutdown ran. The next launch brings the text back, dirty.
+    let window = relaunch(&h, cx);
+    assert_eq!(
+        dirty_text(window, cx, "a.txt"),
+        Some(("unsaved disk\n".to_string(), true))
+    );
 }
 
 // I-4: shutdown cancels the timers, and the backups of a shutdown stand alone.

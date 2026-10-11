@@ -214,17 +214,11 @@ pub fn prune_backups(cx: &App) {
     }
 }
 
-/// The ids of the windows without a folder that have backups: each opens again at launch.
-/// With `files.hotExit` off nothing opens: the windows could neither bring their text back
-/// nor clean up (an off setting backs nothing up and restores nothing), and would come
-/// back empty at every launch. The backups stay on disk for the day the setting is on. (The
-/// bundle's `getEmptyWindowBackups`, MAIN 492137, does not look at the setting: its window
-/// would restore the text and discard it at a clean close; this port has no restore with the
-/// setting off, so it does not open the window.)
+/// The ids of the windows without a folder that have backups: each opens again at launch,
+/// whatever `files.hotExit` says (the bundle's `getEmptyWindowBackups`, MAIN 492137): the
+/// setting only chooses what a shutdown backs up, and the window restores its text and
+/// discards it at a clean close.
 pub fn empty_window_backups(cx: &App) -> Vec<String> {
-    if crate::settings::app_settings(cx).files.hot_exit == HotExit::Off {
-        return Vec::new();
-    }
     cx.try_global::<Backups>()
         .map(|b| b.0.empty_window_ids())
         .unwrap_or_default()
@@ -274,12 +268,12 @@ impl Workbench {
         }
     }
 
-    /// The store to back up to, when hot exit is on and the process has one.
+    /// The store to back up to, when the process has one. `files.hotExit` does not turn it
+    /// off: a dirty document is backed up and brought back after a crash whatever the setting
+    /// (the bundle schedules backups and restores them regardless, WB 19411162 and 19414370);
+    /// the setting only selects what a shutdown backs up ([`backup_set`]).
     pub(crate) fn backup_store(&mut self, cx: &App) -> Option<BackupStore> {
-        let store = cx
-            .try_global::<Backups>()
-            .map(|b| b.0.clone())
-            .filter(|_| self.settings.settings().files.hot_exit != HotExit::Off);
+        let store = cx.try_global::<Backups>().map(|b| b.0.clone());
         self.hot_exit.store = store.clone();
         store
     }
