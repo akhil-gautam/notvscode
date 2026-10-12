@@ -6,7 +6,7 @@ use gpui::TestAppContext;
 use nv_keymap::WhenExpr;
 use nv_output::{ChannelId, LogLevel};
 use nv_shell::palette_commands;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::time::Duration;
 use support::fake::{ready, server_log, server_runs, setup, until};
 
