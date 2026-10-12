@@ -117,6 +117,7 @@ mod terminal_actions;
 mod terminal_find;
 mod theme_keys;
 mod theme_picker;
+mod timeline_view;
 mod trust;
 mod trust_editor;
 mod trust_gates;

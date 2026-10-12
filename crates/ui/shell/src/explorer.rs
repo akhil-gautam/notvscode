@@ -595,6 +595,10 @@ impl Workbench {
             .iter()
             .find(|b| b.id == crate::panes::OUTLINE)
             .map(|b| self.render_outline_pane(b, cx));
+        let timeline = boxes
+            .iter()
+            .find(|b| b.id == crate::panes::TIMELINE)
+            .map(|b| self.render_timeline_pane(b, cx));
         let measure = self.panes_height.clone();
         div()
             .debug_selector(|| "explorer-views".into())
@@ -614,6 +618,7 @@ impl Workbench {
             .children(open_editors)
             .child(div().flex_1().min_h_0().flex().flex_col().child(folders))
             .children(outline)
+            .children(timeline)
             .into_any_element()
     }
 

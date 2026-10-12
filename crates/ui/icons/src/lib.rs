@@ -73,6 +73,8 @@ icons! {
     Remote = "remote", 0xEB3A;
     Shield = "shield", 0xEB53;
     Check = "check", 0xEAB2;
+    Pin = "pin", 0xEB2B;
+    CircleOutline = "circle-outline", 0xEABC;
     Pinned = "pinned", 0xEBA0;
     PinnedDirty = "pinned-dirty", 0xEBB2;
     LockSmall = "lock-small", 0xEBE7;

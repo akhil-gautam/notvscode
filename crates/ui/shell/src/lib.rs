@@ -31,6 +31,7 @@ pub mod git_clone;
 pub mod git_history;
 pub mod git_remote;
 mod git_settings;
+pub mod git_timeline;
 pub mod globals;
 pub mod grid_view;
 pub mod groups;
@@ -102,6 +103,7 @@ pub mod terminal_panel;
 pub mod theme_ext;
 pub mod theme_picker;
 pub mod theming;
+pub mod timeline_view;
 pub mod trust;
 pub mod trust_editor;
 mod trust_lifecycle;
@@ -137,7 +139,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 209] = [
+pub const CONTEXT_KEYS: [&str; 212] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -347,6 +349,9 @@ pub const CONTEXT_KEYS: [&str; 209] = [
     "outlineSortMode",
     "outlineAllCollapsed",
     "outlineFocused",
+    "timelineFollowActiveEditor",
+    "timelineFocused",
+    "git.timeline.selectedForCompare",
 ];
 
 pub fn init(cx: &mut App) {

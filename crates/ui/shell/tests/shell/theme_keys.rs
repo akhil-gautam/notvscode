@@ -17,6 +17,13 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "outline.problems.badges",
     "outline.icons",
     "workbench.explorer.fileView.focus",
+    // The Timeline view (timeline_view.rs, git_timeline.rs): its settings.
+    "timeline.pageSize",
+    "timeline.pageOnScroll",
+    "git.timeline.showAuthor",
+    "git.timeline.date",
+    "git.timeline.showUncommitted",
+    "git.timeline",
     // The Problems view (problems.rs, problems_filter.rs, marker_widget.rs,
     // context_menus.rs): two settings, its view id and its filter menu's id.
     "problems.autoReveal",

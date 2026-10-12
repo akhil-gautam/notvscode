@@ -142,6 +142,7 @@ impl Workbench {
             self.outline_request_if_needed(id, current, rebuild, cx);
         }
         self.outline_sync(rebuild, cx);
+        self.timeline_sync(cx);
         if stale.is_empty() {
             self.breadcrumb_debounce = None;
         } else if self

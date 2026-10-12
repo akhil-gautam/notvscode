@@ -210,6 +210,7 @@ pub struct Workbench {
     /// The Open Editors view above the Folders view.
     pub(crate) open_editors: crate::open_editors::OpenEditors,
     pub(crate) outline: crate::outline_view::OutlineView,
+    pub(crate) timeline: crate::timeline_view::TimelineView,
     pub(crate) panes: crate::panes::Panes,
     /// The Explorer's pane area height as last measured.
     pub(crate) panes_height: std::rc::Rc<std::cell::Cell<f32>>,
@@ -459,6 +460,8 @@ impl Workbench {
         let open_editors_focus = open_editors.focus.clone();
         let outline = crate::outline_view::OutlineView::new(cx);
         let outline_focus = outline.focus.clone();
+        let timeline = crate::timeline_view::TimelineView::new(cx);
+        let timeline_focus = timeline.focus.clone();
         let mut panes = crate::panes::Panes::default();
         crate::panes::register_explorer_panes(&mut panes);
         let picker_focus = cx.focus_handle();
@@ -525,6 +528,14 @@ impl Workbench {
             }),
             cx.on_blur(&outline_focus, window, |wb: &mut Self, _, cx| {
                 wb.outline.focused = false;
+                cx.notify();
+            }),
+            cx.on_focus(&timeline_focus, window, |wb: &mut Self, _, cx| {
+                wb.timeline.focused = true;
+                cx.notify();
+            }),
+            cx.on_blur(&timeline_focus, window, |wb: &mut Self, _, cx| {
+                wb.timeline.focused = false;
                 cx.notify();
             }),
         ];
@@ -668,6 +679,7 @@ impl Workbench {
             tabs_cursor: None,
             open_editors,
             outline,
+            timeline,
             panes,
             panes_height: Default::default(),
             decorations: Default::default(),
@@ -820,6 +832,7 @@ impl Workbench {
         self.write_notification_context(&mut view);
         self.write_open_editors_context(&mut view);
         self.write_outline_context(&mut view);
+        self.write_timeline_context(&mut view);
         self.write_list_context(&mut view, cx);
         self.write_keybindings_context(&mut view, cx);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {

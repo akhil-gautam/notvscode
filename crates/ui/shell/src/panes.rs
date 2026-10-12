@@ -237,4 +237,15 @@ pub fn register_explorer_panes(panes: &mut Panes) {
             focus_command: "outline.focus",
         },
     );
+    panes.register(
+        EXPLORER,
+        PaneSpec {
+            id: TIMELINE,
+            title: "Timeline",
+            order: 2,
+            weight: 30,
+            collapsed_by_default: true,
+            focus_command: "timeline.focus",
+        },
+    );
 }

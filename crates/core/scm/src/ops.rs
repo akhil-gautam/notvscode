@@ -179,7 +179,7 @@ impl Repository {
     /// `path` relative to the root; `None` outside the repository. Another spelling of a path
     /// in it (`/var/…` for `/private/var/…`) is compared through its folder's real path, since
     /// the file itself may be gone.
-    fn relative(&self, path: &Path) -> Option<PathBuf> {
+    pub(crate) fn relative(&self, path: &Path) -> Option<PathBuf> {
         let rel = match path.strip_prefix(self.root()) {
             Ok(rel) => rel.to_path_buf(),
             Err(_) => {

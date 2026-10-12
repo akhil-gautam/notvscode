@@ -2841,6 +2841,8 @@ impl Workbench {
     pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_applied += 1;
         self.apply_git_settings();
+        self.outline_sync(false, cx);
+        self.timeline_settings_changed(cx);
         self.autofetch_setting_applied();
         self.autofetch_sync(window, cx);
         self.refresh_output_font(cx);

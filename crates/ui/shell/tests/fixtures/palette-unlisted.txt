@@ -70,6 +70,7 @@ editor.foldLevel6
 editor.foldLevel7
 explorer.openAndPassFocus
 explorer.openToSide
+files.openTimeline
 filesExplorer.cancelCut
 filesExplorer.copy
 filesExplorer.cut
@@ -136,6 +137,12 @@ git.stashPopLatest
 git.stashStaged
 git.sync
 git.syncRebase
+git.timeline.compareWithSelected
+git.timeline.copyCommitId
+git.timeline.copyCommitMessage
+git.timeline.openDiff
+git.timeline.selectForCompare
+git.timeline.viewCommit
 git.undoCommit
 git.unstage
 git.unstageAll
@@ -266,6 +273,11 @@ showNextParameterHint
 showPrevParameterHint
 tab
 terminal
+timeline.focus
+timeline.refresh
+timeline.removeView
+timeline.toggleFollowActiveEditor
+timeline.toggleVisibility
 toggleFindCaseSensitive
 toggleFindInSelection
 toggleFindRegex

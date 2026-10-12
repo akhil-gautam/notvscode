@@ -56,6 +56,9 @@ pub enum Side {
     /// An open document's text as it is now, whatever the tab holds: an untitled editor, or a
     /// file's. The pane follows the document as it is edited.
     Doc(crate::documents::DocId),
+    /// `change.file` in a commit (`git show <rev>:<path>`): the Timeline's `je(uri, ref)`. The
+    /// version a commit holds never changes, so it is read once, like HEAD.
+    Commit(String),
 }
 
 /// What a diff tab compares: `file`'s `original` and `modified` sides (HEAD read at
@@ -82,7 +85,7 @@ impl Change {
         [Some(&self.modified), self.original.as_ref()]
             .into_iter()
             .flatten()
-            .any(|s| matches!(s, Side::Head | Side::Index))
+            .any(|s| matches!(s, Side::Head | Side::Index | Side::Commit(_)))
     }
 }
 
@@ -293,6 +296,14 @@ fn read_side<'a>(
     match side {
         Side::Head => show(Rev::Head, &change.head_path),
         Side::Index => show(Rev::Index, &change.file),
+        Side::Commit(rev) => match repo.map(|r| r.show_at(rev, &change.file)) {
+            Some(Ok(bytes)) => bytes.map(lossy).unwrap_or_default(),
+            Some(Err(err)) => {
+                tracing::warn!(%err, "cannot read a diff side");
+                Cow::Borrowed("")
+            }
+            None => Cow::Borrowed(""),
+        },
         Side::WorkingTree => held(live.working.as_ref())
             .or_else(|| std::fs::read(&change.file).ok().map(lossy))
             .unwrap_or_default(),
@@ -336,7 +347,7 @@ fn lay_out(
     };
     let base = match base {
         Some(b) => Some(b),
-        None if matches!(original, Side::Head | Side::Index) => Some(Arc::new(
+        None if matches!(original, Side::Head | Side::Index | Side::Commit(_)) => Some(Arc::new(
             read_side(repo, original, change, live).into_owned(),
         )),
         None => None,

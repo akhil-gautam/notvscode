@@ -420,6 +420,7 @@ impl Workbench {
                     }
                 }
                 wb.scm.touch();
+                wb.timeline_status_landed(cx);
                 wb.autofetch_sync(window, cx);
                 if std::mem::take(&mut wb.scm.refresh_again) {
                     wb.refresh_scm(window, cx);

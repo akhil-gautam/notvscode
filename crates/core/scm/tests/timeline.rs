@@ -1,0 +1,215 @@
+//! A file's git log for the Timeline, against real repositories.
+mod support;
+
+use nv_scm::{
+    Repository,
+    timeline::{LogFileOptions, ShortStat, parse_log},
+};
+use support::TestRepo;
+
+fn repo_with(files: &[(&str, &str, &str)]) -> (TestRepo, Repository) {
+    let t = TestRepo::new();
+    for (name, text, msg) in files {
+        t.write(name, text);
+        t.commit_all(msg);
+    }
+    let repo = Repository::discover(&t.root).unwrap().unwrap();
+    (t, repo)
+}
+
+fn opts() -> LogFileOptions {
+    LogFileOptions {
+        follow: true,
+        short_stats: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn commits_of_a_file_follow_renames() {
+    let (t, repo) = repo_with(&[
+        ("a.txt", "one\ntwo\nthree\n", "add a"),
+        ("b.txt", "x\n", "add b"),
+    ]);
+    t.git(&["mv", "a.txt", "c.txt"]);
+    t.git(&["commit", "-q", "-m", "rename a to c"]);
+    let path = t.root.join("c.txt");
+    let followed = repo.log_file(&path, &opts()).unwrap();
+    let subjects: Vec<_> = followed.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(subjects, ["rename a to c", "add a"]);
+    let plain = repo
+        .log_file(
+            &path,
+            &LogFileOptions {
+                follow: false,
+                ..opts()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        plain.len(),
+        1,
+        "without --follow the history stops at the rename"
+    );
+}
+
+#[test]
+fn parses_message_with_blank_lines_and_unicode_authors() {
+    let t = TestRepo::new();
+    t.git(&["config", "user.name", "Zoë Ñandú"]);
+    t.write("a.txt", "1\n");
+    t.git(&["add", "-A"]);
+    t.git(&["commit", "-q", "-m", "subject\n\nbody line\n\nmore body"]);
+    let repo = Repository::discover(&t.root).unwrap().unwrap();
+    let log = repo.log_file(&t.root.join("a.txt"), &opts()).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].author_name, "Zoë Ñandú");
+    assert_eq!(log[0].author_email, "test@example.com");
+    assert_eq!(log[0].message, "subject\n\nbody line\n\nmore body");
+    assert_eq!(log[0].hash.len(), 40);
+    assert!(log[0].parents.is_empty());
+    assert!(log[0].commit_date > 0 && log[0].author_date > 0);
+}
+
+#[test]
+fn short_stat_is_parsed_and_may_be_absent() {
+    let (t, repo) = repo_with(&[
+        ("a.txt", "a\nb\nc\n", "first"),
+        ("a.txt", "a\nB\nc\nd\n", "second"),
+    ]);
+    let log = repo.log_file(&t.root.join("a.txt"), &opts()).unwrap();
+    assert_eq!(
+        log[0].short_stat,
+        Some(ShortStat {
+            files: 1,
+            insertions: 2,
+            deletions: 1
+        })
+    );
+    assert_eq!(
+        log[1].short_stat,
+        Some(ShortStat {
+            files: 1,
+            insertions: 3,
+            deletions: 0
+        })
+    );
+    // A mode change has no line counts: the stat is files only, or none at all.
+    t.git(&["update-index", "--chmod=+x", "a.txt"]);
+    t.git(&["commit", "-q", "-m", "mode"]);
+    let log = repo.log_file(&t.root.join("a.txt"), &opts()).unwrap();
+    assert_eq!(log[0].message, "mode");
+    let stat = log[0].short_stat.unwrap_or_default();
+    assert_eq!((stat.insertions, stat.deletions), (0, 0));
+    let none = repo
+        .log_file(
+            &t.root.join("a.txt"),
+            &LogFileOptions {
+                short_stats: false,
+                ..opts()
+            },
+        )
+        .unwrap();
+    assert!(none.iter().all(|e| e.short_stat.is_none()));
+}
+
+#[test]
+fn hash_starts_the_log_at_the_cursor_and_max_entries_limits_it() {
+    let (t, repo) = repo_with(&[
+        ("a.txt", "1\n", "one"),
+        ("a.txt", "2\n", "two"),
+        ("a.txt", "3\n", "three"),
+    ]);
+    let path = t.root.join("a.txt");
+    let all = repo.log_file(&path, &opts()).unwrap();
+    assert_eq!(all.len(), 3);
+    let from_second = repo
+        .log_file(
+            &path,
+            &LogFileOptions {
+                hash: Some(all[1].hash.clone()),
+                ..opts()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        from_second
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>(),
+        ["two", "one"]
+    );
+    let two = repo
+        .log_file(
+            &path,
+            &LogFileOptions {
+                max_entries: Some(2),
+                ..opts()
+            },
+        )
+        .unwrap();
+    assert_eq!(two.len(), 2);
+}
+
+#[test]
+fn an_empty_repository_gives_an_empty_list() {
+    let t = TestRepo::new();
+    t.write("a.txt", "x\n");
+    let repo = Repository::discover(&t.root).unwrap().unwrap();
+    assert!(
+        repo.log_file(&t.root.join("a.txt"), &opts())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_empty_tree_and_a_file_at_a_commit() {
+    let (t, repo) = repo_with(&[("a.txt", "one\n", "one"), ("a.txt", "two\n", "two")]);
+    assert_eq!(
+        repo.empty_tree().unwrap(),
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    );
+    let log = repo.log_file(&t.root.join("a.txt"), &opts()).unwrap();
+    let old = repo.show_at(&log[1].hash, &t.root.join("a.txt")).unwrap();
+    assert_eq!(old.as_deref(), Some(&b"one\n"[..]));
+    assert_eq!(
+        repo.show_at(&log[1].hash, &t.root.join("nope.txt"))
+            .unwrap(),
+        None
+    );
+    // The empty tree holds no file.
+    assert_eq!(
+        repo.show_at(&repo.empty_tree().unwrap(), &t.root.join("a.txt"))
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn garbage_input_never_panics() {
+    for input in [
+        &b""[..],
+        b"\0\0\0",
+        b"not a log",
+        b"0123456789012345678901234567890123456789\nonly a name",
+        b"0123456789012345678901234567890123456789\na\nb\nx\ny\n\n\nmsg\0\n 1 file changed",
+        b"\n 3 files changed, 1 insertion(+)\n",
+        &[0xff, 0xfe, 0x00, 0x0a],
+    ] {
+        let _ = parse_log(input);
+    }
+    let stat = parse_log(
+        b"0123456789012345678901234567890123456789\na\nb\n5\n6\n\n\nmsg\n\0\n 2 files changed, 1 insertion(+), 4 deletions(-)\n",
+    );
+    assert_eq!(stat.len(), 1);
+    assert_eq!(stat[0].message, "msg");
+    assert_eq!(
+        stat[0].short_stat,
+        Some(ShortStat {
+            files: 2,
+            insertions: 1,
+            deletions: 4
+        })
+    );
+}

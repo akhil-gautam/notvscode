@@ -15,6 +15,7 @@ mod remote;
 mod remote_ops;
 mod settings;
 pub mod status;
+pub mod timeline;
 
 pub use error_code::{ForceMode, GitErrorCode, Operation, classify};
 pub use git::{Repository, ScmError};

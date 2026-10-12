@@ -117,12 +117,13 @@ fn the_enable_preview_row_is_unchecked_when_the_setting_is_false() {
 
 fn view_keys(open_editors_visible: bool) -> ContextKeys {
     let mut k = ContextKeys::new();
-    let visible = [open_editors_visible, true, true];
+    let visible = [open_editors_visible, true, true, true];
     let count = visible.iter().filter(|v| **v).count();
     for (i, (id, can)) in [
         ("workbench.explorer.openEditorsView", true),
         ("workbench.explorer.fileView", false),
         ("outline", true),
+        ("timeline", true),
     ]
     .into_iter()
     .enumerate()
@@ -149,12 +150,12 @@ fn the_views_submenu_lists_open_editors_then_folders_with_their_states() {
     };
     assert_eq!(
         build(&view_keys(false)),
-        ["Views > [Open Editors, ✓ Folders~, ✓ Outline]"],
+        ["Views > [Open Editors, ✓ Folders~, ✓ Outline, ✓ Timeline]"],
         "hidden Open Editors may be shown; Folders cannot be hidden"
     );
     assert_eq!(
         build(&view_keys(true)),
-        ["Views > [✓ Open Editors, ✓ Folders~, ✓ Outline]"]
+        ["Views > [✓ Open Editors, ✓ Folders~, ✓ Outline, ✓ Timeline]"]
     );
 }
 
@@ -166,6 +167,8 @@ fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
         k.set("view", view);
         k.set_bool("outline.visible", true);
         k.set_bool("outline.enabled", true);
+        k.set_bool("timeline.visible", true);
+        k.set_bool("timeline.enabled", true);
         for (i, id) in [
             "workbench.explorer.openEditorsView",
             "workbench.explorer.fileView",
@@ -204,7 +207,8 @@ fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
             "|",
             "✓ Open Editors",
             "✓ Folders~",
-            "✓ Outline"
+            "✓ Outline",
+            "✓ Timeline"
         ]
     );
     assert_eq!(
@@ -214,7 +218,8 @@ fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
             "|",
             "✓ Open Editors",
             "✓ Folders~",
-            "✓ Outline"
+            "✓ Outline",
+            "✓ Timeline"
         ]
     );
     // A hidden Open Editors may be shown from the Folders header; it has no Hide row.
@@ -225,7 +230,8 @@ fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
             "|",
             "Open Editors",
             "✓ Folders~",
-            "✓ Outline"
+            "✓ Outline",
+            "✓ Timeline"
         ]
     );
     // The other view's visibility does not leak into this view's Hide row.
@@ -236,7 +242,8 @@ fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
             "|",
             "✓ Open Editors",
             "✓ Folders",
-            "✓ Outline"
+            "✓ Outline",
+            "✓ Timeline"
         ]
     );
 }
@@ -614,7 +621,7 @@ fn the_views_menu_toggles_open_editors_and_the_view_appears_and_disappears(
     h.click(cx, "explorer-more");
     assert_eq!(
         menu_labels(&h, cx),
-        ["Views > [Open Editors, ✓ Folders~, ✓ Outline]"]
+        ["Views > [Open Editors, ✓ Folders~, ✓ Outline, ✓ Timeline]"]
     );
     choose_in_submenu(&h, cx, "Views", "Open Editors");
     assert!(
@@ -628,7 +635,7 @@ fn the_views_menu_toggles_open_editors_and_the_view_appears_and_disappears(
     h.click(cx, "explorer-more");
     assert_eq!(
         menu_labels(&h, cx),
-        ["Views > [✓ Open Editors, ✓ Folders~, ✓ Outline]"]
+        ["Views > [✓ Open Editors, ✓ Folders~, ✓ Outline, ✓ Timeline]"]
     );
     choose_in_submenu(&h, cx, "Views", "Open Editors");
     assert!(
@@ -674,7 +681,8 @@ fn right_clicking_the_open_editors_header_offers_hide(cx: &mut TestAppContext) {
             "|",
             "✓ Open Editors",
             "✓ Folders~",
-            "✓ Outline"
+            "✓ Outline",
+            "✓ Timeline"
         ]
     );
     choose(&h, cx, "Hide 'Open Editors'");
@@ -692,7 +700,8 @@ fn right_clicking_the_open_editors_header_offers_hide(cx: &mut TestAppContext) {
             "|",
             "Open Editors",
             "✓ Folders~",
-            "✓ Outline"
+            "✓ Outline",
+            "✓ Timeline"
         ]
     );
 }
@@ -719,6 +728,7 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
             "Open Editors",
             "✓ Folders~",
             "✓ Outline",
+            "✓ Timeline",
             "|",
             "Activity Bar Position > [✓ Default, Hidden]",
             "Move Primary Side Bar Right",
@@ -739,6 +749,7 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
             "Open Editors",
             "✓ Folders~",
             "✓ Outline",
+            "✓ Timeline",
             "|",
             "Activity Bar Position > [✓ Default, Hidden]",
             "Move Primary Side Bar Left",

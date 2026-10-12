@@ -117,6 +117,9 @@ git.enableSmartCommit
 git.promptToSaveFilesBeforeCommit
 git.showReferenceDetails
 git.suggestSmartCommit
+git.timeline.date
+git.timeline.showAuthor
+git.timeline.showUncommitted
 outline.collapseItems
 outline.icons
 outline.problems.badges
@@ -196,6 +199,8 @@ terminal.integrated.tabs.enabled
 terminal.integrated.tabs.hideCondition
 terminal.integrated.tabs.location
 terminal.integrated.wordSeparators
+timeline.pageOnScroll
+timeline.pageSize
 window.confirmBeforeClose
 window.newWindowDimensions
 window.openFilesInNewWindow

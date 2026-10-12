@@ -65,6 +65,8 @@ pub const ACTIVITY_BAR_POSITION_MENU: MenuId = MenuId("ActivityBarPositionMenu")
 pub const VIEW_TITLE_CONTEXT: MenuId = MenuId("ViewTitleContext");
 /// A view's title "..." (`MenuId.ViewTitle` minus its `navigation` group).
 pub const VIEW_TITLE: MenuId = MenuId("ViewTitle");
+/// Right click on a Timeline item (`MenuId.TimelineItemContext`).
+pub const TIMELINE_ITEM_CONTEXT: MenuId = MenuId("TimelineItemContext");
 /// The panel title's "..." (`MenuId.PanelTitle` minus its `navigation` group).
 pub const PANEL_TITLE: MenuId = MenuId("PanelTitle");
 /// The Output view's filter dropdown (`submenu.view.filter`): the log level toggles.
@@ -146,7 +148,7 @@ const fn cmd(
 }
 
 /// A row that is checked while `toggled` holds.
-const ALL_EXPLORER_VIEWS: &str = "view == workbench.explorer.openEditorsView || view == workbench.explorer.fileView || view == outline";
+const ALL_EXPLORER_VIEWS: &str = "view == workbench.explorer.openEditorsView || view == workbench.explorer.fileView || view == outline || view == timeline";
 
 const fn toggle(
     menu: MenuId,
@@ -519,6 +521,70 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "2_move",
         40.,
         "",
+        "",
+    ),
+    // MenuId.TimelineItemContext (git `package.json` menus.timeline/item/context)
+    cmd(
+        TIMELINE_ITEM_CONTEXT,
+        "git.timeline.openDiff",
+        "Open Changes",
+        "1_actions",
+        1.0,
+        "timelineItem =~ /git:file\\b/",
+        "",
+    ),
+    cmd(
+        TIMELINE_ITEM_CONTEXT,
+        "git.timeline.viewCommit",
+        "Open Commit",
+        "1_actions",
+        2.0,
+        "timelineItem =~ /git:file:commit\\b/",
+        "",
+    ),
+    cmd(
+        TIMELINE_ITEM_CONTEXT,
+        "git.timeline.compareWithSelected",
+        "Compare with Selected",
+        "3_compare",
+        1.0,
+        "git.timeline.selectedForCompare && timelineItem =~ /git:file\\b/",
+        "",
+    ),
+    cmd(
+        TIMELINE_ITEM_CONTEXT,
+        "git.timeline.selectForCompare",
+        "Select for Compare",
+        "3_compare",
+        2.0,
+        "timelineItem =~ /git:file\\b/",
+        "",
+    ),
+    cmd(
+        TIMELINE_ITEM_CONTEXT,
+        "git.timeline.copyCommitId",
+        "Copy Commit Hash",
+        "5_copy",
+        1.0,
+        "timelineItem =~ /git:file:commit\\b/",
+        "",
+    ),
+    cmd(
+        TIMELINE_ITEM_CONTEXT,
+        "git.timeline.copyCommitMessage",
+        "Copy Commit Message",
+        "5_copy",
+        2.0,
+        "timelineItem =~ /git:file:commit\\b/",
+        "",
+    ),
+    cmd(
+        EXPLORER_CONTEXT,
+        "files.openTimeline",
+        "Open Timeline",
+        "4_timeline",
+        1.,
+        "!explorerResourceIsFolder && isFileSystemResource",
         "",
     ),
     // MenuId.ExplorerContext
@@ -1091,6 +1157,15 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "outline.visible",
         "outline.enabled",
     ),
+    toggle(
+        VIEWS_SUBMENU,
+        "timeline.toggleVisibility",
+        "Timeline",
+        "",
+        3.0,
+        "timeline.visible",
+        "timeline.enabled",
+    ),
     // MenuId.ViewContainerTitleContext: the same rows, flat, on a right click of the title.
     toggle(
         VIEW_CONTAINER_TITLE_CONTEXT,
@@ -1118,6 +1193,15 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         2.0,
         "outline.visible",
         "outline.enabled",
+    ),
+    toggle(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        "timeline.toggleVisibility",
+        "Timeline",
+        "1_toggleVisibility",
+        3.0,
+        "timeline.visible",
+        "timeline.enabled",
     ),
     // "Move Primary Side Bar Right/Left" (`3_workbench_layout_move`, order 1): the container
     // is the side bar's (`viewContainerLocation == sidebar`); both rows run
@@ -1267,6 +1351,15 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "view == outline && outline.visible",
         "outline.enabled",
     ),
+    cmd(
+        VIEW_TITLE_CONTEXT,
+        "timeline.removeView",
+        "Hide '{0}'",
+        "1_hide",
+        1.,
+        "view == timeline && timeline.visible",
+        "timeline.enabled",
+    ),
     MenuItem {
         when: ALL_EXPLORER_VIEWS,
         ..toggle(
@@ -1301,6 +1394,18 @@ pub const MENU_ITEMS: &[MenuItem] = &[
             2.0,
             "outline.visible",
             "outline.enabled",
+        )
+    },
+    MenuItem {
+        when: ALL_EXPLORER_VIEWS,
+        ..toggle(
+            VIEW_TITLE_CONTEXT,
+            "timeline.toggleVisibility",
+            "Timeline",
+            "2_toggleVisibility",
+            3.0,
+            "timeline.visible",
+            "timeline.enabled",
         )
     },
     MenuItem {
@@ -1900,6 +2005,9 @@ pub const MENU_CONTEXT_KEYS: &[&str] = &[
     "workbench.explorer.fileView.enabled",
     "outline.visible",
     "outline.enabled",
+    "timeline.visible",
+    "timeline.enabled",
+    "timelineItem",
     "groupFocusedInOpenEditors",
     "dirtyEditorFocusedInOpenEditors",
     "readonlyEditorFocusedInOpenEditors",

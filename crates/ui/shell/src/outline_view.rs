@@ -1179,6 +1179,7 @@ impl Workbench {
         &self,
         id: &'static str,
         title: &'static str,
+        description: Option<String>,
         collapsed: bool,
         actions: Vec<AnyElement>,
         cx: &Context<Self>,
@@ -1229,6 +1230,18 @@ impl Workbench {
                     .flex_none()
                     .child(title.to_uppercase()),
             )
+            // `updateTitleDescription`: normal weight, dimmed, after the title.
+            .children(description.map(|d| {
+                div()
+                    .debug_selector(move || format!("{id}-description"))
+                    .ml(px(10.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::NORMAL)
+                    .opacity(0.6)
+                    .child(d)
+            }))
             .child(div().flex_1())
             .children(actions)
             .into_any_element()
@@ -1286,7 +1299,7 @@ impl Workbench {
                     .into_any_element(),
             ]
         };
-        let header = self.render_pane_header(OUTLINE, "Outline", collapsed, actions, cx);
+        let header = self.render_pane_header(OUTLINE, "Outline", None, collapsed, actions, cx);
         let body = (!collapsed).then(|| self.render_outline_body(b.body, cx));
         div()
             .id("outline-pane")

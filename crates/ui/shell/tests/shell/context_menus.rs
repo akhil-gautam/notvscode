@@ -430,6 +430,8 @@ fn the_explorer_menu_on_a_folder_a_file_and_the_empty_area(cx: &mut TestAppConte
             "Open to the Side ⌃Enter",
             "Reveal in Finder ⌥⌘R",
             "|",
+            "Open Timeline",
+            "|",
             "Cut ⌘X",
             "Copy ⌘C",
             "|",
@@ -493,8 +495,8 @@ fn copy_path_from_the_explorer_menu_copies_the_rows_path(cx: &mut TestAppContext
     let h = setup(cx);
     let ws = workspace(&h, cx);
     right_click_selector(&h, cx, "explorer-row-3");
-    // Open to the Side, Reveal in Finder, Cut, Copy, Copy Path.
-    cx.simulate_keystrokes(h.any, "down down down down down enter");
+    // Open to the Side, Reveal in Finder, Open Timeline, Cut, Copy, Copy Path.
+    cx.simulate_keystrokes(h.any, "down down down down down down enter");
     cx.run_until_parked();
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()),
@@ -750,8 +752,8 @@ fn copy_and_paste_from_the_explorer_menu_act_on_the_clicked_rows(cx: &mut TestAp
     let h = setup(cx);
     let ws = workspace(&h, cx);
     right_click_selector(&h, cx, "explorer-row-3"); // b.txt
-    // Open to the Side, Reveal in Finder, Cut, Copy.
-    cx.simulate_keystrokes(h.any, "down down down down enter");
+    // Open to the Side, Reveal in Finder, Open Timeline, Cut, Copy.
+    cx.simulate_keystrokes(h.any, "down down down down down enter");
     cx.run_until_parked();
     assert!(h.context_true(cx, "fileCopied"));
     right_click_selector(&h, cx, "explorer-row-0"); // docs/
@@ -768,8 +770,8 @@ fn cut_from_the_explorer_menu_dims_the_row_until_pasted(cx: &mut TestAppContext)
     let h = setup(cx);
     workspace(&h, cx);
     right_click_selector(&h, cx, "explorer-row-3");
-    // Open to the Side, Reveal in Finder, Cut.
-    cx.simulate_keystrokes(h.any, "down down down enter");
+    // Open to the Side, Reveal in Finder, Open Timeline, Cut.
+    cx.simulate_keystrokes(h.any, "down down down down enter");
     cx.run_until_parked();
     assert!(h.bounds(cx, "explorer-cut-3").is_some());
     assert!(h.context_true(cx, "explorerResourceCut"));
