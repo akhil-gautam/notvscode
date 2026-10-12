@@ -236,6 +236,7 @@ impl Workbench {
             return false;
         };
         one_of(&server.capabilities.document_symbol_provider)
+            || self.server_registered(id, "textDocument/documentSymbol")
     }
 
     /// Ask for `id`'s symbols when the ones held are for an older text (or there are none):

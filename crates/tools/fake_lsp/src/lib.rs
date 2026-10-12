@@ -19,7 +19,7 @@
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
 //!
 //! Options (command-line arguments): `--full-sync`, `--bare` (text sync only),
-//! `--no-diagnostics`, `--crash-on WORD` (exit with [`CRASH_EXIT_CODE`] once a document
+//! `--no-diagnostics`, `--no-document-symbol-provider`, `--crash-on WORD` (exit with [`CRASH_EXIT_CODE`] once a document
 //! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start), `--format-whole`
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
@@ -59,6 +59,8 @@ pub struct Options {
     pub full_sync: bool,
     pub bare: bool,
     pub no_diagnostics: bool,
+    /// `documentSymbolProvider` is left out of the capabilities (the server may register it).
+    pub no_document_symbol_provider: bool,
     pub crash_on: Option<String>,
     pub init_delay_ms: u64,
     pub stderr: Option<String>,
@@ -109,6 +111,7 @@ impl Options {
                 "--full-sync" => o.full_sync = true,
                 "--bare" => o.bare = true,
                 "--no-diagnostics" => o.no_diagnostics = true,
+                "--no-document-symbol-provider" => o.no_document_symbol_provider = true,
                 "--crash-on" => o.crash_on = it.next().map(str::to_string),
                 "--init-delay" => {
                     o.init_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -622,7 +625,7 @@ impl<W: Write> Server<W> {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}
             },
-            "documentSymbolProvider": true,
+            "documentSymbolProvider": !self.options.no_document_symbol_provider,
             "workspaceSymbolProvider": if self.options.lazy_symbols {
                 json!({"resolveProvider": true})
             } else {

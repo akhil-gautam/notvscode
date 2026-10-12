@@ -1,7 +1,8 @@
 //! Windows whose language server is the fake one, running in process.
 use super::Harness;
 use gpui::TestAppContext;
-use nv_lsp::lsp::request::Request;
+use nv_lsp::lsp::ExecuteCommandParams;
+use nv_lsp::lsp::request::{ExecuteCommand, Request};
 use nv_lsp::{Counts, HubConfig, Registry, SearchPath, ServerCommand, ServerSpec, Transport};
 use nv_shell::lsp::LspConfig;
 use std::path::Path;
@@ -182,4 +183,23 @@ pub fn apply_edit(
         slot.borrow().is_some()
     });
     slot.borrow_mut().take().unwrap()
+}
+
+/// The active document's server runs `command` (the fake registers or unregisters).
+pub fn server_runs(h: &Harness, cx: &mut TestAppContext, command: &str, args: serde_json::Value) {
+    let request = h
+        .window
+        .update(cx, |wb, _, _| {
+            let id = wb.active_document().unwrap().id;
+            wb.server_for(id)
+                .unwrap()
+                .server
+                .request::<ExecuteCommand>(ExecuteCommandParams {
+                    command: command.into(),
+                    arguments: args.as_array().cloned().unwrap_or_default(),
+                    work_done_progress_params: Default::default(),
+                })
+        })
+        .unwrap();
+    futures::executor::block_on(request).expect("the fake runs it");
 }

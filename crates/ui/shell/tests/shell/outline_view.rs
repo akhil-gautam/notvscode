@@ -80,6 +80,29 @@ fn server_symbols_replace_the_syntax_outline(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_documentsymbol_provider_registered_at_run_time_feeds_the_outline(cx: &mut TestAppContext) {
+    // No static `documentSymbolProvider`: the syntax outline stands until the server registers.
+    let h = fake::setup(cx, &["--no-document-symbol-provider"]);
+    let a = h.file("a.rs", TEXT);
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    let source = |h: &Harness, cx: &mut TestAppContext| {
+        h.window.update(cx, |wb, _, _| wb.outline_source()).unwrap()
+    };
+    assert_eq!(source(&h, cx), Some(Source::Syntax));
+    fake::server_runs(
+        &h,
+        cx,
+        "fake.register",
+        serde_json::json!(["s", "textDocument/documentSymbol", {"documentSelector": [{"language": "rust"}]}]),
+    );
+    fake::until(cx, "server symbols", |cx| {
+        source(&h, cx) == Some(Source::Server)
+    });
+}
+
+#[gpui::test]
 fn no_editor_says_so(cx: &mut TestAppContext) {
     let h = fake::setup(cx, &[]);
     run(&h, cx, "outline.focus");

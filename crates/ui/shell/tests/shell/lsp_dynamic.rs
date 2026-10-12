@@ -10,26 +10,7 @@ use nv_output::{ChannelId, LogLevel};
 use nv_shell::palette_commands;
 use serde_json::{Value, json};
 use std::time::Duration;
-use support::fake::{ready, server_log, setup, until};
-
-/// The active document's server runs `command` (the fake registers or unregisters).
-fn server_runs(h: &support::Harness, cx: &mut TestAppContext, command: &str, args: Value) {
-    let request = h
-        .window
-        .update(cx, |wb, _, _| {
-            let id = wb.active_document().unwrap().id;
-            wb.server_for(id)
-                .unwrap()
-                .server
-                .request::<ExecuteCommand>(ExecuteCommandParams {
-                    command: command.into(),
-                    arguments: args.as_array().cloned().unwrap_or_default(),
-                    work_done_progress_params: Default::default(),
-                })
-        })
-        .unwrap();
-    futures::executor::block_on(request).expect("the fake runs it");
-}
+use support::fake::{ready, server_log, server_runs, setup, until};
 
 fn row_enabled(h: &support::Harness, cx: &mut TestAppContext, command: &str) -> bool {
     let when = palette_commands::when_of(command).expect("the row has a clause");
