@@ -17,7 +17,7 @@ use lsp_types::{
     ProgressParams, PublishDiagnosticsParams, ShowMessageParams, ShowMessageRequestParams,
     WorkspaceFolder,
     notification::{Exit, Initialized, Notification},
-    request::{Initialize, Request, Shutdown},
+    request::{Request, Shutdown},
 };
 use serde_json::Value;
 use std::{
@@ -354,10 +354,12 @@ impl LanguageServer {
         let stopping = Arc::new(Mutex::new(false));
         let next_id = Arc::new(Mutex::new(0));
         let timers = crate::pending::Timers::start(&options.name)?;
-        let init = initialize_params(&options, folder);
+        let mut init = serde_json::to_value(initialize_params(&options, folder))
+            .expect("initialize params serialize");
+        init["capabilities"] = client_capabilities_json();
         // First on the channel, so it has id 0; the server may take as long as it needs.
         let initializing =
-            crate::pending::send::<Initialize>(&socket, &next_id, &timers, init, None);
+            crate::pending::send::<InitializeRaw>(&socket, &next_id, &timers, init, None);
         let handshake_socket = socket.clone();
         let handshake_events = events.clone();
         let thread_child = child.clone();
@@ -861,6 +863,16 @@ fn forward<T: serde::Serialize + Send + 'static>(
     .boxed()
 }
 
+/// `initialize` with its parameters as JSON, so the capabilities can say more than the typed
+/// ones.
+enum InitializeRaw {}
+
+impl Request for InitializeRaw {
+    type Params = serde_json::Value;
+    type Result = InitializeResult;
+    const METHOD: &'static str = "initialize";
+}
+
 #[allow(deprecated)]
 fn initialize_params(options: &StartOptions, folder: WorkspaceFolder) -> InitializeParams {
     InitializeParams {
@@ -883,7 +895,13 @@ fn initialize_params(options: &StartOptions, folder: WorkspaceFolder) -> Initial
 /// What notvscode supports, in VS Code's shape (vscode-languageclient's
 /// `fillClientCapabilities` for the features that exist here).
 pub fn client_capabilities() -> ClientCapabilities {
-    serde_json::from_value(serde_json::json!({
+    serde_json::from_value(client_capabilities_json()).expect("client capabilities are valid")
+}
+
+/// [`client_capabilities`] as sent: the typed form leaves out what `lsp-types` has no field
+/// for (`codeLens.resolveSupport`).
+pub fn client_capabilities_json() -> serde_json::Value {
+    serde_json::json!({
         "general": {
             "positionEncodings": ["utf-16"],
             "markdown": {"parser": "marked", "version": "1.1.0"}
@@ -911,7 +929,8 @@ pub fn client_capabilities() -> ClientCapabilities {
             },
             "executeCommand": {"dynamicRegistration": false},
             "semanticTokens": {"refreshSupport": true},
-            "inlayHint": {"refreshSupport": true}
+            "inlayHint": {"refreshSupport": true},
+            "codeLens": {"refreshSupport": true}
         },
         "textDocument": {
             "synchronization": {"dynamicRegistration": false, "willSave": false,
@@ -979,6 +998,11 @@ pub fn client_capabilities() -> ClientCapabilities {
                 "codeDescriptionSupport": true,
                 "dataSupport": true
             },
+            "codeLens": {
+                "dynamicRegistration": true,
+                "resolveSupport": {"properties": ["command"]}
+            },
+            "documentLink": {"dynamicRegistration": true, "tooltipSupport": true},
             "inlayHint": {
                 "dynamicRegistration": true,
                 "resolveSupport": {"properties": [
@@ -1005,6 +1029,5 @@ pub fn client_capabilities() -> ClientCapabilities {
                 "augmentsSyntaxTokens": true
             }
         }
-    }))
-    .expect("client capabilities are valid")
+    })
 }

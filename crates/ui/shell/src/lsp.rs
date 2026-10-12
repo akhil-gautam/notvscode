@@ -39,7 +39,7 @@ pub fn enable_language_servers(cx: &mut App) {
 }
 
 /// The `editorHas*Provider` keys the default keymap reads, from the focused editor's server.
-pub const PROVIDER_KEYS: [&str; 12] = [
+pub const PROVIDER_KEYS: [&str; 13] = [
     "editorHasCodeActionsProvider",
     "editorHasCompletionItemProvider",
     "editorHasDefinitionProvider",
@@ -52,6 +52,7 @@ pub const PROVIDER_KEYS: [&str; 12] = [
     "editorHasDeclarationProvider",
     "editorHasTypeDefinitionProvider",
     "editorHasInlayHintsProvider",
+    "editorHasCodeLensProvider",
 ];
 
 /// A window's language servers and the problems they reported.
@@ -181,7 +182,7 @@ fn one_of<T>(c: &Option<lsp::OneOf<bool, T>>) -> bool {
 }
 
 /// VS Code's providers for a server's capabilities, by `editorHas*Provider` key.
-pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool); 12] {
+pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool); 13] {
     use lsp::{
         CodeActionProviderCapability as CodeAction,
         ImplementationProviderCapability as Implementation,
@@ -235,6 +236,7 @@ pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool)
             },
         ),
         (PROVIDER_KEYS[11], crate::inlay_hints::provider_in(c)),
+        (PROVIDER_KEYS[12], c.code_lens_provider.is_some()),
     ]
 }
 
@@ -273,6 +275,8 @@ impl Workbench {
         self.show_diagnostics(&path, cx);
         self.semantic_tokens_request(id, cx);
         self.inlay_hints_restart(id, cx);
+        self.code_lens_restart(id, cx);
+        self.document_links_restart(id, cx);
     }
 
     /// Send a document's edits since the last call.
@@ -295,6 +299,8 @@ impl Workbench {
         if edited {
             self.semantic_tokens_changed(id, cx);
             self.inlay_hints_changed(id, cx);
+            self.code_lens_changed(id, cx);
+            self.document_links_changed(id, cx);
         }
     }
 
@@ -378,6 +384,8 @@ impl Workbench {
         }
         self.semantic_tokens_closed(id);
         self.inlay_hints_closed(id);
+        self.code_lens_closed(id);
+        self.document_links_closed(id);
         self.outline_document_closed(id);
         self.suggest_document_closed(id);
         self.rename_document_closed(id);
@@ -474,6 +482,8 @@ impl Workbench {
                     refresh = Some(false);
                     self.outline_servers_changed(cx);
                     self.inlay_hints_restart_all(cx);
+                    self.code_lens_restart_all(cx);
+                    self.document_links_restart_all(cx);
                 }
                 HubEvent::Refresh { method, .. } => {
                     if method == "workspace/semanticTokens/refresh" {
@@ -481,6 +491,9 @@ impl Workbench {
                     }
                     if method == "workspace/inlayHint/refresh" {
                         self.inlay_hints_refresh(cx);
+                    }
+                    if method == "workspace/codeLens/refresh" {
+                        self.code_lens_refresh(cx);
                     }
                 }
             }

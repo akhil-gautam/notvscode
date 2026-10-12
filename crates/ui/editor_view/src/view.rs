@@ -350,6 +350,8 @@ pub struct EditorView {
     pub(crate) semantic_palette: Vec<crate::style::SemanticPaint>,
     /// The colour of each zone's arrow.
     pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
+    /// The code lens zones and what they show.
+    pub(crate) lens: crate::lens::LensState,
     /// The sticky scroll widget's focus, pointer and delay state.
     pub(crate) sticky: crate::sticky::StickyViewState,
     /// Bumped by every change the 50 ms sticky refresh waits out.
@@ -425,6 +427,7 @@ impl EditorView {
             decorations: Rc::default(),
             zone_views: Vec::new(),
             zone_arrows: Vec::new(),
+            lens: Default::default(),
             link: None,
             link_hover: None,
             link_down: None,
@@ -706,6 +709,7 @@ impl EditorView {
         self.inline_hover = None;
         self.zone_views.clear();
         self.zone_arrows.clear();
+        self.lens.clear();
         self.link = None;
         self.link_hover = None;
         self.message = None;
@@ -2222,6 +2226,7 @@ impl Render for EditorView {
         self.stamp_syntax_painted(slot, cx);
         let find_widget = self.render_find_widget(cx);
         let zones = self.render_zones();
+        let lenses = self.render_lenses();
         let message = self.render_message(window);
         let content_widgets = self.render_content_widgets(cx);
         let cursor = if self.link.is_some() {
@@ -2260,6 +2265,7 @@ impl Render for EditorView {
                     .child(EditorElement::new(cx.entity())),
             )
             .children(zones)
+            .children(lenses)
             .children(self.render_fold_tooltip())
             .children(message)
             .children(content_widgets)

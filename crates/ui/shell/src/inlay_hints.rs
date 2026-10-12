@@ -930,8 +930,29 @@ impl Workbench {
                 .as_ref()
                 .is_some_and(|p| p.commands.contains(&command.command))
         });
-        if ours || theirs || command.command == "editor.action.triggerSuggest" {
+        if ours || command.command == "editor.action.triggerSuggest" {
             self.suggest_run_command(id, command, window, cx);
+        } else if theirs {
+            let Some(server) = self.server_for(id) else {
+                return;
+            };
+            let request =
+                server
+                    .server
+                    .request::<lsp::request::ExecuteCommand>(lsp::ExecuteCommandParams {
+                        command: command.command.clone(),
+                        arguments: command.arguments.clone().unwrap_or_default(),
+                        work_done_progress_params: Default::default(),
+                    });
+            // A failure is shown (`notificationService.error`), not only logged.
+            cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+                if let Err(err) = request.await
+                    && !err.is_cancelled()
+                {
+                    let _ = this.update(cx, |wb, cx| wb.notify_error(err.to_string(), cx));
+                }
+            })
+            .detach();
         } else {
             self.show_error(format!("command '{}' not found", command.command));
         }

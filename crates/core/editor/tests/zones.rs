@@ -129,3 +129,63 @@ fn setting_the_wrap_it_already_has_does_no_layout_work() {
         "an unchanged spec re-wraps nothing"
     );
 }
+
+#[test]
+fn a_zone_above_a_line_sits_below_the_line_before_it_and_above_the_first_row() {
+    let mut ed = editor("|a\nb\nc");
+    let first = ed.add_zone_above(0, 1.5);
+    let third = ed.add_zone_above(4, 2.0); // above "c" (row 2)
+    let zones = ed.zones();
+    assert_eq!(
+        zones
+            .iter()
+            .map(|z| (z.id, z.top, z.above_first))
+            .collect::<Vec<_>>(),
+        vec![(first, 0.0, true), (third, 3.5, false)]
+    );
+    // Rows: a at 1.5, b at 2.5, zone 3.5..5.5, c at 5.5.
+    assert_eq!(ed.layout_row(0), 1.5);
+    assert_eq!(ed.layout_row(1), 2.5);
+    assert_eq!(ed.layout_row(2), 5.5);
+    assert_eq!(ed.layout_rows(), 6.5);
+    // The zone above the first row belongs to the first row; layout positions map back.
+    assert_eq!(ed.row_at_layout(0.5), 0);
+    assert_eq!(ed.row_at_layout(1.5), 0);
+    assert_eq!(ed.row_at_layout(2.5), 1);
+    assert_eq!(ed.row_at_layout(4.0), 1);
+    assert_eq!(ed.row_at_layout(5.5), 2);
+    assert_eq!(ed.display_scroll(1.0), 0.0);
+    assert_eq!(ed.layout_scroll(0.0), 1.5);
+    assert!(ed.remove_zone(first));
+    assert_eq!(ed.layout_row(0), 0.0);
+}
+
+#[test]
+fn many_zones_cost_one_index_per_change_not_a_walk_per_lookup() {
+    // 2000 lines with a zone above each: the lens case.
+    let text: String = (0..2000).map(|i| format!("l{i}\n")).collect();
+    let mut ed = editor(&format!("|{text}"));
+    for i in 0..2000 {
+        let at = ed.rope().line_to_byte(i);
+        ed.add_zone_above(at, 1.0);
+    }
+    assert_eq!(ed.zone_indexes_built(), 0, "adding builds nothing");
+    for row in (0..2000).step_by(7) {
+        let y = ed.layout_row(row);
+        assert_eq!(ed.row_at_layout(y), row);
+    }
+    assert_eq!(ed.layout_rows(), 4001.0);
+    assert_eq!(ed.zone_indexes_built(), 1);
+    assert_eq!(ed.zones().len(), 2000);
+    assert_eq!(ed.zone_indexes_built(), 1);
+    // A zone change, an edit, a fold each rebuild it once.
+    let id = ed.zones()[5].id;
+    ed.set_zone_rows(id, 3.0);
+    assert_eq!(ed.layout_rows(), 4003.0);
+    assert_eq!(ed.zone_indexes_built(), 2);
+    type_into(&mut ed, "x");
+    let _ = ed.layout_row(100);
+    assert_eq!(ed.zone_indexes_built(), 3);
+    let _ = ed.layout_row(101);
+    assert_eq!(ed.zone_indexes_built(), 3);
+}

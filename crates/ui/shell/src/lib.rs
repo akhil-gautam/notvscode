@@ -6,6 +6,7 @@ pub mod breadcrumbs;
 pub mod centered_layout;
 pub mod chat;
 pub mod code_actions;
+pub mod code_lens;
 pub mod commands;
 pub mod compare;
 mod completion;
@@ -15,6 +16,7 @@ pub mod definition;
 pub mod dialog;
 pub mod diff_editor;
 mod display_events;
+pub mod document_links;
 pub mod documents;
 pub mod editor_commands;
 pub mod editor_layout;
@@ -142,7 +144,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 214] = [
+pub const CONTEXT_KEYS: [&str; 215] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -304,6 +306,7 @@ pub const CONTEXT_KEYS: [&str; 214] = [
     "textCompareEditorActive",
     "isInDiffEditor",
     "editorHasCodeActionsProvider",
+    "editorHasCodeLensProvider",
     "editorHasCompletionItemProvider",
     "editorHasDeclarationProvider",
     "editorHasDefinitionProvider",

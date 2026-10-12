@@ -151,6 +151,10 @@ pub struct EditorSettings {
     pub semantic_highlighting: SemanticHighlighting,
     /// `editor.inlayHints.*`.
     pub inlay_hints: InlayHintsSettings,
+    /// `editor.codeLens*`.
+    pub code_lens: CodeLensSettings,
+    /// `editor.links`.
+    pub links: bool,
     /// Folding, wrapping, sticky scroll, rulers, cursor and highlight settings.
     pub display: crate::display_settings::DisplaySettings,
 }
@@ -193,6 +197,15 @@ pub struct InlayHintsSettings {
     pub font_family: String,
     pub padding: bool,
     pub maximum_length: u32,
+}
+
+/// `editor.codeLens`, `editor.codeLensFontFamily` and `editor.codeLensFontSize` (clamped to
+/// 0..100; under 5 the lens font is 90% of the editor's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeLensSettings {
+    pub enabled: bool,
+    pub font_family: String,
+    pub font_size: u32,
 }
 
 /// `editor.lightbulb.enabled`: never, with the cursor on code (not between spaces), or
@@ -970,6 +983,12 @@ impl Settings {
                 padding: r.bool("editor.inlayHints.padding"),
                 maximum_length: r.num("editor.inlayHints.maximumLength").max(0.0) as u32,
             },
+            code_lens: CodeLensSettings {
+                enabled: r.bool("editor.codeLens"),
+                font_family: r.string("editor.codeLensFontFamily"),
+                font_size: r.num("editor.codeLensFontSize").clamp(0.0, 100.0) as u32,
+            },
+            links: r.bool("editor.links"),
             display: crate::display_settings::read(&mut r),
         };
         let workbench = WorkbenchSettings {

@@ -193,6 +193,10 @@ pub struct Editor {
     pub(crate) semantic_generation: u64,
     pub(crate) zones: Vec<crate::zones::Zone>,
     pub(crate) next_zone: u64,
+    /// Bumped by every change to the zones or what moves them (an edit).
+    pub(crate) zone_rev: u64,
+    pub(crate) zone_index: std::cell::RefCell<Option<crate::zones::ZoneIndex>>,
+    pub(crate) zone_index_builds: std::cell::Cell<u64>,
     /// Injected text, ordered by (offset, side, owner), and the same without owners for the
     /// display layer.
     /// Every injection, ordered by (offset, side, owner, insertion order): the one store the
@@ -326,6 +330,9 @@ impl Editor {
             semantic_generation: 0,
             zones: Vec::new(),
             next_zone: 0,
+            zone_rev: 0,
+            zone_index: std::cell::RefCell::new(None),
+            zone_index_builds: std::cell::Cell::new(0),
             injections: Vec::new(),
             injection_owners: Vec::new(),
             fold_placeholder: crate::folding::PLACEHOLDER.into(),

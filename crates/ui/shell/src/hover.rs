@@ -312,6 +312,8 @@ impl Workbench {
             (editor.rope().clone(), editor.version())
         };
         let position = nv_lsp::to_position(&rope, offset);
+        // The decoration of a document link says how to follow it.
+        let link = self.document_link_hover_text(id, offset, cx);
         // `MarkerHoverParticipant`: the problems whose range holds the position.
         let markers: Vec<HoverPart> = match (&path, self.diagnostics()) {
             (Some(path), Some(store)) => store
@@ -385,7 +387,7 @@ impl Workbench {
                 {
                     return;
                 }
-                wb.hover_show(id, view, offset, markers, reply, cx);
+                wb.hover_show(id, view, offset, markers, link, reply, cx);
             })
             .await;
         }));
@@ -447,15 +449,17 @@ impl Workbench {
         if parts.is_empty() {
             return;
         }
-        self.hover_show(id, view, offset, parts, None, cx);
+        self.hover_show(id, view, offset, parts, None, None, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hover_show(
         &mut self,
         id: DocId,
         view: Entity<EditorView>,
         offset: usize,
         markers: Vec<HoverPart>,
+        link: Option<(String, Range<usize>)>,
         reply: Option<Hover>,
         cx: &mut Context<Self>,
     ) {
@@ -483,8 +487,25 @@ impl Workbench {
         };
         let mut parts = markers;
         let mut range = None;
+        if let Some((text, link_range)) = link {
+            let content = HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::PlainText,
+                value: text,
+            });
+            for blocks in nv_lsp::markdown::hover_contents(&content) {
+                parts.push(HoverPart::Markdown(markdown_view::build(
+                    &blocks,
+                    &style,
+                    &self.languages,
+                )));
+            }
+            range = Some(link_range);
+        }
         if let Some(hover) = reply {
-            range = hover.range.map(|r| nv_lsp::to_byte_range(&rope, &r));
+            range = hover
+                .range
+                .map(|r| nv_lsp::to_byte_range(&rope, &r))
+                .or(range);
             for blocks in nv_lsp::markdown::hover_contents(&hover.contents) {
                 parts.push(HoverPart::Markdown(markdown_view::build(
                     &blocks,

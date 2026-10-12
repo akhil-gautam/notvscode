@@ -421,6 +421,13 @@ impl Workbench {
             self.link_word = None;
             return;
         };
+        // A document link under the pointer is the link; Go to Definition is not asked.
+        if self.document_link_hover(id, from, offset, cx) {
+            self.link_request += 1;
+            self.link_task = None;
+            self.link_word = None;
+            return;
+        }
         let Some(doc) = self.doc(id) else { return };
         // The view the pointer is over, which the active group need not show.
         let view = doc.view_by_id(from).unwrap_or(doc.cursor_view()).clone();
@@ -503,6 +510,9 @@ impl Workbench {
         self.link_request += 1;
         self.link_task = None;
         self.link_word = None;
+        if self.document_link_click(id, from, offset, window, cx) {
+            return;
+        }
         let Some(doc) = self.doc(id) else { return };
         let view = doc.view_by_id(from).unwrap_or(doc.cursor_view()).clone();
         view.update(cx, |v, cx| v.set_link(None, cx));

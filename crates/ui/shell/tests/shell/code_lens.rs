@@ -1,0 +1,402 @@
+//! CodeLens over the fake server: a zone above each line that has lenses, the lenses on
+//! screen resolved after their own wait, a click on a title running its command, and
+//! `editor.codeLens` deciding whether any of it shows.
+use crate::support;
+
+use gpui::TestAppContext;
+use serde_json::json;
+use std::time::Duration;
+use support::Harness;
+use support::fake::{ready, server_log, server_runs, set_text, setup, until};
+
+fn user_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+}
+
+fn draw(h: &Harness, cx: &mut TestAppContext) {
+    let _ = h.bounds(cx, "hover-widget");
+}
+
+fn wait(cx: &mut TestAppContext, ms: u64) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+fn defs(n: usize) -> String {
+    (0..n).map(|i| format!("fn f{i}()\n")).collect()
+}
+
+/// The text each lens zone shows, by the line it is above.
+fn texts(h: &Harness, cx: &mut TestAppContext) -> Vec<(u32, String)> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).lens_texts()
+        })
+        .unwrap()
+}
+
+fn zones(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).lens_zone_count()
+        })
+        .unwrap()
+}
+
+fn log_with(h: &Harness, cx: &mut TestAppContext, prefix: &str) -> Vec<String> {
+    server_log(h, cx)
+        .into_iter()
+        .filter(|l| l.starts_with(prefix))
+        .collect()
+}
+
+fn requests(h: &Harness, cx: &mut TestAppContext) -> usize {
+    log_with(h, cx, "codeLens")
+        .iter()
+        .filter(|l| *l == "codeLens")
+        .count()
+}
+
+fn resolves(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    log_with(h, cx, "codeLens/resolve ")
+        .into_iter()
+        .map(|l| l["codeLens/resolve ".len()..].to_string())
+        .collect()
+}
+
+fn errors(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| n.raw_message().to_string())
+                .collect()
+        })
+        .unwrap()
+}
+
+/// Resolved: every lens on screen has its text.
+fn resolved(h: &Harness, cx: &mut TestAppContext) {
+    draw(h, cx);
+    wait(cx, 400);
+    until(cx, "a resolve", |cx| !resolves(h, cx).is_empty());
+    until(cx, "the resolved titles", |cx| {
+        texts(h, cx).iter().any(|(_, t)| !t.is_empty())
+    });
+}
+
+#[gpui::test]
+fn a_lens_line_appears_above_the_code_line_and_resolves_when_visible(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", &defs(400));
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 400);
+    // Nothing is resolved before the wait: the zones are empty.
+    assert!(texts(&h, cx).iter().all(|(_, t)| t.is_empty()));
+    assert!(resolves(&h, cx).is_empty());
+    resolved(&h, cx);
+    // Only the lines on screen were resolved, not the 400.
+    let done = resolves(&h, cx);
+    assert!(done.contains(&"f0".to_string()), "{done:?}");
+    assert!(done.len() < 150, "{}", done.len());
+    assert!(!done.contains(&"f399".to_string()));
+    let shown = texts(&h, cx);
+    assert_eq!(shown[0], (0, "1 references".to_string()));
+    assert_eq!(shown[399], (399, String::new()));
+    // The zone is above the first line: the lines below it moved down.
+    let lh = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            (v.editor().layout_row(0), v.effective_font(cx).1.as_f32())
+        })
+        .unwrap();
+    assert!(lh.0 > 0.5 && lh.0 < 1.5, "{lh:?}");
+}
+
+#[gpui::test]
+fn the_zone_height_follows_the_lens_font(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    user_settings(&h, cx, r#"{"editor.codeLensFontSize": 20}"#);
+    let p = h.file("a.rs", "fn go()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zone", |cx| zones(&h, cx) == 1);
+    draw(&h, cx);
+    let (rows, expected) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            let (fs, lh) = v.effective_font(cx);
+            let height = nv_lsp::code_lens::zone_height(20.0, lh.as_f32(), fs.as_f32());
+            (v.editor().layout_row(0) * lh.as_f32(), height)
+        })
+        .unwrap();
+    assert!((rows - expected).abs() < 0.01, "{rows} vs {expected}");
+}
+
+#[gpui::test]
+fn clicking_a_title_runs_the_servers_command(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn go()\ngo(1)\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zone", |cx| zones(&h, cx) == 1);
+    resolved(&h, cx);
+    assert_eq!(texts(&h, cx), vec![(0, "2 references".to_string())]);
+    h.click(cx, "lens-cell-0-0");
+    until(cx, "the command", |cx| {
+        !log_with(&h, cx, "executeCommand fake.applyEdit").is_empty()
+    });
+    // The server asked for an edit, which the client applied.
+    until(cx, "the server's edit", |cx| {
+        h.text(cx).starts_with("// applied\n")
+    });
+}
+
+#[gpui::test]
+fn a_reply_for_an_older_version_is_dropped(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "textDocument/codeLens", "400"]);
+    let p = h.file("a.rs", "fn a()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the request", |cx| {
+        !log_with(&h, cx, "delayed textDocument/codeLens").is_empty()
+    });
+    set_text(&h, cx, "fn a()\nfn b()\n");
+    // The late reply lands on text that is gone: no zone.
+    until(cx, "the late reply", |cx| requests(&h, cx) >= 1);
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(zones(&h, cx), 0);
+    // The edit asked again.
+    wait(cx, 700);
+    until(cx, "the second reply", |cx| zones(&h, cx) == 2);
+}
+
+#[gpui::test]
+fn the_zones_keep_their_height_while_reloading(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "textDocument/codeLens", "300"]);
+    let p = h.file("a.rs", "fn a()\nfn b()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    resolved(&h, cx);
+    let before = texts(&h, cx);
+    let layout = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let v = wb.active_view().unwrap().read(cx);
+                (v.editor().layout_row(1), v.lens_zone_lines())
+            })
+            .unwrap()
+    };
+    let rows = layout(&h, cx);
+    let held = |h: &Harness, cx: &mut TestAppContext| {
+        log_with(h, cx, "delayed textDocument/codeLens").len()
+    };
+    let base = held(&h, cx);
+    // An edit that moves nothing the lenses are on: the reload is pending for a while.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    let len = ed.rope().len_bytes();
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: len..len,
+                        new_text: "// x\n".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    wait(cx, 400);
+    until(cx, "the request, held by the server", |cx| {
+        held(&h, cx) > base
+    });
+    // Out and not answered: the zones are as they were, with their text.
+    assert_eq!(zones(&h, cx), 2);
+    assert_eq!(layout(&h, cx), rows);
+    assert_eq!(texts(&h, cx), before);
+    // The answer keeps them too (the same lines).
+    until(cx, "the answer", |cx| requests(&h, cx) > base);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(zones(&h, cx), 2);
+    assert_eq!(layout(&h, cx), rows);
+    assert_eq!(
+        texts(&h, cx),
+        before,
+        "the text stays while the lenses resolve"
+    );
+}
+
+#[gpui::test]
+fn editor_codelens_false_removes_the_zones(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    user_settings(&h, cx, r#"{"editor.codeLens": false}"#);
+    let p = h.file("a.rs", "fn a()\nfn b()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    wait(cx, 700);
+    assert_eq!(zones(&h, cx), 0);
+    assert_eq!(requests(&h, cx), 0, "no request while it is off");
+    // On: the zones come.
+    user_settings(&h, cx, r#"{"editor.codeLens": true}"#);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    // Off again: they go.
+    user_settings(&h, cx, r#"{"editor.codeLens": false}"#);
+    assert_eq!(zones(&h, cx), 0);
+    let asked = requests(&h, cx);
+    wait(cx, 700);
+    assert_eq!(requests(&h, cx), asked);
+}
+
+#[gpui::test]
+fn show_lenses_in_current_line_lists_the_cursor_lines_titles(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn go()\ngo(1)\nfn two()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    resolved(&h, cx);
+    // The cursor is on line 0.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("codelens.showLensesInCurrentLine", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (items, placeholder) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let p = wb.quick.as_ref().unwrap().picker.read(cx);
+            (
+                p.items()
+                    .iter()
+                    .map(|i| i.label.clone())
+                    .collect::<Vec<_>>(),
+                p.placeholder(cx).to_string(),
+            )
+        })
+        .unwrap();
+    assert_eq!(items, ["2 references"]);
+    assert_eq!(placeholder, "Select a command");
+    // Picking runs it.
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    until(cx, "the command", |cx| {
+        !log_with(&h, cx, "executeCommand fake.applyEdit").is_empty()
+    });
+}
+
+#[gpui::test]
+fn show_lenses_in_current_line_opens_nothing_on_a_line_without_lenses(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn go()\ngo(1)\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zone", |cx| zones(&h, cx) == 1);
+    resolved(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    let at = e.rope().line_to_byte(1);
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(at)))
+                })
+            });
+            wb.run_command("codelens.showLensesInCurrentLine", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
+}
+
+#[gpui::test]
+fn a_failing_command_shows_its_error(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn fail()\nfn bad()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    resolved(&h, cx);
+    until(cx, "both resolved", |cx| {
+        texts(&h, cx).iter().all(|(_, t)| !t.is_empty())
+    });
+    // A command the server lists answers with an error: it is shown.
+    h.click(cx, "lens-cell-0-0");
+    until(cx, "the server's error", |cx| {
+        errors(&h, cx).iter().any(|e| e.contains("unknown command"))
+    });
+    // A command nobody has: the command service's error.
+    h.click(cx, "lens-cell-1-0");
+    until(cx, "the missing command", |cx| {
+        errors(&h, cx)
+            .iter()
+            .any(|e| e == "command 'no.such.command' not found")
+    });
+    assert_eq!(h.text(cx), "fn fail()\nfn bad()\n");
+}
+
+#[gpui::test]
+fn a_command_without_an_id_is_text_and_none_says_no_commands(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn plain()\nfn empty()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    resolved(&h, cx);
+    until(cx, "both resolved", |cx| {
+        texts(&h, cx).iter().all(|(_, t)| !t.is_empty())
+    });
+    assert_eq!(
+        texts(&h, cx),
+        vec![(0, "plain".to_string()), (1, "no commands".to_string())]
+    );
+    // Plain text is not a button: no cell takes the click.
+    let before = server_log(&h, cx).len();
+    h.click(cx, "lens-cell-0-0");
+    cx.run_until_parked();
+    assert_eq!(server_log(&h, cx).len(), before);
+}
+
+#[gpui::test]
+fn the_context_key_follows_the_provider(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    assert!(h.context_true(cx, "editorHasCodeLensProvider"));
+    let bare = setup(cx, &["--no-code-lens-provider"]);
+    let p = bare.file("a.rs", "fn a()\n");
+    bare.open(cx, &p);
+    ready(&bare, cx);
+    assert!(!bare.context_true(cx, "editorHasCodeLensProvider"));
+    wait(cx, 700);
+    assert_eq!(requests(&bare, cx), 0);
+    assert_eq!(zones(&bare, cx), 0);
+}
+
+#[gpui::test]
+fn a_refresh_notification_reloads(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zone", |cx| zones(&h, cx) == 1);
+    draw(&h, cx);
+    wait(cx, 700);
+    let base = requests(&h, cx);
+    server_runs(&h, cx, "fake.refreshCodeLenses", json!([]));
+    wait(cx, 700);
+    until(cx, "another request", |cx| requests(&h, cx) > base);
+}

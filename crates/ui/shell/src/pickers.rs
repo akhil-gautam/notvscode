@@ -123,6 +123,12 @@ pub enum PickAction {
     History(crate::git_history::HistoryChoice),
     /// A row of Select Default Profile.
     TerminalProfile(nv_terminal::profiles::AvailableProfile),
+    /// A row of Show CodeLens Commands for Current Line: lens `lens` of list `tag`.
+    Lens {
+        doc: DocId,
+        tag: u64,
+        lens: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -816,6 +822,10 @@ impl Workbench {
                 self.set_default_terminal_profile(&profile, window, cx);
                 return;
             }
+            PickAction::Lens { doc, tag, lens } => {
+                self.code_lens_picked(doc, tag, lens, window, cx);
+                return;
+            }
             _ => {}
         }
         self.run_pick_action(doc, item.action, window, cx);
@@ -836,6 +846,7 @@ impl Workbench {
             | PickAction::ShowOutput(_)
             | PickAction::Remote(_)
             | PickAction::TerminalProfile(_)
+            | PickAction::Lens { .. }
             | PickAction::History(_) => {}
             PickAction::SetLanguage(id) => self.choose_language(doc, id, cx),
             PickAction::AutoDetect => self.auto_detect_language(doc, cx),

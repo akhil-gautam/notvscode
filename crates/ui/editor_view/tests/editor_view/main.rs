@@ -10,6 +10,7 @@ mod guides;
 mod highlights;
 mod inline;
 mod large_file;
+mod lens;
 mod line_highlight;
 mod line_numbers;
 mod minimap;

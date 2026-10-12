@@ -3,9 +3,11 @@
 //! the hub that runs them for a window's documents. No UI dependencies; the shell drives it.
 pub mod client;
 pub mod code_action;
+pub mod code_lens;
 pub mod completion;
 pub mod debounce;
 pub mod diagnostics;
+pub mod document_link;
 pub mod document_symbol;
 pub mod dynamic;
 pub mod edit;

@@ -17,6 +17,20 @@ pub(crate) struct Zone {
     rows: f32,
     /// Where the zone's arrow points, if it has one; it moves with edits.
     arrow: Option<usize>,
+    /// The zone is above the first row (there is no line above it to follow).
+    above_first: bool,
+}
+
+/// The zones in layout order with the zone rows before each, built once per change of what
+/// it depends on (zone edits, text edits, the display rows): a lookup is a bisection, not a
+/// walk over every zone and its display row.
+pub(crate) struct ZoneIndex {
+    key: (u64, u64, u64),
+    /// Where each zone follows (a display row, -1 above the first row) and its place in
+    /// `Editor::zones`, by (row, id).
+    order: Vec<(i64, usize)>,
+    /// `before[i]`: the zone rows of `order[..i]`; the last item is the total.
+    before: Vec<f32>,
 }
 
 /// Where a zone is in the vertical layout.
@@ -30,12 +44,15 @@ pub struct ZoneLayout {
     pub rows: f32,
     /// The buffer offset the zone's arrow points at.
     pub arrow: Option<usize>,
+    /// The zone is above the first row; `after_row` is 0 for it, like the zone below row 0.
+    pub above_first: bool,
 }
 
 impl Editor {
     /// Add a zone `rows` tall below the line of `offset`.
     pub fn add_zone(&mut self, offset: usize, rows: f32) -> ZoneId {
         self.next_zone += 1;
+        self.zone_rev += 1;
         let id = ZoneId(self.next_zone);
         // VS Code anchors a zone at its line's last column: text typed or lines added at the
         // line's start leave it under the line.
@@ -47,14 +64,84 @@ impl Editor {
             anchor,
             rows: rows.max(0.0),
             arrow: None,
+            above_first: false,
         });
         id
     }
 
+    /// Add a zone `rows` tall above the line of `offset` (VS Code's code lens zones): below
+    /// the line before it, or above the first row for the first line.
+    pub fn add_zone_above(&mut self, offset: usize, rows: f32) -> ZoneId {
+        let rope = self.rope();
+        let row = rope.byte_to_line(offset.min(rope.len_bytes()));
+        if row > 0 {
+            let prev = rope.line_range(row - 1).start;
+            return self.add_zone(prev, rows);
+        }
+        let id = self.add_zone(0, rows);
+        if let Some(z) = self.zones.iter_mut().find(|z| z.id == id) {
+            z.above_first = true;
+        }
+        id
+    }
+
+    fn zone_key(&self) -> (u64, u64, u64) {
+        (
+            self.zone_rev,
+            self.display_generation(),
+            self.injection_generation,
+        )
+    }
+
+    fn with_zone_index<R>(&self, f: impl FnOnce(&ZoneIndex) -> R) -> R {
+        let key = self.zone_key();
+        let mut slot = self.zone_index.borrow_mut();
+        if slot.as_ref().is_none_or(|i| i.key != key) {
+            let mut order: Vec<(i64, usize)> = self
+                .zones
+                .iter()
+                .enumerate()
+                .map(|(ix, z)| (self.zone_after(z), ix))
+                .collect();
+            order.sort_by_key(|&(after, ix)| (after, self.zones[ix].id));
+            let mut before = Vec::with_capacity(order.len() + 1);
+            let mut sum = 0.0;
+            before.push(sum);
+            for &(_, ix) in &order {
+                sum += self.zones[ix].rows;
+                before.push(sum);
+            }
+            self.zone_index_builds.set(self.zone_index_builds.get() + 1);
+            *slot = Some(ZoneIndex { key, order, before });
+        }
+        f(slot.as_ref().expect("just built"))
+    }
+
+    /// Where `z` follows: a display row, or -1 above the first row.
+    fn zone_after(&self, z: &Zone) -> i64 {
+        if z.above_first {
+            -1
+        } else {
+            i64::from(self.display_point(z.anchor).row)
+        }
+    }
+
     pub fn set_zone_rows(&mut self, id: ZoneId, rows: f32) {
+        self.set_zone_rows_unsettled(id, rows);
+        self.settle_zones();
+    }
+
+    /// [`Self::set_zone_rows`] without keeping the scroll position in range: for a caller
+    /// that changes many zones and then calls [`Self::settle_zones`] once.
+    pub fn set_zone_rows_unsettled(&mut self, id: ZoneId, rows: f32) {
+        self.zone_rev += 1;
         if let Some(z) = self.zones.iter_mut().find(|z| z.id == id) {
             z.rows = rows.max(0.0);
         }
+    }
+
+    /// Keep the scroll position in range after zones changed.
+    pub fn settle_zones(&mut self) {
         self.set_scroll_row(self.scroll_row());
     }
 
@@ -69,35 +156,45 @@ impl Editor {
 
     /// `false` when there is no such zone.
     pub fn remove_zone(&mut self, id: ZoneId) -> bool {
+        let removed = self.remove_zone_unsettled(id);
+        self.settle_zones();
+        removed
+    }
+
+    /// [`Self::remove_zone`] without [`Self::settle_zones`].
+    pub fn remove_zone_unsettled(&mut self, id: ZoneId) -> bool {
+        self.zone_rev += 1;
         let before = self.zones.len();
         self.zones.retain(|z| z.id != id);
-        self.set_scroll_row(self.scroll_row());
         self.zones.len() != before
     }
 
     /// The zones, top to bottom (zones after one row in the order they were added).
     pub fn zones(&self) -> Vec<ZoneLayout> {
         self.zone_layouts.set(self.zone_layouts.get() + 1);
-        let mut out: Vec<(u32, &Zone)> = self
-            .zones
-            .iter()
-            .map(|z| (self.display_point(z.anchor).row, z))
-            .collect();
-        out.sort_by_key(|(row, z)| (*row, z.id));
-        let mut above = 0.0;
-        out.into_iter()
-            .map(|(after_row, z)| {
-                let top = after_row as f32 + 1.0 + above;
-                above += z.rows;
-                ZoneLayout {
-                    id: z.id,
-                    after_row,
-                    top,
-                    rows: z.rows,
-                    arrow: z.arrow,
-                }
-            })
-            .collect()
+        self.with_zone_index(|idx| {
+            idx.order
+                .iter()
+                .enumerate()
+                .map(|(i, &(after, ix))| {
+                    let z = &self.zones[ix];
+                    ZoneLayout {
+                        id: z.id,
+                        after_row: after.max(0) as u32,
+                        top: after as f32 + 1.0 + idx.before[i],
+                        rows: z.rows,
+                        arrow: z.arrow,
+                        above_first: z.above_first,
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// How many times the zone index was built: lookups reuse it until a zone, the text or
+    /// the display rows change (tests count it).
+    pub fn zone_indexes_built(&self) -> u64 {
+        self.zone_index_builds.get()
     }
 
     /// How many times the zone layout was built (a `Vec` each): finding the row at a layout
@@ -108,11 +205,12 @@ impl Editor {
 
     /// Zone rows above display row `row`.
     fn zone_rows_before(&self, row: u32) -> f32 {
-        self.zones
-            .iter()
-            .filter(|z| self.display_point(z.anchor).row < row)
-            .map(|z| z.rows)
-            .sum()
+        self.with_zone_index(|idx| {
+            let n = idx
+                .order
+                .partition_point(|&(after, _)| after < i64::from(row));
+            idx.before[n]
+        })
     }
 
     /// Where display row `row` starts in the vertical layout.
@@ -125,7 +223,7 @@ impl Editor {
 
     /// The layout's height in rows: every display row and every zone.
     pub fn layout_rows(&self) -> f32 {
-        self.display_row_count() as f32 + self.zones.iter().map(|z| z.rows).sum::<f32>()
+        self.display_row_count() as f32 + self.with_zone_index(|idx| idx.before[idx.order.len()])
     }
 
     /// The display row at layout position `y` (a zone belongs to the row above it); rows
@@ -137,14 +235,14 @@ impl Editor {
         }
         // The layout row where display row `row` and the zones below it end is increasing in
         // `row`: the answer is the first row it passes `y`. Bisecting on it costs
-        // O(log rows × zones) and builds nothing, wherever the scroll is.
+        // O(log rows × log zones) and builds nothing, wherever the scroll is.
         let end_of = |row: u32| {
-            let zone_rows: f32 = self
-                .zones
-                .iter()
-                .filter(|z| self.display_point(z.anchor).row <= row)
-                .map(|z| z.rows)
-                .sum();
+            let zone_rows = self.with_zone_index(|idx| {
+                let n = idx
+                    .order
+                    .partition_point(|&(after, _)| after <= i64::from(row));
+                idx.before[n]
+            });
             row as f32 + 1.0 + zone_rows
         };
         let (mut lo, mut hi) = (0, last);
@@ -198,6 +296,7 @@ impl Editor {
     }
 
     pub(crate) fn map_zones(&mut self, changes: &ChangeSet) {
+        self.zone_rev += 1;
         for z in &mut self.zones {
             z.anchor = changes.map(z.anchor, Assoc::Before);
             z.arrow = z.arrow.map(|a| changes.map(a, Assoc::Before));

@@ -2687,6 +2687,7 @@ impl Workbench {
                 return self.hover_mouse(id, from, offset, window, cx);
             }
             EditorEvent::Scrolled => {
+                self.code_lens_scrolled(id, cx);
                 return self.inlay_hints_scrolled(id, cx);
             }
             EditorEvent::InlineHover { item, offset, .. } => {
@@ -2697,6 +2698,7 @@ impl Workbench {
                 self.hover_hide(cx);
                 self.parameter_hints_cancel(cx);
                 self.code_action_blurred(id, cx);
+                self.code_lens_blurred(id);
                 self.word_highlight_stop(cx);
             }
             _ => {}
@@ -2725,6 +2727,7 @@ impl Workbench {
         }
         if ev == EditorEvent::Focused {
             self.word_highlight_focused(id, from, window, cx);
+            self.code_lens_focused(id, cx);
         }
         if ev == EditorEvent::Focused
             && let Some(group) = self
@@ -2890,6 +2893,8 @@ impl Workbench {
         self.apply_terminal_settings(cx);
         self.semantic_tokens_restyle(cx);
         self.inlay_hints_settings_changed(cx);
+        self.code_lens_settings_changed(cx);
+        self.document_links_settings_changed(cx);
         self.refilter_explorer();
         self.apply_explorer_view_settings(true, window, cx);
         self.sync_settings_editor(cx);

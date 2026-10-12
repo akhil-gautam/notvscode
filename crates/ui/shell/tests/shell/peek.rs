@@ -612,7 +612,8 @@ fn zone_count(h: &Harness, cx: &mut TestAppContext) -> usize {
             wb.documents
                 .iter()
                 .flat_map(|d| d.views().map(|(_, v)| v.clone()).collect::<Vec<_>>())
-                .map(|v| v.read(cx).editor().zones().len())
+                // The code lens zones (the fake lenses every `fn`) are not the peek's.
+                .map(|v| v.read(cx).editor().zones().len() - v.read(cx).lens_zone_count())
                 .sum::<usize>()
         })
         .unwrap()

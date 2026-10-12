@@ -1067,7 +1067,8 @@ impl Element for EditorElement {
                 cx.notify();
             }
             // Zone widgets wait for the first layout: draw once more to show them.
-            let first = view.layout.is_none() && !view.zone_views.is_empty();
+            let first = view.layout.is_none()
+                && (!view.zone_views.is_empty() || view.lens_zone_count() > 0);
             view.layout = Some(LayoutSnapshot {
                 bounds,
                 metrics,

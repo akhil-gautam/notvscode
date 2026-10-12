@@ -477,7 +477,7 @@ fn a_panic_in_the_connection_still_reports_exited() {
 /// annotations, no line-ending normalisation.
 #[test]
 fn the_client_does_not_advertise_what_it_refuses() {
-    let caps = serde_json::to_value(nv_lsp::client::client_capabilities()).unwrap();
+    let caps = nv_lsp::client::client_capabilities_json();
     let edit = &caps["workspace"]["workspaceEdit"];
     assert!(edit["documentChanges"] == json!(true));
     // Edits are not rolled back when a later one fails: "abort", not a transaction.
@@ -769,7 +769,7 @@ fn registrations_are_freed_when_the_server_stops() {
 
 #[test]
 fn capabilities_advertise_didchangewatchedfiles() {
-    let caps = serde_json::to_value(nv_lsp::client::client_capabilities()).unwrap();
+    let caps = nv_lsp::client::client_capabilities_json();
     assert_eq!(
         caps["workspace"]["didChangeWatchedFiles"],
         json!({"dynamicRegistration": true, "relativePatternSupport": true})
@@ -786,7 +786,7 @@ fn capabilities_advertise_didchangewatchedfiles() {
 
 #[test]
 fn capabilities_advertise_inlay_hints() {
-    let caps = serde_json::to_value(nv_lsp::client::client_capabilities()).unwrap();
+    let caps = nv_lsp::client::client_capabilities_json();
     // The bundle's languageclient: dynamic registration, and the properties a server may
     // fill in by `inlayHint/resolve`; `workspace/inlayHint/refresh` is answered.
     assert_eq!(
@@ -797,6 +797,23 @@ fn capabilities_advertise_inlay_hints() {
     );
     assert_eq!(
         caps["workspace"]["inlayHint"],
+        json!({"refreshSupport": true})
+    );
+}
+
+#[test]
+fn capabilities_advertise_code_lens_and_document_links() {
+    let caps = nv_lsp::client::client_capabilities_json();
+    assert_eq!(
+        caps["textDocument"]["codeLens"],
+        json!({"dynamicRegistration": true, "resolveSupport": {"properties": ["command"]}})
+    );
+    assert_eq!(
+        caps["textDocument"]["documentLink"],
+        json!({"dynamicRegistration": true, "tooltipSupport": true})
+    );
+    assert_eq!(
+        caps["workspace"]["codeLens"],
         json!({"refreshSupport": true})
     );
 }

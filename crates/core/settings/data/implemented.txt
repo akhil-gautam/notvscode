@@ -7,6 +7,9 @@ editor.acceptSuggestionOnEnter
 editor.bracketPairColorization.enabled
 editor.bracketPairColorization.independentColorPoolPerBracketType
 editor.codeActionWidget.showHeaders
+editor.codeLens
+editor.codeLensFontFamily
+editor.codeLensFontSize
 editor.cursorBlinking
 editor.cursorStyle
 editor.cursorWidth
@@ -39,6 +42,7 @@ editor.largeFileOptimizations
 editor.lightbulb.enabled
 editor.lineHeight
 editor.lineNumbers
+editor.links
 editor.matchBrackets
 editor.minimap.autohide
 editor.minimap.enabled

@@ -393,3 +393,59 @@ fn the_binary_speaks_over_stdio() {
         "fake server starting\n"
     );
 }
+
+#[test]
+fn code_lenses_sit_on_fn_names_and_resolve_to_commands() {
+    let mut c = Client::new(Options::default());
+    let caps = c.initialize()["result"]["capabilities"].clone();
+    assert_eq!(caps["codeLensProvider"], json!({"resolveProvider": true}));
+    c.open(URI, "fn go(a)\ngo(2)\nfn plain()\nfn bad()\nfn empty()\n");
+    let all = c.request(
+        "textDocument/codeLens",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    let lenses = all["result"].as_array().unwrap();
+    assert_eq!(lenses.len(), 4, "{lenses:?}");
+    assert_eq!(lenses[0]["range"]["start"], json!(pos(0, 3)));
+    assert!(lenses[0].get("command").is_none());
+    let go = c.request("codeLens/resolve", lenses[0].clone());
+    assert_eq!(go["result"]["command"]["title"], "2 references");
+    assert_eq!(go["result"]["command"]["command"], "fake.applyEdit");
+    let plain = c.request("codeLens/resolve", lenses[1].clone());
+    assert_eq!(plain["result"]["command"]["command"], "");
+    let bad = c.request("codeLens/resolve", lenses[2].clone());
+    assert_eq!(bad["result"]["command"]["command"], "no.such.command");
+    let empty = c.request("codeLens/resolve", lenses[3].clone());
+    assert!(empty["result"].get("command").is_none());
+}
+
+#[test]
+fn links_are_link_tokens_with_targets_resolved_lazily() {
+    let mut c = Client::new(Options::default());
+    let caps = c.initialize()["result"]["capabilities"].clone();
+    assert_eq!(
+        caps["documentLinkProvider"],
+        json!({"resolveProvider": true})
+    );
+    c.open(
+        URI,
+        "see link:file and link:lazy\nlink:web link:bad link:gone\n",
+    );
+    let all = c.request(
+        "textDocument/documentLink",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    let links = all["result"].as_array().unwrap();
+    assert_eq!(links.len(), 5, "{links:?}");
+    assert_eq!(links[0]["range"]["start"], json!(pos(0, 4)));
+    assert_eq!(links[0]["range"]["end"], json!(pos(0, 13)));
+    assert_eq!(links[0]["target"], format!("{URI}#L3,2"));
+    assert_eq!(links[0]["tooltip"], "Open the file");
+    assert!(links[1].get("target").is_none());
+    assert_eq!(links[2]["target"], "https://example.com/");
+    assert_eq!(links[3]["target"], "not a uri");
+    let lazy = c.request("documentLink/resolve", links[1].clone());
+    assert_eq!(lazy["result"]["target"], format!("{URI}#L1"));
+    let gone = c.request("documentLink/resolve", links[4].clone());
+    assert!(gone["result"].get("target").is_none());
+}

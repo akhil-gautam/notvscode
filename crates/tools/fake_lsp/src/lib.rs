@@ -24,6 +24,17 @@
 //!   `paddingRight`). Every request is logged as `inlayHint SL:SC-EL:EC` and every resolve as
 //!   `inlayHint/resolve LABEL`. The command `fake.refreshInlayHints` sends
 //!   `workspace/inlayHint/refresh`;
+//! - code lenses: one unresolved lens (data `{name, uri}`, no command) on the name of every
+//!   `fn`; `codeLens/resolve` gives it the command `N references` (`fake.applyEdit`; for a
+//!   function named `bad` the command `no.such.command`, for `plain` a title with no command
+//!   id, for `fail` `fake.fail`, which the server lists and answers with an error, for `empty` no command at all). Logged as `codeLens` and `codeLens/resolve NAME`;
+//!   `fake.refreshCodeLenses` sends `workspace/codeLens/refresh`;
+//! - document links: every `link:WORD` token. `link:file` targets the document at `#L3,2`
+//!   (with a tooltip), `link:web` an https URL, `link:lazy` has no target until
+//!   `documentLink/resolve` gives it the document at `#L1`, `link:gone` never gets one,
+//!   `link:bad` has a target that is no URI. Logged as `documentLink` and
+//!   `documentLink/resolve WORD`;
+//! - every `workspace/executeCommand` is logged as `executeCommand NAME`;
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
 //!
 //! Options (command-line arguments): `--full-sync`, `--bare` (text sync only),
@@ -72,6 +83,10 @@ pub struct Options {
     /// `--no-inlay-hint-provider`: `inlayHintProvider` is left out of the capabilities (the
     /// server may register it).
     pub no_inlay_hint_provider: bool,
+    /// `--no-code-lens-provider` and `--no-document-link-provider`: left out of the
+    /// capabilities.
+    pub no_code_lens_provider: bool,
+    pub no_document_link_provider: bool,
     pub crash_on: Option<String>,
     pub init_delay_ms: u64,
     pub stderr: Option<String>,
@@ -124,6 +139,8 @@ impl Options {
                 "--no-diagnostics" => o.no_diagnostics = true,
                 "--no-document-symbol-provider" => o.no_document_symbol_provider = true,
                 "--no-inlay-hint-provider" => o.no_inlay_hint_provider = true,
+                "--no-code-lens-provider" => o.no_code_lens_provider = true,
+                "--no-document-link-provider" => o.no_document_link_provider = true,
                 "--crash-on" => o.crash_on = it.next().map(str::to_string),
                 "--init-delay" => {
                     o.init_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -548,6 +565,20 @@ impl<W: Write> Server<W> {
                 let _ = self.log(format!("{method} {}", params["title"]));
                 resolve_code_action(&params)
             }
+            "codeLens/resolve" => {
+                let _ = self.log(format!(
+                    "{method} {}",
+                    params["data"]["name"].as_str().unwrap_or_default()
+                ));
+                self.resolve_code_lens(params)
+            }
+            "documentLink/resolve" => {
+                let _ = self.log(format!(
+                    "{method} {}",
+                    params["data"]["word"].as_str().unwrap_or_default()
+                ));
+                resolve_link(params)
+            }
             "inlayHint/resolve" => {
                 let label = match &params["label"] {
                     Value::String(s) => s.clone(),
@@ -579,6 +610,10 @@ impl<W: Write> Server<W> {
     }
 
     fn execute_command(&mut self, id: &Value, params: Value) -> io::Result<Flow> {
+        let _ = self.log(format!(
+            "executeCommand {}",
+            params["command"].as_str().unwrap_or_default()
+        ));
         // `fake.register [id, method, options]` and `fake.unregister [id, method]`: the
         // server registers or unregisters a capability at run time.
         if params["command"] == "fake.register" || params["command"] == "fake.unregister" {
@@ -597,6 +632,15 @@ impl<W: Write> Server<W> {
                     Pending::Registration,
                 )?;
             }
+            self.reply(id, Value::Null)?;
+            return Ok(Flow::Continue);
+        }
+        if params["command"] == "fake.refreshCodeLenses" {
+            self.request(
+                "workspace/codeLens/refresh",
+                Value::Null,
+                Pending::Registration,
+            )?;
             self.reply(id, Value::Null)?;
             return Ok(Flow::Continue);
         }
@@ -652,13 +696,23 @@ impl<W: Write> Server<W> {
                 "codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source"],
                 "resolveProvider": true
             },
-            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister", "fake.refreshInlayHints"]},
+            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister", "fake.refreshInlayHints", "fake.refreshCodeLenses", "fake.fail"]},
             "semanticTokensProvider": {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}
             },
             "documentSymbolProvider": !self.options.no_document_symbol_provider,
             "inlayHintProvider": if self.options.no_inlay_hint_provider {
+                Value::Null
+            } else {
+                json!({"resolveProvider": true})
+            },
+            "codeLensProvider": if self.options.no_code_lens_provider {
+                Value::Null
+            } else {
+                json!({"resolveProvider": true})
+            },
+            "documentLinkProvider": if self.options.no_document_link_provider {
                 Value::Null
             } else {
                 json!({"resolveProvider": true})
@@ -885,6 +939,14 @@ impl<W: Write> Server<W> {
                 let range: Option<Range> = serde_json::from_value(r.clone()).ok();
                 js(&inlay_hints(&uri, &text, range))
             }
+            "textDocument/codeLens" => {
+                let _ = self.log("codeLens".to_string());
+                js(&self.code_lenses(&uri, &text))
+            }
+            "textDocument/documentLink" => {
+                let _ = self.log("documentLink".to_string());
+                js(&document_links(&uri, &text))
+            }
             "textDocument/semanticTokens/full" | "textDocument/semanticTokens/full/delta" => {
                 let _ = self.log(format!("{method} {}", params["previousResultId"]));
                 self.result_id += 1;
@@ -1098,6 +1160,50 @@ impl<W: Write> Server<W> {
         hint
     }
 
+    /// One unresolved lens on the name of every `fn`.
+    fn code_lenses(&self, uri: &str, text: &str) -> Vec<Value> {
+        let ws = words(text);
+        ws.windows(2)
+            .filter(|p| p[0].0 == "fn")
+            .map(|p| {
+                json!({"range": js(&range_of(text, p[1].1.clone())),
+                    "data": {"name": p[1].0, "uri": uri}})
+            })
+            .collect()
+    }
+
+    /// `codeLens/resolve`: `N references`, a command the server executes.
+    fn resolve_code_lens(&self, mut lens: Value) -> Value {
+        let name = lens["data"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let uri = lens["data"]["uri"].clone();
+        let refs: usize = self
+            .docs
+            .values()
+            .map(|d| words(&d.text).iter().filter(|w| w.0 == name).count())
+            .sum();
+        match name.as_str() {
+            "empty" => {}
+            "plain" => lens["command"] = json!({"title": "plain", "command": ""}),
+            // A command the server lists and then fails.
+            "fail" => {
+                lens["command"] =
+                    json!({"title": "Fail", "command": "fake.fail", "arguments": [uri]})
+            }
+            "bad" => {
+                lens["command"] =
+                    json!({"title": "Nope", "command": "no.such.command", "arguments": [uri]})
+            }
+            _ => {
+                lens["command"] = json!({"title": format!("{refs} references"),
+                    "command": "fake.applyEdit", "arguments": [uri]})
+            }
+        }
+        lens
+    }
+
     fn definitions(&self, word: &str, keywords: &[&str]) -> Vec<Location> {
         let mut out = Vec::new();
         for (uri, doc) in &self.docs {
@@ -1237,6 +1343,42 @@ fn document_symbols(text: &str) -> Value {
         }
     }
     json!(tops)
+}
+
+/// Every `link:WORD` token as a document link.
+fn document_links(uri: &str, text: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("link:") {
+        let start = from + at;
+        let end = text[start..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |e| start + e);
+        from = end;
+        let word = &text[start + 5..end];
+        let mut link =
+            json!({"range": js(&range_of(text, start..end)), "data": {"word": word, "uri": uri}});
+        match word {
+            "file" => {
+                link["target"] = json!(format!("{uri}#L3,2"));
+                link["tooltip"] = json!("Open the file");
+            }
+            "web" => link["target"] = json!("https://example.com/"),
+            "bad" => link["target"] = json!("not a uri"),
+            _ => {}
+        }
+        out.push(link);
+    }
+    out
+}
+
+/// `documentLink/resolve`: `link:lazy` gets its target; `link:gone` never does.
+fn resolve_link(mut link: Value) -> Value {
+    if link["data"]["word"] == "lazy" {
+        let uri = link["data"]["uri"].as_str().unwrap_or_default().to_string();
+        link["target"] = json!(format!("{uri}#L1"));
+    }
+    link
 }
 
 /// The inlay hints inside `range` (the whole text when `None`).

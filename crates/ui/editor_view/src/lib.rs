@@ -21,6 +21,7 @@ mod sticky_view;
 pub mod whitespace;
 pub mod zoom;
 pub use sticky_view::STICKY_COMMANDS;
+mod lens;
 pub mod style;
 mod view;
 mod zones;
@@ -30,6 +31,7 @@ pub use element::EditorElement;
 pub use inline::{
     DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineClick, InlineDecoration, OnClick,
 };
+pub use lens::{LensCell, LensLine, LensPiece, LensStyle, OnLensClick};
 pub use plan::WordHighlight;
 pub use style::{
     BracketStyle, CONTROL_BACKGROUND, CONTROL_FOREGROUND, DiffStyle, EditorStyle, FindStyle,

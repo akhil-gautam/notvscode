@@ -348,6 +348,8 @@ pub struct Workbench {
     /// Each document's server's semantic tokens.
     pub(crate) semantic_tokens: crate::semantic_tokens::SemanticTokensState,
     pub(crate) inlay_hints: crate::inlay_hints::InlayHintsState,
+    pub(crate) code_lens: crate::code_lens::CodeLensState,
+    pub(crate) document_links: crate::document_links::DocumentLinksState,
     /// Go to Symbol in Workspace's last answer.
     pub(crate) workspace_symbols: crate::workspace_symbols::WorkspaceSymbolState,
     /// Notifications: the model, the toasts, the center and the bell's counters.
@@ -745,6 +747,8 @@ impl Workbench {
             word_highlight: Default::default(),
             semantic_tokens: Default::default(),
             inlay_hints: Default::default(),
+            code_lens: Default::default(),
+            document_links: Default::default(),
             workspace_symbols: Default::default(),
             notif,
             _focus_subscriptions: focus_subscriptions,
