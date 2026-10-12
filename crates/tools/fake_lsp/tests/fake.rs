@@ -420,6 +420,45 @@ fn code_lenses_sit_on_fn_names_and_resolve_to_commands() {
 }
 
 #[test]
+fn folding_selection_and_on_type_answers() {
+    let mut c = Client::new(Options::default());
+    let caps = c.initialize()["result"]["capabilities"].clone();
+    assert_eq!(caps["foldingRangeProvider"], json!(true));
+    assert_eq!(
+        caps["documentOnTypeFormattingProvider"],
+        json!({"firstTriggerCharacter": ";", "moreTriggerCharacter": ["}", "\n"]})
+    );
+    c.open(URI, "// a\n// b\nfn f() {\n  x\n  y\n}\nlet a ;\n");
+    let fold = c.request(
+        "textDocument/foldingRange",
+        json!({"textDocument": {"uri": URI}}),
+    );
+    let r = fold["result"].as_array().unwrap();
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r.contains(&json!({"startLine": 0, "endLine": 1, "kind": "comment"})));
+    assert!(r.contains(&json!({"startLine": 2, "endLine": 4})));
+    let sel = c.request(
+        "textDocument/selectionRange",
+        json!({"textDocument": {"uri": URI}, "positions": [pos(6, 5)]}),
+    );
+    let chain = &sel["result"][0];
+    assert_eq!(chain["range"]["start"], json!(pos(6, 4)));
+    assert_eq!(chain["parent"]["range"]["start"], json!(pos(6, 0)));
+    assert_eq!(
+        chain["parent"]["parent"]["range"]["start"],
+        json!(pos(0, 0))
+    );
+    let edits = c.request(
+        "textDocument/onTypeFormatting",
+        json!({"textDocument": {"uri": URI}, "position": pos(6, 8), "ch": ";",
+            "options": {"tabSize": 4, "insertSpaces": true}}),
+    );
+    assert_eq!(edits["result"][0]["range"]["start"], json!(pos(6, 5)));
+    assert_eq!(edits["result"][0]["range"]["end"], json!(pos(6, 6)));
+    assert_eq!(edits["result"][0]["newText"], "");
+}
+
+#[test]
 fn links_are_link_tokens_with_targets_resolved_lazily() {
     let mut c = Client::new(Options::default());
     let caps = c.initialize()["result"]["capabilities"].clone();

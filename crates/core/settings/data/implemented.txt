@@ -21,8 +21,10 @@ editor.foldingMaximumRegions
 editor.foldingStrategy
 editor.fontFamily
 editor.fontSize
+editor.formatOnPaste
 editor.formatOnSave
 editor.formatOnSaveMode
+editor.formatOnType
 editor.guides.highlightActiveIndentation
 editor.guides.indentation
 editor.hideCursorInOverviewRuler
@@ -73,6 +75,8 @@ editor.selectionHighlightMaxLength
 editor.selectionHighlightMultiline
 editor.semanticHighlighting.enabled
 editor.showFoldingControls
+editor.smartSelect.selectLeadingAndTrailingWhitespace
+editor.smartSelect.selectSubwords
 editor.stickyScroll.defaultModel
 editor.stickyScroll.enabled
 editor.stickyScroll.maxLineCount

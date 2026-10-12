@@ -34,6 +34,13 @@
 //!   `documentLink/resolve` gives it the document at `#L1`, `link:gone` never gets one,
 //!   `link:bad` has a target that is no URI. Logged as `documentLink` and
 //!   `documentLink/resolve WORD`;
+//! - folding ranges: each `{` that closes on a later line folds up to the line before its
+//!   `}`; two or more `//` lines in a row fold as `comment`. Logged as `foldingRange`;
+//!   `fake.refreshFoldingRanges` sends `workspace/foldingRange/refresh`;
+//! - selection ranges: per position the word, the line, the whole document; logged as
+//!   `selectionRange L:C,L:C`;
+//! - on-type formatting (first trigger `;`, more `}` and a newline): removes the spaces
+//!   before the typed character; logged as `onTypeFormatting CH L:C`;
 //! - every `workspace/executeCommand` is logged as `executeCommand NAME`;
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
 //!
@@ -87,6 +94,9 @@ pub struct Options {
     /// capabilities.
     pub no_code_lens_provider: bool,
     pub no_document_link_provider: bool,
+    /// `--no-folding-provider` and `--no-on-type-formatting`: left out of the capabilities.
+    pub no_folding_provider: bool,
+    pub no_on_type_formatting: bool,
     pub crash_on: Option<String>,
     pub init_delay_ms: u64,
     pub stderr: Option<String>,
@@ -141,6 +151,8 @@ impl Options {
                 "--no-inlay-hint-provider" => o.no_inlay_hint_provider = true,
                 "--no-code-lens-provider" => o.no_code_lens_provider = true,
                 "--no-document-link-provider" => o.no_document_link_provider = true,
+                "--no-folding-provider" => o.no_folding_provider = true,
+                "--no-on-type-formatting" => o.no_on_type_formatting = true,
                 "--crash-on" => o.crash_on = it.next().map(str::to_string),
                 "--init-delay" => {
                     o.init_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -644,6 +656,15 @@ impl<W: Write> Server<W> {
             self.reply(id, Value::Null)?;
             return Ok(Flow::Continue);
         }
+        if params["command"] == "fake.refreshFoldingRanges" {
+            self.request(
+                "workspace/foldingRange/refresh",
+                Value::Null,
+                Pending::Registration,
+            )?;
+            self.reply(id, Value::Null)?;
+            return Ok(Flow::Continue);
+        }
         if params["command"] == "fake.refreshInlayHints" {
             self.request(
                 "workspace/inlayHint/refresh",
@@ -696,7 +717,7 @@ impl<W: Write> Server<W> {
                 "codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source"],
                 "resolveProvider": true
             },
-            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister", "fake.refreshInlayHints", "fake.refreshCodeLenses", "fake.fail"]},
+            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister", "fake.refreshInlayHints", "fake.refreshCodeLenses", "fake.refreshFoldingRanges", "fake.fail"]},
             "semanticTokensProvider": {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}
@@ -716,6 +737,13 @@ impl<W: Write> Server<W> {
                 Value::Null
             } else {
                 json!({"resolveProvider": true})
+            },
+            "foldingRangeProvider": !self.options.no_folding_provider,
+            "selectionRangeProvider": true,
+            "documentOnTypeFormattingProvider": if self.options.no_on_type_formatting {
+                Value::Null
+            } else {
+                json!({"firstTriggerCharacter": ";", "moreTriggerCharacter": ["}", "\n"]})
             },
             "workspaceSymbolProvider": if self.options.lazy_symbols {
                 json!({"resolveProvider": true})
@@ -942,6 +970,32 @@ impl<W: Write> Server<W> {
             "textDocument/codeLens" => {
                 let _ = self.log("codeLens".to_string());
                 js(&self.code_lenses(&uri, &text))
+            }
+            "textDocument/foldingRange" => {
+                let _ = self.log("foldingRange".to_string());
+                js(&folding_ranges(&text))
+            }
+            "textDocument/selectionRange" => {
+                let positions: Vec<Position> =
+                    serde_json::from_value(params["positions"].clone()).unwrap_or_default();
+                let list: Vec<String> = positions
+                    .iter()
+                    .map(|p| format!("{}:{}", p.line, p.character))
+                    .collect();
+                let _ = self.log(format!("selectionRange {}", list.join(",")));
+                js(&positions
+                    .iter()
+                    .map(|p| selection_chain(&text, *p))
+                    .collect::<Vec<_>>())
+            }
+            "textDocument/onTypeFormatting" => {
+                let _ = self.log(format!(
+                    "onTypeFormatting {} {}:{}",
+                    params["ch"].as_str().unwrap_or_default().escape_debug(),
+                    params["position"]["line"],
+                    params["position"]["character"]
+                ));
+                js(&on_type_edits(&text, position))
             }
             "textDocument/documentLink" => {
                 let _ = self.log("documentLink".to_string());
@@ -1654,6 +1708,78 @@ fn format_edits(text: &str, range: Option<Range>) -> Vec<TextEdit> {
         start += line.len() + 1;
     }
     out
+}
+
+/// Folding ranges: a `{` to the line before its `}`, and runs of `//` lines.
+fn folding_ranges(text: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut comment_start: Option<usize> = None;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<Value>| {
+        if let Some(s) = start.take()
+            && end > s
+        {
+            out.push(json!({"startLine": s, "endLine": end, "kind": "comment"}));
+        }
+    };
+    for (n, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("//") {
+            comment_start.get_or_insert(n);
+        } else {
+            flush(&mut comment_start, n.saturating_sub(1), &mut out);
+        }
+        for c in line.chars() {
+            match c {
+                '{' => stack.push(n),
+                '}' => {
+                    if let Some(s) = stack.pop()
+                        && n > s + 1
+                    {
+                        out.push(json!({"startLine": s, "endLine": n - 1}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    flush(&mut comment_start, lines.len().saturating_sub(1), &mut out);
+    out
+}
+
+/// The word at `p`, then its line, then the whole document.
+fn selection_chain(text: &str, p: Position) -> Value {
+    let at = offset(text, p);
+    let line = Position::new(p.line, 0);
+    let line_start = offset(text, line);
+    let line_end = text[line_start..]
+        .find('\n')
+        .map_or(text.len(), |i| line_start + i);
+    let doc = json!({"range": js(&range_of(text, 0..text.len()))});
+    let line_node = json!({"range": js(&range_of(text, line_start..line_end)), "parent": doc});
+    match word_at(text, p) {
+        Some((_, r)) if r.start <= at => {
+            json!({"range": js(&range_of(text, r)), "parent": line_node})
+        }
+        _ => line_node,
+    }
+}
+
+/// On-type formatting: the spaces right before the typed character go.
+fn on_type_edits(text: &str, position: Option<Position>) -> Vec<TextEdit> {
+    let Some(p) = position else {
+        return Vec::new();
+    };
+    let at = offset(text, p);
+    let typed = at.saturating_sub(1);
+    let before = text[..typed].trim_end_matches([' ', '\t']);
+    if before.len() == typed {
+        return Vec::new();
+    }
+    vec![TextEdit {
+        range: range_of(text, before.len()..typed),
+        new_text: String::new(),
+    }]
 }
 
 fn code_actions(uri: &str, text: &str, params: &Value, extra: usize) -> Vec<CodeActionOrCommand> {

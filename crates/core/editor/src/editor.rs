@@ -186,6 +186,8 @@ pub struct Editor {
     /// The edits since the last [`Editor::take_changes`], when someone keeps a copy of the
     /// text in step (a language server).
     tracked: Option<Vec<ChangeSet>>,
+    /// Where the last paste put its text (see [`Editor::take_pasted`]).
+    pub(crate) pasted: Option<Range<usize>>,
     pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticDecoration>,
     /// Bumped by [`Editor::set_diagnostics`] (edits bump the version instead).
     pub(crate) diagnostics_generation: u64,
@@ -324,6 +326,7 @@ impl Editor {
             find: Default::default(),
             symbols: None,
             tracked: None,
+            pasted: None,
             diagnostics: Vec::new(),
             diagnostics_generation: 0,
             semantic_tokens: Vec::new(),

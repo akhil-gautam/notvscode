@@ -19,7 +19,9 @@ pub(crate) type Edits = Result<Vec<TextEdit>, RequestError>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FormatOrigin {
     pub(crate) doc: DocId,
-    pub(crate) version: u64,
+    /// `None`: the reply applies whatever the text has become (on-type formatting, which
+    /// does its own check).
+    pub(crate) version: Option<u64>,
     pub(crate) head: Option<usize>,
 }
 
@@ -142,7 +144,7 @@ impl Workbench {
         };
         let origin = FormatOrigin {
             doc: id,
-            version,
+            version: Some(version),
             head: Some(head),
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -181,7 +183,7 @@ impl Workbench {
         let view = doc.primary_view().clone();
         view.update(cx, |v, cx| {
             let editor = v.editor();
-            if editor.version() != origin.version
+            if origin.version.is_some_and(|v| v != editor.version())
                 || origin
                     .head
                     .is_some_and(|h| editor.selections().primary().head != h)

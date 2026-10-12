@@ -277,6 +277,7 @@ impl Workbench {
         self.inlay_hints_restart(id, cx);
         self.code_lens_restart(id, cx);
         self.document_links_restart(id, cx);
+        self.folding_provider_restart(id, cx);
     }
 
     /// Send a document's edits since the last call.
@@ -297,10 +298,12 @@ impl Workbench {
         let edited = !changes.is_empty();
         lsp.hub.change(&path, &changes, &rope);
         if edited {
+            self.format_on_type_edited(id, &changes);
             self.semantic_tokens_changed(id, cx);
             self.inlay_hints_changed(id, cx);
             self.code_lens_changed(id, cx);
             self.document_links_changed(id, cx);
+            self.folding_provider_changed(id, cx);
         }
     }
 
@@ -386,6 +389,8 @@ impl Workbench {
         self.inlay_hints_closed(id);
         self.code_lens_closed(id);
         self.document_links_closed(id);
+        self.folding_provider_closed(id);
+        self.smart_select_closed(id);
         self.outline_document_closed(id);
         self.suggest_document_closed(id);
         self.rename_document_closed(id);
@@ -484,6 +489,7 @@ impl Workbench {
                     self.inlay_hints_restart_all(cx);
                     self.code_lens_restart_all(cx);
                     self.document_links_restart_all(cx);
+                    self.folding_provider_restart_all(cx);
                 }
                 HubEvent::Refresh { method, .. } => {
                     if method == "workspace/semanticTokens/refresh" {
@@ -491,6 +497,9 @@ impl Workbench {
                     }
                     if method == "workspace/inlayHint/refresh" {
                         self.inlay_hints_refresh(cx);
+                    }
+                    if method == "workspace/foldingRange/refresh" {
+                        self.folding_provider_refresh(cx);
                     }
                     if method == "workspace/codeLens/refresh" {
                         self.code_lens_refresh(cx);

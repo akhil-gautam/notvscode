@@ -81,6 +81,9 @@ pub enum EditorEvent {
     /// comes before that edit's [`EditorEvent::Changed`]; the text is already in, so the
     /// shell's suggest and signature help look at the character before the cursor.
     Typed,
+    /// One text was pasted at one cursor and now occupies these buffer bytes (after the
+    /// edit's [`EditorEvent::Changed`]); the shell's format on paste formats them.
+    Pasted(Range<usize>),
     /// The pointer rests over this buffer offset with no button down (`None`: it left the
     /// text or a button went down), for the hover.
     MouseHover(Option<usize>),
@@ -1299,6 +1302,9 @@ impl EditorView {
         });
         if let Err(err) = result {
             tracing::warn!(%err, "paste failed");
+        }
+        if let Some(range) = self.update_editor(cx, |ed| ed.take_pasted()) {
+            cx.emit(EditorEvent::Pasted(range));
         }
     }
 

@@ -126,6 +126,7 @@ impl Editor {
     ) -> Result<(), EditorError> {
         self.catch_up();
         self.composing = false;
+        self.pasted = None;
         let n = self.selections.len();
         let eol = self.eol();
         let distributed: Option<Vec<String>> = if n == 1 {
@@ -193,7 +194,8 @@ impl Editor {
             .iter()
             .map(|(r, t)| (r.start, r.len(), t.len()))
             .collect();
-        self.edit_then_select(&edits, UndoGroup::Break, |_, mapped| {
+        let pasted = (spans.len() == 1).then(|| spans[0].0..spans[0].0 + spans[0].2);
+        let result = self.edit_then_select(&edits, UndoGroup::Break, |_, mapped| {
             // Where each edit's text ends in the new document.
             let mut delta: isize = 0;
             let ends: Vec<usize> = spans
@@ -213,7 +215,17 @@ impl Editor {
                 })
                 .collect();
             nv_text::Selections::from_ranges(ranges, mapped.primary_index())
-        })
+        });
+        if result.is_ok() {
+            self.pasted = pasted;
+        }
+        result
+    }
+
+    /// Where the last paste put its text, when it was one text at one cursor (what format on
+    /// paste formats); `None` after any other paste. Read once.
+    pub fn take_pasted(&mut self) -> Option<Range<usize>> {
+        self.pasted.take()
     }
 
     fn paste_edits(&mut self, edits: Vec<(Range<usize>, String)>) -> Result<(), EditorError> {

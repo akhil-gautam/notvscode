@@ -1,0 +1,103 @@
+//! Expand and Shrink Selection's chains and walk.
+use nv_editor::DEFAULT_WORD_SEPARATORS as SEPS;
+use nv_editor::smart_select::{Options, Walker, chain};
+use nv_text::Rope;
+
+const TEXT: &str = "fooBar baz_qux\n  \nend";
+
+fn at(
+    pos: usize,
+    extra: &[std::ops::Range<usize>],
+    options: Options,
+) -> Vec<std::ops::Range<usize>> {
+    chain(&Rope::from_str(TEXT), pos, extra, SEPS, options)
+}
+
+#[test]
+fn a_camel_hump_then_the_word_then_the_line_then_the_text() {
+    assert_eq!(
+        at(4, &[], Options::default()),
+        vec![3..6, 0..6, 0..14, 0..TEXT.len()]
+    );
+}
+
+#[test]
+fn a_hump_ends_where_the_next_capital_starts() {
+    assert_eq!(at(1, &[], Options::default())[0], 0..3);
+}
+
+#[test]
+fn an_underscore_ends_a_subword() {
+    assert_eq!(
+        at(12, &[], Options::default()),
+        vec![11..14, 7..14, 0..14, 0..TEXT.len()]
+    );
+}
+
+#[test]
+fn subwords_and_whitespace_ranges_can_be_turned_off() {
+    let off = Options {
+        select_subwords: false,
+        select_leading_and_trailing_whitespace: false,
+    };
+    assert_eq!(at(4, &[], off), vec![0..6, 0..TEXT.len()]);
+}
+
+#[test]
+fn a_blank_line_is_a_range_of_its_own() {
+    let c = at(16, &[], Options::default());
+    assert_eq!(c.first(), Some(&(15..17)));
+    assert_eq!(c.last(), Some(&(0..TEXT.len())));
+}
+
+#[test]
+fn a_servers_ranges_merge_in_and_one_not_holding_the_position_is_left_out() {
+    let c = at(4, &[0..14, 9..14, 2..9], Options::default());
+    assert!(c.contains(&(2..9)));
+    assert!(!c.contains(&(9..14)));
+    // Sorted by later start first; 0..6 does not hold 2..9, so it is skipped.
+    let p = |r: std::ops::Range<usize>| c.iter().position(|x| *x == r).unwrap();
+    assert!(p(3..6) < p(2..9) && p(2..9) < p(0..14));
+    assert!(!c.contains(&(0..6)));
+}
+
+#[test]
+fn each_range_is_strictly_larger_than_the_one_before() {
+    let c = at(4, &[0..14, 2..9, 0..6, 3..6], Options::default());
+    for w in c.windows(2) {
+        assert!(w[1].start <= w[0].start && w[0].end <= w[1].end, "{c:?}");
+        assert_ne!(w[0], w[1], "{c:?}");
+    }
+}
+
+#[test]
+fn expand_walks_out_and_shrink_walks_back_to_the_selection() {
+    let mut w = Walker::new(4..4, at(4, &[], Options::default()));
+    let mut seen = vec![w.current()];
+    for _ in 0..6 {
+        w.step(true);
+        seen.push(w.current());
+    }
+    assert_eq!(seen[1], 3..6);
+    assert_eq!(seen.last().unwrap(), &(0..TEXT.len()));
+    for _ in 0..8 {
+        w.step(false);
+    }
+    assert_eq!(w.current(), 4..4);
+}
+
+#[test]
+fn a_range_equal_to_the_current_one_is_stepped_over() {
+    let mut w = Walker::new(3..6, vec![3..6, 0..6]);
+    w.step(true);
+    assert_eq!(w.current(), 0..6);
+    w.step(false);
+    assert_eq!(w.current(), 3..6);
+}
+
+#[test]
+fn ranges_not_holding_the_whole_selection_are_dropped() {
+    let mut w = Walker::new(3..9, vec![3..6, 0..14]);
+    w.step(true);
+    assert_eq!(w.current(), 0..14);
+}

@@ -930,7 +930,8 @@ pub fn client_capabilities_json() -> serde_json::Value {
             "executeCommand": {"dynamicRegistration": false},
             "semanticTokens": {"refreshSupport": true},
             "inlayHint": {"refreshSupport": true},
-            "codeLens": {"refreshSupport": true}
+            "codeLens": {"refreshSupport": true},
+            "foldingRange": {"refreshSupport": true}
         },
         "textDocument": {
             "synchronization": {"dynamicRegistration": false, "willSave": false,
@@ -1003,6 +1004,15 @@ pub fn client_capabilities_json() -> serde_json::Value {
                 "resolveSupport": {"properties": ["command"]}
             },
             "documentLink": {"dynamicRegistration": true, "tooltipSupport": true},
+            "foldingRange": {
+                "dynamicRegistration": true,
+                "rangeLimit": 5000,
+                "lineFoldingOnly": true,
+                "foldingRangeKind": {"valueSet": ["comment", "imports", "region"]},
+                "foldingRange": {"collapsedText": false}
+            },
+            "selectionRange": {"dynamicRegistration": true},
+            "onTypeFormatting": {"dynamicRegistration": true},
             "inlayHint": {
                 "dynamicRegistration": true,
                 "resolveSupport": {"properties": [

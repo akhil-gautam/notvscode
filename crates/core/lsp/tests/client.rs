@@ -819,6 +819,33 @@ fn capabilities_advertise_code_lens_and_document_links() {
 }
 
 #[test]
+fn capabilities_advertise_folding_selection_and_on_type() {
+    let caps = nv_lsp::client::client_capabilities_json();
+    assert_eq!(
+        caps["textDocument"]["foldingRange"],
+        json!({
+            "dynamicRegistration": true,
+            "rangeLimit": 5000,
+            "lineFoldingOnly": true,
+            "foldingRangeKind": {"valueSet": ["comment", "imports", "region"]},
+            "foldingRange": {"collapsedText": false}
+        })
+    );
+    assert_eq!(
+        caps["textDocument"]["selectionRange"],
+        json!({"dynamicRegistration": true})
+    );
+    assert_eq!(
+        caps["textDocument"]["onTypeFormatting"],
+        json!({"dynamicRegistration": true})
+    );
+    assert_eq!(
+        caps["workspace"]["foldingRange"],
+        json!({"refreshSupport": true})
+    );
+}
+
+#[test]
 fn log_since_returns_each_line_once_with_its_level() {
     let (server, rx) = start(&["--stderr", "boot message"]);
     initialized(&rx);

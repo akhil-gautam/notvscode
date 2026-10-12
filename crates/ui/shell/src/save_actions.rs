@@ -500,7 +500,7 @@ impl Workbench {
         self.spied(Participant::FormatOnSave);
         let origin = crate::format::FormatOrigin {
             doc: id,
-            version,
+            version: Some(version),
             head: None,
         };
         Some((origin, request))

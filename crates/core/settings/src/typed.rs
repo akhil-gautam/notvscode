@@ -135,6 +135,9 @@ pub struct EditorSettings {
     pub cursor_blinking: CursorBlinking,
     /// `editor.formatOnSave`.
     pub format_on_save: bool,
+    /// `editor.formatOnType` and `editor.formatOnPaste`.
+    pub format_on_type: bool,
+    pub format_on_paste: bool,
     pub suggest: SuggestSettings,
     pub hover: HoverSettings,
     pub parameter_hints: ParameterHintsSettings,
@@ -155,6 +158,9 @@ pub struct EditorSettings {
     pub code_lens: CodeLensSettings,
     /// `editor.links`.
     pub links: bool,
+    /// `editor.smartSelect.selectSubwords` and `.selectLeadingAndTrailingWhitespace`.
+    pub smart_select_subwords: bool,
+    pub smart_select_whitespace: bool,
     /// Folding, wrapping, sticky scroll, rulers, cursor and highlight settings.
     pub display: crate::display_settings::DisplaySettings,
 }
@@ -934,6 +940,8 @@ impl Settings {
                 ],
             ),
             format_on_save: r.bool("editor.formatOnSave"),
+            format_on_type: r.bool("editor.formatOnType"),
+            format_on_paste: r.bool("editor.formatOnPaste"),
             suggest: suggest_settings(&mut r),
             hover: hover_settings(&mut r),
             parameter_hints: ParameterHintsSettings {
@@ -989,6 +997,9 @@ impl Settings {
                 font_size: r.num("editor.codeLensFontSize").clamp(0.0, 100.0) as u32,
             },
             links: r.bool("editor.links"),
+            smart_select_subwords: r.bool("editor.smartSelect.selectSubwords"),
+            smart_select_whitespace: r
+                .bool("editor.smartSelect.selectLeadingAndTrailingWhitespace"),
             display: crate::display_settings::read(&mut r),
         };
         let workbench = WorkbenchSettings {

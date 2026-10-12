@@ -2681,7 +2681,11 @@ impl Workbench {
             EditorEvent::Typed => {
                 self.hover_hide(cx);
                 self.parameter_hints_typed(id, window, cx);
+                self.format_on_type_typed(id, cx);
                 return self.suggest_typed(id, window, cx);
+            }
+            EditorEvent::Pasted(range) => {
+                return self.format_on_paste(id, range, window, cx);
             }
             EditorEvent::MouseHover(offset) => {
                 return self.hover_mouse(id, from, offset, window, cx);
@@ -2895,6 +2899,7 @@ impl Workbench {
         self.inlay_hints_settings_changed(cx);
         self.code_lens_settings_changed(cx);
         self.document_links_settings_changed(cx);
+        self.folding_provider_settings_changed(cx);
         self.refilter_explorer();
         self.apply_explorer_view_settings(true, window, cx);
         self.sync_settings_editor(cx);

@@ -350,6 +350,9 @@ pub struct Workbench {
     pub(crate) inlay_hints: crate::inlay_hints::InlayHintsState,
     pub(crate) code_lens: crate::code_lens::CodeLensState,
     pub(crate) document_links: crate::document_links::DocumentLinksState,
+    pub(crate) folding_provider: crate::folding_provider::FoldingProviderState,
+    pub(crate) smart_select: crate::smart_select::SmartSelectState,
+    pub(crate) format_on_type: crate::format_on_type::FormatOnTypeState,
     /// Go to Symbol in Workspace's last answer.
     pub(crate) workspace_symbols: crate::workspace_symbols::WorkspaceSymbolState,
     /// Notifications: the model, the toasts, the center and the bell's counters.
@@ -749,6 +752,9 @@ impl Workbench {
             inlay_hints: Default::default(),
             code_lens: Default::default(),
             document_links: Default::default(),
+            folding_provider: Default::default(),
+            smart_select: Default::default(),
+            format_on_type: Default::default(),
             workspace_symbols: Default::default(),
             notif,
             _focus_subscriptions: focus_subscriptions,

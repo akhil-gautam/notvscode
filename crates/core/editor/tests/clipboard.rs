@@ -118,3 +118,25 @@ fn payload_round_trips_through_json() {
     let json = serde_json::to_string(&p).unwrap();
     assert_eq!(serde_json::from_str::<ClipboardPayload>(&json).unwrap(), p);
 }
+
+#[test]
+fn the_pasted_range_is_known_for_one_text_at_one_cursor() {
+    let mut ed = editor("ab|cd");
+    ed.paste_text("XYZ").unwrap();
+    assert_eq!(ed.take_pasted(), Some(2..5));
+    // Read once.
+    assert_eq!(ed.take_pasted(), None);
+    // It replaces the selection.
+    let mut ed = editor("a«bc»d");
+    ed.paste_text("12345").unwrap();
+    assert_eq!(ed.take_pasted(), Some(1..6));
+    // A whole line copied from an empty cursor goes in at the line's start.
+    let mut ed = editor("a|b\ncd");
+    let payload = ed.copy();
+    ed.paste(&payload).unwrap();
+    assert_eq!(ed.take_pasted(), Some(0..3));
+    // Several cursors: nothing to format.
+    let mut ed = editor("a|b\nc|d");
+    ed.paste_text("Q").unwrap();
+    assert_eq!(ed.take_pasted(), None);
+}

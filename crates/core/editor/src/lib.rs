@@ -26,6 +26,7 @@ mod multi;
 pub mod save_actions;
 mod search;
 pub mod semantic;
+pub mod smart_select;
 pub mod snippet;
 mod snippet_session;
 pub mod sticky;
