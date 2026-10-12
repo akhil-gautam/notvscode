@@ -93,11 +93,24 @@ fn type_orders_by_extension_then_name_with_folders_first() {
         dir("src"),
         file("Makefile"),
         file(".env"),
+        file(".eslintrc.json"),
+        file(".env.local"),
     ];
-    // Folders first (by name); files by extension (none first), then name.
+    // Folders first (by name); files by extension (none first), then name. A dotfile has no
+    // extension, whatever follows its later dots.
     assert_eq!(
         sorted(&entries, with(SortOrder::Type)),
-        ["src", ".env", "Makefile", "c.md", "a.rs", "b.rs", "a.txt"]
+        [
+            "src",
+            ".env",
+            ".env.local",
+            ".eslintrc.json",
+            "Makefile",
+            "c.md",
+            "a.rs",
+            "b.rs",
+            "a.txt"
+        ]
     );
 }
 

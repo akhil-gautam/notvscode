@@ -269,10 +269,14 @@ fn unicode_order(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
-/// `Rue`: the extension a name is sorted by, without the dot; none for `.name` or no dot.
+/// `Rue`: the extension a name is sorted by, without the dot. A name that starts with a dot
+/// has none (`.eslintrc.json` sorts with the extensionless names), nor has one with no dot.
 fn extension(name: &str) -> &str {
+    if name.starts_with('.') {
+        return "";
+    }
     match name.rfind('.') {
-        Some(0) | None => "",
+        None => "",
         Some(i) => &name[i + 1..],
     }
 }
