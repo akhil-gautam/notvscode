@@ -90,13 +90,15 @@ impl Workbench {
             .value("editor.stickyScroll.enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        if let Err(err) = self.write_setting_where_defined(
-            "editor.stickyScroll.enabled",
-            serde_json::Value::Bool(!on),
-            window,
-            cx,
-        ) {
-            self.show_error(err);
+        if self
+            .write_setting_where_defined(
+                "editor.stickyScroll.enabled",
+                serde_json::Value::Bool(!on),
+                window,
+                cx,
+            )
+            .is_err()
+        {
             return;
         }
         let view = from

@@ -1004,17 +1004,17 @@ impl Workbench {
             if answer.await.ok() != Some(0) {
                 return;
             }
-            crate::documents::update_workbench(&this, cx, |wb, _, cx| {
+            crate::documents::update_workbench(&this, cx, |wb, window, cx| {
                 wb.terminals.allowed_schemes.push(scheme.clone());
                 let mut list = wb.settings.settings().terminal.allowed_link_schemes.clone();
                 list.push(scheme.clone());
-                let json = serde_json::to_string(&list).expect("strings serialize");
-                if let Err(err) =
-                    wb.save_user_setting("terminal.integrated.allowedLinkSchemes", &json, cx)
-                {
-                    tracing::warn!(%err, "terminal.integrated.allowedLinkSchemes not saved");
-                    wb.show_error(err);
-                }
+                wb.write_user_setting(
+                    "terminal.integrated.allowedLinkSchemes",
+                    list.into(),
+                    window,
+                    cx,
+                )
+                .ok();
             })
             .await;
             let _ = cx.update(|_, cx| cx.open_url(&url));

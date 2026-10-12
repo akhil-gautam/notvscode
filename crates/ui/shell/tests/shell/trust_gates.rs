@@ -498,8 +498,15 @@ fn the_gated_launcher_never_calls_the_inner_one_while_untrusted() {
     assert_eq!(calls.load(SeqCst), 1);
 }
 
+/// Write `key` into the loaded user settings file, as an edit from outside the app, and apply it.
 fn write_user_setting(cx: &mut TestAppContext, key: &str, value: &str) {
-    cx.update(|cx| nv_shell::settings::write_user_setting(cx, key, value).unwrap());
+    cx.update(|cx| {
+        let path = nv_shell::settings::user_settings_file(cx).unwrap();
+        let change =
+            nv_shell::settings::Change::Set(key.to_string(), serde_json::from_str(value).unwrap());
+        nv_shell::settings::edit_settings_file(&path, &change).unwrap();
+        nv_shell::settings::reload_user_settings(cx);
+    });
     cx.run_until_parked();
 }
 

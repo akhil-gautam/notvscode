@@ -50,6 +50,15 @@ pub enum ActionRun {
     OpenUserSettings { query: String },
     /// A button about one open document (a save that is still running, a failed save).
     Document { doc: u64, action: DocumentAction },
+    /// "Save and Retry" of a settings write refused for a settings file with unsaved changes:
+    /// the write again, saving the file first. `value` is the JSON text, `None` a removal.
+    RetrySettingWrite {
+        workspace: bool,
+        key: String,
+        value: Option<String>,
+    },
+    /// "Open Settings": the user's or the workspace's `settings.json`.
+    OpenSettingsFile { workspace: bool },
 }
 
 /// What a document notification's button does.

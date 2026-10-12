@@ -157,8 +157,10 @@ impl Workbench {
             let answer = self.show_dialog(open_files_dialog_spec(empty_window), window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let answer = answer.await;
-                this.update_in(cx, |wb, _, cx| wb.complete_open_files_trust(&answer, cx))
-                    .ok();
+                this.update_in(cx, |wb, window, cx| {
+                    wb.complete_open_files_trust(&answer, window, cx)
+                })
+                .ok();
             })
             .detach();
         }
@@ -167,7 +169,12 @@ impl Workbench {
 
     /// `completeOpenFilesTrustRequest`: Open remembers the acceptance for this workspace;
     /// with "Remember my decision" the choice goes into the user's settings.
-    fn complete_open_files_trust(&mut self, answer: &DialogAnswer, cx: &mut Context<Self>) {
+    fn complete_open_files_trust(
+        &mut self,
+        answer: &DialogAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let choice = match answer.button {
             Some(1) => OpenFilesTrust::Open,
             Some(2) => OpenFilesTrust::NewWindow,
@@ -181,18 +188,18 @@ impl Workbench {
             });
         }
         let remembered = match choice {
-            OpenFilesTrust::Open => Some("\"open\""),
-            OpenFilesTrust::NewWindow => Some("\"newWindow\""),
+            OpenFilesTrust::Open => Some("open"),
+            OpenFilesTrust::NewWindow => Some("newWindow"),
             OpenFilesTrust::Cancel => None,
         };
-        if let (true, Some(value)) = (answer.checkbox, remembered)
-            && let Err(err) = crate::settings::write_user_setting(
-                cx,
+        if let (true, Some(value)) = (answer.checkbox, remembered) {
+            self.write_user_setting(
                 "security.workspace.trust.untrustedFiles",
-                value,
+                value.into(),
+                window,
+                cx,
             )
-        {
-            self.show_error(err);
+            .ok();
         }
         for waiter in self.trust_prompts.open_files.take().unwrap_or_default() {
             waiter.send(choice).ok();

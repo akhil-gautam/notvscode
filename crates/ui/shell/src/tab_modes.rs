@@ -4,7 +4,7 @@
 //! 7175), `showEditorTab` (7179), `hideEditorTabs` (7097) and the `zen*` forms (7177, 7181,
 //! 7099); the old boolean migrates `true` to `multiple` and `false` to `single`.
 use crate::{globals::AppHandler, workbench::Workbench};
-use gpui::{App, Context};
+use gpui::Context;
 use nv_command::Registry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,14 +51,19 @@ impl Workbench {
 
 /// Write `key` = `mode` unless the setting already holds it. The window follows the setting
 /// when the file is applied; with no settings file loaded the write fails and nothing changes.
-fn write_tabs(cx: &mut App, key: &'static str, current: ShowTabs, mode: ShowTabs) {
+fn write_tabs(
+    wb: &mut Workbench,
+    key: &'static str,
+    current: ShowTabs,
+    mode: ShowTabs,
+    window: &mut gpui::Window,
+    cx: &mut Context<Workbench>,
+) {
     if current == mode {
         return;
     }
-    let value = serde_json::to_string(mode.as_str()).unwrap_or_default();
-    if let Err(err) = crate::settings::write_user_setting(cx, key, &value) {
-        tracing::warn!(%err, key, "tab mode not written");
-    }
+    wb.write_user_setting(key, mode.as_str().into(), window, cx)
+        .ok();
 }
 
 fn register_mode(
@@ -71,7 +76,7 @@ fn register_mode(
 ) {
     // Each command acts only where VS Code's precondition holds: the plain forms outside Zen
     // Mode, the Zen forms inside it (the write is also skipped when the value already holds).
-    let run = move |wb: &mut Workbench, _: &mut gpui::Window, cx: &mut Context<Workbench>| {
+    let run = move |wb: &mut Workbench, window: &mut gpui::Window, cx: &mut Context<Workbench>| {
         if wb.zen_mode_active() != in_zen {
             return;
         }
@@ -80,7 +85,7 @@ fn register_mode(
         } else {
             wb.chrome.show_tabs
         };
-        write_tabs(cx, key, current, mode);
+        write_tabs(wb, key, current, mode, window, cx);
     };
     crate::commands::register_on_workbench(reg, id, title, Some("View"), run);
 }

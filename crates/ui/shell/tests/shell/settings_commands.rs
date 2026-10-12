@@ -7,6 +7,7 @@ use nv_settings::editor_model::Scope;
 use nv_shell::Commands;
 use nv_shell::documents::PaneKind;
 use nv_shell::settings::{Change, EditError, edit_error_text, edit_settings_file};
+use nv_shell::settings_commands::DirtyPolicy;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use support::{Harness, git, setup};
@@ -562,9 +563,10 @@ fn a_dirty_settings_document_is_not_written_under_and_reports_nls_26076(cx: &mut
     let result = h
         .window
         .update(cx, |wb, window, cx| {
-            wb.edit_settings(
+            wb.write_setting(
                 Scope::User,
                 &Change::Set("editor.tabSize".into(), json!(2)),
+                DirtyPolicy::Refuse,
                 window,
                 cx,
             )
@@ -584,9 +586,10 @@ fn a_dirty_settings_document_is_not_written_under_and_reports_nls_26076(cx: &mut
     cx.run_until_parked();
     h.window
         .update(cx, |wb, window, cx| {
-            wb.edit_settings(
+            wb.write_setting(
                 Scope::User,
                 &Change::Set("editor.tabSize".into(), json!(2)),
+                DirtyPolicy::Refuse,
                 window,
                 cx,
             )
@@ -627,7 +630,7 @@ fn application_scope_keys_are_refused_in_the_workspace_file(cx: &mut TestAppCont
     let r = h
         .window
         .update(cx, |wb, window, cx| {
-            wb.edit_settings(Scope::Workspace, &change, window, cx)
+            wb.write_setting(Scope::Workspace, &change, DirtyPolicy::Refuse, window, cx)
         })
         .unwrap();
     assert!(

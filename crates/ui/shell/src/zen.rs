@@ -412,7 +412,7 @@ impl Workbench {
 
     /// `workbench.action.toggleActivityBarVisibility`: a hidden bar goes back to the last
     /// visible position, else the position is remembered and the bar hidden.
-    pub fn toggle_activity_bar_visibility(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_activity_bar_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.activity_bar_shown();
         let next = if self.activity_bar_location == ActivityBarLocation::Hidden {
             self.remembered_activity_bar
@@ -427,7 +427,7 @@ impl Workbench {
         if let Some(zen) = &mut self.zen {
             zen.activity_bar_hidden = shown;
         }
-        self.write_activity_bar_location(next, cx);
+        self.write_activity_bar_location(next, window, cx);
         cx.notify();
     }
 }
@@ -439,6 +439,7 @@ impl Workbench {
     pub fn set_activity_bar_location(
         &mut self,
         location: ActivityBarLocation,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if location != ActivityBarLocation::Hidden {
@@ -451,17 +452,23 @@ impl Workbench {
             zen.activity_bar_hidden =
                 zen.settings.hide_activity_bar || location == ActivityBarLocation::Hidden;
         }
-        self.write_activity_bar_location(location, cx);
+        self.write_activity_bar_location(location, window, cx);
         cx.notify();
     }
 
-    fn write_activity_bar_location(&self, location: ActivityBarLocation, cx: &mut Context<Self>) {
-        let value = serde_json::to_string(location.as_str()).unwrap_or_default();
-        if let Err(err) =
-            crate::settings::write_user_setting(cx, "workbench.activityBar.location", &value)
-        {
-            tracing::warn!(%err, "activity bar location not written");
-        }
+    fn write_activity_bar_location(
+        &mut self,
+        location: ActivityBarLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.write_user_setting(
+            "workbench.activityBar.location",
+            location.as_str().into(),
+            window,
+            cx,
+        )
+        .ok();
     }
 }
 
@@ -472,14 +479,14 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
         "workbench.action.activityBarLocation.default",
         "Move Activity Bar to Side",
         Some("View"),
-        |wb, _, cx| wb.set_activity_bar_location(ActivityBarLocation::Default, cx),
+        |wb, window, cx| wb.set_activity_bar_location(ActivityBarLocation::Default, window, cx),
     );
     register_on_workbench(
         reg,
         "workbench.action.activityBarLocation.hide",
         "Hide Activity Bar",
         Some("View"),
-        |wb, _, cx| wb.set_activity_bar_location(ActivityBarLocation::Hidden, cx),
+        |wb, window, cx| wb.set_activity_bar_location(ActivityBarLocation::Hidden, window, cx),
     );
     register_on_workbench(
         reg,
@@ -506,6 +513,6 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
         "workbench.action.toggleActivityBarVisibility",
         "Toggle Activity Bar Visibility",
         None,
-        |wb, _, cx| wb.toggle_activity_bar_visibility(cx),
+        |wb, window, cx| wb.toggle_activity_bar_visibility(window, cx),
     );
 }

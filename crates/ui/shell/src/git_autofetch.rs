@@ -159,9 +159,9 @@ impl Workbench {
             &message,
             &[strings::YES, strings::NO, strings::ASK_ME_LATER],
             1,
-            |wb, index, _, cx| {
+            |wb, index, window, cx| {
                 if index == 0 {
-                    wb.write_git_setting("git.autofetch", true, cx);
+                    wb.write_git_setting("git.autofetch", true, window, cx);
                 }
                 if index != 2 {
                     crate::folder::update_storage(cx, |s| s.git_autofetch_informed = true);

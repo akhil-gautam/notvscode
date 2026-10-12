@@ -347,15 +347,11 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
         "workbench.action.toggleKeepEditors",
         "Enable Preview Editors",
         None,
-        |wb, _, cx| {
+        |wb, window, cx| {
             // `getValue("workbench.editor.enablePreview") !== true` is what gets written.
             let next = !wb.settings.settings().workbench.enable_preview;
-            let value = serde_json::to_string(&next).unwrap_or_default();
-            if let Err(err) =
-                crate::settings::write_user_setting(cx, "workbench.editor.enablePreview", &value)
-            {
-                tracing::warn!(%err, "enable preview not written");
-            }
+            wb.write_user_setting("workbench.editor.enablePreview", next.into(), window, cx)
+                .ok();
         },
     );
     // VS Code opens the Settings UI on `workbench.editor`.

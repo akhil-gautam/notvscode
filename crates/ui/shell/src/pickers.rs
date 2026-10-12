@@ -4,6 +4,7 @@
 //! [`QuickKind::Items`] quick input.
 //!
 //! The texts are the bundle's (VS Code 1.141.0 `editorStatus`, its nls strings verbatim).
+use crate::settings_commands::DirtyPolicy;
 use crate::{
     documents::DocId,
     globals::AppHandler,
@@ -934,10 +935,12 @@ impl Workbench {
             FILES_ASSOCIATIONS.to_string(),
             serde_json::Value::Object(map),
         );
-        match self.edit_settings(scope, &change, window, cx) {
+        if self
+            .write_setting(scope, &change, DirtyPolicy::Refuse, window, cx)
+            .is_ok()
+        {
             // The settings are applied to the windows after this update: look afterwards.
-            Ok(_) => cx.defer_in(window, move |wb, _, cx| wb.redetect_language(doc, cx)),
-            Err(err) => self.show_error(err),
+            cx.defer_in(window, move |wb, _, cx| wb.redetect_language(doc, cx));
         }
     }
 

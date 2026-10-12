@@ -1,19 +1,20 @@
 //! The commands that open settings (VS Code's `preferences.contribution`) and the editor's own
 //! keyboard commands (`settings.action.*`), plus the one place settings files are written
-//! from: [`Workbench::edit_settings`].
+//! from: [`Workbench::write_setting`].
 use crate::{
     commands::register_on_workbench,
-    documents::PaneKind,
+    documents::{DocId, PaneKind, update_workbench},
     globals::AppHandler,
     quick_input::QuickKind,
     settings::{self, Change, EditError, edit_error_text, edit_settings_file},
     settings_editor::{SettingsEditor, SettingsFocus},
     workbench::Workbench,
 };
-use gpui::{Context, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 use nv_command::Registry;
 use nv_palette::QuickPickItem;
 use nv_settings::editor_model::{Scope, default_settings_text};
+use nv_workspace::notifications::{Action, ActionRun, Actions, NotificationSpec, Severity};
 
 /// The bundle's nls strings, verbatim.
 pub mod strings {
@@ -24,8 +25,22 @@ pub mod strings {
     pub fn language_description(id: &str) -> String {
         format!("({id})")
     }
+    pub const SAVE_AND_RETRY: &str = "Save and Retry"; // nls 26115
+    pub const OPEN_SETTINGS: &str = "Open Settings"; // nls 26110
     pub const ACCESSIBILITY_QUERY: &str = "@tag:accessibility";
     pub const TRUST_QUERY: &str = "@tag:workspaceTrust";
+}
+
+/// What a settings write does when its file is open with unsaved changes (the bundle's
+/// `handleDirtyFile`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirtyPolicy {
+    /// Save the file, then write: the Settings editor (`handleDirtyFile: "save"`, WB 8349086)
+    /// and "Save and Retry".
+    Save,
+    /// Refuse with error 9 (nls 26076/26078) and the buttons "Save and Retry" and "Open
+    /// Settings": every other writer.
+    Refuse,
 }
 
 /// What `settings.action.*` does to the editor.
@@ -376,9 +391,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let key = format!("[{id}]");
-        if let Err(err) = self.edit_settings_if_absent(&key, window, cx) {
-            self.show_error(err);
-            cx.notify();
+        if self.edit_settings_if_absent(&key, window, cx).is_err() {
             return;
         }
         let Some(path) = settings::user_settings_file(cx) else {
@@ -415,9 +428,10 @@ impl Workbench {
         if present {
             return Ok(());
         }
-        self.edit_settings(
+        self.write_setting(
             Scope::User,
             &Change::Set(key.to_string(), serde_json::json!({})),
+            DirtyPolicy::Refuse,
             window,
             cx,
         )
@@ -427,7 +441,8 @@ impl Workbench {
     /// `updateValue(key, value)` with no target: the value goes into the most specific layer
     /// that defines `key` (`deriveConfigurationTargets`: the workspace file if it has the key,
     /// else the user's), so a workspace override is changed and not shadowed. Nothing is
-    /// written when the value in effect already is `value`.
+    /// written when the value in effect already is `value`. A failure is shown (see
+    /// [`Self::write_setting`]).
     pub fn write_setting_where_defined(
         &mut self,
         key: &str,
@@ -441,67 +456,227 @@ impl Workbench {
         let in_workspace = self.folder.is_some()
             && !nv_settings::is_application_scoped(key)
             && self.settings.workspace_file_value(key).is_some();
-        if in_workspace {
-            return self
-                .edit_settings(
-                    Scope::Workspace,
-                    &Change::Set(key.to_string(), value),
-                    window,
-                    cx,
-                )
-                .map(|_| ());
-        }
-        // The user file is the only target: a value that is the default leaves the file
-        // (`deriveConfigurationTargets` with one user target and `value == defaultValue`
-        // sets `undefined`, bundle 18976255).
-        if self.settings.default_value(key).as_ref() == Some(&value) {
-            return settings::remove_user_setting(cx, key);
-        }
-        settings::write_user_setting(cx, key, &value.to_string())
+        let (scope, change) = if in_workspace {
+            (Scope::Workspace, Change::Set(key.to_string(), value))
+        } else if self.settings.default_value(key).as_ref() == Some(&value) {
+            // The user file is the only target: a value that is the default leaves the file
+            // (`deriveConfigurationTargets` with one user target and `value == defaultValue`
+            // sets `undefined`, bundle 18976255).
+            (Scope::User, Change::Remove(key.to_string()))
+        } else {
+            (Scope::User, Change::Set(key.to_string(), value))
+        };
+        self.write_setting(scope, &change, DirtyPolicy::Refuse, window, cx)
+            .map(|_| ())
     }
 
-    /// Write `change` into the settings file of `scope` and apply it. The file is refused while
-    /// it is open with unsaved changes, while it is not a JSONC object, and an application-scope
-    /// key is never written into the workspace file; the error is VS Code's text. Whether the
-    /// file changed.
-    pub fn edit_settings(
+    /// The one writer of the user's and the workspace's `settings.json` (the bundle's
+    /// `ConfigurationEditing.writeConfiguration`): write `change` into the file of `scope`,
+    /// apply it, and let a tab that has the file open show it. An application-scope key is never
+    /// written into the workspace file, and a file that is not a JSONC object is refused. A file
+    /// open with unsaved changes is saved first or refused, as `policy` says.
+    ///
+    /// A failure is shown here, as the bundle's `onError` does, and its text returned so the
+    /// caller can undo what it showed. Whether the file changed; `Ok(false)` also when the file
+    /// is saved first, the write following the save.
+    pub fn write_setting(
         &mut self,
         scope: Scope,
         change: &Change,
+        policy: DirtyPolicy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
         let workspace = scope == Scope::Workspace;
         let path = match scope {
-            Scope::User => settings::user_settings_file(cx),
+            // The loaded file: without one (tests) nothing is written.
+            Scope::User => cx
+                .try_global::<settings::UserSettings>()
+                .and_then(|u| u.path.clone()),
             Scope::Workspace => self
                 .folder
                 .as_deref()
                 .map(nv_settings::workspace_settings_path),
         };
         let Some(path) = path else {
+            tracing::warn!(key = change.key(), "setting not written: no settings file");
             return Err("Unable to write into settings: there is no settings file".to_string());
         };
         let text = |e: EditError| edit_error_text(&e, workspace);
         // A refusal that needs no file first: the key can never go there.
         if workspace && nv_settings::is_application_scoped(change.key()) {
-            return Err(text(EditError::ApplicationScopeInWorkspace(
+            let err = text(EditError::ApplicationScopeInWorkspace(
                 change.key().to_string(),
-            )));
+            ));
+            self.show_error(err.clone());
+            cx.notify();
+            return Err(err);
         }
-        if self.settings_file_is_dirty(&path, cx) {
-            return Err(text(EditError::Dirty));
+        if let Some(id) = self.dirty_settings_document(&path, cx) {
+            match policy {
+                DirtyPolicy::Refuse => {
+                    let err = text(EditError::Dirty);
+                    self.prompt_dirty_settings(scope, change, err.clone(), cx);
+                    return Err(err);
+                }
+                DirtyPolicy::Save => {
+                    let saved = self.save_document(id, false, window, cx);
+                    let change = change.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        // A failed save shows its own error.
+                        if !saved.await {
+                            return;
+                        }
+                        // Dirty again by now, the file is not saved a second time.
+                        update_workbench(&this, cx, move |wb, window, cx| {
+                            wb.write_setting(scope, &change, DirtyPolicy::Refuse, window, cx)
+                                .ok();
+                        })
+                        .await;
+                    })
+                    .detach();
+                    return Ok(false);
+                }
+            }
         }
-        let changed = edit_settings_file(&path, change).map_err(text)?;
+        let changed = match edit_settings_file(&path, change) {
+            Ok(changed) => changed,
+            Err(err) => {
+                let err = text(err);
+                self.show_error(err.clone());
+                cx.notify();
+                return Err(err);
+            }
+        };
         if changed {
             match scope {
                 Scope::User => settings::reload_user_settings(cx),
                 Scope::Workspace => self.reload_workspace_settings(window, cx),
             }
-            // A settings.json open in a tab shows what was just written.
-            self.check_documents_on_disk(None, window, cx);
+            // A settings.json open in a tab, in any window, shows what was just written.
+            settings::for_each_workbench(cx, move |wb, window, cx| {
+                wb.check_documents_on_disk(Some(std::slice::from_ref(&path)), window, cx)
+            });
         }
         Ok(changed)
+    }
+
+    /// [`Self::write_setting`] of `key` = `value` into the user's file, refused while the file
+    /// has unsaved changes: what the toggles and the "don't ask again" answers write.
+    pub(crate) fn write_user_setting(
+        &mut self,
+        key: &str,
+        value: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let change = Change::Set(key.to_string(), value);
+        self.write_setting(Scope::User, &change, DirtyPolicy::Refuse, window, cx)
+    }
+
+    /// The document of the settings file at `path` when it is open with unsaved changes.
+    pub(crate) fn dirty_settings_document(
+        &self,
+        path: &std::path::Path,
+        cx: &App,
+    ) -> Option<DocId> {
+        let key = crate::documents::dedupe_key(path);
+        self.documents
+            .iter()
+            .find(|d| {
+                (d.path.as_deref() == Some(path) || d.key.as_ref() == Some(&key)) && d.is_dirty(cx)
+            })
+            .map(|d| d.id)
+    }
+
+    /// Error 9 (`onConfigurationFileDirtyError`, WB 18939000): the message with "Save and
+    /// Retry", which writes again saving the file first, and "Open Settings".
+    fn prompt_dirty_settings(
+        &mut self,
+        scope: Scope,
+        change: &Change,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = scope == Scope::Workspace;
+        let value = match change {
+            Change::Set(_, value) => Some(value.to_string()),
+            Change::Remove(_) => None,
+        };
+        let button = |id: &str, label: &str, run| Action {
+            id: id.into(),
+            label: label.into(),
+            command: None,
+            run: Some(run),
+        };
+        self.notify(
+            NotificationSpec {
+                severity: Some(Severity::Error),
+                message,
+                actions: Actions {
+                    primary: vec![
+                        button(
+                            "save-and-retry",
+                            strings::SAVE_AND_RETRY,
+                            ActionRun::RetrySettingWrite {
+                                workspace,
+                                key: change.key().to_string(),
+                                value,
+                            },
+                        ),
+                        button(
+                            "open-settings",
+                            strings::OPEN_SETTINGS,
+                            ActionRun::OpenSettingsFile { workspace },
+                        ),
+                    ],
+                    secondary: Vec::new(),
+                },
+                ..Default::default()
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// "Save and Retry" of error 9.
+    pub(crate) fn retry_setting_write(
+        &mut self,
+        workspace: bool,
+        key: String,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = match value {
+            None => Change::Remove(key),
+            Some(json) => match serde_json::from_str(&json) {
+                Ok(value) => Change::Set(key, value),
+                Err(_) => return,
+            },
+        };
+        let scope = if workspace {
+            Scope::Workspace
+        } else {
+            Scope::User
+        };
+        self.write_setting(scope, &change, DirtyPolicy::Save, window, cx)
+            .ok();
+    }
+
+    /// "Open Settings" of error 9: the settings file as JSON (`openSettings` with
+    /// `jsonEditor: true`).
+    pub(crate) fn open_settings_file(
+        &mut self,
+        workspace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if workspace {
+            self.open_workspace_settings_file(window, cx);
+        } else {
+            self.open_user_settings(window, cx);
+        }
     }
 
     /// `settings.action.*`.

@@ -10,6 +10,7 @@
 use crate::{
     globals::ThemeExt,
     settings::Change,
+    settings_commands::DirtyPolicy,
     theme_ext::{color, hsla_of},
     workbench::Workbench,
 };
@@ -781,14 +782,8 @@ impl SettingsEditor {
                 );
                 true
             } else {
-                match wb.edit_settings(scope, &change, window, cx) {
-                    Ok(_) => false,
-                    Err(text) => {
-                        wb.show_error(text);
-                        cx.notify();
-                        true
-                    }
-                }
+                wb.write_setting(scope, &change, DirtyPolicy::Save, window, cx)
+                    .is_err()
             };
             if let Some(editor) = editor.upgrade() {
                 editor.update(cx, |ed, cx| {
@@ -1903,11 +1898,11 @@ impl Workbench {
                 .default_value(key)
                 .or_else(|| schema::get(key).map(|s| s.default.clone()))
                 .unwrap_or(Value::Null);
-            if let Err(text) =
-                self.edit_settings(scope, &Change::Set(key.to_string(), default), window, cx)
+            let change = Change::Set(key.to_string(), default);
+            if self
+                .write_setting(scope, &change, DirtyPolicy::Refuse, window, cx)
+                .is_err()
             {
-                self.show_error(text);
-                cx.notify();
                 return;
             }
         }

@@ -92,9 +92,7 @@ fn register_setting_toggles(reg: &mut Registry<AppHandler>) {
                     else {
                         return;
                     };
-                    if let Err(err) = wb.write_setting_where_defined(key, value, window, cx) {
-                        wb.show_error(err);
-                    }
+                    wb.write_setting_where_defined(key, value, window, cx).ok();
                 })
             }),
         )
@@ -185,12 +183,18 @@ fn register_window_zoom_commands(reg: &mut Registry<AppHandler>) {
                     cx.update_global::<WindowZoom, _>(|z, _| z.set(window_id, to));
                 } else {
                     // Written to the settings, which every window re-applies; without a
-                    // settings file the windows are set here.
-                    let _ = crate::settings::write_user_setting(
-                        cx,
-                        "window.zoomLevel",
-                        &to.to_string(),
-                    );
+                    // settings file the windows are set here. After this event: the command
+                    // may run inside the workbench's own update.
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&to.to_string()) {
+                        window.defer(cx, move |window, cx| {
+                            if let Some(Some(wb)) = window.root::<Workbench>() {
+                                wb.update(cx, |wb, cx| {
+                                    wb.write_user_setting("window.zoomLevel", value, window, cx)
+                                        .ok();
+                                });
+                            }
+                        });
+                    }
                     cx.update_global::<WindowZoom, _>(|z, _| {
                         z.set(window_id, to);
                         z.set_all(to)

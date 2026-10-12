@@ -101,21 +101,15 @@ pub fn register_large_file_commands(reg: &mut Registry<AppHandler>) {
             category: None,
         },
         Rc::new(|_: &Args, _window, cx| {
-            Workbench::update_active(cx, |wb, _, cx| {
-                match crate::settings::write_user_setting(
-                    cx,
-                    "editor.largeFileOptimizations",
-                    "false",
-                ) {
-                    Ok(()) => {
-                        wb.notify_info(
-                            "Please reopen file in order for this setting to take effect.",
-                            cx,
-                        );
-                    }
-                    Err(err) => {
-                        wb.notify_error(err, cx);
-                    }
+            Workbench::update_active(cx, |wb, window, cx| {
+                if wb
+                    .write_user_setting("editor.largeFileOptimizations", false.into(), window, cx)
+                    .is_ok()
+                {
+                    wb.notify_info(
+                        "Please reopen file in order for this setting to take effect.",
+                        cx,
+                    );
                 }
             })
         }),

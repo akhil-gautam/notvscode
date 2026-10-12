@@ -1,6 +1,7 @@
 //! Preferences: File Icon Theme (`workbench.action.selectIconTheme`): "None", then the file
 //! icon themes this build has (Minimal, Seti). Moving through the list previews each; Enter keeps the
 //! theme and writes `workbench.iconTheme` (`null` for None); Escape puts the old one back.
+use crate::settings_commands::DirtyPolicy;
 use crate::{
     file_icons::{self, IconThemeChoice},
     quick_input::{QuickKind, byte_ranges},
@@ -138,12 +139,11 @@ impl Workbench {
             Scope::User
         };
         let change = settings::Change::Set(ICON_THEME_KEY.to_string(), value);
-        if let Err(err) = self.edit_settings(scope, &change, window, cx) {
+        if self
+            .write_setting(scope, &change, DirtyPolicy::Refuse, window, cx)
+            .is_err()
+        {
             file_icons::set_icon_theme(cx, original);
-            self.show_error(err);
-            cx.notify();
-        } else {
-            self.check_documents_on_disk(None, window, cx);
         }
     }
 }

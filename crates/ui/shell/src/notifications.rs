@@ -516,6 +516,14 @@ impl Workbench {
             nv_workspace::notifications::ActionRun::Document { doc, action } => {
                 self.run_document_action(doc, action, window, cx);
             }
+            nv_workspace::notifications::ActionRun::RetrySettingWrite {
+                workspace,
+                key,
+                value,
+            } => self.retry_setting_write(workspace, key, value, window, cx),
+            nv_workspace::notifications::ActionRun::OpenSettingsFile { workspace } => {
+                self.open_settings_file(workspace, window, cx);
+            }
         }
     }
 

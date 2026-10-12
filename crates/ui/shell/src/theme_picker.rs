@@ -10,7 +10,8 @@
 use crate::{
     globals::ThemeExt,
     quick_input::{QuickKind, byte_ranges},
-    settings::{self, Change, EditError, edit_error_text, edit_settings_file},
+    settings::{self, Change},
+    settings_commands::DirtyPolicy,
     theming::{self, strings},
     workbench::Workbench,
 };
@@ -183,15 +184,10 @@ impl Workbench {
             // Not saved, so not kept (VS Code's picker sets the previous theme again).
             settings::set_theme(cx, original);
             tracing::warn!(%err, "color theme not saved");
-            self.show_error(err);
-            cx.notify();
-        } else {
-            // A settings.json open in a tab shows what was just written.
-            self.check_documents_on_disk(None, window, cx);
         }
     }
 
-    /// Write the theme `value` for `key` and show it, reporting a refusal.
+    /// Write the theme `value` for `key` and show it; a refusal is shown by the writer.
     pub(crate) fn save_theme_setting(
         &mut self,
         key: &str,
@@ -199,10 +195,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(err) = self.write_theme_setting(key, value, window, cx) {
-            self.show_error(err);
-            cx.notify();
-        }
+        self.write_theme_setting(key, value, window, cx).ok();
     }
 
     /// Write `key` to the workspace's `settings.json` when that already sets it, else to the
@@ -234,47 +227,8 @@ impl Workbench {
                 Change::Set(key.to_string(), serde_json::json!(value)),
             )
         };
-        self.edit_settings(scope, &change, window, cx).map(|_| ())
-    }
-
-    /// Write `key` (a JSON `value`) to the user settings, the same way.
-    pub(crate) fn save_user_setting(
-        &mut self,
-        key: &str,
-        value: &str,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let value = serde_json::from_str(value).map_err(|e| e.to_string())?;
-        self.write_user_change(&Change::Set(key.to_string(), value), cx)
-    }
-
-    /// Apply `change` to the user's `settings.json` through the one settings writer
-    /// ([`edit_settings_file`]): refused when the file has unsaved changes or is broken,
-    /// comments and other settings kept. Nothing happens when no file was loaded (the app
-    /// loads it at startup; tests may not).
-    fn write_user_change(&mut self, change: &Change, cx: &mut Context<Self>) -> Result<(), String> {
-        let Some(path) = cx
-            .try_global::<settings::UserSettings>()
-            .and_then(|u| u.path.clone())
-        else {
-            return Ok(());
-        };
-        if self.settings_file_is_dirty(&path, cx) {
-            return Err(edit_error_text(&EditError::Dirty, false));
-        }
-        let changed = edit_settings_file(&path, change).map_err(|e| edit_error_text(&e, false))?;
-        if changed {
-            settings::reload_user_settings(cx);
-        }
-        Ok(())
-    }
-
-    /// Whether the document of the settings file at `path` is open with unsaved changes.
-    pub(crate) fn settings_file_is_dirty(&self, path: &std::path::Path, cx: &App) -> bool {
-        let key = crate::documents::dedupe_key(path);
-        self.documents.iter().any(|d| {
-            (d.path.as_deref() == Some(path) || d.key.as_ref() == Some(&key)) && d.is_dirty(cx)
-        })
+        self.write_setting(scope, &change, DirtyPolicy::Refuse, window, cx)
+            .map(|_| ())
     }
 }
 
@@ -359,6 +313,7 @@ pub(crate) fn register_theme_commands(reg: &mut nv_command::Registry<crate::glob
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{EditError, edit_settings_file};
 
     /// The theme write goes through `nv_fs::write_atomic` (X1-M2): a settings file that is
     /// a link to a dotfiles repository stays a link, and no temp file is left behind.

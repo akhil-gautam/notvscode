@@ -84,34 +84,6 @@ pub fn app_settings(cx: &App) -> Arc<Settings> {
     Arc::new(store.settings().clone())
 }
 
-/// Write `key` as the JSON `value` text into the loaded user `settings.json` (comments and
-/// other settings stay) and apply it in every window. Nothing is written when no settings
-/// file was loaded.
-pub fn write_user_setting(cx: &mut App, key: &str, value: &str) -> Result<(), String> {
-    let value: serde_json::Value = serde_json::from_str(value).map_err(|e| e.to_string())?;
-    write_user_change(cx, &Change::Set(key.to_string(), value))
-}
-
-/// Remove `key` from the loaded user `settings.json` (it is back to its default), keeping
-/// comments and the other settings, and apply it in every window.
-pub fn remove_user_setting(cx: &mut App, key: &str) -> Result<(), String> {
-    write_user_change(cx, &Change::Remove(key.to_string()))
-}
-
-fn write_user_change(cx: &mut App, change: &Change) -> Result<(), String> {
-    let path = cx
-        .try_global::<UserSettings>()
-        .and_then(|u| u.path.clone())
-        .ok_or_else(|| "no user settings file".to_string())?;
-    match edit_settings_file(&path, change) {
-        Ok(_) => {
-            reload_user_settings(cx);
-            Ok(())
-        }
-        Err(err) => Err(edit_error_text(&err, false)),
-    }
-}
-
 /// The user's `settings.json` path: the loaded one, else the default location.
 pub fn user_settings_file(cx: &App) -> Option<PathBuf> {
     cx.try_global::<UserSettings>()

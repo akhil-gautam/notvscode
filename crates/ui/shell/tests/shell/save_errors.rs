@@ -110,6 +110,39 @@ fn toggle_auto_save_flips_between_off_and_after_delay_and_writes_the_user_file(
     assert_eq!(auto(&h, cx), "Off");
 }
 
+/// P7C-FWC-I6: Toggle Auto Save never writes under a settings.json with unsaved changes. It is
+/// refused with error 9 (nls 26076) and the buttons "Save and Retry" (nls 26115) and "Open
+/// Settings" (WB 18939000, `onConfigurationFileDirtyError`); Save and Retry saves the document,
+/// then writes.
+#[gpui::test]
+fn toggle_auto_save_with_a_dirty_settings_file_is_refused_with_save_and_retry(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let path = user_file(&h, cx, "{\n}\n");
+    h.open(cx, &path);
+    cx.simulate_input(h.any, "// unsaved\n");
+    assert!(h.edited(cx));
+    run(&h, cx, "workbench.action.toggleAutoSave");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n}\n");
+    let shown = toasts(&h, cx);
+    let (id, _, buttons) = shown
+        .iter()
+        .find(|(_, text, _)| {
+            text == "Unable to write into user settings because the file has unsaved changes. Please save the user settings file first and then try again."
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("no error 9 notification: {shown:?}"));
+    assert_eq!(buttons, ["Save and Retry", "Open Settings"]);
+    press(&h, cx, id, 0);
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after.starts_with("// unsaved\n") && after.contains(r#""files.autoSave": "afterDelay""#),
+        "{after}"
+    );
+    assert!(!h.edited(cx), "the document holds what was written");
+}
+
 #[gpui::test]
 fn revert_file_discards_edits_and_reloads_disk_text(cx: &mut TestAppContext) {
     let h = setup(cx);

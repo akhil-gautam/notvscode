@@ -799,10 +799,14 @@ impl Workbench {
         .detach();
     }
 
-    pub(crate) fn write_git_setting(&mut self, key: &str, value: bool, cx: &mut Context<Self>) {
-        if let Err(err) = crate::settings::write_user_setting(cx, key, &value.to_string()) {
-            tracing::info!(%err, key, "a git setting was not saved");
-        }
+    pub(crate) fn write_git_setting(
+        &mut self,
+        key: &str,
+        value: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.write_user_setting(key, value.into(), window, cx).ok();
     }
 
     /// Read the remotes and the branch on the background executor, then `then`.
@@ -1100,7 +1104,7 @@ impl Workbench {
                     branch_name,
                     move |wb, ix, window, cx| match ix {
                         0 => {
-                            wb.write_git_setting(IGNORE_REBASE_WARNING, true, cx);
+                            wb.write_git_setting(IGNORE_REBASE_WARNING, true, window, cx);
                             wb.pull_now(rebase, remote, branch, window, cx)
                         }
                         1 => wb.pull_now(rebase, remote, branch, window, cx),
@@ -1314,7 +1318,7 @@ impl Workbench {
             move |wb, ix, window, cx| match ix {
                 0 => replace(wb, window, cx),
                 1 => {
-                    wb.write_git_setting(REPLACE_TAGS_WHEN_PULL, true, cx);
+                    wb.write_git_setting(REPLACE_TAGS_WHEN_PULL, true, window, cx);
                     replace(wb, window, cx)
                 }
                 _ => {}
@@ -1390,7 +1394,7 @@ impl Workbench {
                     move |wb, ix, window, cx| match ix {
                         0 => wb.push_confirmed(kind, mode, view, window, cx),
                         1 => {
-                            wb.write_git_setting(CONFIRM_FORCE_PUSH, false, cx);
+                            wb.write_git_setting(CONFIRM_FORCE_PUSH, false, window, cx);
                             wb.push_confirmed(kind, mode, view, window, cx)
                         }
                         _ => {}
@@ -1663,7 +1667,7 @@ impl Workbench {
                     move |wb, ix, window, cx| match ix {
                         0 => wb.start_sync(rebase, branch, up.remote.clone(), window, cx),
                         1 => {
-                            wb.write_git_setting(CONFIRM_SYNC, false, cx);
+                            wb.write_git_setting(CONFIRM_SYNC, false, window, cx);
                             wb.start_sync(rebase, branch, up.remote.clone(), window, cx)
                         }
                         _ => {}
@@ -1719,7 +1723,7 @@ impl Workbench {
                     branch_name,
                     move |wb, ix, window, cx| match ix {
                         0 => {
-                            wb.write_git_setting(IGNORE_REBASE_WARNING, true, cx);
+                            wb.write_git_setting(IGNORE_REBASE_WARNING, true, window, cx);
                             wb.sync_now(rebase, false, remote.clone(), window, cx)
                         }
                         1 => wb.sync_now(rebase, false, remote.clone(), window, cx),

@@ -186,7 +186,7 @@ impl Workbench {
 
     /// `workbench.action.toggleAutoSave`: `afterDelay`, `onFocusChange` and `onWindowChange`
     /// turn it `off`; anything else turns it `afterDelay`. Written to the user's settings.
-    pub fn toggle_auto_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_auto_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self
             .settings
             .value("files.autoSave")
@@ -195,12 +195,8 @@ impl Workbench {
             Some("afterDelay" | "onFocusChange" | "onWindowChange") => "off",
             _ => "afterDelay",
         };
-        if let Err(err) =
-            crate::settings::write_user_setting(cx, "files.autoSave", &format!("\"{next}\""))
-        {
-            self.show_error(format!("Unable to write to user settings. {err}"));
-            cx.notify();
-        }
+        self.write_user_setting("files.autoSave", next.into(), window, cx)
+            .ok();
     }
 
     /// Whether `files.autoSave` may save document `id` now: not outside the folder with

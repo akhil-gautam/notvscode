@@ -463,20 +463,23 @@ impl Workbench {
 
     /// `workbench.action.toggleStatusbarVisibility`: VS Code flips `workbench.statusBar.visible`;
     /// here the window flips, and the user's `settings.json` follows when one is loaded.
-    pub fn toggle_status_bar(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_status_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Inside Zen Mode the toggle acts on what is shown, and the user's choice follows it.
         let shown = self.status_bar_shown();
         self.status.visible = !shown;
         if let Some(zen) = &mut self.zen {
             zen.status_bar_hidden = shown;
         }
-        let value = if self.status.visible { "true" } else { "false" };
+        let value = self.status.visible;
         // The write re-applies the settings, which finds the setting already agreeing. A write
         // that failed changed nothing, so what was seen stays and a later settings change
         // does not undo the toggle.
         let seen = self.status.setting_seen;
         self.status.setting_seen = Some(self.status.visible);
-        if crate::settings::write_user_setting(cx, "workbench.statusBar.visible", value).is_ok() {
+        if self
+            .write_user_setting("workbench.statusBar.visible", value.into(), window, cx)
+            .is_ok()
+        {
             self.status.setting_revision = u64::MAX;
         } else {
             self.status.setting_seen = seen;
@@ -658,7 +661,7 @@ pub(crate) fn register_status_commands(reg: &mut Registry<AppHandler>) {
         TOGGLE_VISIBILITY,
         "Toggle Status Bar Visibility",
         Some("View"),
-        |wb, _, cx| wb.toggle_status_bar(cx),
+        |wb, window, cx| wb.toggle_status_bar(window, cx),
     );
     // The problems entry's command: the Problems panel by visibility, not by focus.
     register_on_workbench(

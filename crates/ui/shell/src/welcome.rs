@@ -491,14 +491,13 @@ impl Render for WelcomePage {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.act(cx, window, move |wb, window, cx| {
                     let value = if checked { "none" } else { "welcomePage" };
-                    if let Err(err) = wb.write_setting_where_defined(
+                    wb.write_setting_where_defined(
                         "workbench.startupEditor",
                         value.into(),
                         window,
                         cx,
-                    ) {
-                        wb.show_error(err);
-                    }
+                    )
+                    .ok();
                     cx.notify();
                 });
                 cx.notify();

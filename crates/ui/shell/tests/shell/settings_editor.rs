@@ -160,6 +160,28 @@ fn a_checkbox_click_writes_settings_json_and_reloads(cx: &mut TestAppContext) {
     assert!(read(&path).contains("\"editor.insertSpaces\": true"));
 }
 
+/// P7C-FWC-I6: the Settings editor writes with `handleDirtyFile: "save"` (WB 8349086): a
+/// settings.json open with unsaved changes is saved first, then the setting is written, and
+/// nothing is refused.
+#[gpui::test]
+fn a_change_with_a_dirty_settings_json_saves_it_then_writes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = user_settings(cx, &h, FILE);
+    h.open(cx, &path);
+    cx.simulate_input(h.any, "// unsaved\n");
+    assert!(h.edited(cx));
+    open(&h, cx);
+    query(&h, cx, "@id:editor.insertSpaces");
+    click_for(&h, cx, "setting-checkbox", "editor.insertSpaces");
+    let after = read(&path);
+    assert!(
+        after.starts_with("// unsaved\n") && after.contains("\"editor.insertSpaces\": false"),
+        "{after}"
+    );
+    assert!(!h.edited(cx), "the document holds what was written");
+    assert_eq!(h.status_message(cx), None);
+}
+
 #[gpui::test]
 fn a_dropdown_choice_writes_the_enum_value(cx: &mut TestAppContext) {
     let h = setup(cx);

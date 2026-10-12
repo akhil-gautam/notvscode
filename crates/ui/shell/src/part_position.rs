@@ -171,12 +171,10 @@ impl Workbench {
 
     /// `moveSideBarLeft`, `moveSideBarRight` and `toggleSidebarPosition`: the window moves at
     /// once and the setting is written (without a settings file the window still follows).
-    fn move_sidebar(&mut self, side: SideBarPosition, cx: &mut Context<Self>) {
+    fn move_sidebar(&mut self, side: SideBarPosition, window: &mut Window, cx: &mut Context<Self>) {
         self.set_sidebar_position(side, cx);
-        let value = serde_json::to_string(side.as_str()).unwrap_or_default();
-        if let Err(err) = crate::settings::write_user_setting(cx, SIDE_BAR_LOCATION, &value) {
-            tracing::warn!(%err, "side bar location not written");
-        }
+        self.write_user_setting(SIDE_BAR_LOCATION, side.as_str().into(), window, cx)
+            .ok();
     }
 }
 
@@ -215,9 +213,9 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
         "workbench.action.moveSideBarRight",
         "Move Primary Side Bar Right",
         None,
-        |wb, _, cx| {
+        |wb, window, cx| {
             if wb.sidebar_position != SideBarPosition::Right {
-                wb.move_sidebar(SideBarPosition::Right, cx);
+                wb.move_sidebar(SideBarPosition::Right, window, cx);
             }
         },
     );
@@ -226,9 +224,9 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
         "workbench.action.moveSideBarLeft",
         "Move Primary Side Bar Left",
         None,
-        |wb, _, cx| {
+        |wb, window, cx| {
             if wb.sidebar_position != SideBarPosition::Left {
-                wb.move_sidebar(SideBarPosition::Left, cx);
+                wb.move_sidebar(SideBarPosition::Left, window, cx);
             }
         },
     );
@@ -237,9 +235,9 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
         "workbench.action.toggleSidebarPosition",
         "Toggle Primary Side Bar Position",
         Some("View"),
-        |wb, _, cx| {
+        |wb, window, cx| {
             let side = wb.sidebar_position.flipped();
-            wb.move_sidebar(side, cx);
+            wb.move_sidebar(side, window, cx);
         },
     );
 }

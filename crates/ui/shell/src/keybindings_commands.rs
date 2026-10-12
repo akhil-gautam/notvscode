@@ -333,7 +333,7 @@ impl Workbench {
         let Some(path) = user_keybindings_file(cx) else {
             return Err(strings::error_while_editing("there is no keybindings file"));
         };
-        if self.settings_file_is_dirty(&path, cx) {
+        if self.dirty_settings_document(&path, cx).is_some() {
             return Err(strings::DIRTY.to_string());
         }
         // The settings writer's gate and atomic write; the edit is made on the text as it is now.
