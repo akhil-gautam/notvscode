@@ -698,7 +698,6 @@ fn refreshed(
 fn a_buffer_edit_refreshes_only_its_own_diffs_after_the_typing_stops_and_reads_no_blob(
     cx: &mut TestAppContext,
 ) {
-    use nv_shell::diff_editor::DIFF_FOLLOW_DELAY;
     let h = setup(cx);
     init_repo(&h.dir);
     h.file("a.txt", "a\n");
@@ -746,7 +745,17 @@ fn a_buffer_edit_refreshes_only_its_own_diffs_after_the_typing_stops_and_reads_n
         before_a.0,
         "typing is still going: no refresh yet"
     );
-    cx.executor().advance_clock(DIFF_FOLLOW_DELAY);
+    // The bundle's diff editor waits 200 ms (WB ~2085465): nothing at 199 ms, one at 200.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(99));
+    cx.run_until_parked();
+    assert_eq!(
+        refreshed(&h, cx, "a.txt").0,
+        before_a.0,
+        "not before 200 ms after the last edit"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1));
     cx.run_until_parked();
     let after_a = refreshed(&h, cx, "a.txt");
     assert_eq!(after_a.0, before_a.0 + 1, "one refresh once it stopped");

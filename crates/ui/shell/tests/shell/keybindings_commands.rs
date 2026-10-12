@@ -356,7 +356,7 @@ fn the_refusals_are_the_bundles(cx: &mut TestAppContext) {
 
 /// Any syntax error refuses the write (the settings writer's gate, `hasParseErrors`), not only
 /// the ones the array scanner trips over: a missing comma between elements or properties, a
-/// stray token. The file's bytes stay and the user gets nls 25527's text.
+/// stray token. The file's bytes stay and the user gets nls 26514's text.
 #[gpui::test]
 fn a_syntax_error_anywhere_in_the_file_refuses_the_write_and_says_so(cx: &mut TestAppContext) {
     let h = setup(cx);

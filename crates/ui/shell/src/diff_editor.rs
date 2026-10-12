@@ -35,8 +35,9 @@ pub const DIFF_OVERVIEW_WIDTH: f32 = 30.0;
 /// `diffEditor.splitViewDefaultRatio`: the original's share of the width.
 pub const SPLIT_RATIO: f32 = 0.5;
 /// How long typing pauses before a compare tab follows the edit: every edit restarts the wait,
-/// so the diff runs once the typing has stopped (a trailing debounce).
-pub const DIFF_FOLLOW_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+/// so the diff runs once the typing has stopped (a trailing debounce). The bundle's diff editor
+/// reschedules its content-changed signal on a 200 ms `RunOnceScheduler` (WB ~2085465).
+pub const DIFF_FOLLOW_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// A side of a change: a git version, or the file in the working tree (its open editor's
 /// text if any), or (the compare commands) the file as it is on disk, another file, or a

@@ -41,11 +41,6 @@ pub mod strings {
     pub fn more_tooltip(keybinding: &str) -> String {
         format!("Show All Recent Folders {keybinding}")
     }
-
-    /// nls "Open folder {0} with path {1}".
-    pub fn open_folder_aria(name: &str, path: &str) -> String {
-        format!("Open folder {name} with path {path}")
-    }
 }
 
 /// One entry of the Start list.
@@ -186,8 +181,8 @@ struct WelcomeData {
     start: Vec<(StartEntry, gpui::SharedString)>,
 }
 
-/// A recent folder's link `title`: its full path (the aria label, [`strings::open_folder_aria`],
-/// is separate).
+/// A recent folder's link `title`: its full path. (VS Code's aria label, "Open folder {0} with
+/// path {1}", has no counterpart: the shell sets no accessibility labels.)
 pub fn recent_tooltip(path: &Path) -> String {
     folder::tildify(path)
 }
@@ -379,8 +374,7 @@ impl Render for WelcomePage {
                                 format!("welcome-recent-{i}"),
                             )
                             .tooltip(move |_, cx| {
-                                // The link's `title` is the folder's full path; the aria
-                                // label ([`strings::open_folder_aria`]) is separate.
+                                // The link's `title` is the folder's full path.
                                 cx.new(|_| crate::code_actions::ReasonTip(path_tip.to_string()))
                                     .into()
                             })

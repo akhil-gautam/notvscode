@@ -7,7 +7,7 @@ use crate::editor_model::KeybindingRow;
 pub enum EditError {
     /// The file holds something other than an array (nls 25525).
     NotAnArray,
-    /// The file has a syntax error (nls 25527).
+    /// The file has a syntax error (nls 26514).
     Invalid(String),
 }
 
@@ -15,7 +15,7 @@ pub enum EditError {
 pub mod strings {
     pub const DIRTY: &str = "Unable to write because the keybindings configuration file has unsaved changes. Please save it first and then try again."; // nls 25526
     pub const NOT_AN_ARRAY: &str = "Unable to write to the keybindings configuration file. It has an object which is not of type Array. Please open the file to clean up and try again."; // nls 25525
-    pub const INVALID: &str = "Unable to write to the keybindings configuration file. Please open it to correct errors/warnings in the file and try again."; // nls 25527
+    pub const INVALID: &str = "Unable to write to the keybindings configuration file. Please open it to correct errors/warnings in the file and try again."; // nls 26514
     /// The text a new `keybindings.json` starts with (nls 25524).
     pub const NEW_FILE: &str =
         "// Place your key bindings in this file to override the defaults\n[\n]";
