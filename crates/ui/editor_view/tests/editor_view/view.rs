@@ -649,3 +649,20 @@ fn decorations_reach_the_painted_plan(cx: &mut TestAppContext) {
     });
     assert_eq!(marks(&view, cx), [(45.0, ROW)]);
 }
+
+/// Cmd+E on a multi-line selection seeds the real multi-line search string; the find input is one
+/// line and shows it folded, and the folded text is not an edit of the search.
+#[gpui::test]
+fn find_with_a_multi_line_selection_keeps_the_line_breaks(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "«one\ntwo»\nx one\ntwo");
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.run_command("actions.findWithSelection", &nv_command::Args::none(), cx);
+            v.sync_find_widget(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.editor().find_state().search, "one\ntwo");
+    });
+}

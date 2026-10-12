@@ -458,6 +458,13 @@ impl EditorView {
 
     /// Find as you type; a pattern for the backtracking engine waits for typing to pause.
     fn find_input_changed(&mut self, text: String, cx: &mut Context<Self>) {
+        // The box is one line, so a search with line breaks (a multi-line selection seeded it)
+        // shows folded, and the fold is what `set_text` reports back: that is no edit, and the
+        // search keeps its line breaks.
+        let search = &self.editor.find_state().search;
+        if *search != text && nv_widgets::text_input::fold_line_breaks(search) == text {
+            return;
+        }
         self.find_widget.search_epoch += 1;
         if !self.editor.find_uses_backtracking(&text) {
             self.find_widget.pending_search = None;

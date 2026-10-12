@@ -27,7 +27,7 @@ struct Inputs(Vec<gpui::WeakEntity<TextInput>>);
 impl gpui::Global for Inputs {}
 
 /// `text` with every kind of line break folded into one space.
-fn fold_line_breaks(text: &str) -> String {
+pub fn fold_line_breaks(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
