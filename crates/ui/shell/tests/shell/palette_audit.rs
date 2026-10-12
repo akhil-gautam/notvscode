@@ -175,9 +175,7 @@ fn vs_code_lists_these_by_hand(cx: &mut TestAppContext) {
 
 /// A command of the git extension, whose palette conditions `git_remote::palette_lists` holds.
 fn is_git_extension(id: &str) -> bool {
-    nv_shell::git_remote::COMMANDS
-        .iter()
-        .any(|(c, _, _)| *c == id)
+    nv_shell::git_remote::is_git_extension_command(id)
 }
 
 /// Everything the palette lists is something VS Code lists, under VS Code's label.

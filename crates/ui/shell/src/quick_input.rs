@@ -60,6 +60,8 @@ pub enum InputPurpose {
     RemoteUrl {
         then: crate::git_remote::AddRemoteThen,
     },
+    /// `git.clone`'s URL box.
+    CloneUrl { recursive: bool },
     /// `git.addRemote`'s name box, for the remote at `url`; `existing` are the names in use.
     RemoteName {
         url: String,
@@ -367,16 +369,21 @@ impl Workbench {
                     Some(crate::git_remote::remote_name_message(&query, existing))
                 }
                 InputPurpose::CommitMessage { .. } | InputPurpose::TrustedPath { .. } => None,
-                InputPurpose::RemoteUrl { .. } => None,
+                InputPurpose::RemoteUrl { .. } | InputPurpose::CloneUrl { .. } => None,
             };
             // The URL step is git-base's `pickRemoteSource`: once something is typed, one row,
             // "Add remote from URL" with the text as its description.
-            let url_row = matches!(purpose, InputPurpose::RemoteUrl { .. }) && !query.is_empty();
+            let url_label = match purpose {
+                InputPurpose::RemoteUrl { .. } => Some(crate::git_remote::strings::URL_ITEM),
+                InputPurpose::CloneUrl { .. } => Some(crate::git_clone::strings::URL_ITEM),
+                _ => None,
+            };
+            let url_row = url_label.filter(|_| !query.is_empty());
             picker.update(cx, |p, cx| {
-                if url_row {
+                if let Some(label) = url_row {
                     p.set_items(
                         vec![nv_palette::QuickPickItem {
-                            label: crate::git_remote::strings::URL_ITEM.into(),
+                            label: label.into(),
                             description: Some(query.clone()),
                             ..Default::default()
                         }],
@@ -515,6 +522,25 @@ impl Workbench {
         }
     }
 
+    /// git-base's `pickRemoteSource` with no remote source providers: the box shows only its
+    /// placeholder, and typing offers one row for the text.
+    pub fn show_url_box(
+        &mut self,
+        purpose: InputPurpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_quick(
+            crate::git_remote::strings::URL_PLACEHOLDER,
+            QuickKind::Input(purpose),
+            window,
+            cx,
+        );
+        if let Some(q) = &self.quick {
+            q.picker.update(cx, |p, cx| p.set_input_box(true, cx));
+        }
+    }
+
     /// Enter in an input box: close it and use the text.
     fn submit_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let purpose = match self.quick.as_ref().map(|q| &q.kind) {
@@ -528,6 +554,9 @@ impl Workbench {
             }
             InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
             InputPurpose::RemoteUrl { then } => self.remote_url_entered(text, then, window, cx),
+            InputPurpose::CloneUrl { recursive } => {
+                self.clone_url_entered(&text, recursive, window, cx)
+            }
             InputPurpose::RemoteName {
                 url,
                 existing,

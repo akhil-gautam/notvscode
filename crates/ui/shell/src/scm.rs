@@ -58,6 +58,8 @@ pub struct Scm {
     pub(crate) question: Option<crate::git_remote::Question>,
     /// The network operation in flight (one at a time).
     pub(crate) remote_op: Option<crate::git_remote::RemoteOp>,
+    /// The clone in flight (one at a time); it has no repository, so it is not a remote op.
+    pub(crate) clone_op: Option<crate::git_clone::CloneOp>,
     /// The checked-out branch and its upstream, and the remotes, from the last refresh (the
     /// sync item and the publish / sync button read them).
     pub branch: Option<BranchInfo>,
@@ -558,6 +560,7 @@ pub const HIDDEN_SCM_COMMANDS: [&str; 1] = ["scm.acceptInput"];
 pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
     use nv_scm::GroupKind::*;
     crate::git_remote::register_git_remote_commands(reg);
+    crate::git_clone::register_git_clone_commands(reg);
     register(
         reg,
         "git.stage",

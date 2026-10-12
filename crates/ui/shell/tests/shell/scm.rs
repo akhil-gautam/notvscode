@@ -92,10 +92,11 @@ fn ctrl_shift_g_shows_the_welcome_without_a_repository(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(status(&h, cx), ScmStatus::NoFolder);
     h.bounds(cx, "scm-welcome").expect("the welcome is drawn");
-    // VS Code's text, but no Clone Repository button: there is no git.cloneRecursive.
+    // VS Code's text: Open Folder, Clone Repository (`git.cloneRecursive`), then the docs line.
     h.bounds(cx, "scm-welcome-button-1").expect("Open Folder");
-    assert!(h.bounds(cx, "scm-welcome-button-2").is_none());
-    h.bounds(cx, "scm-welcome-text-2")
+    h.bounds(cx, "scm-welcome-button-2")
+        .expect("Clone Repository");
+    h.bounds(cx, "scm-welcome-text-3")
         .expect("the docs line follows");
     assert!(branch(&h, cx).is_none());
     // A folder that is not a repository offers to make one.

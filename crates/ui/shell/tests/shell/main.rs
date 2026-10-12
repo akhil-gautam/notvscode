@@ -32,6 +32,7 @@ mod focus_parts;
 mod folder;
 mod font_zoom;
 mod format;
+mod git_clone;
 mod git_remote;
 mod grid_view;
 mod groups;

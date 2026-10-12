@@ -83,6 +83,8 @@ git.checkout
 git.checkoutDetached
 git.clean
 git.cleanAll
+git.clone
+git.cloneRecursive
 git.commit
 git.fetch
 git.fetchAll

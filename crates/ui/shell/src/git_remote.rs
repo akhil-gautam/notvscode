@@ -2,9 +2,10 @@
 //! `fetch` at 668120, `pullFrom` 669291, `_push` 670497, `addRemote` 673553, `_sync` 674383,
 //! `publish` 675482, `createCommand` 693378) over `nv_scm`'s remote operations: their prompts,
 //! pickers and error table. A network operation runs on the background executor in its own
-//! process group ([`Workbench::run_remote_result`]), one at a time, with its progress in a
-//! notification (after [`PROGRESS_DELAY`]) that has a Cancel button, and every git command it
-//! runs logged to this window's Git channel.
+//! process group ([`Workbench::run_remote_result`]), one at a time, with its progress in the
+//! Source Control view's bar and on the spinning sync item (no toast, except the cancellable
+//! notification of a sync with `git.supportCancellation` on, AM-7D-C2-1), and every git
+//! command it runs logged to this window's Git channel.
 //!
 //! There is no credential prompt: an authentication failure is an error with a button that runs
 //! the failed command in the integrated terminal.
@@ -113,12 +114,12 @@ const CONFIRM_FORCE_PUSH: &str = "git.confirmForcePush";
 const CONFIRM_SYNC: &str = "git.confirmSync";
 const REPLACE_TAGS_WHEN_PULL: &str = "git.replaceTagsWhenPull";
 
-/// The command that cancels the remote operation in flight (the progress notification's
-/// Cancel button).
+/// The command that cancels the remote operation or the clone in flight (the Cancel button of
+/// the sync notification and of the clone's progress notification).
 pub const CANCEL_COMMAND: &str = "nv.git.cancelRemoteOperation";
 
-/// How long an operation runs before its progress notification shows, and how often the
-/// latest progress line is taken up after that.
+/// How long an operation runs before [`Workbench::remote_progress_tick`] decides whether the
+/// sync notification shows (it only does for a sync with `git.supportCancellation` on).
 pub const PROGRESS_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +129,6 @@ pub enum RemoteKind {
     Push,
     Sync,
     Publish,
-    Clone,
 }
 
 /// The remote operation in flight (at most one per window).
@@ -350,7 +350,14 @@ pub fn palette_lists(id: &str, ctx: &nv_keymap::ContextKeys) -> bool {
             })
             .collect()
     });
-    parsed.get(id).is_some_and(|e| e.eval(ctx))
+    parsed.get(id).is_some_and(|e| e.eval(ctx)) || crate::git_clone::palette_lists(id, ctx)
+}
+
+/// Whether `id` is one of the git extension's commands, whose palette conditions are
+/// [`palette_lists`]'s rather than the workbench's.
+pub fn is_git_extension_command(id: &str) -> bool {
+    COMMANDS.iter().any(|(c, _, _)| *c == id)
+        || crate::git_clone::COMMANDS.iter().any(|(c, _)| *c == id)
 }
 
 /// The remotes and the checked-out branch, read before a command decides what to do.
@@ -462,6 +469,8 @@ impl Workbench {
         if let Some(op) = &self.scm.remote_op {
             op.cancel.cancel();
         }
+        // The same button cancels a clone, which has no repository and so no `remote_op`.
+        self.cancel_clone();
     }
 
     /// Run a network operation on the background executor, one at a time per window; a second
@@ -557,12 +566,12 @@ impl Workbench {
         );
     }
 
-    /// Take up the newest progress line. VS Code shows an operation's progress in the Source
-    /// Control view and on the spinning sync item, and raises a notification only for a sync
-    /// with `git.supportCancellation` on ("Syncing. Cancelling may cause serious damages to
-    /// the repository", with Cancel; `_sync`, bundle offset ~540914). A tick only decides
-    /// whether that notification shows: git's progress lines are not displayed anywhere, so
-    /// they redraw nothing. Returns whether anything changed, so the window is redrawn only then.
+    /// Decide, once, whether the operation shows a notification. VS Code shows an operation's
+    /// progress in the Source Control view and on the spinning sync item, and raises a
+    /// notification only for a sync with `git.supportCancellation` on ("Syncing. Cancelling
+    /// may cause serious damages to the repository", with Cancel; `_sync`, bundle offset
+    /// ~540914). git's progress lines are not displayed anywhere, so they redraw nothing.
+    /// Returns whether anything changed, so the window is redrawn only then.
     pub fn remote_progress_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let wants_notification = self
             .scm

@@ -336,11 +336,14 @@ fn the_more_menu_has_vs_codes_groups_in_order() {
         &Keymap::new(),
     );
     let rows = labels(&entries);
-    // Header, a separator, the submenus, a separator, the footer. `git.clone` is not
-    // registered yet, so Clone is hidden; so are the submenus without a registered row.
-    assert_eq!(rows[..4], ["Pull", "Push", "Checkout to...", "Fetch"]);
-    assert_eq!(rows[4], "|");
-    let names: Vec<&str> = rows[5..11]
+    // Header, a separator, the submenus, a separator, the footer. The submenus without a
+    // registered row are hidden.
+    assert_eq!(
+        rows[..5],
+        ["Pull", "Push", "Clone", "Checkout to...", "Fetch"]
+    );
+    assert_eq!(rows[5], "|");
+    let names: Vec<&str> = rows[6..12]
         .iter()
         .map(|r| r.split(" > ").next().unwrap())
         .collect();
@@ -355,10 +358,9 @@ fn the_more_menu_has_vs_codes_groups_in_order() {
             "Tags"
         ]
     );
-    assert_eq!(rows[11], "|");
-    assert_eq!(rows[12], "Show Git Output");
-    assert_eq!(rows.len(), 13);
-    assert!(!rows.iter().any(|r| r == "Clone"));
+    assert_eq!(rows[12], "|");
+    assert_eq!(rows[13], "Show Git Output");
+    assert_eq!(rows.len(), 14);
 
     let pull_push = |force| {
         let entries = build_menu(
@@ -691,5 +693,8 @@ fn the_more_button_opens_the_menu(cx: &mut TestAppContext) {
         .unwrap()
         .unwrap();
     let rows = labels(&rows);
-    assert_eq!(rows[..4], ["Pull", "Push", "Checkout to...", "Fetch"]);
+    assert_eq!(
+        rows[..5],
+        ["Pull", "Push", "Clone", "Checkout to...", "Fetch"]
+    );
 }

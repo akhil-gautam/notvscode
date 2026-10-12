@@ -9,6 +9,7 @@ use crate::{
 use nv_process::{CancelToken, StreamEnd};
 use regex::Regex;
 use std::{
+    path::Path,
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -184,6 +185,61 @@ fn needs_stash(auto_stash: bool, git: GitVersion, staged: bool, tracked_modified
     auto_stash && git < (2, 27, 0) && (staged || tracked_modified)
 }
 
+/// Run `git args` in `cwd`, streamed and cancellable, with a deadline, logged: the body of
+/// [`Repository::run_remote`], also what a clone (which has no repository yet) runs. `Cancelled`
+/// and `TimedOut` are [`ScmError::Cancelled`] and [`ScmError::Timeout`].
+pub(crate) fn stream_git(
+    cwd: &Path,
+    args: &[String],
+    p: &mut Progress,
+    timeout: Duration,
+) -> Result<Vec<u8>, ScmError> {
+    let mut cmd = nv_git::command(Some(cwd));
+    cmd.args(args);
+    let started = Instant::now();
+    let on_line = &mut *p.on_line;
+    let out = match nv_process::output_streaming(cmd, None, timeout, &p.cancel, &mut |s| on_line(s))
+    {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && cwd.is_dir() => {
+            return Err(ScmError::GitMissing);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let (status, cancelled) = match out.end {
+        StreamEnd::Exited(status) => (Some(status), false),
+        StreamEnd::Cancelled => (None, true),
+        // VS Code logs nothing for a command that never finished.
+        StreamEnd::TimedOut => (None, false),
+    };
+    if (status.is_some() || cancelled)
+        && let Some(sink) = log::sink()
+    {
+        sink.report(args, started.elapsed(), cancelled, &out.stdout, &out.stderr);
+    }
+    let Some(status) = status else {
+        return Err(if cancelled {
+            ScmError::Cancelled {
+                command: subcommand(args),
+            }
+        } else {
+            ScmError::Timeout {
+                command: subcommand(args),
+                secs: timeout.as_secs(),
+            }
+        });
+    };
+    if status.success() {
+        return Ok(out.stdout);
+    }
+    Err(ScmError::Git {
+        args: args.to_vec(),
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+    })
+}
+
 impl Repository {
     /// The one place a network git command is run: streamed, cancellable, with a deadline, and
     /// logged. `Cancelled` and `TimedOut` are [`ScmError::Cancelled`] and [`ScmError::Timeout`].
@@ -203,51 +259,7 @@ impl Repository {
         p: &mut Progress,
         timeout: Duration,
     ) -> Result<Vec<u8>, ScmError> {
-        let mut cmd = nv_git::command(Some(self.root()));
-        cmd.args(args);
-        let started = Instant::now();
-        let on_line = &mut *p.on_line;
-        let out = match nv_process::output_streaming(cmd, None, timeout, &p.cancel, &mut |s| {
-            on_line(s)
-        }) {
-            Ok(out) => out,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.root().is_dir() => {
-                return Err(ScmError::GitMissing);
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let (status, cancelled) = match out.end {
-            StreamEnd::Exited(status) => (Some(status), false),
-            StreamEnd::Cancelled => (None, true),
-            // VS Code logs nothing for a command that never finished.
-            StreamEnd::TimedOut => (None, false),
-        };
-        if (status.is_some() || cancelled)
-            && let Some(sink) = log::sink()
-        {
-            sink.report(args, started.elapsed(), cancelled, &out.stdout, &out.stderr);
-        }
-        let Some(status) = status else {
-            return Err(if cancelled {
-                ScmError::Cancelled {
-                    command: subcommand(args),
-                }
-            } else {
-                ScmError::Timeout {
-                    command: subcommand(args),
-                    secs: timeout.as_secs(),
-                }
-            });
-        };
-        if status.success() {
-            return Ok(out.stdout);
-        }
-        Err(ScmError::Git {
-            args: args.to_vec(),
-            code: status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
-        })
+        stream_git(self.root(), args, p, timeout)
     }
 
     fn version() -> GitVersion {
