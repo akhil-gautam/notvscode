@@ -86,6 +86,10 @@ impl GroupChild {
     /// that has not exited within [`REAP_WAIT`] (stuck in the kernel) is left to a later
     /// `wait`, which sweeps then.
     pub fn kill(&mut self) {
+        #[cfg(test)]
+        if tests::SIGNALS_LOST.get() {
+            return;
+        }
         if !self.finished {
             signal_group(self.child.id(), libc::SIGKILL);
         }
@@ -151,9 +155,42 @@ fn signal_group(pgid: u32, signal: libc::c_int) -> bool {
 }
 
 impl Drop for GroupChild {
+    /// Kill the group and reap the child, never blocking the dropping thread (the main
+    /// thread, when the app quits and drops its terminals and agents): a child that has not
+    /// exited within [`REAP_WAIT`] of its kill is waited for, and its group swept, on a
+    /// thread of its own.
     fn drop(&mut self) {
-        if !self.finished {
-            self.kill_and_wait();
+        if self.finished {
+            return;
+        }
+        self.kill();
+        if self.finished {
+            return;
+        }
+        let pid = self.child.id();
+        // Without a thread to spare the child stays a zombie until the app ends.
+        let _ = thread::Builder::new()
+            .name(format!("reap {pid}"))
+            .spawn(move || reap(pid));
+    }
+}
+
+/// Wait for child `pid` (whose `Child` is gone without a wait) and kill what is left of its
+/// group, as [`GroupChild::wait`] does.
+fn reap(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        let mut status = 0;
+        // SAFETY: waits for our own child, whose `Child` handle was dropped without a wait,
+        // so nothing else reaps it.
+        while unsafe { libc::waitpid(pid, &mut status, 0) } == -1
+            && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+        {}
+        for _ in 0..SWEEPS {
+            if !signal_group(pid as u32, libc::SIGKILL) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
         }
     }
 }
@@ -263,4 +300,44 @@ pub fn output_with_input(
         stdout: take(&stdout),
         stderr: take(&stderr),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The kills of this thread reach nothing: a child stuck in the kernel, which no
+        /// signal ends until it comes back.
+        pub(super) static SIGNALS_LOST: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn running(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    /// Dropping a child that does not die when killed never blocks the dropping thread (the
+    /// main thread, at quit): the child is reaped on a thread of its own once it ends.
+    #[test]
+    fn dropping_a_child_that_outlives_its_kill_does_not_wait_for_it() {
+        let child = spawn(Command::new("sleep").arg("1")).unwrap();
+        let pid = child.id();
+        SIGNALS_LOST.set(true);
+        let started = Instant::now();
+        drop(child);
+        let took = started.elapsed();
+        SIGNALS_LOST.set(false);
+        assert!(
+            took < Duration::from_millis(500),
+            "the drop waited {took:?}"
+        );
+        // Reaped once it ends: no zombie is left.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running(pid) {
+            assert!(Instant::now() < deadline, "never reaped");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

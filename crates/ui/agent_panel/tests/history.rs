@@ -7,6 +7,38 @@ use nv_threads::ThreadStore;
 use serde_json::json;
 use support::*;
 
+/// How long a command may take to write its pid once its file exists (`echo $! > file`
+/// creates the file before it writes it).
+const PID_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The pid the command wrote into `file`, failing after `wait` instead of spinning for ever
+/// when the shell never writes it.
+fn pid_in(file: &std::path::Path, wait: std::time::Duration) -> i32 {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the command never wrote its pid"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[should_panic(expected = "the command never wrote its pid")]
+fn a_pid_that_is_never_written_fails_the_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pid");
+    std::fs::write(&file, "").unwrap();
+    pid_in(&file, std::time::Duration::from_millis(50));
+}
+
 fn send(h: &mut Harness, text: &str) {
     h.focus_input();
     h.type_text(text);
@@ -225,15 +257,7 @@ fn quitting_the_app_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Test
     );
     send(&mut h, "Run it");
     h.until("the command runs", |_, _| file.exists());
-    let background: i32 = loop {
-        if let Some(pid) = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-        {
-            break pid;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
+    let background = pid_in(&file, PID_WAIT);
     let id = h.read(|p, _| p.thread().id.clone());
     h.cx.quit();
     let alive = || {
@@ -271,15 +295,7 @@ fn closing_the_panel_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Tes
     );
     send(&mut h, "Run it");
     h.until("the command runs", |_, _| file.exists());
-    let background: i32 = loop {
-        if let Some(pid) = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-        {
-            break pid;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
+    let background = pid_in(&file, PID_WAIT);
     let id = h.read(|p, _| p.thread().id.clone());
     // The window goes, and with it the panel: its session is dropped, not shut down.
     h.cx.update(|window, _| window.remove_window());
