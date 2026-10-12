@@ -99,3 +99,26 @@ fn every_implemented_default_matches_the_bundles_unless_overridden() {
         );
     }
 }
+
+/// The theme keys the shell reads at startup and on every settings change have a default here,
+/// so reading them never parses the settings schema (P7C-FWC-I7).
+#[test]
+fn the_theme_keys_have_the_bundles_defaults() {
+    let defaults = Layer::defaults().to_value();
+    for key in [
+        "window.autoDetectColorScheme",
+        "window.autoDetectHighContrast",
+        "workbench.colorTheme",
+        "workbench.preferredDarkColorTheme",
+        "workbench.preferredLightColorTheme",
+        "workbench.preferredHighContrastColorTheme",
+        "workbench.preferredHighContrastLightColorTheme",
+    ] {
+        let spec = schema::get(key).expect("a schema key");
+        assert_eq!(
+            tree_value(&defaults["tree"], key).as_ref(),
+            Some(&spec.default),
+            "{key}"
+        );
+    }
+}

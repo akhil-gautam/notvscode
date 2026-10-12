@@ -46,9 +46,17 @@ struct Schema {
     index: HashMap<String, usize>,
 }
 
+static TABLE: OnceLock<Schema> = OnceLock::new();
+
 fn schema() -> &'static Schema {
-    static ONCE: OnceLock<Schema> = OnceLock::new();
-    ONCE.get_or_init(parse)
+    TABLE.get_or_init(parse)
+}
+
+/// Whether the table has been parsed. It is big (`schema.json`, about 1 MB resident once
+/// parsed) and only the Settings editor needs it: nothing else may load it. For tests.
+#[doc(hidden)]
+pub fn is_loaded() -> bool {
+    TABLE.get().is_some()
 }
 
 /// The keys of `implemented.txt` (`//` lines are comments).

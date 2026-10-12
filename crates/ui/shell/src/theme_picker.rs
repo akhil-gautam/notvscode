@@ -221,7 +221,10 @@ impl Workbench {
                 Scope::Workspace,
                 Change::Set(key.to_string(), serde_json::json!(value)),
             )
-        } else if nv_settings::schema::get(key).is_some_and(|s| s.default.as_str() == Some(value))
+        } else if self
+            .settings
+            .default_value(key)
+            .is_some_and(|d| d.as_str() == Some(value))
             && key == theming::COLOR_THEME
         {
             (Scope::User, Change::Remove(key.to_string()))

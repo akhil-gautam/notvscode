@@ -67,6 +67,10 @@ name = "git_settings"
 path = "tests/git_settings.rs"
 
 [[test]]
+name = "schema_lazy"
+path = "tests/schema_lazy.rs"
+
+[[test]]
 name = "keyboard_ffi"
 path = "tests/keyboard_ffi.rs"
 harness = false

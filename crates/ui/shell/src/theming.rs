@@ -78,23 +78,20 @@ pub fn is_dark(appearance: WindowAppearance) -> bool {
     )
 }
 
-/// A setting's string value: the merged one, else the schema's default.
+/// A setting's string value: the merged one, whose defaults layer has every key read here
+/// (`defaults.json`). Never the settings schema: that is the Settings editor's, and parsing it
+/// would keep about 1 MB resident from the first frame.
 pub fn string_setting(store: &SettingsStore, key: &str) -> String {
+    debug_assert!(store.default_value(key).is_some(), "{key} has no default");
     store
         .value(key)
         .and_then(|v| v.as_str().map(str::to_string))
-        .or_else(|| {
-            nv_settings::schema::get(key).and_then(|s| s.default.as_str().map(str::to_string))
-        })
         .unwrap_or_default()
 }
 
 pub fn bool_setting(store: &SettingsStore, key: &str) -> bool {
-    store
-        .value(key)
-        .and_then(|v| v.as_bool())
-        .or_else(|| nv_settings::schema::get(key).and_then(|s| s.default.as_bool()))
-        .unwrap_or(false)
+    debug_assert!(store.default_value(key).is_some(), "{key} has no default");
+    store.value(key).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
 /// Which setting names the theme now, and what it says.
@@ -125,7 +122,9 @@ pub fn effective(store: &SettingsStore, appearance: WindowAppearance) -> Effecti
             .and_then(|v| v.as_str().map(str::to_string))
             .filter(|v| !looks_like_path(v) || store.workspace_file_value(key).is_none())
             .or_else(|| {
-                nv_settings::schema::get(key).and_then(|s| s.default.as_str().map(str::to_string))
+                store
+                    .default_value(key)
+                    .and_then(|v| v.as_str().map(str::to_string))
             })
             .unwrap_or_default();
     }
