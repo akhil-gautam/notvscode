@@ -1227,6 +1227,7 @@ fn a_slow_fetch_shows_the_scm_progress_while_it_runs_and_clears_it_after(cx: &mu
     assert!(during.is_some(), "the bar is drawn while the fetch runs");
     assert_eq!(notifications(&h, cx), Vec::<String>::new());
     cx.run_until_parked();
+    canceller.join().unwrap();
     assert!(
         !h.window
             .update(cx, |wb, _, _| wb.scm_progress_shown())
