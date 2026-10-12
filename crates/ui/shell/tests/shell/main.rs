@@ -1,5 +1,5 @@
 //! The shell's integration tests: one binary (a link per test file filled the disk), one
-//! module per former test file. `relative_paths` and `keyboard_ffi` stay their own binaries.
+//! module per former test file. `relative_paths`, `git_settings` and `keyboard_ffi` stay their own binaries.
 mod support;
 
 mod activity_bar;
@@ -33,7 +33,6 @@ mod folder;
 mod font_zoom;
 mod format;
 mod git_remote;
-mod git_settings;
 mod grid_view;
 mod groups;
 mod guides;

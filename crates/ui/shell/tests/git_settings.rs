@@ -1,8 +1,10 @@
 //! The `git.*` settings as nv_scm reads them (the one adapter over the app's settings), and
 //! the process-wide ones: `git.useIntegratedAskPass` and `git.useEditorAsCommitInput` decide
-//! what every git process gets in its environment. The askpass gate is process-wide: this
-//! binary has one test.
-use crate::support;
+//! what every git process gets in its environment. The askpass gate is process-wide, and any
+//! window that applies its settings resets it, so this is its own test binary with one test
+//! (in the shared `shell` binary a concurrent test would flip the gate under the assertions).
+#[path = "shell/support/mod.rs"]
+mod support;
 
 use nv_scm::Autofetch;
 use support::setup;

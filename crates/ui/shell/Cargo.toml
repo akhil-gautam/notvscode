@@ -63,6 +63,10 @@ name = "relative_paths"
 path = "tests/relative_paths.rs"
 
 [[test]]
+name = "git_settings"
+path = "tests/git_settings.rs"
+
+[[test]]
 name = "keyboard_ffi"
 path = "tests/keyboard_ffi.rs"
 harness = false
