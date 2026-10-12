@@ -691,6 +691,55 @@ fn restricting_one_empty_window_leaves_another_trusted(cx: &mut TestAppContext) 
     assert!(!window_trusted(saved, cx));
 }
 
+// P7C-FWB-2 (FWA-B1): the files a window was opened with skip the untrusted-files rules only
+// while the window has no trust decision of its own (they decide its trust then).
+
+fn documents(w: gpui::WindowHandle<nv_shell::Workbench>, cx: &mut TestAppContext) -> usize {
+    w.read_with(cx, |wb, _| {
+        wb.documents.iter().filter(|d| d.pane.is_none()).count()
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn a_restored_trusted_empty_window_asks_before_opening_an_untrusted_launch_file(
+    cx: &mut TestAppContext,
+) {
+    let (_h, env) = window(cx, "{}");
+    let loose = untrusted_file(&env);
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| {
+            s.workspace_trust
+                .set_workspace_trust(&WorkspaceId::EmptyWindow("saved".into()), true)
+        })
+    });
+    let saved = open_window(
+        cx,
+        WindowPlan {
+            open_files: vec![loose.clone()],
+            ..restored("saved")
+        },
+    );
+    assert!(window_trusted(saved, cx), "its own decision");
+    assert!(
+        saved.read_with(cx, |wb, _| wb.dialog_open()).unwrap(),
+        "the untrusted file is asked about"
+    );
+    assert_eq!(documents(saved, cx), 0, "nothing opens before the answer");
+
+    // A window without a decision opens the files it was opened with: they decide its trust.
+    let fresh = open_window(
+        cx,
+        WindowPlan {
+            open_files: vec![loose],
+            ..Default::default()
+        },
+    );
+    assert!(!window_trusted(fresh, cx));
+    assert!(!fresh.read_with(cx, |wb, _| wb.dialog_open()).unwrap());
+    assert_eq!(documents(fresh, cx), 1);
+}
+
 #[gpui::test]
 fn the_mementos_of_workspaces_that_are_gone_are_pruned(cx: &mut TestAppContext) {
     let (h, env) = window(cx, "{}");
