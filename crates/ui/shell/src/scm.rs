@@ -59,6 +59,8 @@ pub struct Scm {
     /// The network operation in flight (one at a time).
     pub(crate) remote_op: Option<crate::git_remote::RemoteOp>,
     /// The clone in flight (one at a time); it has no repository, so it is not a remote op.
+    /// The autofetch loop, while `git.autofetch` is on.
+    pub(crate) autofetch: Option<crate::git_autofetch::AutofetchRun>,
     pub(crate) clone_op: Option<crate::git_clone::CloneOp>,
     /// The checked-out branch and its upstream, and the remotes, from the last refresh (the
     /// sync item and the publish / sync button read them).
@@ -190,6 +192,7 @@ impl Workbench {
         } else if !refresh {
             self.load_branch_info(window, cx);
         }
+        self.autofetch_sync(window, cx);
         self.sync_scm_input(cx);
         self.refresh_quick_diffs(window, cx);
         self.refresh_diffs(window, cx);
@@ -387,6 +390,7 @@ impl Workbench {
                     }
                 }
                 wb.scm.touch();
+                wb.autofetch_sync(window, cx);
                 if std::mem::take(&mut wb.scm.refresh_again) {
                     wb.refresh_scm(window, cx);
                 }
@@ -511,7 +515,7 @@ impl Workbench {
         );
         ctx.set(
             "gitState",
-            if self.scm.remote_op.is_some() || self.scm.local_op.is_some() {
+            if self.scm_progress_shown() {
                 "running"
             } else {
                 "idle"

@@ -25,6 +25,7 @@ pub mod file_icons;
 pub mod focus_parts;
 pub mod folder;
 pub mod format;
+pub mod git_autofetch;
 pub mod git_clone;
 pub mod git_remote;
 mod git_settings;

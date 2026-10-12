@@ -22,6 +22,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     // The remote commands (git_remote.rs, scm.rs): git settings.
     "git.ignoreRebaseWarning",
     "git.confirmForcePush",
+    "git.autofetch",
     "git.confirmSync",
     "git.replaceTagsWhenPull",
     "git.allowForcePush",

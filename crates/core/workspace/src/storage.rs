@@ -71,6 +71,14 @@ pub struct Storage {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub never_show_again: Vec<String>,
+    /// The git extension's `autofetch.didInformUser` (its `globalState`): the question "Would
+    /// you like to periodically run git fetch?" was answered Yes or No.
+    #[serde(
+        rename = "autofetch.didInformUser",
+        deserialize_with = "lenient_bool",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub git_autofetch_informed: bool,
 }
 
 impl Storage {

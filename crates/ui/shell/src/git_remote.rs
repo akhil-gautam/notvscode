@@ -136,6 +136,8 @@ pub struct RemoteOp {
     pub kind: RemoteKind,
     pub title: String,
     pub cancel: CancelToken,
+    /// An autofetch (`{ silent: true }`): the Source Control view shows no progress for it.
+    pub silent: bool,
     notification: Option<NotificationId>,
     /// The first tick has decided whether a notification shows.
     notice_decided: bool,
@@ -146,12 +148,14 @@ pub struct RemoteOp {
 /// `showWarningMessage(msg, ...buttons)` without `modal`): the button's index goes to `then`.
 pub(crate) struct Question {
     notification: Option<NotificationId>,
+    /// The answer a closed notification gives: the index of the close-affordance button.
+    dismissed: usize,
     then: Answer,
 }
 
 type Answer = Box<dyn FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>)>;
 
-/// The answer a closed question gives: the index of its last button.
+/// The answer a closed question gives unless it names another: the index of its last button.
 const DISMISSED: usize = 2;
 
 /// The commands the question's buttons run, by button index.
@@ -448,7 +452,7 @@ impl Workbench {
     /// Whether the Source Control view shows its progress bar (`withProgress` with
     /// `ProgressLocation.SourceControl`): a network operation or a checkout or commit runs.
     pub fn scm_progress_shown(&self) -> bool {
-        self.scm.remote_op.is_some() || self.scm.local_op.is_some()
+        self.scm.remote_op.as_ref().is_some_and(|op| !op.silent) || self.scm.local_op.is_some()
     }
 
     /// Whether a network operation is running.
@@ -479,6 +483,24 @@ impl Workbench {
         &mut self,
         kind: RemoteKind,
         title: String,
+        op: impl FnOnce(&Repository, &mut Progress) -> Result<T, ScmError> + Send + 'static,
+        done: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_remote_op(kind, title, false, op, done, window, cx);
+    }
+
+    /// [`run_remote_result`](Self::run_remote_result); `silent` is the extension's
+    /// `{ silent: true }` (autofetch): no progress in the view and no refusal message, the
+    /// caller waits for the running operation instead.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_remote_op<T: Send + 'static>(
+        &mut self,
+        kind: RemoteKind,
+        title: String,
+        silent: bool,
         op: impl FnOnce(&Repository, &mut Progress) -> Result<T, ScmError> + Send + 'static,
         done: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
         + 'static,
@@ -521,6 +543,7 @@ impl Workbench {
             kind,
             title,
             cancel,
+            silent,
             notification: None,
             notice_decided: false,
             _ticker: Some(ticker),
@@ -531,8 +554,12 @@ impl Workbench {
             let result = task.await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 wb.end_remote_op();
+                let good = result.is_ok();
                 if !matches!(result, Err(ScmError::Cancelled { .. })) {
                     done(wb, result, window, cx);
+                }
+                if good {
+                    wb.autofetch_first_good_operation(window, cx);
                 }
                 wb.refresh_scm(window, cx);
                 cx.notify();
@@ -755,7 +782,7 @@ impl Workbench {
         .detach();
     }
 
-    fn write_git_setting(&mut self, key: &str, value: bool, cx: &mut Context<Self>) {
+    pub(crate) fn write_git_setting(&mut self, key: &str, value: bool, cx: &mut Context<Self>) {
         if let Err(err) = crate::settings::write_user_setting(cx, key, &value.to_string()) {
             tracing::info!(%err, key, "a git setting was not saved");
         }
@@ -1095,13 +1122,27 @@ impl Workbench {
         then: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.ask_notification(Severity::Warning, message, buttons, DISMISSED, then, cx);
+    }
+
+    /// [`ask_warning`](Self::ask_warning) with a severity and the button a closed notification
+    /// answers with (`isCloseAffordance`).
+    pub(crate) fn ask_notification(
+        &mut self,
+        severity: Severity,
+        message: &str,
+        buttons: &[&str],
+        dismissed: usize,
+        then: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(old) = self.scm.question.take()
             && let Some(id) = old.notification
         {
             self.notif.model.close(id);
         }
         let spec = NotificationSpec {
-            severity: Some(Severity::Warning),
+            severity: Some(severity),
             message: message.into(),
             actions: Actions {
                 primary: buttons
@@ -1121,6 +1162,7 @@ impl Workbench {
         let id = self.notify(spec, cx);
         self.scm.question = Some(Question {
             notification: id,
+            dismissed,
             then: Box::new(then),
         });
     }
@@ -1138,13 +1180,14 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
+        let dismissed = self
             .scm
             .question
             .as_ref()
-            .is_some_and(|q| q.notification == Some(id))
-        {
-            self.answer_question(DISMISSED, window, cx);
+            .filter(|q| q.notification == Some(id))
+            .map(|q| q.dismissed);
+        if let Some(index) = dismissed {
+            self.answer_question(index, window, cx);
         }
     }
 
