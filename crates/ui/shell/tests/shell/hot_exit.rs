@@ -1278,8 +1278,12 @@ fn a_save_right_after_open_folder_leaves_no_backup_in_either_folder(cx: &mut Tes
     assert!(store.list(&new).is_empty(), "{:?}", store.list(&new));
 }
 
+/// A backup the window never brought back stays keyed to the workspace it belongs to when the
+/// window opens a folder: VS Code reloads into the other workspace, and only
+/// `registerWorkspaceBackup`'s `migrateFrom` (a saved untitled workspace, MAIN 492393) moves a
+/// backup folder; a folder's never moves.
 #[gpui::test]
-fn a_backup_not_brought_back_follows_the_window_into_a_folder_qualified_by_its_folder(
+fn a_backup_not_brought_back_stays_with_the_empty_window_that_opens_a_folder(
     cx: &mut TestAppContext,
 ) {
     let (h, root) = with_backups(cx);
@@ -1297,11 +1301,43 @@ fn a_backup_not_brought_back_follows_the_window_into_a_folder_qualified_by_its_f
     std::fs::create_dir_all(&folder).unwrap();
     open_folder_in(window, cx, &folder);
     let new = window.update(cx, |wb, _, _| wb.backup_id()).unwrap();
-    assert_eq!(store.list(&new), [BackupKey::File(gone.clone())]);
-    assert!(store.list("w1").is_empty());
-    // Still not brought back: a clean shutdown keeps it (it is a folder window now).
+    assert!(store.list(&new).is_empty(), "{:?}", store.list(&new));
+    assert_eq!(store.list("w1"), [BackupKey::File(gone.clone())]);
+    // A clean shutdown of the folder window leaves it where it is.
     assert!(shutdown_of(window, cx, ShutdownReason::Quit).get());
-    assert_eq!(store.list(&new), [BackupKey::File(gone)]);
+    assert_eq!(store.list("w1"), [BackupKey::File(gone)]);
+}
+
+/// The same for a folder → folder switch: folder A's backup that was not brought back stays
+/// under A, and nothing of A shows in B's window.
+#[gpui::test]
+fn a_backup_not_brought_back_stays_with_its_folder_when_the_window_switches(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let (a, b) = (h.dir.join("a"), h.dir.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let a = a.canonicalize().unwrap();
+    let gone = a.join("now_a_dir");
+    std::fs::create_dir_all(&gone).unwrap();
+    let a_dir = nv_workspace::backup::folder_dir(&a);
+    let store = write_backup(
+        &root,
+        &a_dir,
+        BackupKey::File(gone.clone()),
+        "utf8",
+        "unsaved\n",
+    );
+    open_folder_in(h.window, cx, &a);
+    assert_eq!(store.list(&a_dir), [BackupKey::File(gone.clone())]);
+    open_folder_in(h.window, cx, &b);
+    wait(cx, 1500);
+    settle(cx);
+    let b_dir = h.window.update(cx, |wb, _, _| wb.backup_id()).unwrap();
+    assert_ne!(b_dir, a_dir);
+    assert!(store.list(&b_dir).is_empty(), "{:?}", store.list(&b_dir));
+    assert_eq!(store.list(&a_dir), [BackupKey::File(gone)]);
 }
 
 // R1-4: stale backups are retired after a shutdown backup, and only by a write under the

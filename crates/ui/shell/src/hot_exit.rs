@@ -530,13 +530,15 @@ impl Workbench {
     }
 
     /// The window's backup folder changed (Open Folder from an empty window, or from another
-    /// folder): its open documents keep their editors, so their backups follow. Bundle
-    /// `registerWorkspaceBackup` with a `migrate-from` folder runs `moveBackupFolder` (MAIN
-    /// 492400) for the same change of a window's workspace.
+    /// folder): its open documents keep their editors, so their backups follow.
     /// - A dirty document's text is written under the new folder again, and the old folder's
     ///   backup goes once that write completes (it is a stale backup of the document).
-    /// - A backup in the old folder that no open document stands for (one that was never
-    ///   brought back) moves to the new folder when it has no backup of that key.
+    /// - A backup that was never brought back stays where it is, with the workspace it
+    ///   belongs to, and its text no longer waits for a file here: VS Code reloads into the
+    ///   other workspace, and moves a backup folder only for `registerWorkspaceBackup`'s
+    ///   `migrateFrom` (a saved untitled workspace, MAIN 492393), never a folder's.
+    /// - Another backup in the old folder that no open dirty document stands for moves to the
+    ///   new folder when it has no backup of that key.
     pub(crate) fn backup_dir_changed(
         &mut self,
         old: &str,
@@ -568,26 +570,19 @@ impl Workbench {
                     }
                     self.schedule_backup(id, window, cx);
                 }
+                None if self.hot_exit.unrestored.remove(&from) => {
+                    if let BackupKey::File(path) = &key {
+                        let path = crate::documents::absolute_clean(path.clone());
+                        self.hot_exit.pending.remove(&path);
+                    }
+                }
                 None => {
-                    let was_unrestored = self.hot_exit.unrestored.remove(&from);
                     let open: Vec<u32> = self.documents.iter().filter_map(|d| d.untitled).collect();
                     match store.move_key(old, &new, &key, &|m| open.contains(&m)) {
                         Move::Moved(moved) => {
-                            let to = (new.clone(), moved);
-                            if was_unrestored {
-                                self.hot_exit.unrestored.insert(to);
-                            } else {
-                                self.hot_exit.owned.insert(to);
-                            }
+                            self.hot_exit.owned.insert((new.clone(), moved));
                         }
-                        Move::Superseded => {}
-                        Move::Stayed => {
-                            if was_unrestored {
-                                // The backup could not move: it stays where it is, still not
-                                // brought back.
-                                self.hot_exit.unrestored.insert(from);
-                            }
-                        }
+                        Move::Superseded | Move::Stayed => {}
                     }
                 }
             }
