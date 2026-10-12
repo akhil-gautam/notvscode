@@ -34,7 +34,8 @@ pub struct SearchQuery {
 /// scrollback. New output at the bottom pushes the screen into history without changing a
 /// row's number, so a match stays on its text while output arrives (xterm.js keeps its
 /// results as buffer rows too). Once the scrollback is full, the oldest rows fall off and
-/// every row moves up by the lines dropped; a search made after that sees it.
+/// every row moves up by the lines dropped; a search made after that sees it, and
+/// [`reanchor`] finds a stored match again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GridPoint {
     pub line: i32,
@@ -73,6 +74,46 @@ impl Match {
             end: GridPoint::of(*m.end(), history),
         }
     }
+}
+
+/// Where `current` (a match of `old`) is in `new`, a search made after more output arrived.
+/// Once the scrollback is full every new line drops the oldest and moves every row up, and
+/// `alacritty_terminal` parses on its own thread without a count of the lines scrolled, so the
+/// shift is found from the matches: the candidates are the matches of `new` at the same column
+/// and length on a row at or above the old one; each shift `k` is scored by how many of the
+/// current match's neighbours in `old` are found `k` rows up in `new`, and the best score wins,
+/// the smallest shift on a tie (the nearest row at or above the old one).
+pub fn reanchor(old: &[Match], current: Match, new: &[Match]) -> Option<Match> {
+    let span = |m: &Match| (m.end.line - m.start.line, m.end.column);
+    let at = old.binary_search_by(|m| m.start.cmp(&current.start)).ok();
+    let has = |start: GridPoint| new.binary_search_by(|m| m.start.cmp(&start)).is_ok();
+    let mut best: Option<(usize, i32, Match)> = None;
+    for c in new {
+        if c.start.column != current.start.column
+            || span(c) != span(&current)
+            || c.start.line > current.start.line
+        {
+            continue;
+        }
+        let shift = current.start.line - c.start.line;
+        let score = at.map_or(0, |i| {
+            (i.saturating_sub(2)..(i + 3).min(old.len()))
+                .filter(|&j| j != i)
+                .filter(|&j| {
+                    let start = old[j].start;
+                    start.line >= shift
+                        && has(GridPoint {
+                            line: start.line - shift,
+                            column: start.column,
+                        })
+                })
+                .count()
+        });
+        if best.is_none_or(|(s, k, _)| score > s || score == s && shift < k) {
+            best = Some((score, shift, *c));
+        }
+    }
+    best.map(|(_, _, m)| m)
 }
 
 /// The regular expression for `q`, `None` for no text or a pattern that is not one. Plain

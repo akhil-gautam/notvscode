@@ -364,12 +364,17 @@ impl Workbench {
                 None
             };
             let list = matches.clone().unwrap_or_else(|| f.matches.clone());
+            // New output may have pushed rows out of a full scrollback: the current match
+            // moved up with its text.
+            let held = f
+                .current
+                .filter(|_| stale)
+                .and_then(|m| nv_terminal::search::reanchor(&f.matches, m, &list))
+                .or(f.current.filter(|_| !stale));
             let current = match mode {
-                Mode::Next => terminal.find_next(&query, f.current),
-                Mode::Previous => terminal.find_previous(&query, f.current),
-                Mode::Refresh => f
-                    .current
-                    .filter(|m| list.binary_search_by(|x| x.start.cmp(&m.start)).is_ok()),
+                Mode::Next => terminal.find_next(&query, held),
+                Mode::Previous => terminal.find_previous(&query, held),
+                Mode::Refresh => held,
                 Mode::Incremental => match f.current {
                     None => terminal.find_previous(&query, None),
                     Some(prev) => list

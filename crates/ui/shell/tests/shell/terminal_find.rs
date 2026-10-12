@@ -430,3 +430,58 @@ fn output_between_searches_keeps_the_current_match_and_stepping_continues(cx: &m
     cx.run_until_parked();
     assert_eq!(state(&h, cx).0.as_deref(), Some("3 of 3"));
 }
+
+/// Once the scrollback is full every new line moves every stored row up: the refresh finds the
+/// current match again by its place among the others, and the next step goes on from it.
+#[gpui::test]
+fn a_full_scrollback_keeps_the_current_match_and_stepping_continues(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(r#"{"terminal.integrated.scrollback": 30}"#))
+                .unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    let hits = [60, 61, 64, 70, 71, 72, 77, 85, 86, 90, 95, 96, 99];
+    let line = |i: usize| {
+        if hits.contains(&i) {
+            format!("hit {i}\r\n")
+        } else {
+            format!("fill {i}\r\n")
+        }
+    };
+    feed(&h, cx, &(0..100).map(line).collect::<String>());
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    assert!(state(&h, cx).1 >= 6, "hits are found");
+    // Back three matches from the last: the current one.
+    for _ in 0..3 {
+        cx.simulate_keystrokes(h.any, "enter");
+    }
+    cx.run_until_parked();
+    let before = state(&h, cx).0.unwrap();
+    let total = state(&h, cx).1;
+    let at: usize = before.split(' ').next().unwrap().parse().unwrap();
+    assert_eq!(at, total - 3);
+    // Three more lines scroll three rows out; no hit among them.
+    feed(&h, cx, &(100..103).map(line).collect::<String>());
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(
+        state(&h, cx).0.as_deref(),
+        Some(format!("{at} of {total}").as_str()),
+        "the same match is current"
+    );
+    // Find Next goes on to the following one.
+    cx.simulate_keystrokes(h.any, "shift-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        state(&h, cx).0.as_deref(),
+        Some(format!("{} of {total}", at + 1).as_str())
+    );
+}

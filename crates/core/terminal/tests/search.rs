@@ -338,3 +338,42 @@ fn scroll_to_follows_a_match_after_output() {
     let line = first.start.line - history;
     assert!(line >= -offset && line <= 3 - offset, "{offset} {first:?}");
 }
+
+#[test]
+fn a_current_match_is_found_again_after_output_pushes_rows_out_of_a_full_scrollback() {
+    use nv_terminal::search::reanchor;
+    let mut t = term(20, 5, 20);
+    // Matches at irregular lines; the scrollback (20 lines) is full long before the end.
+    let hits = [3, 4, 9, 10, 11, 17, 24, 25, 31, 36, 37, 40];
+    let feed = |t: &mut Terminal, from: usize, to: usize| {
+        for i in from..to {
+            let line = if hits.contains(&i) {
+                format!("hit {i}")
+            } else {
+                format!("....{i}")
+            };
+            t.feed(format!("{line}\r\n").as_bytes());
+        }
+    };
+    feed(&mut t, 0, 38);
+    assert_eq!(history(&t), 20, "the scrollback is full");
+    let old = t.find_all(&q("hit"));
+    let current = old[old.len() / 2];
+    // Three more lines: every stored row is three too low.
+    feed(&mut t, 38, 41);
+    let new = t.find_all(&q("hit"));
+    assert!(
+        !new.iter().any(|m| m.start == current.start)
+            || new.iter().any(|m| m.start.line == current.start.line),
+        "rows moved"
+    );
+    let found = reanchor(&old, current, &new).expect("the match is still in the buffer");
+    assert_eq!(found.start.line, current.start.line - 3);
+    // Nothing moved: it stays where it is.
+    assert_eq!(reanchor(&new, found, &new), Some(found));
+    // A match that fell out of the buffer is not invented.
+    let first = old[0];
+    feed(&mut t, 41, 70);
+    let later = t.find_all(&q("hit"));
+    assert!(reanchor(&old, first, &later).is_none_or(|m| m.start.line < first.start.line));
+}
