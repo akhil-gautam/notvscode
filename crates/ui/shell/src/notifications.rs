@@ -414,11 +414,23 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_notification_row(id, window, cx) {
+            self.question_dismissed(id, window, cx);
+        }
+    }
+
+    /// Close `id` and move the focus on; `false` if it was not there.
+    fn close_notification_row(
+        &mut self,
+        id: NotificationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let next = (self.notif.focused == Some(id))
             .then(|| self.neighbour_of(id))
             .flatten();
         if !self.notif.model.close(id) {
-            return;
+            return false;
         }
         self.pump_notifications(cx);
         // The row that had the keys went away: the next row takes them, else the editor.
@@ -433,6 +445,7 @@ impl Workbench {
                 }
             }
         }
+        true
     }
 
     /// The row to move to when `id` goes away: the next one in the list, else the previous.
@@ -484,7 +497,8 @@ impl Workbench {
             self.run_notification_closure(run, window, cx);
         }
         if !keep {
-            self.close_notification(id, window, cx);
+            // Answered by the button, not dismissed.
+            self.close_notification_row(id, window, cx);
         }
     }
 
@@ -745,8 +759,12 @@ impl Workbench {
 
     fn clear_all_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hide_notification_center(window, cx);
+        let question = self.open_question_notification();
         self.notif.model.clear_all();
         self.pump_notifications(cx);
+        if let Some(id) = question {
+            self.question_dismissed(id, window, cx);
+        }
     }
 
     // ---- focus ----

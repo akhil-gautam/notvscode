@@ -154,6 +154,9 @@ pub(crate) struct Question {
 
 type Answer = Box<dyn FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>)>;
 
+/// The answer a closed question gives: the index of its last button.
+const DISMISSED: usize = 2;
+
 /// The commands the question's buttons run, by button index.
 const ANSWER_COMMANDS: [&str; 3] = ["nv.git.answer.0", "nv.git.answer.1", "nv.git.answer.2"];
 
@@ -1113,7 +1116,6 @@ impl Workbench {
         let spec = NotificationSpec {
             severity: Some(Severity::Warning),
             message: message.into(),
-            sticky: true,
             actions: Actions {
                 primary: buttons
                     .iter()
@@ -1134,6 +1136,29 @@ impl Workbench {
             notification: id,
             then: Box::new(then),
         });
+    }
+
+    pub(crate) fn open_question_notification(&self) -> Option<NotificationId> {
+        self.scm.question.as_ref().and_then(|q| q.notification)
+    }
+
+    /// The notification `id` was closed without a button: if it is the open question, it is
+    /// answered with its last button (for the rebased question "Don't Pull", as the extension
+    /// takes a dismissed message for `false`).
+    pub(crate) fn question_dismissed(
+        &mut self,
+        id: NotificationId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .scm
+            .question
+            .as_ref()
+            .is_some_and(|q| q.notification == Some(id))
+        {
+            self.answer_question(DISMISSED, window, cx);
+        }
     }
 
     /// A button of the open question was pressed.

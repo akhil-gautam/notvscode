@@ -808,6 +808,73 @@ fn a_rebased_branch_asks_in_a_warning_notification_and_dont_pull_pulls_nothing(
     assert!(notifications(&h, cx).is_empty(), "the question closed");
 }
 
+/// Close the notification whose message contains `needle` the way the close button does.
+fn dismiss(h: &Harness, cx: &mut TestAppContext, needle: &str) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            let id = wb
+                .notifications()
+                .items()
+                .iter()
+                .find(|n| n.raw_message().contains(needle))
+                .map(|n| n.id())
+                .unwrap_or_else(|| panic!("no notification {needle:?}"));
+            wb.close_notification(id, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_rebased_question_is_not_sticky(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    rebased_repo(&h, cx, root.path());
+    run(&h, cx, "git.pull");
+    ask_open(&h, cx);
+    let sticky = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .find(|n| n.raw_message().contains("might have been rebased"))
+                .map(|n| n.sticky())
+        })
+        .unwrap();
+    assert_eq!(sticky, Some(false), "a warning with buttons times out");
+}
+
+#[gpui::test]
+fn dismissing_the_rebased_question_during_sync_skips_the_pull_but_still_pushes(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let root = scratch();
+    rebased_repo(&h, cx, root.path());
+    run(&h, cx, "git.sync");
+    assert!(cx.pending_prompt().is_some(), "the sync confirmation");
+    cx.simulate_prompt_answer("OK");
+    ask_open(&h, cx);
+    dismiss(&h, cx, "might have been rebased");
+    until(&h, cx, "the push ran", |h, cx| log_has(h, cx, "> git push"));
+    assert!(!h.dir.join("b.txt").exists(), "nothing was pulled");
+}
+
+#[gpui::test]
+fn dismissing_the_rebased_question_during_a_pull_pulls_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    rebased_repo(&h, cx, root.path());
+    run(&h, cx, "git.pull");
+    ask_open(&h, cx);
+    dismiss(&h, cx, "might have been rebased");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(!h.dir.join("b.txt").exists());
+    assert!(!log_has(&h, cx, "> git pull"));
+}
+
 #[gpui::test]
 fn pull_after_the_rebased_question_pulls(cx: &mut TestAppContext) {
     let h = setup(cx);
