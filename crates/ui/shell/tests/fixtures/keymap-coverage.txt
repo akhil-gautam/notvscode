@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 384 implemented, 620 deferred
-# when keys: 138 implemented, 298 deferred
+# commands: 387 implemented, 617 deferred
+# when keys: 140 implemented, 296 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -349,8 +349,11 @@ implemented workbench.action.terminal.focusPrevious
 implemented workbench.action.terminal.focusPreviousPane
 implemented workbench.action.terminal.focusTabs
 implemented workbench.action.terminal.hideFind
+implemented workbench.action.terminal.killActiveTab
 implemented workbench.action.terminal.new
+implemented workbench.action.terminal.openNativeConsole
 implemented workbench.action.terminal.paste
+implemented workbench.action.terminal.renameActiveTab
 implemented workbench.action.terminal.scrollDown
 implemented workbench.action.terminal.scrollDownPage
 implemented workbench.action.terminal.scrollToBottom
@@ -964,12 +967,9 @@ deferred workbench.action.terminal.focusHover
 deferred workbench.action.terminal.goToRecentDirectory
 deferred workbench.action.terminal.hideSuggestWidget
 deferred workbench.action.terminal.hideSuggestWidgetAndNavigateHistory
-deferred workbench.action.terminal.killActiveTab
 deferred workbench.action.terminal.killEditor
 deferred workbench.action.terminal.newInNewWindow
 deferred workbench.action.terminal.openDetectedLink
-deferred workbench.action.terminal.openNativeConsole
-deferred workbench.action.terminal.renameActiveTab
 deferred workbench.action.terminal.resizePaneDown
 deferred workbench.action.terminal.resizePaneLeft
 deferred workbench.action.terminal.resizePaneRight
@@ -1124,6 +1124,8 @@ when-implemented terminalHasBeenCreated
 when-implemented terminalIsOpen
 when-implemented terminalProcessSupported
 when-implemented terminalSplitPaneActive
+when-implemented terminalTabsFocus
+when-implemented terminalTabsSingularSelection
 when-implemented terminalTextSelected
 when-implemented terminalTextSelectedInFocused
 when-implemented textCompareEditorActive
@@ -1415,8 +1417,6 @@ when-deferred terminalEditorFocus
 when-deferred terminalShellIntegrationEnabled
 when-deferred terminalShellType
 when-deferred terminalSuggestWidgetVisible
-when-deferred terminalTabsFocus
-when-deferred terminalTabsSingularSelection
 when-deferred terminalWebExtensionContributedProfile
 when-deferred testing.canRefresh
 when-deferred testing.hasAnyResults

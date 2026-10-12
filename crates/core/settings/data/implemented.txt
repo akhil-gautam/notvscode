@@ -116,6 +116,7 @@ security.workspace.trust.emptyWindow
 security.workspace.trust.enabled
 security.workspace.trust.startupPrompt
 security.workspace.trust.untrustedFiles
+terminal.external.osxExec
 terminal.integrated.allowChords
 terminal.integrated.allowInUntrustedWorkspace
 terminal.integrated.allowedLinkSchemes

@@ -16,6 +16,11 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "problems.sortOrder",
     "workbench.panel.markers.view",
     "submenu.problems.filter",
+    // Terminal actions (terminal_actions.rs): the settings Select Default Profile writes and
+    // Open New External Terminal reads.
+    "terminal.external.osxExec",
+    "terminal.integrated.profiles.osx",
+    "terminal.integrated.defaultProfile.osx",
     // The sync item and the Source Control "..." menu (scm_sync.rs, statusbar.rs,
     // context_menus.rs): a setting, a status entry id and the git extension's menu ids.
     "git.enableStatusBarSync",

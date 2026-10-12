@@ -104,6 +104,9 @@ pub struct TerminalInstance {
     _subscription: Subscription,
     /// Its find widget, made when it is first opened.
     pub find: Option<crate::terminal_find::TerminalFind>,
+    /// The name the user gave it (`workbench.action.terminal.rename`): the tab shows it in
+    /// place of the program's title until it is reset.
+    pub title_override: Option<String>,
 }
 
 impl TerminalInstance {
@@ -117,6 +120,9 @@ impl TerminalInstance {
     /// The tab label, VS Code's default `terminal.integrated.tabs.title` (`${process}`): the
     /// program's title or foreground process, else the shell's name.
     pub fn title(&self, cx: &App) -> String {
+        if let Some(name) = &self.title_override {
+            return name.clone();
+        }
         self.view.read(cx).title().unwrap_or_else(|| {
             std::path::Path::new(&self.launch.program)
                 .file_name()
@@ -302,12 +308,17 @@ impl Workbench {
 
     /// The launch for a new terminal, from the login shell's environment when it has been
     /// read, and the home folder links resolve `~` against.
-    fn terminal_launch(&self, cx: &App) -> (Launch, Option<std::path::PathBuf>) {
+    /// What a terminal's launch depends on besides the settings.
+    pub(crate) fn terminal_launch_context(&self, cx: &App) -> LaunchContext {
         let env = match cx.try_global::<ShellEnvProbe>() {
             Some(probe) => probe.0.env().cloned(),
             None => shell_env::resolved().cloned(),
         };
-        let ctx = LaunchContext::with_env(self.folder.clone(), env!("CARGO_PKG_VERSION"), env);
+        LaunchContext::with_env(self.folder.clone(), env!("CARGO_PKG_VERSION"), env)
+    }
+
+    fn terminal_launch(&self, cx: &App) -> (Launch, Option<std::path::PathBuf>) {
+        let ctx = self.terminal_launch_context(cx);
         (
             default_launch(&self.settings.settings().terminal, &ctx)
                 .allowed(self.terminal_allowed()),
@@ -367,6 +378,7 @@ impl Workbench {
             _wait: None,
             _subscription: subscription,
             find: None,
+            title_override: None,
         };
         let group = self.terminals.active_group;
         match self.terminals.groups.get_mut(group) {
@@ -669,6 +681,11 @@ impl Workbench {
         );
         let focused = self.terminals.focused(cx);
         ctx.set_bool("terminalFocus", focused.is_some());
+        // The tabs list has the keyboard; it always has a single selection.
+        let tabs =
+            self.tabs_focused && self.panel_visible && self.panel_view == PanelView::Terminal;
+        ctx.set_bool("terminalTabsFocus", tabs);
+        ctx.set_bool("terminalTabsSingularSelection", tabs);
         // Focus inside the terminal includes its find widget's input.
         ctx.set_bool(
             "terminalFocusInAny",

@@ -57,6 +57,24 @@ impl TerminalView {
         self.send_input(prepare_text(text).into_bytes(), cx);
     }
 
+    /// `ITerminalInstance.sendText(text, shouldExecute, bracketedPasteMode)`: the text for the
+    /// program, in brackets when `bracketed` and the program turned bracketed paste on (what
+    /// the `ignoreBracketedPasteMode` setting says is not looked at, as in VS Code), line
+    /// breaks as Enter, and Enter at the end when `execute`.
+    pub fn send_text_to_run(
+        &mut self,
+        text: &str,
+        execute: bool,
+        bracketed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let bracketed = bracketed && self.terminal.mode().contains(TermMode::BRACKETED_PASTE);
+        self.send_input(
+            nv_terminal::input::send_text_bytes(text, execute, bracketed),
+            cx,
+        );
+    }
+
     pub(crate) fn on_key_down(
         &mut self,
         ev: &KeyDownEvent,

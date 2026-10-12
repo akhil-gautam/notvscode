@@ -85,6 +85,13 @@ pub enum InputPurpose {
     RenameBranch {
         existing: Vec<String>,
     },
+    /// `workbench.action.terminal.rename` / `renameActiveTab`: the new name of terminal `id`;
+    /// an empty name resets it when `reset_on_empty` (the tab's inline editor), else nothing
+    /// happens (the `Rename...` input box).
+    TerminalName {
+        id: u32,
+        reset_on_empty: bool,
+    },
     /// `git.addRemote`'s name box, for the remote at `url`; `existing` are the names in use.
     RemoteName {
         url: String,
@@ -273,6 +280,7 @@ impl Workbench {
         }
         if self.panel_visible
             && (*handle == self.panel_focus
+                || *handle == self.tabs_focus
                 || self
                     .terminals
                     .all()
@@ -392,6 +400,11 @@ impl Workbench {
                 InputPurpose::RemoteName { existing, .. } => {
                     Some(crate::git_remote::remote_name_message(&query, existing))
                 }
+                InputPurpose::TerminalName {
+                    reset_on_empty: true,
+                    ..
+                } => Some(crate::terminal_actions::name_message(&query)),
+                InputPurpose::TerminalName { .. } => None,
                 InputPurpose::CommitMessage { .. } | InputPurpose::TrustedPath { .. } => None,
                 InputPurpose::StashMessage { .. }
                 | InputPurpose::TagName
@@ -608,6 +621,9 @@ impl Workbench {
                 existing,
                 then,
             } => self.remote_name_entered(&text, url, &existing, then, window, cx),
+            InputPurpose::TerminalName { id, reset_on_empty } => {
+                self.terminal_name_entered(id, text, reset_on_empty, cx)
+            }
             InputPurpose::TrustedPath { old } => {
                 let text = text.trim();
                 if !text.is_empty() {

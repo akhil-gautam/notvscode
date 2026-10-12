@@ -109,6 +109,7 @@ mod tab_decorations;
 mod tab_modes;
 mod tabs;
 mod terminal;
+mod terminal_actions;
 mod terminal_find;
 mod theme_keys;
 mod theme_picker;

@@ -225,6 +225,23 @@ pub fn prepare_text(text: &str) -> String {
     text.replace("\r\n", "\r").replace('\n', "\r")
 }
 
+/// `ITerminalInstance.sendText(text, shouldExecute, bracketedPasteMode)`: with `bracketed` the
+/// text is first wrapped in `ESC[200~ … ESC[201~` (the caller says whether the program turned
+/// bracketed paste on; no escape is replaced inside, unlike a paste), then every line break
+/// becomes `\r`, then `\r` is added when `execute` and the text does not end with one.
+pub fn send_text_bytes(text: &str, execute: bool, bracketed: bool) -> Vec<u8> {
+    let mut text = if bracketed {
+        format!("{ESC}[200~{text}{ESC}[201~")
+    } else {
+        text.to_string()
+    };
+    text = prepare_text(&text);
+    if execute && !text.ends_with('\r') {
+        text.push('\r');
+    }
+    text.into_bytes()
+}
+
 /// What to do with a paste before it is sent (VS Code `shouldPasteMultiline`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PasteCheck {

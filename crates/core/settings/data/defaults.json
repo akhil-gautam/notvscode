@@ -115,6 +115,7 @@
 "security.workspace.trust.enabled":true,
 "security.workspace.trust.startupPrompt":"never",
 "security.workspace.trust.untrustedFiles":"prompt",
+"terminal.external.osxExec":"Terminal.app",
 "terminal.integrated.allowChords":true,
 "terminal.integrated.allowInUntrustedWorkspace":false,
 "terminal.integrated.allowedLinkSchemes":["file","http","https","mailto","vscode","vscode-insiders"],

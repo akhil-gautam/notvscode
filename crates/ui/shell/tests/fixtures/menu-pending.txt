@@ -48,7 +48,5 @@ workbench.action.replaceInFiles
 workbench.action.tasks.build
 workbench.action.tasks.runTask
 workbench.action.terminal.newInNewWindow
-workbench.action.terminal.runActiveFile
-workbench.action.terminal.runSelectedText
 workbench.action.toggleDevTools
 workbench.action.toggleMultiCursorModifier

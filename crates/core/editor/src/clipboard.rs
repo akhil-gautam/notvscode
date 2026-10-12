@@ -41,6 +41,17 @@ impl Editor {
         }
     }
 
+    /// `workbench.action.terminal.runSelectedText`: the primary selection's text; with an empty
+    /// selection, the trimmed text of the line its anchor is on.
+    pub fn text_to_run(&self) -> String {
+        let sel = self.selections.primary();
+        if sel.is_empty() {
+            let row = self.row_of(sel.anchor);
+            return self.line_text(row).trim().to_string();
+        }
+        self.rope().slice(sel.range()).into_owned()
+    }
+
     /// Cmd+X: copy, then delete each selection (VS Code `cut`). An empty selection deletes
     /// its line and line break, the last line from the end of the line above unless an
     /// earlier range already ends on it. Each cursor lands at the start of its range.

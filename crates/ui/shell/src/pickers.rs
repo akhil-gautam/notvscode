@@ -121,6 +121,8 @@ pub enum PickAction {
     Remote(crate::git_remote::RemoteChoice),
     /// A row of one of the history pickers (stashes, tags).
     History(crate::git_history::HistoryChoice),
+    /// A row of Select Default Profile.
+    TerminalProfile(nv_terminal::profiles::AvailableProfile),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -810,6 +812,10 @@ impl Workbench {
                 self.run_history_choice(choice, window, cx);
                 return;
             }
+            PickAction::TerminalProfile(profile) => {
+                self.set_default_terminal_profile(&profile, window, cx);
+                return;
+            }
             _ => {}
         }
         self.run_pick_action(doc, item.action, window, cx);
@@ -829,6 +835,7 @@ impl Workbench {
             PickAction::Nothing
             | PickAction::ShowOutput(_)
             | PickAction::Remote(_)
+            | PickAction::TerminalProfile(_)
             | PickAction::History(_) => {}
             PickAction::SetLanguage(id) => self.choose_language(doc, id, cx),
             PickAction::AutoDetect => self.auto_detect_language(doc, cx),

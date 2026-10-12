@@ -23,6 +23,11 @@ const OVERRIDES: &[(&str, &str)] = &[
         "the bundle's default is `void 0` (none); the reader keeps \"\" for none",
     ),
     (
+        "terminal.external.osxExec",
+        "the bundle's schema default is null, filled in at run time with the platform's terminal \
+         (`getDefaultTerminalForPlatforms`: Terminal.app on macOS)",
+    ),
+    (
         "terminal.integrated.profiles.osx",
         "the bundle's icons are codicon ids the generator cannot evaluate (null in the schema); \
          the paths and arguments are the same",

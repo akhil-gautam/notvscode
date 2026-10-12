@@ -93,6 +93,7 @@ pub mod suggest_accept;
 pub mod suggest_details;
 pub mod tab_decorations;
 pub mod tab_modes;
+pub mod terminal_actions;
 pub mod terminal_find;
 pub mod terminal_panel;
 pub mod theme_ext;
@@ -133,7 +134,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 202] = [
+pub const CONTEXT_KEYS: [&str; 204] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -280,6 +281,8 @@ pub const CONTEXT_KEYS: [&str; 202] = [
     "terminalIsOpen",
     "terminalFocus",
     "terminalFocusInAny",
+    "terminalTabsFocus",
+    "terminalTabsSingularSelection",
     "terminalFindVisible",
     "terminalFindFocused",
     "terminalFindInputFocused",
