@@ -1173,12 +1173,66 @@ fn a_slow_fetch_shows_no_progress_notification(cx: &mut TestAppContext) {
                 window,
                 cx,
             );
-            wb.remote_progress_tick(None, cx);
-            wb.remote_progress_tick(Some("Receiving objects".into()), cx);
+            wb.remote_progress_tick(cx);
         })
         .unwrap();
     assert_eq!(notifications(&h, cx), Vec::<String>::new());
     cancel_and_finish(&h, cx);
+}
+
+#[gpui::test]
+fn a_slow_fetch_shows_the_scm_progress_while_it_runs_and_clears_it_after(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    slow_origin(&h, cx, root.path());
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    assert!(
+        !h.window
+            .update(cx, |wb, _, _| wb.scm_progress_shown())
+            .unwrap()
+    );
+    assert!(h.bounds(cx, "scm-progress").is_none(), "idle: no bar");
+    let token = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            wb.remote_cancel_token().expect("running")
+        })
+        .unwrap();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.scm_progress_shown())
+            .unwrap()
+    );
+    // The frame drawn while it runs has the bar. A frame is drawn directly: parking would run
+    // the fetch (inline in the test executor) to its end first.
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let during = vcx.debug_bounds("scm-progress");
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        token.cancel();
+    });
+    assert!(during.is_some(), "the bar is drawn while the fetch runs");
+    assert_eq!(notifications(&h, cx), Vec::<String>::new());
+    cx.run_until_parked();
+    assert!(
+        !h.window
+            .update(cx, |wb, _, _| wb.scm_progress_shown())
+            .unwrap()
+    );
+    assert!(h.bounds(cx, "scm-progress").is_none(), "gone after it ends");
 }
 
 #[gpui::test]
@@ -1200,7 +1254,7 @@ fn sync_with_support_cancellation_shows_the_cancellable_notification(cx: &mut Te
                 window,
                 cx,
             );
-            wb.remote_progress_tick(None, cx);
+            wb.remote_progress_tick(cx);
         })
         .unwrap();
     let shown: Vec<(String, Vec<String>)> = h
@@ -1241,7 +1295,7 @@ fn sync_with_support_cancellation_shows_the_cancellable_notification(cx: &mut Te
                 window,
                 cx,
             );
-            wb.remote_progress_tick(None, cx);
+            wb.remote_progress_tick(cx);
         })
         .unwrap();
     assert_eq!(notifications(&h, cx), Vec::<String>::new());
@@ -1249,7 +1303,7 @@ fn sync_with_support_cancellation_shows_the_cancellable_notification(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_progress_tick_changes_nothing_when_the_message_is_unchanged(cx: &mut TestAppContext) {
+fn a_progress_tick_redraws_nothing_when_no_notification_shows(cx: &mut TestAppContext) {
     let h = setup(cx);
     let root = scratch();
     slow_origin(&h, cx, root.path());
@@ -1264,15 +1318,9 @@ fn the_progress_tick_changes_nothing_when_the_message_is_unchanged(cx: &mut Test
                 window,
                 cx,
             );
-            [
-                wb.remote_progress_tick(None, cx),
-                wb.remote_progress_tick(Some("Receiving objects".into()), cx),
-                wb.remote_progress_tick(Some("Receiving objects".into()), cx),
-                wb.remote_progress_tick(None, cx),
-                wb.remote_progress_tick(Some("Resolving deltas".into()), cx),
-            ]
+            [wb.remote_progress_tick(cx), wb.remote_progress_tick(cx)]
         })
         .unwrap();
-    assert_eq!(ticks, [false, true, false, false, true]);
+    assert_eq!(ticks, [false, false]);
     cancel_and_finish(&h, cx);
 }

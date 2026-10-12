@@ -33,7 +33,7 @@ use nv_workspace::notifications::{
 use regex::Regex;
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
     time::Duration,
 };
 
@@ -120,7 +120,6 @@ pub const CANCEL_COMMAND: &str = "nv.git.cancelRemoteOperation";
 /// How long an operation runs before its progress notification shows, and how often the
 /// latest progress line is taken up after that.
 pub const PROGRESS_DELAY: Duration = Duration::from_millis(500);
-pub const PROGRESS_TICK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteKind {
@@ -137,8 +136,6 @@ pub struct RemoteOp {
     pub kind: RemoteKind,
     pub title: String,
     pub cancel: CancelToken,
-    /// The latest progress line git printed.
-    pub last_line: String,
     notification: Option<NotificationId>,
     /// The first tick has decided whether a notification shows.
     notice_decided: bool,
@@ -441,14 +438,10 @@ impl Workbench {
         !matches!(self.scm.status, ScmStatus::Restricted)
     }
 
-    /// The running operation's title and latest progress line, for the status bar.
-    pub fn remote_progress(&self) -> Option<String> {
-        let op = self.scm.remote_op.as_ref()?;
-        Some(if op.last_line.is_empty() {
-            op.title.clone()
-        } else {
-            format!("{}: {}", op.title, op.last_line)
-        })
+    /// Whether the Source Control view shows its progress bar (`withProgress` with
+    /// `ProgressLocation.SourceControl`): a network operation or a checkout or commit runs.
+    pub fn scm_progress_shown(&self) -> bool {
+        self.scm.remote_op.is_some() || self.scm.local_op.is_some()
     }
 
     /// Whether a network operation is running.
@@ -494,15 +487,12 @@ impl Workbench {
             return;
         }
         let cancel = CancelToken::new();
-        let latest: Arc<Mutex<Option<String>>> = Arc::default();
         let scope = self.git_log_scope();
-        let (progress_cancel, progress_latest) = (cancel.clone(), latest.clone());
+        let progress_cancel = cancel.clone();
         let task = cx.background_executor().spawn(async move {
             scope.run(|| {
-                let mut on_line = |line: &str| {
-                    *progress_latest.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(line.to_string());
-                };
+                // The progress lines go to the Git channel (the log); nothing else shows them.
+                let mut on_line = |_: &str| {};
                 let mut progress = Progress {
                     cancel: progress_cancel,
                     on_line: &mut on_line,
@@ -513,28 +503,21 @@ impl Workbench {
         let ticker = cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor().clone();
             executor.timer(PROGRESS_DELAY).await;
-            loop {
-                let line = latest.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if update_workbench(&this, cx, |wb, _, cx| {
-                    wb.remote_progress_tick(line, cx);
-                })
-                .await
-                .is_none()
-                {
-                    return;
-                }
-                executor.timer(PROGRESS_TICK).await;
-            }
+            update_workbench(&this, cx, |wb, _, cx| {
+                wb.remote_progress_tick(cx);
+            })
+            .await;
         });
         self.scm.remote_op = Some(RemoteOp {
             kind,
             title,
             cancel,
-            last_line: String::new(),
             notification: None,
             notice_decided: false,
             _ticker: Some(ticker),
         });
+        // The Source Control view's progress bar starts.
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, move |wb, window, cx| {
@@ -577,9 +560,10 @@ impl Workbench {
     /// Take up the newest progress line. VS Code shows an operation's progress in the Source
     /// Control view and on the spinning sync item, and raises a notification only for a sync
     /// with `git.supportCancellation` on ("Syncing. Cancelling may cause serious damages to
-    /// the repository", with Cancel; `_sync`, bundle offset ~540914). Returns whether anything
-    /// changed, so the window is redrawn only then.
-    pub fn remote_progress_tick(&mut self, line: Option<String>, cx: &mut Context<Self>) -> bool {
+    /// the repository", with Cancel; `_sync`, bundle offset ~540914). A tick only decides
+    /// whether that notification shows: git's progress lines are not displayed anywhere, so
+    /// they redraw nothing. Returns whether anything changed, so the window is redrawn only then.
+    pub fn remote_progress_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let wants_notification = self
             .scm
             .remote_op
@@ -590,12 +574,6 @@ impl Workbench {
             return false;
         };
         let mut changed = false;
-        if let Some(line) = line
-            && op.last_line != line
-        {
-            op.last_line = line;
-            changed = true;
-        }
         op.notice_decided = true;
         if wants_notification {
             let spec = NotificationSpec {

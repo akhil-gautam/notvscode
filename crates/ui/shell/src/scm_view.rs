@@ -493,10 +493,25 @@ impl Workbench {
             .min_h_0()
             .flex()
             .flex_col()
+            .relative()
             .child(header)
             .child(input)
             .children(button)
             .child(list)
+            // `withProgress({location: SourceControl})`: a thin bar along the top of the view
+            // while an operation runs.
+            .when(self.scm_progress_shown(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "scm-progress".into())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(2.))
+                        .bg(color(t, "progressBar.background")),
+                )
+            })
             .into_any_element()
     }
 
