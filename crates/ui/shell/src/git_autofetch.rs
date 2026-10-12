@@ -2,9 +2,11 @@
 //! `extensions/git/dist/main.js` offset 451175): while `git.autofetch` is `true` or `"all"`, a
 //! silent `git fetch` (`fetch --all` for `"all"`) runs when the window is focused and no git
 //! operation runs, then waits `git.autofetchPeriod` seconds (default 180). An authentication
-//! failure stops it until the settings change. Off by default.
+//! failure stops it until `git.autofetch` itself changes (`AutoFetcher.disable`); a status
+//! refresh, another setting or a focus change does not start it again. Off by default.
 //!
-//! After the first successful remote operation with `git.autofetch` off, an information message
+//! After the first successful remote operation of a window's session with `git.autofetch` off,
+//! (once: the bundle's `once`, so "Ask Me Later" means the next session) an information message
 //! asks whether to turn it on ("Yes" writes the user setting; "No", or closing the message,
 //! and "Yes" remember the answer; "Ask Me Later" does not).
 //!
@@ -54,6 +56,7 @@ impl Workbench {
     /// when the settings apply and when the repository opens.
     pub fn autofetch_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = self.git_settings().autofetch != Autofetch::Off
+            && !self.scm.autofetch_auth_stopped
             && self.git_allowed()
             && self.scm.repository().is_some();
         if !wanted {
@@ -75,7 +78,11 @@ impl Workbench {
                     Some(Step::Fetching(done)) => {
                         // Cancelled (the sender dropped) counts as finished.
                         if done.await == Ok(true) {
-                            update_workbench(&this, cx, |wb, _, _| wb.scm.autofetch = None).await;
+                            update_workbench(&this, cx, |wb, _, _| {
+                                wb.scm.autofetch = None;
+                                wb.scm.autofetch_auth_stopped = true;
+                            })
+                            .await;
                             return;
                         }
                         let secs = update_workbench(&this, cx, |wb, _, _| {
@@ -89,6 +96,16 @@ impl Workbench {
             }
         });
         self.scm.autofetch = Some(AutofetchRun { _task: task });
+    }
+
+    /// `onConfiguration`: a changed `git.autofetch` (and only that) lifts an authentication
+    /// stop. Called when the settings apply, before [`autofetch_sync`](Self::autofetch_sync).
+    pub(crate) fn autofetch_setting_applied(&mut self) {
+        let now = self.git_settings().autofetch;
+        if self.scm.autofetch_seen != Some(now) {
+            self.scm.autofetch_seen = Some(now);
+            self.scm.autofetch_auth_stopped = false;
+        }
     }
 
     fn autofetch_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Step {
@@ -143,6 +160,9 @@ impl Workbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if std::mem::replace(&mut self.scm.autofetch_asked, true) {
+            return;
+        }
         let informed = crate::folder::storage(cx).is_some_and(|s| s.git_autofetch_informed);
         let enabled = self.git_settings().autofetch != Autofetch::Off;
         if enabled && !informed {

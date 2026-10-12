@@ -111,10 +111,46 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_git_result(
+            local,
+            op,
+            |wb, result, window, cx| match result {
+                Ok(()) => done(wb, window, cx),
+                Err(err) => wb.show_error(err.to_string()),
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// The one runner of local git operations. With `local` the operation shows the Source
+    /// Control view's progress, the autofetch loop waits for it, and operations run one after
+    /// the other, as the extension's operation queue runs them (a second one waits for the
+    /// first). `then` gets the result, whatever it is; a status refresh follows.
+    pub(crate) fn run_git_result<T: Send + 'static>(
+        &mut self,
+        local: Option<crate::scm_sync::LocalOp>,
+        op: impl FnOnce(&Repository) -> Result<T, ScmError> + Send + 'static,
+        then: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.git_allowed() {
+            return;
+        }
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
         if local.is_some() {
+            if self.scm.local_op.is_some() {
+                self.scm
+                    .queued_ops
+                    .push_back(Box::new(move |wb, window, cx| {
+                        wb.run_git_result(local, op, then, window, cx)
+                    }));
+                return;
+            }
             self.scm.local_op = local;
             cx.notify();
         }
@@ -124,20 +160,62 @@ impl Workbench {
             .spawn(async move { scope.run(|| op(&repo)) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            update_workbench(&this, cx, |wb, window, cx| {
+            update_workbench(&this, cx, move |wb, window, cx| {
                 if local.is_some() {
                     wb.scm.local_op = None;
                 }
-                match result {
-                    Ok(()) => done(wb, window, cx),
-                    Err(err) => wb.show_error(err.to_string()),
-                }
+                then(wb, result, window, cx);
                 wb.refresh_scm(window, cx);
+                if wb.scm.local_op.is_none()
+                    && let Some(next) = wb.scm.queued_ops.pop_front()
+                {
+                    next(wb, window, cx);
+                }
                 cx.notify();
             })
             .await;
         })
         .detach();
+    }
+
+    /// Whether a local operation runs, for a test: `Some` shows what the status item and the
+    /// autofetch loop see.
+    #[doc(hidden)]
+    pub fn local_op_for_test(&self) -> Option<crate::scm_sync::LocalOp> {
+        self.scm.local_op
+    }
+
+    /// Pretend a local operation runs (`None` ends it), for a test that cannot hold a real one
+    /// in flight: the background executor of a test runs it on the thread that waits.
+    #[doc(hidden)]
+    pub fn hold_local_op_for_test(&mut self, op: Option<crate::scm_sync::LocalOp>) {
+        self.scm.local_op = op;
+    }
+
+    /// How many local operations wait for the running one.
+    #[doc(hidden)]
+    pub fn queued_git_ops(&self) -> usize {
+        self.scm.queued_ops.len()
+    }
+
+    /// The commit input's text. After an Undo Last Commit the box holds the undone message with
+    /// its line breaks folded (the box is one line); while it still holds exactly that, the
+    /// message is the original, so a recommit writes the same message. Any other text clears
+    /// the original.
+    pub(crate) fn commit_input_text(&mut self, cx: &mut Context<Self>) -> String {
+        let text = self
+            .scm
+            .view
+            .as_ref()
+            .map(|v| v.input.read(cx).text().to_string())
+            .unwrap_or_default();
+        match self.scm.restored_message.take() {
+            Some(raw) if nv_widgets::text_input::fold_line_breaks(&raw) == text => {
+                self.scm.restored_message = Some(raw.clone());
+                raw
+            }
+            _ => text,
+        }
     }
 
     /// The files a command without a row acts on: the selected file when the Changes list
@@ -565,12 +643,7 @@ impl Workbench {
         } else {
             Vec::new()
         };
-        let text = self
-            .scm
-            .view
-            .as_ref()
-            .map(|v| v.input.read(cx).text().to_string())
-            .unwrap_or_default();
+        let text = self.commit_input_text(cx);
         let message = (!text.trim().is_empty()).then_some(text);
         let from_input = message.is_some();
         self.run_git_op(
@@ -583,6 +656,7 @@ impl Workbench {
             },
             move |wb, _, cx| {
                 if from_input && let Some(v) = &wb.scm.view {
+                    wb.scm.restored_message = None;
                     v.input.update(cx, |i, cx| i.set_text("", cx));
                 }
             },
@@ -630,12 +704,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self
-            .scm
-            .view
-            .as_ref()
-            .map(|v| v.input.read(cx).text().to_string())
-            .unwrap_or_default();
+        let text = self.commit_input_text(cx);
         if !text.trim().is_empty() {
             self.run_commit(text, all, empty, true, window, cx);
             return;
@@ -696,6 +765,7 @@ impl Workbench {
             },
             move |wb, _, cx| {
                 if from_input && let Some(v) = &wb.scm.view {
+                    wb.scm.restored_message = None;
                     v.input.update(cx, |i, cx| i.set_text("", cx));
                 }
             },

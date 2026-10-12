@@ -9,12 +9,8 @@
 //! Workspace" waits for multi-root workspaces, so the prompt never offers it; one clone runs at a
 //! time in a window.
 use crate::{
-    documents::update_workbench,
-    git_remote::{CANCEL_COMMAND, strings as remote_strings},
-    globals::AppHandler,
-    quick_input::InputPurpose,
-    scm::register,
-    workbench::Workbench,
+    documents::update_workbench, git_remote::strings as remote_strings, globals::AppHandler,
+    quick_input::InputPurpose, scm::register, workbench::Workbench,
 };
 use futures::StreamExt;
 use gpui::{Context, PathPromptOptions, PromptLevel, Task, Window};
@@ -61,6 +57,10 @@ pub const COMMANDS: [(&str, &str); 2] = [
 ];
 pub const PALETTE_WHEN: &str = "config.git.enabled && !git.missing";
 
+/// The command behind the Cancel button of the clone's progress notification (the sync
+/// notification's is `git_remote::CANCEL_COMMAND`: each cancels only its own operation).
+pub const CANCEL_CLONE_COMMAND: &str = "nv.git.cancelClone";
+
 /// The clone in flight (at most one per window).
 pub struct CloneOp {
     cancel: CancelToken,
@@ -68,6 +68,13 @@ pub struct CloneOp {
     started: Instant,
     /// Takes the progress up for the notification; dropped with the operation.
     _progress: Task<()>,
+}
+
+/// A window that goes with a clone running cancels it: git and its children are killed.
+impl Drop for CloneOp {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 /// What `git.openAfterClone` decides (`doPostCloneAction`).
@@ -193,7 +200,7 @@ impl Workbench {
                     primary: vec![Action {
                         id: "cancel".into(),
                         label: remote_strings::CANCEL.into(),
-                        command: Some(CANCEL_COMMAND.into()),
+                        command: Some(CANCEL_CLONE_COMMAND.into()),
                         run: None,
                     }],
                     secondary: Vec::new(),

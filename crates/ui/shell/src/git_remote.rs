@@ -114,8 +114,8 @@ const CONFIRM_FORCE_PUSH: &str = "git.confirmForcePush";
 const CONFIRM_SYNC: &str = "git.confirmSync";
 const REPLACE_TAGS_WHEN_PULL: &str = "git.replaceTagsWhenPull";
 
-/// The command that cancels the remote operation or the clone in flight (the Cancel button of
-/// the sync notification and of the clone's progress notification).
+/// The command that cancels the remote operation in flight (the Cancel button of the sync
+/// notification).
 pub const CANCEL_COMMAND: &str = "nv.git.cancelRemoteOperation";
 
 /// How long an operation runs before [`Workbench::remote_progress_tick`] decides whether the
@@ -144,6 +144,14 @@ pub struct RemoteOp {
     /// The first tick has decided whether a notification shows.
     notice_decided: bool,
     _ticker: Option<Task<()>>,
+}
+
+/// A window that goes with an operation running cancels it: git and its children are killed
+/// (the operation's process group), so nothing outlives the window.
+impl Drop for RemoteOp {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 /// A warning notification with buttons that a git operation waits on (the extension's
@@ -490,8 +498,6 @@ impl Workbench {
         if let Some(op) = &self.scm.remote_op {
             op.cancel.cancel();
         }
-        // The same button cancels a clone, which has no repository and so no `remote_op`.
-        self.cancel_clone();
     }
 
     /// Run a network operation on the background executor, one at a time per window; a second
@@ -1978,5 +1984,12 @@ pub fn register_git_remote_commands(reg: &mut Registry<AppHandler>) {
         "Cancel Git Operation",
         None,
         |wb, _, _| wb.cancel_remote_op(),
+    );
+    register(
+        reg,
+        crate::git_clone::CANCEL_CLONE_COMMAND,
+        "Cancel Git Clone",
+        None,
+        |wb, _, _| wb.cancel_clone(),
     );
 }

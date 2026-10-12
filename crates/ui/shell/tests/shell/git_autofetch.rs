@@ -394,3 +394,184 @@ fn with_autofetch_on_the_first_good_operation_only_remembers(cx: &mut TestAppCon
     until(&h, cx, "remembered", informed);
     assert!(notifications(&h, cx).is_empty());
 }
+
+// ---- fix round 1: authentication, busy, a failing fetch, once per session ----
+
+/// A loopback HTTP server that refuses every login with 401, the way a host that rejects the
+/// credentials does; it counts the requests and stops answering after `limit` (so a loop that
+/// does not stop ends in a different failure instead of running for ever).
+struct RefusingHost {
+    url: String,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn refusing_host(limit: usize) -> RefusingHost {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://someone:wrong@127.0.0.1:{}/repo.git",
+        listener.local_addr().unwrap().port()
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            if counted.fetch_add(1, Ordering::SeqCst) >= limit {
+                return;
+            }
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            });
+        }
+    });
+    RefusingHost { url, requests }
+}
+
+fn apply_settings_file(h: &Harness, cx: &mut TestAppContext, root: &Path, json: &str) {
+    std::fs::write(root.join("settings.json"), json).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            nv_shell::reload_user_settings(cx);
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn refresh(h: &Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_scm(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_authentication_failure_stops_it_until_the_setting_changes(cx: &mut TestAppContext) {
+    let (h, root, _bare) = window(
+        cx,
+        r#"{ "git.autofetch": true, "git.autofetchPeriod": 60 }"#,
+    );
+    let host = refusing_host(30);
+    git(&h.dir, &["remote", "set-url", "origin", &host.url]);
+    open_folder(&h, cx, &h.dir);
+    until(&h, cx, "the first fetch", |h, cx| fetches(h, cx) >= 1);
+    assert!(host.requests.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    assert!(
+        git_log(&h, cx)
+            .iter()
+            .any(|l| l.contains("Authentication failed")),
+        "{:?}",
+        git_log(&h, cx)
+    );
+    // Refreshes, an unrelated setting and a long wait do not start it again.
+    refresh(&h, cx);
+    refresh(&h, cx);
+    apply_settings_file(
+        &h,
+        cx,
+        root.path(),
+        r#"{ "git.autofetch": true, "git.autofetchPeriod": 60, "editor.fontSize": 15 }"#,
+    );
+    wait(cx, Duration::from_secs(1000));
+    wait(cx, IDLE_POLL);
+    assert_eq!(fetches(&h, cx), 1, "stopped by the refusal");
+    // `git.autofetch` itself changing starts it again.
+    apply_settings_file(&h, cx, root.path(), r#"{ "git.autofetch": false }"#);
+    apply_settings_file(&h, cx, root.path(), r#"{ "git.autofetch": true }"#);
+    until(&h, cx, "the fetch after the change", |h, cx| {
+        fetches(h, cx) == 2
+    });
+}
+
+#[gpui::test]
+fn a_failing_silent_fetch_shows_nothing(cx: &mut TestAppContext) {
+    let (h, root, _bare) = window(cx, r#"{ "git.autofetch": true }"#);
+    let missing = root.path().join("not-a-repository.git");
+    git(
+        &h.dir,
+        &["remote", "set-url", "origin", missing.to_str().unwrap()],
+    );
+    open_folder(&h, cx, &h.dir);
+    until(&h, cx, "the fetch", |h, cx| fetches(h, cx) == 1);
+    cx.run_until_parked();
+    assert!(
+        notifications(&h, cx).is_empty(),
+        "{:?}",
+        notifications(&h, cx)
+    );
+    assert!(!cx.has_pending_prompt());
+    assert!(
+        git_log(&h, cx)
+            .iter()
+            .any(|l| l.contains("does not appear to be a git repository")),
+        "the Git channel has the error"
+    );
+    // A failure that is no refusal keeps the loop going.
+    wait(cx, Duration::from_secs(180));
+    until(&h, cx, "the next fetch", |h, cx| fetches(h, cx) == 2);
+}
+
+#[gpui::test]
+fn it_waits_while_a_local_operation_runs(cx: &mut TestAppContext) {
+    let (h, _root, _bare) = window(
+        cx,
+        r#"{ "git.autofetch": true, "git.autofetchPeriod": 60 }"#,
+    );
+    open_folder(&h, cx, &h.dir);
+    until(&h, cx, "the first fetch", |h, cx| fetches(h, cx) == 1);
+    // A merge, a rebase or a stash runs: the view shows progress and no fetch starts.
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.hold_local_op_for_test(Some(nv_shell::scm_sync::LocalOp::History))
+        })
+        .unwrap();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.scm_progress_shown())
+            .unwrap()
+    );
+    wait(cx, Duration::from_secs(600));
+    assert_eq!(fetches(&h, cx), 1, "busy");
+    h.window
+        .update(cx, |wb, _, _| wb.hold_local_op_for_test(None))
+        .unwrap();
+    wait(cx, IDLE_POLL);
+    until(&h, cx, "the fetch once idle", |h, cx| fetches(h, cx) == 2);
+}
+
+#[gpui::test]
+fn ask_me_later_is_asked_again_only_next_session(cx: &mut TestAppContext) {
+    let (h, _root, _bare) = first_good(cx);
+    press(&h, cx, "Ask Me Later");
+    assert!(!informed(&h, cx));
+    for _ in 0..2 {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.run_command("git.fetchAll", window, cx)
+            })
+            .unwrap();
+        for _ in 0..8 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    assert!(
+        !notifications(&h, cx)
+            .iter()
+            .any(|m| m.contains("periodically run")),
+        "the question is asked once per session: {:?}",
+        notifications(&h, cx)
+    );
+}

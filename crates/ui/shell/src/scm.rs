@@ -37,6 +37,15 @@ pub enum ScmStatus {
     Open { repo: Repository, state: RepoState },
 }
 
+/// A local operation that waits its turn.
+pub(crate) type QueuedOp = Box<
+    dyn FnOnce(
+        &mut crate::workbench::Workbench,
+        &mut gpui::Window,
+        &mut gpui::Context<crate::workbench::Workbench>,
+    ),
+>;
+
 #[derive(Default)]
 pub struct Scm {
     pub status: ScmStatus,
@@ -59,8 +68,6 @@ pub struct Scm {
     /// The network operation in flight (one at a time).
     pub(crate) remote_op: Option<crate::git_remote::RemoteOp>,
     /// The clone in flight (one at a time); it has no repository, so it is not a remote op.
-    /// The autofetch loop, while `git.autofetch` is on.
-    pub(crate) autofetch: Option<crate::git_autofetch::AutofetchRun>,
     pub(crate) clone_op: Option<crate::git_clone::CloneOp>,
     /// The checked-out branch and its upstream, and the remotes, from the last refresh (the
     /// sync item and the publish / sync button read them).
@@ -68,6 +75,20 @@ pub struct Scm {
     pub remotes: Vec<Remote>,
     /// A checkout or commit the window started and is waiting for.
     pub(crate) local_op: Option<crate::scm_sync::LocalOp>,
+    /// Local operations waiting for the one in `local_op` (the extension's operation queue).
+    pub(crate) queued_ops: std::collections::VecDeque<QueuedOp>,
+    /// The autofetch loop, while `git.autofetch` is on.
+    pub(crate) autofetch: Option<crate::git_autofetch::AutofetchRun>,
+    /// An authentication failure stopped autofetch; only a change of `git.autofetch` itself
+    /// starts it again (`AutoFetcher.disable`, `onConfiguration`).
+    pub(crate) autofetch_auth_stopped: bool,
+    /// `git.autofetch` as the last settings left it.
+    pub(crate) autofetch_seen: Option<nv_scm::Autofetch>,
+    /// The message Undo Last Commit took off, with its line breaks (the commit input shows it
+    /// folded); see `commit_input_text`.
+    pub(crate) restored_message: Option<String>,
+    /// The first-good-operation question was reached this session (the bundle's `once`).
+    pub(crate) autofetch_asked: bool,
     pub(crate) sync: std::cell::RefCell<crate::scm_sync::SyncCache>,
     /// Bumped whenever the status is replaced, so what is derived from it (the tab
     /// decorations) is recomputed then and only then.

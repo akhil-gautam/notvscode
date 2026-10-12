@@ -8,11 +8,14 @@ use crate::{git_remote::RemoteKind, workbench::Workbench};
 use nv_scm::{BranchInfo, Remote};
 use std::rc::Rc;
 
-/// A local operation the sync item and the button wait for (git's `Checkout` and `Commit`).
+/// A local operation the sync item and the button wait for (git's `Checkout` and `Commit`);
+/// `History` is the rest of the operations that show progress (stash, merge, rebase,
+/// cherry-pick, tags, branch delete and rename, reset).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalOp {
     Checkout,
     Commit,
+    History,
 }
 
 /// The status bar's sync item (`$(sync) 1↓ 2↑`).

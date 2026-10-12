@@ -532,7 +532,7 @@ fn the_cancel_command_cancels_a_clone(cx: &mut TestAppContext) {
     // The button of the notification is this command; it runs before the clone gets going.
     h.window
         .update(cx, |wb, window, cx| {
-            wb.run_command(nv_shell::git_remote::CANCEL_COMMAND, window, cx)
+            wb.run_command(nv_shell::git_clone::CANCEL_CLONE_COMMAND, window, cx)
         })
         .unwrap();
     cx.run_until_parked();
@@ -582,4 +582,112 @@ fn the_empty_scm_view_button_is_live(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(placeholder.as_deref(), Some("Provide repository URL"));
+}
+
+// ---- fix round 1: each Cancel cancels its own operation; a closed window cancels both ----
+
+#[gpui::test]
+fn cancelling_a_sync_does_not_cancel_the_clone_and_the_clone_has_its_own_command(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let root = scratch();
+    let parent = root.path().join("clones");
+    std::fs::create_dir(&parent).unwrap();
+    let server = stalled_server();
+    begin_clone(&h, cx, &server.url, &parent);
+    let token = h
+        .window
+        .update(cx, |wb, _, _| wb.clone_cancel_token())
+        .unwrap()
+        .expect("running");
+    // The sync notification's Cancel is another command.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command(nv_shell::git_remote::CANCEL_COMMAND, window, cx)
+        })
+        .unwrap();
+    assert!(!token.is_cancelled(), "a clone is not a remote operation");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command(nv_shell::git_clone::CANCEL_CLONE_COMMAND, window, cx)
+        })
+        .unwrap();
+    assert!(token.is_cancelled());
+    cx.run_until_parked();
+    toast_closes(&h, cx);
+}
+
+/// Let a watchdog end an operation that closing the window failed to cancel, so the failure is
+/// an assertion and not a hang.
+fn assert_closing_cancels(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    token: nv_process::CancelToken,
+    what: &str,
+) {
+    let watchdog = token.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(8));
+        watchdog.cancel();
+    });
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    let started = Instant::now();
+    cx.run_until_parked();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{what} was still running after its window closed"
+    );
+    assert!(token.is_cancelled());
+}
+
+#[gpui::test]
+fn closing_the_window_cancels_a_running_clone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let parent = root.path().join("clones");
+    std::fs::create_dir(&parent).unwrap();
+    let server = stalled_server();
+    begin_clone(&h, cx, &server.url, &parent);
+    let token = h
+        .window
+        .update(cx, |wb, _, _| wb.clone_cancel_token())
+        .unwrap()
+        .expect("running");
+    assert_closing_cancels(&h, cx, token, "the clone");
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
+}
+
+#[gpui::test]
+fn closing_the_window_cancels_a_running_remote_operation(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let _root = scratch();
+    init_repo(&h.dir);
+    std::fs::write(h.dir.join("a.txt"), "one\n").unwrap();
+    commit_all(&h.dir, "first");
+    let server = stalled_server();
+    git(&h.dir, &["remote", "add", "origin", &server.url]);
+    support::git::open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                nv_shell::git_remote::RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&nv_scm::FetchOptions::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    let token = h
+        .window
+        .update(cx, |wb, _, _| wb.remote_cancel_token())
+        .unwrap()
+        .expect("the fetch runs");
+    assert_closing_cancels(&h, cx, token, "the fetch");
 }

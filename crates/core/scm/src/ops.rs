@@ -92,6 +92,19 @@ pub fn from_now(then: i64, now: i64) -> String {
     ago_text(seconds, true)
 }
 
+/// VS Code's `fromNow(date)` with no flags (the stash picker's description): the short words
+/// without "ago" ("5 mins"), "now" under 30 seconds, a future date as "in 3 hrs".
+pub fn short_from_now(then: i64, now: i64) -> String {
+    let seconds = now.saturating_sub(then);
+    if seconds < -30 {
+        return format!("in {}", ago_text(seconds.saturating_neg(), false));
+    }
+    if seconds < 30 {
+        return "now".into();
+    }
+    ago_text(seconds, false)
+}
+
 /// `fromNow`'s amount: full words with "ago", else the short words (VS Code's
 /// `useFullTimeWords` is only passed with `appendAgoLabel`).
 fn ago_text(seconds: i64, ago: bool) -> String {

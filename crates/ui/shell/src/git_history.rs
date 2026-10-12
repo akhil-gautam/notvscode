@@ -17,6 +17,7 @@ use crate::{
     pickers::{PickAction, PickItem},
     quick_input::InputPurpose,
     scm::register,
+    scm_sync::LocalOp,
     workbench::Workbench,
 };
 use gpui::{Context, PromptLevel, Window};
@@ -24,7 +25,7 @@ use nv_command::Registry;
 use nv_keymap::WhenExpr;
 use nv_scm::{
     CherryPickOutcome, GitErrorCode, RefKind, Repository, ScmError, Stash, from_now,
-    sanitize_branch_name,
+    sanitize_branch_name, short_from_now,
 };
 use regex::Regex;
 use std::{
@@ -228,46 +229,16 @@ fn unix_now() -> i64 {
 }
 
 impl Workbench {
-    /// Run `op` on the background executor against the repository, then `then` with its
-    /// result, and a status refresh.
-    pub(crate) fn run_history<T: Send + 'static>(
-        &mut self,
-        op: impl FnOnce(&Repository) -> Result<T, ScmError> + Send + 'static,
-        then: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
-        + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.git_allowed() {
-            return;
-        }
-        let Some(repo) = self.scm.repository().cloned() else {
-            return;
-        };
-        let scope = self.git_log_scope();
-        let task = cx
-            .background_executor()
-            .spawn(async move { scope.run(|| op(&repo)) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            update_workbench(&this, cx, move |wb, window, cx| {
-                then(wb, result, window, cx);
-                wb.refresh_scm(window, cx);
-                cx.notify();
-            })
-            .await;
-        })
-        .detach();
-    }
-
-    /// [`run_history`](Self::run_history) showing a failure the way the extension does.
+    /// A mutating operation ([`run_git_result`](Self::run_git_result) with progress) showing a
+    /// failure the way the extension does.
     fn run_history_shown(
         &mut self,
         op: impl FnOnce(&Repository) -> Result<(), ScmError> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_history(
+        self.run_git_result(
+            Some(LocalOp::History),
             op,
             |wb, result, window, cx| {
                 if let Err(err) = result {
@@ -423,12 +394,7 @@ impl Workbench {
             .value("git.useCommitInputAsStashMessage")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let text = self
-            .scm
-            .view
-            .as_ref()
-            .map(|v| v.input.read(cx).text().to_string())
-            .unwrap_or_default();
+        let text = self.commit_input_text(cx);
         if use_input && !text.is_empty() {
             self.set_quick_text(&text, cx);
         }
@@ -443,7 +409,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_history(
+        self.run_git_result(
+            Some(LocalOp::History),
             move |r| r.stash(Some(&text), untracked, staged),
             |wb, result, window, cx| match result {
                 Err(ScmError::Git { stderr, .. })
@@ -466,7 +433,8 @@ impl Workbench {
             StashOp::Apply => strings::PICK_APPLY,
             StashOp::Drop => strings::PICK_DROP,
         };
-        self.run_history(
+        self.run_git_result(
+            None,
             |r| r.stash_list(),
             move |wb, result, window, cx| match result {
                 Ok(stashes) => {
@@ -482,7 +450,8 @@ impl Workbench {
 
     /// `stashPopLatest` and `stashApplyLatest`.
     fn stash_latest(&mut self, op: StashOp, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_history(
+        self.run_git_result(
+            None,
             |r| r.stash_list(),
             move |wb, result, window, cx| match result {
                 Ok(stashes) if stashes.is_empty() => {
@@ -539,7 +508,8 @@ impl Workbench {
 
     /// `stashDropAll`: a modal question with the count.
     fn git_stash_drop_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_history(
+        self.run_git_result(
+            None,
             |r| r.stash_list(),
             |wb, result, window, cx| match result {
                 Ok(stashes) if stashes.is_empty() => {
@@ -600,7 +570,8 @@ impl Workbench {
 
     // ---- merge, rebase ----
 
-    pub(crate) fn merge_ref(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    #[doc(hidden)]
+    pub fn merge_ref(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.run_history_shown(move |r| r.merge(&name), window, cx);
     }
 
@@ -651,9 +622,12 @@ impl Workbench {
 
     /// `git.deleteTag`: the local tags (or one "no tags" row).
     fn git_delete_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_history(
+        // The details (the date) show only with `git.showReferenceDetails`.
+        let show_details = self.settings.settings().git.show_reference_details;
+        self.run_git_result(
+            None,
             |r| r.refs(),
-            |wb, result, window, cx| match result {
+            move |wb, result, window, cx| match result {
                 Ok(refs) => {
                     let now = unix_now();
                     let mut items: Vec<PickItem> = refs
@@ -661,8 +635,8 @@ impl Workbench {
                         .filter(|r| r.kind == RefKind::Tag)
                         .map(|r| {
                             let description = match &r.details {
-                                Some(d) => from_now(d.date, now),
-                                None => format!("Tag at {}", r.short_commit()),
+                                Some(d) if show_details => from_now(d.date, now),
+                                _ => format!("Tag at {}", r.short_commit()),
                             };
                             PickItem::new(
                                 format!("$(tag) {}", r.name),
@@ -780,7 +754,8 @@ impl Workbench {
             self.notify_warning(strings::UNDO_NO_COMMIT, cx);
             return;
         }
-        self.run_history(
+        self.run_git_result(
+            None,
             |r| r.is_last_commit_merge(),
             |wb, result, window, cx| match result {
                 Ok(true) => wb.confirm(
@@ -799,10 +774,12 @@ impl Workbench {
     }
 
     fn undo_last_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_history(
+        self.run_git_result(
+            Some(LocalOp::History),
             |r| r.undo_last_commit(),
             |wb, result, window, cx| match result {
                 Ok(out) => {
+                    wb.scm.restored_message = Some(out.message.clone());
                     if let Some(v) = &wb.scm.view {
                         v.input.update(cx, |i, cx| i.set_text(&out.message, cx));
                     }
@@ -825,7 +802,8 @@ impl Workbench {
         if text.is_empty() {
             return;
         }
-        self.run_history(
+        self.run_git_result(
+            Some(LocalOp::History),
             move |r| r.cherry_pick(&text),
             |wb, result, window, cx| match result {
                 Ok(CherryPickOutcome::Applied) => {}
@@ -844,7 +822,8 @@ impl Workbench {
     /// `renameBranch`: the name box, starting with the current name.
     fn git_rename_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.scm.state().and_then(|s| s.head.name.clone());
-        self.run_history(
+        self.run_git_result(
+            None,
             |r| r.refs(),
             move |wb, result, window, cx| {
                 let existing = result
@@ -880,7 +859,8 @@ impl Workbench {
             return;
         }
         let shown = name.clone();
-        self.run_history(
+        self.run_git_result(
+            Some(LocalOp::History),
             move |r| r.rename_branch(&name),
             move |wb, result, window, cx| match result {
                 Ok(()) => {}
@@ -907,7 +887,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let asked = name.clone();
-        self.run_history(
+        self.run_git_result(
+            Some(LocalOp::History),
             move |r| r.delete_branch(&name, false),
             move |wb, result, window, cx| match result {
                 Ok(()) => {}
@@ -964,6 +945,18 @@ impl Workbench {
 }
 
 /// The stash picker's rows: `#N: description` with the date, or one "no stashes" row.
+/// `HD(stash)`: the commit date in short words, then ` \u{2022} ` and the branch.
+fn stash_description(s: &Stash, now: i64) -> Option<String> {
+    let mut parts = Vec::new();
+    if s.commit_time != 0 {
+        parts.push(short_from_now(s.commit_time, now));
+    }
+    if !s.branch_name.is_empty() {
+        parts.push(s.branch_name.clone());
+    }
+    (!parts.is_empty()).then(|| parts.join(" \u{2022} "))
+}
+
 fn stash_items(op: StashOp, stashes: &[Stash]) -> Vec<PickItem> {
     if stashes.is_empty() {
         return vec![PickItem::new(strings::NO_STASHES_ROW, PickAction::Nothing)];
@@ -980,7 +973,7 @@ fn stash_items(op: StashOp, stashes: &[Stash]) -> Vec<PickItem> {
                     description: s.description.clone(),
                 }),
             )
-            .described(Some(from_now(s.commit_time, now)))
+            .described(stash_description(s, now))
         })
         .collect()
 }
@@ -988,6 +981,32 @@ fn stash_items(op: StashOp, stashes: &[Stash]) -> Vec<PickItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stash_is_described_by_its_age_in_short_words_and_its_branch() {
+        let stash = |commit_time, branch: &str| Stash {
+            index: 0,
+            hash: String::new(),
+            parents: Vec::new(),
+            branch_name: branch.to_string(),
+            description: "note".to_string(),
+            author_time: commit_time,
+            commit_time,
+        };
+        let now = 1_000_000;
+        assert_eq!(
+            stash_description(&stash(now - 300, "main"), now).as_deref(),
+            Some("5 mins \u{2022} main")
+        );
+        assert_eq!(
+            stash_description(&stash(now - 7200, ""), now).as_deref(),
+            Some("2 hrs")
+        );
+        assert_eq!(
+            stash_description(&stash(now - 3, "dev"), now).as_deref(),
+            Some("now \u{2022} dev")
+        );
+    }
 
     #[test]
     fn the_drop_all_question_has_a_singular_and_a_plural() {

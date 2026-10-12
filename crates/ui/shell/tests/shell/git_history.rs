@@ -1091,3 +1091,135 @@ fn the_menu_rows_for_stash_tags_and_branch_exist_with_their_groups() {
         ]
     );
 }
+
+// ---- fix round 1 ----
+
+fn git_log_lines(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let hub = wb.output_hub();
+            let hub = hub.lock().unwrap();
+            hub.get(&nv_output::ChannelId("git".into()))
+                .map(|c| c.lines().map(|l| l.text.clone()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn undo_then_commit_writes_the_original_message(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    h.file("b.txt", "b\n");
+    commit_all(&h.dir, "add b\n\nwith a body");
+    refresh(&h, cx);
+    run(&h, cx, "git.undoCommit");
+    until(&h, cx, "undone", |h, _| last(&h.dir) == "first");
+    cx.run_until_parked();
+    assert_eq!(
+        input_text(&h, cx),
+        "add b  with a body",
+        "the box is one line"
+    );
+    run(&h, cx, "git.commit");
+    until(&h, cx, "recommitted", |h, _| last(&h.dir) != "first");
+    assert_eq!(
+        git(&h.dir, &["log", "-1", "--format=%B"]).trim_end(),
+        "add b\n\nwith a body"
+    );
+    assert_eq!(input_text(&h, cx), "", "the box empties");
+}
+
+#[gpui::test]
+fn an_edit_after_undo_commits_the_edited_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    h.file("b.txt", "b\n");
+    commit_all(&h.dir, "add b\n\nwith a body");
+    refresh(&h, cx);
+    run(&h, cx, "git.undoCommit");
+    until(&h, cx, "undone", |h, _| last(&h.dir) == "first");
+    cx.run_until_parked();
+    set_input(&h, cx, "add b  with a body, fixed");
+    run(&h, cx, "git.commit");
+    until(&h, cx, "recommitted", |h, _| last(&h.dir) != "first");
+    assert_eq!(
+        git(&h.dir, &["log", "-1", "--format=%B"]).trim_end(),
+        "add b  with a body, fixed"
+    );
+}
+
+#[gpui::test]
+fn a_history_operation_shows_progress_and_the_next_one_waits(cx: &mut TestAppContext) {
+    use nv_shell::scm_sync::LocalOp;
+    let h = setup(cx);
+    repo(&h, cx);
+    git(&h.dir, &["branch", "topic"]);
+    let (progress, op, queued) = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.merge_ref("topic".into(), window, cx);
+            let first = (wb.scm_progress_shown(), wb.local_op_for_test());
+            wb.merge_ref("topic".into(), window, cx);
+            (first.0, first.1, wb.queued_git_ops())
+        })
+        .unwrap();
+    assert!(progress, "the Source Control view shows progress");
+    assert_eq!(op, Some(LocalOp::History));
+    assert_eq!(queued, 1, "the second waits for the first");
+    until(&h, cx, "both ran", |h, cx| {
+        git_log_lines(h, cx)
+            .iter()
+            .filter(|l| l.contains("git merge"))
+            .count()
+            == 2
+    });
+    h.window
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.queued_git_ops(), 0);
+            assert_eq!(wb.local_op_for_test(), None);
+            assert!(!wb.scm_progress_shown());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_stash_picker_describes_a_stash_with_its_age_and_branch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    h.file("a.txt", "changed\n");
+    git(&h.dir, &["stash", "push", "-m", "a note"]);
+    run(&h, cx, "git.stashApply");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(rows[0].1, "now \u{2022} main");
+}
+
+#[gpui::test]
+fn the_delete_tag_picker_follows_show_reference_details(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{ "git.showReferenceDetails": false }"#).unwrap();
+    let s = settings.clone();
+    let h = support::setup_with(cx, move |cx| nv_shell::load_user_settings(cx, s));
+    repo(&h, cx);
+    h.file("b.txt", "b\n");
+    commit_all(&h.dir, "second");
+    git(&h.dir, &["tag", "v1"]);
+    let short = git(&h.dir, &["rev-parse", "--short=7", "HEAD"]);
+    run(&h, cx, "git.deleteTag");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(rows[0].1, format!("Tag at {}", short.trim()));
+}
+
+#[gpui::test]
+fn the_delete_tag_picker_shows_the_date_with_reference_details(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    // A root commit has no details, as in VS Code.
+    h.file("b.txt", "b\n");
+    commit_all(&h.dir, "second");
+    git(&h.dir, &["tag", "v1"]);
+    run(&h, cx, "git.deleteTag");
+    let (_, rows) = picker(&h, cx);
+    assert_eq!(rows[0].1, "now");
+}
