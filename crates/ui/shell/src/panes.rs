@@ -221,7 +221,8 @@ pub fn register_explorer_panes(panes: &mut Panes) {
             id: FOLDERS,
             title: "Folders",
             order: 1,
-            weight: 100,
+            // The Folders descriptor has no weight; `computeInitialSizes` uses `weight||20`.
+            weight: 20,
             collapsed_by_default: false,
             focus_command: "workbench.explorer.fileView.focus",
         },

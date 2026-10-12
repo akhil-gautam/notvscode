@@ -40,25 +40,26 @@ fn the_height_is_shared_by_weight_with_a_floor() {
     let mut p = explorer();
     p.set_collapsed(OUTLINE, false);
     let total = 22. * 3. + 1300.;
-    // 100 : 30 of 1300 (Timeline is folded).
+    // Folders has no weight of its own (`weight||20`): 20 : 30 of 1300 (Timeline is folded).
     let b = bodies(&p, total);
     assert!(
-        (b[0].1 - 1000.).abs() < 0.01 && (b[1].1 - 300.).abs() < 0.01,
+        (b[0].1 - 520.).abs() < 0.01 && (b[1].1 - 780.).abs() < 0.01,
         "{b:?}"
     );
-    // With both open: 100 : 30 : 30 of 1600.
+    // With both open: 20 : 30 : 30 of 1600.
     p.set_collapsed(TIMELINE, false);
     let b = bodies(&p, 22. * 3. + 1600.);
     assert!(
-        (b[0].1 - 1000.).abs() < 0.01
-            && (b[1].1 - 300.).abs() < 0.01
-            && (b[2].1 - 300.).abs() < 0.01,
+        (b[0].1 - 400.).abs() < 0.01
+            && (b[1].1 - 600.).abs() < 0.01
+            && (b[2].1 - 600.).abs() < 0.01,
         "{b:?}"
     );
-    // A short container: the small panes take their minimum, Folders the rest.
-    let b = bodies(&p, 66. + 500.);
-    assert_eq!((b[1].1, b[2].1), (MIN_BODY, MIN_BODY));
-    assert_eq!(b[0].1, 500. - 2. * MIN_BODY);
+    // A short container: every pane's share is under the minimum, so each takes it and the
+    // last pane gives up what does not fit.
+    let b = bodies(&p, 66. + 300.);
+    assert_eq!((b[0].1, b[1].1), (MIN_BODY, MIN_BODY));
+    assert_eq!(b[2].1, 300. - 2. * MIN_BODY);
 }
 
 #[test]
