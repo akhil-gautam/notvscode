@@ -157,3 +157,56 @@ fn registrations_are_bounded_and_clear_frees_them() {
     assert!(r.is_empty());
     assert!(r.watchers().is_empty());
 }
+
+#[test]
+fn a_star_language_or_scheme_matches_any() {
+    let mut r = Registrations::default();
+    r.register(vec![
+        reg(
+            "a",
+            "textDocument/hover",
+            json!({"documentSelector": [{"scheme": "file", "language": "*"}]}),
+        ),
+        reg(
+            "b",
+            "textDocument/rename",
+            json!({"documentSelector": [{"scheme": "*", "language": "rust"}]}),
+        ),
+    ]);
+    let rs = uri("/ws/a.rs");
+    let untitled: lsp::Uri = "untitled:Untitled-1".parse().unwrap();
+    assert!(r.has("textDocument/hover", &rs, "anything"));
+    assert!(!r.has("textDocument/hover", &untitled, "anything"));
+    assert!(r.has("textDocument/rename", &rs, "rust"));
+    assert!(r.has("textDocument/rename", &untitled, "rust"));
+    assert!(!r.has("textDocument/rename", &rs, "go"));
+}
+
+#[test]
+fn selector_globs_compile_once_when_registered_not_per_lookup() {
+    let mut r = Registrations::default();
+    r.register(vec![
+        reg(
+            "b",
+            "textDocument/hover",
+            json!({"documentSelector": [{"pattern": "**/*.go"}, {"pattern": "**/*.rs"}]}),
+        ),
+        reg(
+            "a",
+            "textDocument/hover",
+            json!({"documentSelector": [{"pattern": "**/*.rs"}], "tag": "first by id"}),
+        ),
+    ]);
+    assert_eq!(r.compiled_patterns(), 3);
+    let rs = uri("/ws/a.rs");
+    for _ in 0..50 {
+        assert!(r.has("textDocument/hover", &rs, "rust"));
+    }
+    assert_eq!(r.compiled_patterns(), 3, "lookups compile nothing");
+    // The first registration by id answers `options`.
+    assert_eq!(
+        r.options("textDocument/hover", &rs, "rust")
+            .and_then(|o| o.get("tag")),
+        Some(&json!("first by id"))
+    );
+}

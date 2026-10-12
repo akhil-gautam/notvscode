@@ -2,7 +2,7 @@
 //! The glob syntax is LSP 3.17's: `*`, `?`, `**`, `{a,b}`, `[x]`, `[!x]`; `*` and `?` stop
 //! at a path separator. The matcher is globset, as in `nv_workspace::exclude`.
 use crate::{lsp, path_to_uri, uri_to_path};
-use globset::{GlobBuilder, GlobMatcher};
+use globset::GlobMatcher;
 use lsp::{DidChangeWatchedFilesParams, FileChangeType, FileEvent, FileSystemWatcher, WatchKind};
 use std::path::{Path, PathBuf};
 
@@ -33,9 +33,7 @@ impl FileChangeKind {
 
 /// A glob in LSP syntax; `None` when the text is not a valid glob.
 pub(crate) fn compile_glob(pattern: &str) -> Option<GlobMatcher> {
-    GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .build()
+    nv_workspace::glob(pattern)
         .ok()
         .map(|g| g.compile_matcher())
 }
@@ -128,19 +126,23 @@ pub fn did_change_watched_files(
     events: &[(PathBuf, FileChangeKind)],
     w: &Watchers,
 ) -> Option<DidChangeWatchedFilesParams> {
+    // The queue holds each path once, so there is nothing to merge: a repeated path (a caller
+    // that did not come from the queue) keeps its later kind through the map.
+    let mut at: std::collections::HashMap<&Path, usize> = std::collections::HashMap::new();
     let mut changes: Vec<FileEvent> = Vec::new();
     for (path, kind) in events {
         if !w.matches(path, *kind) {
             continue;
         }
-        let uri = path_to_uri(path);
-        if let Some(e) = changes.iter_mut().find(|e| e.uri == uri) {
-            e.typ = kind.change_type();
-        } else {
-            changes.push(FileEvent {
-                uri,
-                typ: kind.change_type(),
-            });
+        match at.get(path.as_path()) {
+            Some(&i) => changes[i].typ = kind.change_type(),
+            None => {
+                at.insert(path.as_path(), changes.len());
+                changes.push(FileEvent {
+                    uri: path_to_uri(path),
+                    typ: kind.change_type(),
+                });
+            }
         }
     }
     (!changes.is_empty()).then_some(DidChangeWatchedFilesParams { changes })

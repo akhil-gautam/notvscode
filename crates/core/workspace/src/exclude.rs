@@ -13,7 +13,9 @@ pub struct ExcludeSet {
     skipped: usize,
 }
 
-fn glob(pattern: &str) -> Result<Glob, globset::Error> {
+/// The one glob builder: VS Code's syntax, `*` and `?` inside a segment. The language
+/// servers' watchers and document selectors compile with it too.
+pub fn glob(pattern: &str) -> Result<Glob, globset::Error> {
     GlobBuilder::new(pattern)
         .literal_separator(true)
         .backslash_escape(true)

@@ -24,7 +24,7 @@ mod tree;
 pub mod trust;
 pub mod view_memento;
 
-pub use exclude::ExcludeSet;
+pub use exclude::{ExcludeSet, glob};
 pub use file_index::{
     ChangePlan, FileIndex, FileMatch, IndexRules, MAX_FILE_RESULTS, MAX_INDEXED_FILES,
     QuickOpenQuery, QuickOpenResults, parse_quick_open_query, sync_stat_count,
