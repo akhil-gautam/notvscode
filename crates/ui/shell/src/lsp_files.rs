@@ -1,9 +1,8 @@
 //! What the window gives its language servers besides documents: the files that changed on
 //! disk (for the watchers a server registered with `workspace/didChangeWatchedFiles`) and
 //! an Output channel per server for what it logs.
-use crate::documents::update_workbench;
 use crate::workbench::Workbench;
-use gpui::{Context, Task, Window};
+use gpui::{Context, Task};
 use nv_lsp::lsp::MessageType;
 use nv_lsp::{EventQueue, FileChangeKind, in_dot_git};
 use nv_output::{ChannelGroup, ChannelId, ChannelKind, LogLevel};
@@ -31,12 +30,18 @@ pub fn server_channel(name: &str) -> ChannelId {
     ChannelId(format!("lsp:{name}"))
 }
 
+/// The shipped language client's mapping of `window/logMessage`: Error, Warning, Info and
+/// Debug (LSP 3.18's 5) by their levels, anything else (`Log`) as a plain line, which a log
+/// channel records at Info.
 fn level(t: MessageType) -> LogLevel {
     match t {
         MessageType::ERROR => LogLevel::Error,
         MessageType::WARNING => LogLevel::Warning,
         MessageType::INFO => LogLevel::Info,
-        _ => LogLevel::Debug,
+        other => match serde_json::to_value(other).ok().and_then(|v| v.as_i64()) {
+            Some(5) => LogLevel::Debug,
+            _ => LogLevel::Info,
+        },
     }
 }
 
@@ -62,13 +67,9 @@ fn kind_of(path: &Path) -> FileChangeKind {
 
 impl Workbench {
     /// Disk changes (already cut by `files.watcherExclude`) for the servers that watch
-    /// files: queued, and sent one batch per [`WATCH_DEBOUNCE`].
-    pub(crate) fn lsp_files_changed(
-        &mut self,
-        paths: &[PathBuf],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// files: queued (a path is only noted here, nothing is read from the disk), and sent one
+    /// batch per [`WATCH_DEBOUNCE`].
+    pub(crate) fn lsp_files_changed(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let Some(lsp) = &mut self.lsp else { return };
         if paths.is_empty() || !lsp.hub.watches_files() {
             return;
@@ -77,22 +78,51 @@ impl Workbench {
             if in_dot_git(path) || lsp.watch.queue.len() >= nv_lsp::watch::MAX_QUEUED {
                 continue;
             }
-            lsp.watch.queue.push(path.clone(), kind_of(path));
+            // The kind is worked out off the UI thread when the batch is sent.
+            lsp.watch.queue.push(path.clone(), FileChangeKind::Changed);
         }
+        self.lsp_schedule_flush(cx);
+    }
+
+    fn lsp_schedule_flush(&mut self, cx: &mut Context<Self>) {
+        let Some(lsp) = &mut self.lsp else { return };
         if lsp.watch.queue.is_empty() || lsp.watch.flush.is_some() {
             return;
         }
-        lsp.watch.flush = Some(cx.spawn_in(window, async move |this, cx| {
+        lsp.watch.flush = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WATCH_DEBOUNCE).await;
-            update_workbench(&this, cx, |wb, _, _| wb.lsp_flush_files()).await;
+            let Ok(events) = this.update(cx, |wb, _| wb.lsp_take_batch()) else {
+                return;
+            };
+            // Each path's kind is read from the disk here, not on the UI thread.
+            let probed = cx
+                .background_executor()
+                .spawn(async move {
+                    events
+                        .into_iter()
+                        .map(|(path, _)| {
+                            let kind = kind_of(&path);
+                            (path, kind)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |wb, cx| wb.lsp_send_batch(&probed, cx));
         }));
     }
 
-    pub(crate) fn lsp_flush_files(&mut self) {
+    fn lsp_take_batch(&mut self) -> Vec<(PathBuf, FileChangeKind)> {
+        self.lsp
+            .as_mut()
+            .map_or_else(Vec::new, |lsp| lsp.watch.queue.flush())
+    }
+
+    fn lsp_send_batch(&mut self, events: &[(PathBuf, FileChangeKind)], cx: &mut Context<Self>) {
         let Some(lsp) = &mut self.lsp else { return };
         lsp.watch.flush = None;
-        let events = lsp.watch.queue.flush();
-        lsp.hub.files_changed(&events);
+        lsp.hub.files_changed(events);
+        // What came in while the kinds were read waits for the next batch.
+        self.lsp_schedule_flush(cx);
     }
 
     /// Copy what the servers logged since the last call to their Output channels: stderr
@@ -125,10 +155,9 @@ impl Workbench {
         }
         for line in &logs {
             let id = server_channel(&line.server);
-            match line.level {
-                Some(t) => out.append_log(&id, level(t), &line.text, now),
-                None => out.append_text(&id, format!("{}\n", line.text).as_bytes()),
-            }
+            // A stderr line is logged at Error level, as the client's default stdio options do.
+            let at = line.level.map_or(LogLevel::Error, level);
+            out.append_log(&id, at, &line.text, now);
         }
         drop(out);
         if !logs.is_empty() {

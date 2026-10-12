@@ -100,10 +100,13 @@ fn each_server_has_an_output_channel_with_its_stderr_and_log_messages(cx: &mut T
     until(cx, "the channel's lines", |cx| {
         poll(cx);
         let lines = channel_text(&h, cx, "lsp:Fake");
-        lines.iter().any(|(l, t)| l.is_none() && t == "booting up")
+        // A stderr line is logged at Error level; a `Log` message is an Info line.
+        lines
+            .iter()
+            .any(|(l, t)| *l == Some(LogLevel::Error) && t.ends_with("[error] booting up"))
             && lines
                 .iter()
-                .any(|(l, t)| *l == Some(LogLevel::Debug) && t.contains("configuration"))
+                .any(|(l, t)| *l == Some(LogLevel::Info) && t.contains("configuration"))
     });
     let (label, kind) = h
         .window
@@ -132,7 +135,7 @@ fn restarting_a_server_keeps_its_channel(cx: &mut TestAppContext) {
     let booted = |cx: &mut TestAppContext| {
         channel_text(&h, cx, "lsp:Fake")
             .iter()
-            .filter(|(_, t)| t == "booting up")
+            .filter(|(_, t)| t.ends_with("[error] booting up"))
             .count()
     };
     until(cx, "the first boot line", |cx| {

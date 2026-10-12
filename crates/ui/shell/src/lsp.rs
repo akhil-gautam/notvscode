@@ -679,9 +679,15 @@ impl Workbench {
 
     /// The focused editor's `editorHas*Provider` keys.
     pub(crate) fn write_lsp_context(&self, id: DocId, keys: &mut ContextKeys) {
-        let caps = self.server_for(id).map(|s| s.capabilities);
-        let keys_now =
-            crate::lsp_providers::provider_keys_with(caps, |m| self.server_registered(id, m));
+        // The server and the document's identity once, the registrations under one lock.
+        let server = self.server_for(id);
+        let caps = server.as_ref().map(|s| s.capabilities);
+        let keys_now = match (server, self.lsp_identity(id)) {
+            (Some(s), Some((uri, language))) => s.server.with_registrations(|r| {
+                crate::lsp_providers::provider_keys_with(caps, |m| r.has(m, &uri, &language))
+            }),
+            _ => crate::lsp_providers::provider_keys_with(caps, |_| false),
+        };
         for (key, value) in keys_now {
             keys.set_bool(key, value);
         }
