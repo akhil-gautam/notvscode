@@ -302,8 +302,13 @@ impl Workbench {
                 let Some(explorer) = &mut wb.explorer else {
                     return;
                 };
+                let mut chain_next = None;
                 match result {
-                    Ok(entries) => explorer.tree.set_children(&dir, entries),
+                    Ok(entries) => {
+                        explorer.tree.set_children(&dir, entries);
+                        // A compact chain opens whole, one folder after the other.
+                        chain_next = explorer.tree.auto_expand_single_child(&dir);
+                    }
                     // Shown empty until it is expanded again, changes or is refreshed (a
                     // vanished folder is dropped by its parent's next listing); a reveal
                     // waiting on it stops there.
@@ -312,7 +317,11 @@ impl Workbench {
                         explorer.tree.set_load_failed(&dir);
                     }
                 }
-                if let Some(path) = explorer.pending_reveal.take() {
+                let pending = explorer.pending_reveal.take();
+                if let Some(next) = chain_next {
+                    wb.load_dir(next, window, cx);
+                }
+                if let Some(path) = pending {
                     wb.reveal_in_explorer(path, window, cx);
                 }
                 cx.notify();

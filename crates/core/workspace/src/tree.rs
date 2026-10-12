@@ -426,6 +426,35 @@ impl FileTree {
         }
     }
 
+    /// `autoExpandCompressedChildren`: an expanded folder (not the root) whose only listed
+    /// entry is a folder opens it, and so on down the chain. The folder that still has to be
+    /// loaded is returned (the caller reads it and calls this again for it); `None` when
+    /// the chain ends or compact folders are off.
+    pub fn auto_expand_single_child(&mut self, dir: &Path) -> Option<PathBuf> {
+        if !self.compact || dir == self.root {
+            return None;
+        }
+        let mut at = dir.to_path_buf();
+        loop {
+            let node = self.nodes.get(&at)?;
+            if !node.expanded {
+                return None;
+            }
+            let [only] = node.children.as_deref()? else {
+                return None;
+            };
+            let child = self.nodes.get(only)?;
+            if child.kind != EntryKind::Dir || child.excluded {
+                return None;
+            }
+            let only = only.clone();
+            if self.expand(&only) {
+                return Some(only);
+            }
+            at = only;
+        }
+    }
+
     pub fn collapse(&mut self, dir: &Path) {
         self.dirty();
         if dir == self.root {
@@ -539,9 +568,10 @@ impl FileTree {
         let mut chain = vec![first];
         let mut at = first;
         while let Some(kids) = self.nodes.get(at).and_then(|n| n.children.as_ref()) {
-            let mut visible = kids.iter().filter(|k| !self.nodes[*k].excluded);
-            match (visible.next(), visible.next()) {
-                (Some(only), None) if self.nodes[only].kind == EntryKind::Dir => {
+            // Every listed entry counts, the excluded ones too (the data source's children,
+            // before the tree's filter).
+            match kids.as_slice() {
+                [only] if self.nodes[only].kind == EntryKind::Dir && !self.nodes[only].excluded => {
                     chain.push(only);
                     at = only;
                 }

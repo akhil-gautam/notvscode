@@ -732,3 +732,54 @@ fn compact_and_sorted_rows_are_built_once_per_change() {
     assert!(!std::rc::Rc::ptr_eq(&first, &second));
     assert!(std::rc::Rc::ptr_eq(&second, &t.rows_shared()));
 }
+
+/// Excluded entries count as children: `a/` holding `b/` and a hidden `.DS_Store` is not a
+/// chain (compression works on the data source's children, before the filter).
+#[test]
+fn a_folder_whose_other_entries_are_excluded_is_not_compressed() {
+    let mut t = FileTree::new(
+        &root(),
+        ExcludeSet::new(&Settings::default().files.exclude),
+        GitIgnore::new(&root(), false),
+        false,
+    );
+    t.set_compact(true);
+    t.set_children(&root(), entries(&["a/"]));
+    t.set_children(&p("a"), entries(&["b/", ".DS_Store"]));
+    t.set_children(&p("a/b"), entries(&["f.txt"]));
+    t.expand(&p("a"));
+    let rows = t.rows();
+    assert_eq!(rows[0].name, "a");
+    assert!(rows[0].compressed.is_empty());
+    assert_eq!(rows[1].name, "b");
+}
+
+#[test]
+fn an_expanded_folder_opens_its_single_child_folder_down_the_chain() {
+    let mut t = tree();
+    t.set_compact(true);
+    t.set_children(&root(), entries(&["a/", "x/"]));
+    t.expand(&p("a"));
+    t.set_children(&p("a"), entries(&["b/"]));
+    // `b` is not loaded: it is expanded and has to be read.
+    assert_eq!(t.auto_expand_single_child(&p("a")), Some(p("a/b")));
+    t.set_children(&p("a/b"), entries(&["c/"]));
+    assert_eq!(t.auto_expand_single_child(&p("a/b")), Some(p("a/b/c")));
+    t.set_children(&p("a/b/c"), entries(&["f.txt"]));
+    assert_eq!(
+        t.auto_expand_single_child(&p("a/b/c")),
+        None,
+        "a file ends it"
+    );
+    let names: Vec<String> = t.rows().iter().map(|r| r.name.clone()).collect();
+    assert_eq!(names, ["a/b/c", "f.txt", "x"]);
+    // Two entries, the root and compact off never auto-expand.
+    t.set_children(&p("x"), entries(&["one/", "two/"]));
+    t.expand(&p("x"));
+    assert_eq!(t.auto_expand_single_child(&p("x")), None);
+    t.set_compact(false);
+    t.set_children(&p("a/b"), entries(&["c/"]));
+    assert_eq!(t.auto_expand_single_child(&p("a/b")), None);
+    t.set_compact(true);
+    assert_eq!(t.auto_expand_single_child(&root()), None);
+}

@@ -391,3 +391,17 @@ fn decorations_are_rebuilt_only_when_their_inputs_change(cx: &mut TestAppContext
     assert_eq!(rebuilds(&h, cx), before + 1);
     assert!(deco(&h, cx, "t.rs").is_some());
 }
+
+/// One click on a collapsed compact folder opens the whole chain (`autoExpandCompressedChildren`),
+/// loading each level, not one level per click.
+#[gpui::test]
+fn clicking_a_collapsed_chain_row_expands_the_whole_chain(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let ws = nested(&h);
+    open_dir(&h, cx, &ws);
+    assert_eq!(names(&h, cx), ["a/", "x/"]);
+    h.click(cx, "explorer-row-0");
+    support::fake::until(cx, "the chain", |cx| {
+        names(&h, cx) == ["a/b/c/", "f.txt", "x/"]
+    });
+}
