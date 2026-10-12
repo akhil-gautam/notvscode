@@ -23,7 +23,9 @@ pub use log::{CommandLog, CommandLogLine, set_command_log, set_commands_to_log, 
 pub use ops::{
     CommitDetails, Ref, RefKind, Rev, Track, from_now, sanitize_branch_name, sanitize_remote_name,
 };
-pub use remote::{BranchInfo, Remote, Upstream, git_version, parse_git_version};
+pub use remote::{
+    BranchInfo, Remote, Upstream, cached_git_version, git_version, parse_git_version,
+};
 pub use remote_ops::{
     FetchOptions, Progress, PullOptions, PushOptions, REMOTE_TIMEOUT, SyncOptions, SyncOutcome,
     fetch_args, pull_args, push_args,

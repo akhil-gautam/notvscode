@@ -16,6 +16,10 @@ use nv_workspace::fuzzy::{self, ScoredItem};
 pub const CHECKOUT_PLACEHOLDER: &str = "Select a branch or tag to checkout";
 pub const DETACHED_PLACEHOLDER: &str = "Select a branch to checkout in detached mode";
 pub const BRANCH_FROM_PLACEHOLDER: &str = "Select a ref to create the branch from";
+pub const MERGE_PLACEHOLDER: &str = "Select a branch or tag to merge from";
+pub const REBASE_PLACEHOLDER: &str = "Select a branch to rebase onto";
+pub const DELETE_BRANCH_PLACEHOLDER: &str = "Select a branch to delete";
+pub const DELETE_REMOTE_BRANCH_PLACEHOLDER: &str = "Select a remote branch to delete";
 pub const BRANCH_NAME_PROMPT: &str = "Please provide a new branch name";
 
 /// What a checkout picker row does.
@@ -27,6 +31,8 @@ pub enum CheckoutItem {
     /// `git.branchFrom`'s first row: HEAD, at its short commit.
     Head(String),
     Ref(Ref),
+    /// `git.rebase`'s first row: the current branch's upstream (`(upstream)`).
+    Upstream(Ref),
 }
 
 /// What the picker is choosing a ref for.
@@ -38,6 +44,15 @@ pub enum PickPurpose {
     Detached,
     /// The start of `git.branchFrom`.
     BranchFrom,
+    /// `git.merge`: branches, remote branches and tags, but not the current branch or its
+    /// upstream.
+    Merge,
+    /// `git.rebase`: branches and remote branches, the upstream first.
+    Rebase,
+    /// `git.deleteBranch`: local branches but the current one.
+    DeleteBranch,
+    /// `git.deleteRemoteBranch`: remote branches but the current branch's upstream.
+    DeleteRemoteBranch,
 }
 
 pub struct BranchPick {
@@ -80,6 +95,7 @@ impl CheckoutItem {
                 Some(Icon::DebugDisconnect),
             ),
             CheckoutItem::Head(short) => ("HEAD".into(), short.clone(), None),
+            CheckoutItem::Upstream(r) => (r.name.clone(), "(upstream)".into(), Some(Icon::Cloud)),
             CheckoutItem::Ref(r) => {
                 let short = r.short_commit().to_string();
                 // `git.showReferenceDetails` (default true): the commit's relative date.
@@ -152,7 +168,7 @@ impl CheckoutItem {
 
     /// Shown whatever the filter (VS Code's `alwaysShow`): the actions and HEAD.
     fn always_shown(&self) -> bool {
-        !matches!(self, CheckoutItem::Ref(_))
+        !matches!(self, CheckoutItem::Ref(_) | CheckoutItem::Upstream(_))
     }
 }
 
@@ -183,7 +199,11 @@ pub fn checkout_items(purpose: PickPurpose, refs: &[Ref], head: &str) -> Vec<Che
         ]),
         // `git.commitShortHashLength`: 7.
         PickPurpose::BranchFrom => items.push(CheckoutItem::Head(head.chars().take(7).collect())),
-        PickPurpose::Detached => {}
+        PickPurpose::Detached
+        | PickPurpose::Merge
+        | PickPurpose::Rebase
+        | PickPurpose::DeleteBranch
+        | PickPurpose::DeleteRemoteBranch => {}
     }
     for kind in [RefKind::Head, RefKind::RemoteHead, RefKind::Tag] {
         if purpose == PickPurpose::Detached && kind == RefKind::Tag {
@@ -192,6 +212,42 @@ pub fn checkout_items(purpose: PickPurpose, refs: &[Ref], head: &str) -> Vec<Che
         items.extend(
             refs.iter()
                 .filter(|r| r.kind == kind)
+                .cloned()
+                .map(CheckoutItem::Ref),
+        );
+    }
+    items
+}
+
+/// The items of the history pickers (`ro.processRefs`): the refs of the kinds the purpose lists,
+/// without the names in `skip` (the current branch and its upstream), and for a rebase the
+/// `upstream` ref first.
+pub fn history_items(
+    purpose: PickPurpose,
+    refs: &[Ref],
+    skip: &[String],
+    upstream: Option<&str>,
+) -> Vec<CheckoutItem> {
+    let kinds: &[RefKind] = match purpose {
+        PickPurpose::Merge => &[RefKind::Head, RefKind::RemoteHead, RefKind::Tag],
+        PickPurpose::Rebase => &[RefKind::Head, RefKind::RemoteHead],
+        PickPurpose::DeleteBranch => &[RefKind::Head],
+        PickPurpose::DeleteRemoteBranch => &[RefKind::RemoteHead],
+        _ => &[],
+    };
+    let mut items = Vec::new();
+    if purpose == PickPurpose::Rebase
+        && let Some(up) = upstream
+        && let Some(r) = refs
+            .iter()
+            .find(|r| r.kind == RefKind::RemoteHead && r.name == up)
+    {
+        items.push(CheckoutItem::Upstream(r.clone()));
+    }
+    for &kind in kinds {
+        items.extend(
+            refs.iter()
+                .filter(|r| r.kind == kind && !skip.contains(&r.name))
                 .cloned()
                 .map(CheckoutItem::Ref),
         );
@@ -303,13 +359,24 @@ impl Workbench {
         let task = cx.background_executor().spawn(async move {
             scope.run(|| {
                 let head = repo.head().ok().and_then(|h| h.commit).unwrap_or_default();
-                repo.refs().map(|refs| (refs, head))
+                // The current branch and its upstream are left out of the history pickers.
+                let mut skip = Vec::new();
+                let mut upstream = None;
+                if let Ok(info) = repo.branch_info() {
+                    skip.extend(info.name);
+                    if let Some(up) = info.upstream {
+                        let name = format!("{}/{}", up.remote, up.name);
+                        skip.push(name.clone());
+                        upstream = Some(name);
+                    }
+                }
+                repo.refs().map(|refs| (refs, head, skip, upstream))
             })
         });
         cx.spawn_in(window, async move |this, cx| {
             let refs = task.await;
             update_workbench(&this, cx, |wb, window, cx| match refs {
-                Ok((mut refs, head)) => {
+                Ok((mut refs, head, skip, upstream)) => {
                     // VS Code reads the details (and the upstream counts) only with
                     // `git.showReferenceDetails`.
                     if !wb.settings.settings().git.show_reference_details {
@@ -322,10 +389,23 @@ impl Workbench {
                         PickPurpose::Checkout => CHECKOUT_PLACEHOLDER,
                         PickPurpose::Detached => DETACHED_PLACEHOLDER,
                         PickPurpose::BranchFrom => BRANCH_FROM_PLACEHOLDER,
+                        PickPurpose::Merge => MERGE_PLACEHOLDER,
+                        PickPurpose::Rebase => REBASE_PLACEHOLDER,
+                        PickPurpose::DeleteBranch => DELETE_BRANCH_PLACEHOLDER,
+                        PickPurpose::DeleteRemoteBranch => DELETE_REMOTE_BRANCH_PLACEHOLDER,
+                    };
+                    let items = match purpose {
+                        PickPurpose::Merge
+                        | PickPurpose::Rebase
+                        | PickPurpose::DeleteBranch
+                        | PickPurpose::DeleteRemoteBranch => {
+                            history_items(purpose, &refs, &skip, upstream.as_deref())
+                        }
+                        _ => checkout_items(purpose, &refs, &head),
                     };
                     let pick = BranchPick {
                         purpose,
-                        items: checkout_items(purpose, &refs, &head),
+                        items,
                         rows: Vec::new(),
                         query: String::new(),
                         name,
@@ -375,12 +455,31 @@ impl Workbench {
             return;
         };
         self.close_quick(window, cx);
+        // The history pickers' rows are refs (and the rebase upstream); the name is what runs.
+        if matches!(
+            purpose,
+            PickPurpose::Merge
+                | PickPurpose::Rebase
+                | PickPurpose::DeleteBranch
+                | PickPurpose::DeleteRemoteBranch
+        ) {
+            let (CheckoutItem::Ref(r) | CheckoutItem::Upstream(r)) = item else {
+                return;
+            };
+            return match purpose {
+                PickPurpose::Merge => self.merge_ref(r.name, window, cx),
+                PickPurpose::Rebase => self.rebase_onto(r.name, window, cx),
+                PickPurpose::DeleteBranch => self.delete_branch_named(r.name, window, cx),
+                _ => self.delete_remote_branch_named(r.name, window, cx),
+            };
+        }
         match (purpose, item) {
             (_, CheckoutItem::CreateBranch) => self.name_branch(typed, None, window, cx),
             (_, CheckoutItem::CreateBranchFrom) => {
                 self.pick_ref_named(PickPurpose::BranchFrom, typed, window, cx)
             }
             (_, CheckoutItem::CheckoutDetached) => self.pick_ref(PickPurpose::Detached, window, cx),
+            (_, CheckoutItem::Upstream(_)) => {}
             (_, CheckoutItem::Head(_)) => self.name_branch(name, Some("HEAD".into()), window, cx),
             (PickPurpose::BranchFrom, CheckoutItem::Ref(r)) => {
                 self.name_branch(name, Some(r.name), window, cx)
@@ -405,6 +504,8 @@ impl Workbench {
                 window,
                 cx,
             ),
+            // The history pickers ran above.
+            (_, CheckoutItem::Ref(_)) => {}
         }
     }
 

@@ -287,6 +287,7 @@ impl Repository {
         state.rebase_in_progress = self.git_dir.join("REBASE_HEAD").exists()
             && (self.git_dir.join("rebase-apply").exists()
                 || self.git_dir.join("rebase-merge").exists());
+        state.cherry_pick_in_progress = self.git_dir.join("CHERRY_PICK_HEAD").exists();
         Ok(state)
     }
 }

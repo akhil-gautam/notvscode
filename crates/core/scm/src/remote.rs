@@ -218,7 +218,7 @@ fn config_value(raw: &str) -> String {
 }
 
 /// The version of the git on `PATH`, asked once.
-pub(crate) fn cached_git_version() -> Option<(u32, u32, u32)> {
+pub fn cached_git_version() -> Option<(u32, u32, u32)> {
     static VERSION: std::sync::OnceLock<Option<(u32, u32, u32)>> = std::sync::OnceLock::new();
     *VERSION.get_or_init(git_version)
 }

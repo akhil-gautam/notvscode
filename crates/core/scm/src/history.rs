@@ -85,6 +85,20 @@ pub(crate) fn parse_stashes(out: &str) -> Vec<Stash> {
         .collect()
 }
 
+/// The tags of `git ls-remote --tags` (`getRemoteRefs`' parser) as (name, object id): lines of
+/// an object id, a tab and `refs/tags/<name>`; `^{}` is dropped and a name listed once.
+pub(crate) fn parse_remote_tags(out: &str) -> Vec<(String, String)> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^([0-9a-f]{40}|[0-9a-f]{64})\trefs/tags/([^ ]+)$").expect("a fixed pattern")
+    });
+    let mut seen = std::collections::HashSet::new();
+    out.lines()
+        .filter_map(|l| LINE.captures(l))
+        .map(|c| (c[2].trim_end_matches("^{}").to_string(), c[1].to_string()))
+        .filter(|(name, _)| seen.insert(name.clone()))
+        .collect()
+}
+
 /// A revision typed or picked must not read as an option (`git <cmd> --exec=...`).
 fn reference(name: &str) -> Result<&str, ScmError> {
     if name.is_empty() || name.starts_with('-') {
@@ -338,15 +352,27 @@ impl Repository {
         self.run_remote(&args, p).map(|_| ())
     }
 
-    /// `git push <remote> --delete refs/tags/<name>`.
+    /// `git push <remote> --delete <name>`: the extension's `deleteRemoteRef` for a tag too,
+    /// with the tag's bare name (git refuses a name that is also a branch there).
     pub fn delete_remote_tag(
         &self,
         remote: &str,
         name: &str,
         p: &mut Progress,
     ) -> Result<(), ScmError> {
-        let args = ["push", remote, "--delete", &format!("refs/tags/{name}")].map(String::from);
-        self.run_remote(&args, p).map(|_| ())
+        self.delete_remote_branch(remote, name, p)
+    }
+
+    /// `git ls-remote --tags <remote>`: the remote's tag names (an annotated tag's peeled
+    /// `^{}` line is not a second tag), each once.
+    pub fn remote_tags(
+        &self,
+        remote: &str,
+        p: &mut Progress,
+    ) -> Result<Vec<(String, String)>, ScmError> {
+        let args = ["ls-remote", "--tags", remote].map(String::from);
+        let out = self.run_remote(&args, p)?;
+        Ok(parse_remote_tags(&String::from_utf8_lossy(&out)))
     }
 }
 
@@ -368,6 +394,18 @@ mod tests {
         assert_eq!(stashes[1].index, 1);
         assert_eq!(stashes[1].branch_name, "dev");
         assert_eq!(stashes[1].description, "WIP (1234567 subject here)");
+    }
+
+    #[test]
+    fn remote_tags_lose_the_peeled_lines_and_repeats() {
+        let h = "a".repeat(40);
+        let out = format!(
+            "{h}\trefs/tags/v1\n{h}\trefs/tags/v1^{{}}\n{h}\trefs/tags/v2\n{h}\trefs/heads/x\n"
+        );
+        assert_eq!(
+            parse_remote_tags(&out),
+            [("v1".to_string(), h.clone()), ("v2".to_string(), h)]
+        );
     }
 
     #[test]

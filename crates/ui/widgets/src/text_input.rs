@@ -177,7 +177,8 @@ impl TextInput {
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.content = text.into();
+        // The input has one line: a message with line breaks (an undone commit's) is folded.
+        self.content = fold_line_breaks(&text.into()).into();
         let end = self.content.len();
         self.selected_range = end..end;
         self.selection_reversed = false;

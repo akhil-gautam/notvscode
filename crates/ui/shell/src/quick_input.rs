@@ -48,20 +48,43 @@ pub enum QuickKind {
 pub enum InputPurpose {
     /// A commit message (the Changes input was empty); `all` and `empty` as in
     /// [`Workbench::run_commit`].
-    CommitMessage { all: bool, empty: bool },
+    CommitMessage {
+        all: bool,
+        empty: bool,
+    },
     /// A new branch's name, from `from` (else HEAD); `existing` are the local branches.
     BranchName {
         from: Option<String>,
         existing: Vec<String>,
     },
     /// The new path of the trusted-folder entry `old` (the Manage Workspace Trust editor).
-    TrustedPath { old: PathBuf },
+    TrustedPath {
+        old: PathBuf,
+    },
     /// `git.addRemote`'s URL box.
     RemoteUrl {
         then: crate::git_remote::AddRemoteThen,
     },
     /// `git.clone`'s URL box.
-    CloneUrl { recursive: bool },
+    CloneUrl {
+        recursive: bool,
+    },
+    /// `git.stash` and variants: the optional message.
+    StashMessage {
+        untracked: bool,
+        staged: bool,
+    },
+    /// `git.createTag`'s name box, then its message box.
+    TagName,
+    TagMessage {
+        name: String,
+    },
+    /// `git.cherryPick`'s commit hash.
+    CherryPickHash,
+    /// `git.renameBranch`: the new name; `existing` are the local branches.
+    RenameBranch {
+        existing: Vec<String>,
+    },
     /// `git.addRemote`'s name box, for the remote at `url`; `existing` are the names in use.
     RemoteName {
         url: String,
@@ -362,13 +385,18 @@ impl Workbench {
         }
         if let QuickKind::Input(purpose) = &q.kind {
             let message = match purpose {
-                InputPurpose::BranchName { existing, .. } => {
+                InputPurpose::BranchName { existing, .. }
+                | InputPurpose::RenameBranch { existing } => {
                     Some(crate::branch_picker::branch_name_message(&query, existing))
                 }
                 InputPurpose::RemoteName { existing, .. } => {
                     Some(crate::git_remote::remote_name_message(&query, existing))
                 }
                 InputPurpose::CommitMessage { .. } | InputPurpose::TrustedPath { .. } => None,
+                InputPurpose::StashMessage { .. }
+                | InputPurpose::TagName
+                | InputPurpose::TagMessage { .. }
+                | InputPurpose::CherryPickHash => None,
                 InputPurpose::RemoteUrl { .. } | InputPurpose::CloneUrl { .. } => None,
             };
             // The URL step is git-base's `pickRemoteSource`: once something is typed, one row,
@@ -522,6 +550,17 @@ impl Workbench {
         }
     }
 
+    /// Put `text` in the open quick input's box, selected (an input box's `value`).
+    pub(crate) fn set_quick_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(q) = &self.quick {
+            let text = text.to_string();
+            q.picker.update(cx, |p, cx| {
+                p.set_query(text, cx);
+                p.select_query(cx);
+            });
+        }
+    }
+
     /// git-base's `pickRemoteSource` with no remote source providers: the box shows only its
     /// placeholder, and typing offers one row for the text.
     pub fn show_url_box(
@@ -553,6 +592,13 @@ impl Workbench {
                 self.run_commit(text, all, empty, false, window, cx)
             }
             InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
+            InputPurpose::StashMessage { untracked, staged } => {
+                self.stash_message_entered(text, untracked, staged, window, cx)
+            }
+            InputPurpose::TagName => self.tag_name_entered(text, window, cx),
+            InputPurpose::TagMessage { name } => self.tag_message_entered(name, text, window, cx),
+            InputPurpose::CherryPickHash => self.cherry_pick_entered(text, window, cx),
+            InputPurpose::RenameBranch { .. } => self.rename_branch_entered(text, window, cx),
             InputPurpose::RemoteUrl { then } => self.remote_url_entered(text, then, window, cx),
             InputPurpose::CloneUrl { recursive } => {
                 self.clone_url_entered(&text, recursive, window, cx)

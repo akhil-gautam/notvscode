@@ -129,6 +129,8 @@ pub enum RemoteKind {
     Push,
     Sync,
     Publish,
+    /// `git push <remote> --delete <ref>`: a remote branch or tag deleted.
+    DeleteRef,
 }
 
 /// The remote operation in flight (at most one per window).
@@ -255,6 +257,18 @@ pub fn error_presentation(err: &ScmError) -> Option<ErrorUi> {
             &mut ui,
             "There are merge conflicts. Please resolve them before committing your changes.",
         ),
+        Some(GitErrorCode::CherryPickEmpty) => {
+            ui.message = "The changes are already present in the current branch.".into();
+            ui.level = Level::Information;
+            ui.modal = false;
+            ui.buttons.clear();
+        }
+        Some(GitErrorCode::CherryPickConflict) => {
+            ui.message = "There were merge conflicts while cherry picking the changes. Resolve the conflicts before committing them.".into();
+            ui.level = Level::Warning;
+            ui.modal = false;
+            ui.buttons.push(ErrorButton::ShowChanges);
+        }
         Some(GitErrorCode::StashConflict) => conflict(
             &mut ui,
             "There are merge conflicts while applying the stash. Please resolve them before committing your changes.",
@@ -354,7 +368,9 @@ pub fn palette_lists(id: &str, ctx: &nv_keymap::ContextKeys) -> bool {
             })
             .collect()
     });
-    parsed.get(id).is_some_and(|e| e.eval(ctx)) || crate::git_clone::palette_lists(id, ctx)
+    parsed.get(id).is_some_and(|e| e.eval(ctx))
+        || crate::git_clone::palette_lists(id, ctx)
+        || crate::git_history::palette_lists(id, ctx)
 }
 
 /// Whether `id` is one of the git extension's commands, whose palette conditions are
@@ -362,6 +378,7 @@ pub fn palette_lists(id: &str, ctx: &nv_keymap::ContextKeys) -> bool {
 pub fn is_git_extension_command(id: &str) -> bool {
     COMMANDS.iter().any(|(c, _, _)| *c == id)
         || crate::git_clone::COMMANDS.iter().any(|(c, _)| *c == id)
+        || crate::git_history::is_history_command(id)
 }
 
 /// The remotes and the checked-out branch, read before a command decides what to do.
@@ -765,7 +782,7 @@ impl Workbench {
     // ---- prompts and settings ----
 
     /// A modal question: `then` gets the index of the button chosen (not a Cancel).
-    fn ask(
+    pub(crate) fn ask(
         &mut self,
         level: PromptLevel,
         message: &str,
@@ -789,7 +806,7 @@ impl Workbench {
     }
 
     /// Read the remotes and the branch on the background executor, then `then`.
-    fn with_repo_view(
+    pub(crate) fn with_repo_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -821,7 +838,7 @@ impl Workbench {
         .detach();
     }
 
-    fn pick(
+    pub(crate) fn pick(
         &mut self,
         placeholder: &str,
         items: Vec<PickItem>,

@@ -23,6 +23,8 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "git.ignoreRebaseWarning",
     "git.confirmForcePush",
     "git.autofetch",
+    "git.promptToSaveFilesBeforeStash",
+    "git.useCommitInputAsStashMessage",
     "git.confirmSync",
     "git.replaceTagsWhenPull",
     "git.allowForcePush",

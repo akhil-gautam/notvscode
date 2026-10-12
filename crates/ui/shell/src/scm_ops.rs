@@ -79,6 +79,15 @@ fn tracked_dialog(tracked: &[Resource]) -> (String, String) {
     }
 }
 
+/// What a commit command does besides committing.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CommitMode {
+    /// `git commit --amend`.
+    pub amend: bool,
+    /// `Some(true)`: stage everything first; `Some(false)`: commit what is staged.
+    pub all: Option<bool>,
+}
+
 impl Workbench {
     /// Run `op` against the open repository on the background executor; then `done` (when
     /// it worked) or its error, and a status refresh either way.
@@ -350,9 +359,18 @@ impl Workbench {
     /// `smartCommit`. With nothing staged it offers to commit every change; with nothing to
     /// commit, an empty commit; without a message it asks for one.
     pub fn commit_scm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(CommitMode::default(), window, cx)
+    }
+
+    /// `git.commitAmend`, `git.commitStagedAmend` and `git.commitAllAmend`.
+    pub fn commit_amend(&mut self, all: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_with(CommitMode { amend: true, all }, window, cx)
+    }
+
+    fn commit_with(&mut self, mode: CommitMode, window: &mut Window, cx: &mut Context<Self>) {
         let unsaved = self.unsaved_before_commit(cx);
         if unsaved.is_empty() {
-            return self.commit_scm_saved(window, cx);
+            return self.commit_scm_saved(mode, window, cx);
         }
         // VS Code's `smartCommit` (git extension, `promptToSaveFilesBeforeCommit`).
         let message = match unsaved.as_slice() {
@@ -393,13 +411,15 @@ impl Workbench {
                         save.await;
                     }
                     update_workbench(&this, cx, move |wb, window, cx| {
-                        wb.restage_then_commit(staged, window, cx)
+                        wb.restage_then_commit(staged, mode, window, cx)
                     })
                     .await;
                 }
                 Ok(1) => {
-                    update_workbench(&this, cx, |wb, window, cx| wb.commit_scm_saved(window, cx))
-                        .await;
+                    update_workbench(&this, cx, move |wb, window, cx| {
+                        wb.commit_scm_saved(mode, window, cx)
+                    })
+                    .await;
                 }
                 _ => {}
             };
@@ -419,6 +439,16 @@ impl Workbench {
             .settings()
             .git
             .prompt_to_save_files_before_commit;
+        self.unsaved_in_repo(setting, cx)
+    }
+
+    /// [`unsaved_before_commit`](Self::unsaved_before_commit) for the setting `setting` (the
+    /// stash has its own).
+    pub(crate) fn unsaved_in_repo(
+        &self,
+        setting: nv_settings::PromptToSave,
+        cx: &gpui::App,
+    ) -> Vec<(crate::documents::DocId, String, bool)> {
         let (Some(repo), Some(state)) = (self.scm.repository(), self.scm.state()) else {
             return Vec::new();
         };
@@ -443,6 +473,7 @@ impl Workbench {
     fn restage_then_commit(
         &mut self,
         staged: Vec<PathBuf>,
+        mode: CommitMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -465,7 +496,7 @@ impl Workbench {
                     if let crate::scm::ScmStatus::Open { state, .. } = &mut wb.scm.status {
                         *state = new;
                     }
-                    wb.commit_scm_saved(window, cx);
+                    wb.commit_scm_saved(mode, window, cx);
                 }
                 Err(err) => wb.show_error(err.to_string()),
             })
@@ -475,10 +506,13 @@ impl Workbench {
     }
 
     /// [`commit_scm`](Self::commit_scm) once the unsaved files are dealt with.
-    fn commit_scm_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_scm_saved(&mut self, mode: CommitMode, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.scm.state() else {
             return;
         };
+        if mode.amend {
+            return self.amend_saved(mode.all, window, cx);
+        }
         let (no_index, no_working) = (state.index.is_empty(), state.working_tree.is_empty());
         if no_working || !no_index {
             self.commit_checked(false, window, cx);
@@ -514,6 +548,47 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+
+    /// `smartCommit` with `amend`: no staging question and no empty commit; the message is the
+    /// input's text, else the commit's own (`--no-edit`). `all` (`commitAllAmend`) stages
+    /// every change first; without it, `git.enableSmartCommit` does when nothing is staged.
+    fn amend_saved(&mut self, all: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.scm.state() else {
+            return;
+        };
+        let git = &self.settings.settings().git;
+        let smart = git.enable_smart_commit || self.scm.smart_commit == Some(true);
+        let all = all.unwrap_or(smart && state.index.is_empty());
+        let paths: Vec<PathBuf> = if all {
+            state.working_tree.iter().map(|r| r.path.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let text = self
+            .scm
+            .view
+            .as_ref()
+            .map(|v| v.input.read(cx).text().to_string())
+            .unwrap_or_default();
+        let message = (!text.trim().is_empty()).then_some(text);
+        let from_input = message.is_some();
+        self.run_git_op(
+            Some(crate::scm_sync::LocalOp::Commit),
+            move |r| {
+                if !paths.is_empty() {
+                    r.stage(&paths)?;
+                }
+                r.amend(message.as_deref(), false, false)
+            },
+            move |wb, _, cx| {
+                if from_input && let Some(v) = &wb.scm.view {
+                    v.input.update(cx, |i, cx| i.set_text("", cx));
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// Nothing to commit (`all` or not): offer an empty commit, unless a merge is being

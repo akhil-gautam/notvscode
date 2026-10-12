@@ -529,6 +529,24 @@ impl Workbench {
             "git.missing",
             matches!(self.scm.status, ScmStatus::GitMissing),
         );
+        let state = self.scm.state();
+        ctx.set_bool(
+            "gitMergeInProgress",
+            state.is_some_and(|s| s.merge_in_progress),
+        );
+        ctx.set_bool(
+            "gitRebaseInProgress",
+            state.is_some_and(|s| s.rebase_in_progress),
+        );
+        ctx.set_bool(
+            "gitCherryPickInProgress",
+            state.is_some_and(|s| s.cherry_pick_in_progress),
+        );
+        // `gitVersion2.35` (`-S` for `git stash push`): git 2.35 or later.
+        ctx.set_bool(
+            "gitVersion2.35",
+            nv_scm::cached_git_version().is_some_and(|v| v >= (2, 35, 0)),
+        );
         ctx.set(
             "gitOpenRepositoryCount",
             if self.scm.repository().is_some() {
@@ -565,6 +583,7 @@ pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
     use nv_scm::GroupKind::*;
     crate::git_remote::register_git_remote_commands(reg);
     crate::git_clone::register_git_clone_commands(reg);
+    crate::git_history::register_git_history_commands(reg);
     register(
         reg,
         "git.stage",

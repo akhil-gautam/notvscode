@@ -118,6 +118,8 @@ pub enum PickAction {
     ShowOutput(String),
     /// A row of one of the git remote pickers.
     Remote(crate::git_remote::RemoteChoice),
+    /// A row of one of the history pickers (stashes, tags).
+    History(crate::git_history::HistoryChoice),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -803,6 +805,10 @@ impl Workbench {
                 self.run_remote_choice(choice, window, cx);
                 return;
             }
+            PickAction::History(choice) => {
+                self.run_history_choice(choice, window, cx);
+                return;
+            }
             _ => {}
         }
         self.run_pick_action(doc, item.action, window, cx);
@@ -819,7 +825,10 @@ impl Workbench {
             return;
         };
         match action {
-            PickAction::Nothing | PickAction::ShowOutput(_) | PickAction::Remote(_) => {}
+            PickAction::Nothing
+            | PickAction::ShowOutput(_)
+            | PickAction::Remote(_)
+            | PickAction::History(_) => {}
             PickAction::SetLanguage(id) => self.choose_language(doc, id, cx),
             PickAction::AutoDetect => self.auto_detect_language(doc, cx),
             PickAction::ConfigureAssociation => self.pick_association(doc, window, cx),

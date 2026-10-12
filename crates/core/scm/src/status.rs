@@ -251,6 +251,8 @@ pub struct RepoState {
     pub merge_in_progress: bool,
     /// A rebase stopped (VS Code's `rebaseCommit`).
     pub rebase_in_progress: bool,
+    /// A cherry-pick stopped for its conflicts (`CHERRY_PICK_HEAD`).
+    pub cherry_pick_in_progress: bool,
 }
 
 impl RepoState {

@@ -343,7 +343,7 @@ fn the_more_menu_has_vs_codes_groups_in_order() {
         ["Pull", "Push", "Clone", "Checkout to...", "Fetch"]
     );
     assert_eq!(rows[5], "|");
-    let names: Vec<&str> = rows[6..12]
+    let names: Vec<&str> = rows[6..13]
         .iter()
         .map(|r| r.split(" > ").next().unwrap())
         .collect();
@@ -355,12 +355,13 @@ fn the_more_menu_has_vs_codes_groups_in_order() {
             "Pull, Push",
             "Branch",
             "Remote",
+            "Stash",
             "Tags"
         ]
     );
-    assert_eq!(rows[12], "|");
-    assert_eq!(rows[13], "Show Git Output");
-    assert_eq!(rows.len(), 14);
+    assert_eq!(rows[13], "|");
+    assert_eq!(rows[14], "Show Git Output");
+    assert_eq!(rows.len(), 15);
 
     let pull_push = |force| {
         let entries = build_menu(

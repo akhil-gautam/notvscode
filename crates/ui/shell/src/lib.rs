@@ -27,6 +27,7 @@ pub mod folder;
 pub mod format;
 pub mod git_autofetch;
 pub mod git_clone;
+pub mod git_history;
 pub mod git_remote;
 mod git_settings;
 pub mod globals;
@@ -130,7 +131,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 183] = [
+pub const CONTEXT_KEYS: [&str; 187] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -236,6 +237,10 @@ pub const CONTEXT_KEYS: [&str; 183] = [
     "gitOpenRepositoryCount",
     "scmProvider",
     "gitState",
+    "gitMergeInProgress",
+    "gitRebaseInProgress",
+    "gitCherryPickInProgress",
+    "gitVersion2.35",
     "outputFilterFocus",
     "outputView.scrollLock",
     "activeOutputChannel",

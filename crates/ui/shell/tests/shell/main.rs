@@ -34,6 +34,7 @@ mod font_zoom;
 mod format;
 mod git_autofetch;
 mod git_clone;
+mod git_history;
 mod git_remote;
 mod grid_view;
 mod groups;

@@ -440,6 +440,23 @@ fn delete_branch_refuses_unmerged_without_force() {
 }
 
 #[test]
+fn the_cherry_pick_in_progress_flag_follows_the_stopped_pick() {
+    let (t, r) = base();
+    t.git(&["checkout", "-q", "-b", "other"]);
+    t.write("a.txt", "other\n");
+    t.commit_all("change a on other");
+    let a = t.git(&["rev-parse", "HEAD"]).trim().to_string();
+    t.git(&["checkout", "-q", "main"]);
+    t.write("a.txt", "main side\n");
+    t.commit_all("main change");
+    assert!(!r.state().unwrap().cherry_pick_in_progress);
+    let _ = r.cherry_pick(&a).unwrap_err();
+    assert!(r.state().unwrap().cherry_pick_in_progress);
+    r.cherry_pick_abort().unwrap();
+    assert!(!r.state().unwrap().cherry_pick_in_progress);
+}
+
+#[test]
 fn rename_branch() {
     let (t, r) = base();
     r.rename_branch("trunk").unwrap();
@@ -464,6 +481,14 @@ fn delete_remote_branch_and_tag_against_a_local_bare_repo() {
     assert!(remote_has("refs/heads/gone") && remote_has("refs/tags/v1"));
     progress(|p| r.delete_remote_branch("origin", "gone", p)).unwrap();
     assert!(!remote_has("refs/heads/gone"));
+    let tags = progress(|p| r.remote_tags("origin", p)).unwrap();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[0].0, "v1");
+    assert_eq!(
+        tags[0].1,
+        t.git(&["rev-parse", "v1"]).trim(),
+        "a lightweight tag is its commit"
+    );
     progress(|p| r.delete_remote_tag("origin", "v1", p)).unwrap();
     assert!(!remote_has("refs/tags/v1"));
     let err = progress(|p| r.delete_remote_branch("origin", "never-existed", p)).unwrap_err();
