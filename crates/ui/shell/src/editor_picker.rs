@@ -403,6 +403,7 @@ impl Workbench {
         ev: &gpui::ModifiersChangedEvent,
         cx: &mut Context<Self>,
     ) {
+        self.inlay_hints_modifiers(ev.modifiers, cx);
         // The split button shows its alternate action while Alt is held.
         if self.alt_held != ev.modifiers.alt {
             self.alt_held = ev.modifiers.alt;

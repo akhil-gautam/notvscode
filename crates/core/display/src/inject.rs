@@ -21,9 +21,14 @@ pub enum InlayKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InjectStyle {
     FoldPlaceholder,
+    /// One part of a hint. With `padding` the first part is padded and rounded on its left
+    /// and the last on its right (a part that is both, on both); one in the middle only has
+    /// the vertical padding.
     Inlay {
         kind: InlayKind,
         padding: bool,
+        first: bool,
+        last: bool,
     },
     /// Editor foreground at the editor font size.
     Plain,

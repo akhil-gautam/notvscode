@@ -39,7 +39,7 @@ pub fn enable_language_servers(cx: &mut App) {
 }
 
 /// The `editorHas*Provider` keys the default keymap reads, from the focused editor's server.
-pub const PROVIDER_KEYS: [&str; 11] = [
+pub const PROVIDER_KEYS: [&str; 12] = [
     "editorHasCodeActionsProvider",
     "editorHasCompletionItemProvider",
     "editorHasDefinitionProvider",
@@ -51,6 +51,7 @@ pub const PROVIDER_KEYS: [&str; 11] = [
     "editorHasSignatureHelpProvider",
     "editorHasDeclarationProvider",
     "editorHasTypeDefinitionProvider",
+    "editorHasInlayHintsProvider",
 ];
 
 /// A window's language servers and the problems they reported.
@@ -180,7 +181,7 @@ fn one_of<T>(c: &Option<lsp::OneOf<bool, T>>) -> bool {
 }
 
 /// VS Code's providers for a server's capabilities, by `editorHas*Provider` key.
-pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool); 11] {
+pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool); 12] {
     use lsp::{
         CodeActionProviderCapability as CodeAction,
         ImplementationProviderCapability as Implementation,
@@ -233,6 +234,7 @@ pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool)
                 None => false,
             },
         ),
+        (PROVIDER_KEYS[11], crate::inlay_hints::provider_in(c)),
     ]
 }
 
@@ -270,6 +272,7 @@ impl Workbench {
         self.lsp_drain(cx);
         self.show_diagnostics(&path, cx);
         self.semantic_tokens_request(id, cx);
+        self.inlay_hints_restart(id, cx);
     }
 
     /// Send a document's edits since the last call.
@@ -291,6 +294,7 @@ impl Workbench {
         lsp.hub.change(&path, &changes, &rope);
         if edited {
             self.semantic_tokens_changed(id, cx);
+            self.inlay_hints_changed(id, cx);
         }
     }
 
@@ -373,6 +377,7 @@ impl Workbench {
             self.peek = None;
         }
         self.semantic_tokens_closed(id);
+        self.inlay_hints_closed(id);
         self.outline_document_closed(id);
         self.suggest_document_closed(id);
         self.rename_document_closed(id);
@@ -468,10 +473,14 @@ impl Workbench {
                 HubEvent::CapabilitiesChanged => {
                     refresh = Some(false);
                     self.outline_servers_changed(cx);
+                    self.inlay_hints_restart_all(cx);
                 }
                 HubEvent::Refresh { method, .. } => {
                     if method == "workspace/semanticTokens/refresh" {
                         refresh = Some(refresh.unwrap_or(true));
+                    }
+                    if method == "workspace/inlayHint/refresh" {
+                        self.inlay_hints_refresh(cx);
                     }
                 }
             }

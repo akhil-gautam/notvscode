@@ -38,6 +38,7 @@ pub mod groups;
 pub mod hot_exit;
 pub mod hover;
 pub mod icon_theme_picker;
+pub mod inlay_hints;
 pub mod instance;
 pub mod keybindings_commands;
 pub mod keybindings_editor;
@@ -141,7 +142,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 213] = [
+pub const CONTEXT_KEYS: [&str; 214] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -309,6 +310,7 @@ pub const CONTEXT_KEYS: [&str; 213] = [
     "editorHasDocumentFormattingProvider",
     "editorHasDocumentSelectionFormattingProvider",
     "editorHasImplementationProvider",
+    "editorHasInlayHintsProvider",
     "editorHasReferenceProvider",
     "editorHasRenameProvider",
     "editorHasSignatureHelpProvider",

@@ -29,6 +29,11 @@ editor.hover.enabled
 editor.hover.hidingDelay
 editor.hover.sticky
 editor.indentSize
+editor.inlayHints.enabled
+editor.inlayHints.fontFamily
+editor.inlayHints.fontSize
+editor.inlayHints.maximumLength
+editor.inlayHints.padding
 editor.insertSpaces
 editor.largeFileOptimizations
 editor.lightbulb.enabled

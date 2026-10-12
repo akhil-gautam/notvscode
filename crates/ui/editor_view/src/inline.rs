@@ -3,13 +3,21 @@
 //! ([`EditorView::set_inline_decorations`]); edits move the items. A hint can have a tooltip
 //! (hover) and a click action.
 use crate::{EditorEvent, EditorView};
-use gpui::{App, Context, Pixels, Point, SharedString, Window};
+use gpui::{App, Context, Modifiers, Pixels, Point, SharedString, Window};
 use nv_display::Injection;
 pub use nv_display::{InjectSide, InjectStyle, InlayKind};
 pub use nv_editor::InjectOwner as DecorationOwner;
 use std::rc::Rc;
 
-pub(crate) type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;
+/// What a press on a hint carries: the modifier keys held and the click count (1, 2, ...).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlineClick {
+    pub modifiers: Modifiers,
+    pub click_count: usize,
+}
+
+/// Returns whether it took the press (`false`: the editor handles it as a press on the text).
+pub type OnClick = Rc<dyn Fn(InlineClick, &mut Window, &mut App) -> bool>;
 
 #[derive(Clone)]
 pub struct InlineDecoration {
@@ -69,6 +77,23 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Underline one part of what `owner` shows (`index` is its place in the items given to
+    /// [`EditorView::set_inline_decorations`]), in the link colour when `link`; `None` takes
+    /// the underline away. Only the rows with that item are laid out again.
+    pub fn set_inline_active(
+        &mut self,
+        owner: DecorationOwner,
+        index: Option<usize>,
+        link: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let active = index.map(|ix| ((u64::from(owner.0) << 32) | ix as u64, link));
+        if self.inline_active != active {
+            self.inline_active = active;
+            cx.notify();
+        }
+    }
+
     /// The id of the injected span under a window position, if the view has an item for it.
     pub(crate) fn inline_at(&self, position: Point<Pixels>) -> Option<u64> {
         if self.inline_items.is_empty() {
@@ -112,13 +137,22 @@ impl EditorView {
             None
         } else {
             self.inline_at(position)
-                .filter(|id| self.inline_items[id].tooltip.is_some())
         };
         if over != self.inline_hover {
             self.inline_hover = over;
+            let offset = over
+                .and_then(|id| {
+                    self.editor
+                        .injections()
+                        .find(|(_, i)| i.id == id)
+                        .map(|(_, i)| i.offset)
+                })
+                .unwrap_or(0);
             cx.emit(EditorEvent::InlineHover {
                 tooltip: over.and_then(|id| self.inline_items[&id].tooltip.clone()),
                 position,
+                offset,
+                item: over.map(|id| (DecorationOwner(owner_of(id)), (id & 0xffff_ffff) as usize)),
             });
         }
     }
@@ -129,15 +163,18 @@ impl EditorView {
             cx.emit(EditorEvent::InlineHover {
                 tooltip: None,
                 position: Point::default(),
+                offset: 0,
+                item: None,
             });
         }
     }
 
-    /// A left press on a hint with a click action runs it and goes no further (the cursor
-    /// stays). Returns whether it did.
+    /// A left press on a hint with a click action runs it; when the action takes the press
+    /// it goes no further (the cursor stays). Returns whether it did.
     pub(crate) fn inline_click(
         &mut self,
         position: Point<Pixels>,
+        click: InlineClick,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -147,7 +184,6 @@ impl EditorView {
         else {
             return false;
         };
-        on_click(window, cx);
-        true
+        on_click(click, window, cx)
     }
 }

@@ -191,6 +191,81 @@ fn features_answer_from_the_words() {
 }
 
 #[test]
+fn inlay_hints_cover_lets_and_calls_inside_the_range_and_resolve() {
+    let mut c = Client::new(Options::default());
+    let caps = c.initialize()["result"]["capabilities"].clone();
+    assert_eq!(caps["inlayHintProvider"], json!({"resolveProvider": true}));
+    c.open(URI, "struct Num\nlet x = 1;\nfn go(a)\ngo(2)\n");
+    let all = c.request(
+        "textDocument/inlayHint",
+        json!({"textDocument": {"uri": URI}, "range": {"start": pos(0, 0), "end": pos(9, 0)}}),
+    );
+    let hints = all["result"].as_array().unwrap();
+    assert_eq!(hints.len(), 2, "{hints:?}");
+    assert_eq!(hints[0]["position"], json!(pos(1, 5)));
+    assert_eq!(hints[0]["kind"], 1);
+    assert_eq!(hints[0]["textEdits"][0]["newText"], ": Num");
+    assert_eq!(hints[1]["position"], json!(pos(3, 3)));
+    assert_eq!(hints[1]["label"], "arg:");
+    // Only what the range holds.
+    let some = c.request(
+        "textDocument/inlayHint",
+        json!({"textDocument": {"uri": URI}, "range": {"start": pos(3, 0), "end": pos(3, 9)}}),
+    );
+    assert_eq!(some["result"].as_array().unwrap().len(), 1);
+    // Resolve names the type's location and adds a tooltip.
+    let resolved = c.request("inlayHint/resolve", hints[0].clone());
+    assert_eq!(
+        resolved["result"]["label"][1]["location"]["range"]["start"],
+        json!(pos(0, 7))
+    );
+    assert_eq!(resolved["result"]["tooltip"]["value"], "resolved x");
+    // Without a definition of the type, the part gets a command the server executes.
+    let mut c2 = Client::new(Options::default());
+    c2.initialize();
+    c2.open(URI, "let y = 1;\n");
+    let other = c2.request(
+        "textDocument/inlayHint",
+        json!({"textDocument": {"uri": URI}, "range": {"start": pos(0, 0), "end": pos(1, 0)}}),
+    );
+    let resolved = c2.request("inlayHint/resolve", other["result"][0].clone());
+    assert_eq!(
+        resolved["result"]["label"][1]["command"]["command"],
+        "fake.applyEdit"
+    );
+    assert_eq!(resolved["result"]["label"][0].get("command"), None);
+    // The log has every request.
+    let logs: Vec<String> = std::iter::from_fn(|| {
+        c.inbox
+            .iter()
+            .position(|m| m["method"] == "window/logMessage")
+            .map(|i| {
+                c.inbox.remove(i)["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+    })
+    .collect();
+    assert!(logs.contains(&"inlayHint 0:0-9:0".to_string()), "{logs:?}");
+    assert!(logs.contains(&"inlayHint 3:0-3:9".to_string()), "{logs:?}");
+    assert!(
+        logs.contains(&"inlayHint/resolve : Num".to_string()),
+        "{logs:?}"
+    );
+    // The refresh command asks the client; the option leaves the provider out.
+    let reply = c.request(
+        "workspace/executeCommand",
+        json!({"command": "fake.refreshInlayHints"}),
+    );
+    assert!(reply["error"].is_null());
+    let refresh = c.next_message("workspace/inlayHint/refresh");
+    assert!(!refresh["id"].is_null());
+    let none = Client::new(Options::from_args(&["--no-inlay-hint-provider"])).initialize();
+    assert!(none["result"]["capabilities"]["inlayHintProvider"].is_null());
+}
+
+#[test]
 fn semantic_token_deltas_splice_the_last_result() {
     let mut c = Client::new(Options::default());
     c.initialize();

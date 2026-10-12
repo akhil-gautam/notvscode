@@ -263,6 +263,8 @@ pub struct InlayStyle {
     pub type_: (Option<Hsla>, Hsla),
     pub parameter: (Option<Hsla>, Hsla),
     pub font_size: Option<f32>,
+    /// `editor.inlayHints.fontFamily` (`None`: the editor's).
+    pub font_family: Option<SharedString>,
 }
 
 impl InlayStyle {
@@ -284,6 +286,7 @@ impl InlayStyle {
                 "editorInlayHint.parameterForeground",
             ),
             font_size: None,
+            font_family: None,
         }
     }
 }

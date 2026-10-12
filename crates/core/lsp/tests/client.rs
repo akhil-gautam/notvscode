@@ -785,6 +785,23 @@ fn capabilities_advertise_didchangewatchedfiles() {
 }
 
 #[test]
+fn capabilities_advertise_inlay_hints() {
+    let caps = serde_json::to_value(nv_lsp::client::client_capabilities()).unwrap();
+    // The bundle's languageclient: dynamic registration, and the properties a server may
+    // fill in by `inlayHint/resolve`; `workspace/inlayHint/refresh` is answered.
+    assert_eq!(
+        caps["textDocument"]["inlayHint"],
+        json!({"dynamicRegistration": true, "resolveSupport": {"properties": [
+            "tooltip", "textEdits", "label.tooltip", "label.location", "label.command"
+        ]}})
+    );
+    assert_eq!(
+        caps["workspace"]["inlayHint"],
+        json!({"refreshSupport": true})
+    );
+}
+
+#[test]
 fn log_since_returns_each_line_once_with_its_level() {
     let (server, rx) = start(&["--stderr", "boot message"]);
     initialized(&rx);

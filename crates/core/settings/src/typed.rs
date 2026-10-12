@@ -149,6 +149,8 @@ pub struct EditorSettings {
     pub occurrences_highlight_delay: u64,
     /// `editor.semanticHighlighting.enabled`.
     pub semantic_highlighting: SemanticHighlighting,
+    /// `editor.inlayHints.*`.
+    pub inlay_hints: InlayHintsSettings,
     /// Folding, wrapping, sticky scroll, rulers, cursor and highlight settings.
     pub display: crate::display_settings::DisplaySettings,
 }
@@ -171,6 +173,26 @@ impl SemanticHighlighting {
             SemanticHighlighting::ConfiguredByTheme => theme_default,
         }
     }
+}
+
+/// `editor.inlayHints.enabled`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlayHintsMode {
+    On,
+    OnUnlessPressed,
+    OffUnlessPressed,
+    Off,
+}
+
+/// `editor.inlayHints.*` (VS Code's `validate`: a boolean `enabled` is `on` or `off`, the
+/// font size is clamped to 0..100 and the maximum length to 0 and up).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlayHintsSettings {
+    pub enabled: InlayHintsMode,
+    pub font_size: u32,
+    pub font_family: String,
+    pub padding: bool,
+    pub maximum_length: u32,
 }
 
 /// `editor.lightbulb.enabled`: never, with the cursor on code (not between spaces), or
@@ -930,6 +952,24 @@ impl Settings {
                 }
                 _ => None,
             }),
+            inlay_hints: InlayHintsSettings {
+                enabled: r.get("editor.inlayHints.enabled", |v| match v {
+                    Value::Bool(true) => Some(InlayHintsMode::On),
+                    Value::Bool(false) => Some(InlayHintsMode::Off),
+                    Value::String(s) => match s.as_str() {
+                        "on" => Some(InlayHintsMode::On),
+                        "onUnlessPressed" => Some(InlayHintsMode::OnUnlessPressed),
+                        "offUnlessPressed" => Some(InlayHintsMode::OffUnlessPressed),
+                        "off" => Some(InlayHintsMode::Off),
+                        _ => None,
+                    },
+                    _ => None,
+                }),
+                font_size: r.num("editor.inlayHints.fontSize").clamp(0.0, 100.0) as u32,
+                font_family: r.string("editor.inlayHints.fontFamily"),
+                padding: r.bool("editor.inlayHints.padding"),
+                maximum_length: r.num("editor.inlayHints.maximumLength").max(0.0) as u32,
+            },
             display: crate::display_settings::read(&mut r),
         };
         let workbench = WorkbenchSettings {

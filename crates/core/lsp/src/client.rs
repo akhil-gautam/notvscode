@@ -910,7 +910,8 @@ pub fn client_capabilities() -> ClientCapabilities {
                 "resolveSupport": {"properties": ["location.range"]}
             },
             "executeCommand": {"dynamicRegistration": false},
-            "semanticTokens": {"refreshSupport": true}
+            "semanticTokens": {"refreshSupport": true},
+            "inlayHint": {"refreshSupport": true}
         },
         "textDocument": {
             "synchronization": {"dynamicRegistration": false, "willSave": false,
@@ -977,6 +978,12 @@ pub fn client_capabilities() -> ClientCapabilities {
                 "tagSupport": {"valueSet": [1, 2]},
                 "codeDescriptionSupport": true,
                 "dataSupport": true
+            },
+            "inlayHint": {
+                "dynamicRegistration": true,
+                "resolveSupport": {"properties": [
+                    "tooltip", "textEdits", "label.tooltip", "label.location", "label.command"
+                ]}
             },
             "semanticTokens": {
                 "dynamicRegistration": false,

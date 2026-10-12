@@ -16,6 +16,14 @@
 //!   rename, formatting (trailing whitespace), code actions (`lazy`'s edit comes from
 //!   `codeAction/resolve`), `fake.applyEdit`, semantic
 //!   tokens (full, and deltas against the last result), workspace symbols;
+//! - inlay hints in the requested range: after each `let NAME` a type hint `: Num` (label
+//!   parts, `kind` 1, `textEdits` inserting it; `inlayHint/resolve` adds a tooltip and the
+//!   location of `Num`'s `struct` or `type`; without one the part gets the command
+//!   `fake.applyEdit`, or `no.such.command` for a hint named `bad`), and after each
+//!   `NAME(` that is not a definition a parameter hint `arg:` (a string label, `kind` 2,
+//!   `paddingRight`). Every request is logged as `inlayHint SL:SC-EL:EC` and every resolve as
+//!   `inlayHint/resolve LABEL`. The command `fake.refreshInlayHints` sends
+//!   `workspace/inlayHint/refresh`;
 //! - `fake/documentText` returns its copy of a document, so tests can check sync.
 //!
 //! Options (command-line arguments): `--full-sync`, `--bare` (text sync only),
@@ -61,6 +69,9 @@ pub struct Options {
     pub no_diagnostics: bool,
     /// `documentSymbolProvider` is left out of the capabilities (the server may register it).
     pub no_document_symbol_provider: bool,
+    /// `--no-inlay-hint-provider`: `inlayHintProvider` is left out of the capabilities (the
+    /// server may register it).
+    pub no_inlay_hint_provider: bool,
     pub crash_on: Option<String>,
     pub init_delay_ms: u64,
     pub stderr: Option<String>,
@@ -112,6 +123,7 @@ impl Options {
                 "--bare" => o.bare = true,
                 "--no-diagnostics" => o.no_diagnostics = true,
                 "--no-document-symbol-provider" => o.no_document_symbol_provider = true,
+                "--no-inlay-hint-provider" => o.no_inlay_hint_provider = true,
                 "--crash-on" => o.crash_on = it.next().map(str::to_string),
                 "--init-delay" => {
                     o.init_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -536,6 +548,17 @@ impl<W: Write> Server<W> {
                 let _ = self.log(format!("{method} {}", params["title"]));
                 resolve_code_action(&params)
             }
+            "inlayHint/resolve" => {
+                let label = match &params["label"] {
+                    Value::String(s) => s.clone(),
+                    parts => parts
+                        .as_array()
+                        .map(|p| p.iter().filter_map(|p| p["value"].as_str()).collect())
+                        .unwrap_or_default(),
+                };
+                let _ = self.log(format!("{method} {label}"));
+                self.resolve_inlay_hint(params)
+            }
             _ if self.options.bare => {
                 self.reply_error(id, -32601, &format!("unhandled method {method}"))?;
                 return Ok(Flow::Continue);
@@ -574,6 +597,15 @@ impl<W: Write> Server<W> {
                     Pending::Registration,
                 )?;
             }
+            self.reply(id, Value::Null)?;
+            return Ok(Flow::Continue);
+        }
+        if params["command"] == "fake.refreshInlayHints" {
+            self.request(
+                "workspace/inlayHint/refresh",
+                Value::Null,
+                Pending::Registration,
+            )?;
             self.reply(id, Value::Null)?;
             return Ok(Flow::Continue);
         }
@@ -620,12 +652,17 @@ impl<W: Write> Server<W> {
                 "codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source"],
                 "resolveProvider": true
             },
-            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister"]},
+            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister", "fake.refreshInlayHints"]},
             "semanticTokensProvider": {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}
             },
             "documentSymbolProvider": !self.options.no_document_symbol_provider,
+            "inlayHintProvider": if self.options.no_inlay_hint_provider {
+                Value::Null
+            } else {
+                json!({"resolveProvider": true})
+            },
             "workspaceSymbolProvider": if self.options.lazy_symbols {
                 json!({"resolveProvider": true})
             } else {
@@ -836,6 +873,18 @@ impl<W: Write> Server<W> {
                 params,
                 self.options.extra_actions,
             )),
+            "textDocument/inlayHint" => {
+                let r = &params["range"];
+                let _ = self.log(format!(
+                    "inlayHint {}:{}-{}:{}",
+                    r["start"]["line"],
+                    r["start"]["character"],
+                    r["end"]["line"],
+                    r["end"]["character"]
+                ));
+                let range: Option<Range> = serde_json::from_value(r.clone()).ok();
+                js(&inlay_hints(&uri, &text, range))
+            }
             "textDocument/semanticTokens/full" | "textDocument/semanticTokens/full/delta" => {
                 let _ = self.log(format!("{method} {}", params["previousResultId"]));
                 self.result_id += 1;
@@ -1022,6 +1071,33 @@ impl<W: Write> Server<W> {
     }
 
     /// Where `word` follows one of `keywords`, in every document.
+    /// `inlayHint/resolve`: a tooltip, and the location of the type a label part names.
+    fn resolve_inlay_hint(&self, mut hint: Value) -> Value {
+        let name = hint["data"]["name"].as_str().unwrap_or("hint").to_string();
+        let uri = hint["data"]["uri"].clone();
+        hint["tooltip"] = json!({"kind": "markdown", "value": format!("resolved {name}")});
+        if let Some(parts) = hint["label"].as_array_mut() {
+            for part in parts {
+                let Some(word) = part["value"].as_str().map(str::to_string) else {
+                    continue;
+                };
+                if let Some(def) = self.definitions(&word, &["struct", "type"]).first() {
+                    part["location"] = js(def);
+                    part["tooltip"] = json!(format!("{word} type"));
+                } else if word != ": " {
+                    // No definition to go to: a command, one that the server executes
+                    // (`fake.applyEdit`), or for a hint named `bad` one nobody has.
+                    part["command"] = if name == "bad" {
+                        json!({"title": "Nope", "command": "no.such.command"})
+                    } else {
+                        json!({"title": "Apply", "command": "fake.applyEdit", "arguments": [uri]})
+                    };
+                }
+            }
+        }
+        hint
+    }
+
     fn definitions(&self, word: &str, keywords: &[&str]) -> Vec<Location> {
         let mut out = Vec::new();
         for (uri, doc) in &self.docs {
@@ -1161,6 +1237,45 @@ fn document_symbols(text: &str) -> Value {
         }
     }
     json!(tops)
+}
+
+/// The inlay hints inside `range` (the whole text when `None`).
+fn inlay_hints(uri: &str, text: &str, range: Option<Range>) -> Vec<Value> {
+    let ws = words(text);
+    let mut out = Vec::new();
+    for (ix, (w, r)) in ws.iter().enumerate() {
+        let before = ix.checked_sub(1).map(|i| ws[i].0.as_str());
+        if before == Some("let") {
+            let at = position(text, r.end);
+            out.push((
+                at,
+                json!({
+                    "position": at,
+                    "label": [{"value": ": "}, {"value": "Num"}],
+                    "kind": 1,
+                    "paddingLeft": false,
+                    "textEdits": [{"range": {"start": at, "end": at}, "newText": ": Num"}],
+                    "data": {"name": w, "uri": uri},
+                }),
+            ));
+        } else if text[r.end..].starts_with('(') && !DEFINERS.contains(&before.unwrap_or("")) {
+            let at = position(text, r.end + 1);
+            out.push((
+                at,
+                json!({"position": at, "label": "arg:", "kind": 2, "paddingRight": true,
+                    "data": {"name": w, "uri": uri}}),
+            ));
+        }
+    }
+    out.into_iter()
+        .filter(|(at, _)| {
+            range.is_none_or(|r| {
+                (r.start.line, r.start.character) <= (at.line, at.character)
+                    && (at.line, at.character) <= (r.end.line, r.end.character)
+            })
+        })
+        .map(|(_, v)| v)
+        .collect()
 }
 
 fn js<T: serde::Serialize>(value: &T) -> Value {

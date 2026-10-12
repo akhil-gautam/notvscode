@@ -20,7 +20,8 @@ use gpui::{
 };
 use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_lsp::lsp::{
-    Hover, HoverParams, TextDocumentIdentifier, TextDocumentPositionParams, request::HoverRequest,
+    Hover, HoverContents, HoverParams, MarkupContent, MarkupKind, TextDocumentIdentifier,
+    TextDocumentPositionParams, request::HoverRequest,
 };
 use std::{ops::Range, time::Duration};
 
@@ -388,6 +389,65 @@ impl Workbench {
             })
             .await;
         }));
+    }
+
+    /// A new wait for a hover to show: the number it is known by (any earlier wait, and a
+    /// reply in flight, is forgotten).
+    pub(crate) fn hover_new_wait(&mut self) -> u64 {
+        self.hover.pending = None;
+        self.hover.epoch += 1;
+        self.hover.task = None;
+        self.hover.epoch
+    }
+
+    /// Whether wait `epoch` is still the latest.
+    pub(crate) fn hover_wait_is_current(&self, epoch: u64) -> bool {
+        self.hover.epoch == epoch
+    }
+
+    /// Show text rows (markdown or plain text) at `offset`: an inlay hint's tooltips.
+    pub(crate) fn hover_show_text(
+        &mut self,
+        id: DocId,
+        view: Entity<EditorView>,
+        offset: usize,
+        rows: Vec<(String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        let editor_style = view.read(cx).zoomed_style(cx);
+        let t = cx.theme();
+        let style = MarkdownStyle {
+            ui_font: ".SystemUIFont".into(),
+            code_font: editor_style.font_family.clone(),
+            font_size: editor_style.font_size.as_f32(),
+            line_height: editor_style.line_height.as_f32(),
+            foreground: color(t, "editorHoverWidget.foreground"),
+            link: color(t, "textLink.foreground"),
+            code_background: color(t, "textCodeBlock.background"),
+            tokens: editor_style.tokens.clone(),
+        };
+        let mut parts = Vec::new();
+        for (text, markdown) in rows {
+            let content = HoverContents::Markup(MarkupContent {
+                kind: if markdown {
+                    MarkupKind::Markdown
+                } else {
+                    MarkupKind::PlainText
+                },
+                value: text,
+            });
+            for blocks in nv_lsp::markdown::hover_contents(&content) {
+                parts.push(HoverPart::Markdown(markdown_view::build(
+                    &blocks,
+                    &style,
+                    &self.languages,
+                )));
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        self.hover_show(id, view, offset, parts, None, cx);
     }
 
     fn hover_show(

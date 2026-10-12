@@ -565,6 +565,10 @@ pub fn editor_style(settings: &Settings, cx: &mut App) -> EditorStyle {
     style.render_whitespace = settings.editor.render_whitespace;
     style.word_wrap_column = settings.editor.word_wrap_column;
     style.line_height = px(settings.editor.line_height);
+    let hints = &settings.editor.inlay_hints;
+    style.inlay.font_size = Some(hints.font_size as f32);
+    style.inlay.font_family =
+        (!hints.font_family.is_empty()).then(|| hints.font_family.clone().into());
     let brackets = &settings.editor.bracket_pair_colorization;
     style.brackets.enabled = brackets.enabled;
     style.brackets.independent_color_pool = brackets.independent_color_pool_per_bracket_type;

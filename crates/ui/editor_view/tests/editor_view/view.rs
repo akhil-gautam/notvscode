@@ -263,10 +263,23 @@ fn scrolling_alone_does_not_announce_a_change(cx: &mut TestAppContext) {
         ..Default::default()
     });
     assert_eq!(view.read_with(cx, |v, _| v.editor().scroll_row()), 5.0);
-    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    // Only the lines on screen are reported, for features that ask about them.
+    assert!(
+        events.borrow().iter().all(|e| *e == EditorEvent::Scrolled),
+        "{:?}",
+        events.borrow()
+    );
+    events.borrow_mut().clear();
     cx.simulate_input("x");
+    // (Typing reveals the cursor, which scrolls back: that is reported too.)
+    let others: Vec<_> = events
+        .borrow()
+        .iter()
+        .filter(|e| **e != EditorEvent::Scrolled)
+        .cloned()
+        .collect();
     assert_eq!(
-        events.borrow().as_slice(),
+        others.as_slice(),
         &[EditorEvent::Typed, EditorEvent::Changed],
         "typing says it was typed, then announces the change"
     );

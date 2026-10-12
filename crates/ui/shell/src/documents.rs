@@ -2686,6 +2686,12 @@ impl Workbench {
             EditorEvent::MouseHover(offset) => {
                 return self.hover_mouse(id, from, offset, window, cx);
             }
+            EditorEvent::Scrolled => {
+                return self.inlay_hints_scrolled(id, cx);
+            }
+            EditorEvent::InlineHover { item, offset, .. } => {
+                return self.inlay_hint_hover(id, from, item, offset, window, cx);
+            }
             EditorEvent::Blurred => {
                 self.suggest_cancel(cx);
                 self.hover_hide(cx);
@@ -2883,6 +2889,7 @@ impl Workbench {
         }
         self.apply_terminal_settings(cx);
         self.semantic_tokens_restyle(cx);
+        self.inlay_hints_settings_changed(cx);
         self.refilter_explorer();
         self.apply_explorer_view_settings(true, window, cx);
         self.sync_settings_editor(cx);

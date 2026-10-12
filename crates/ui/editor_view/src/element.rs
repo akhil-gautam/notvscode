@@ -334,6 +334,7 @@ fn hint_font_differs(style: &EditorStyle, inject: nv_display::InjectStyle) -> bo
     match inject {
         nv_display::InjectStyle::Inlay { kind, .. } => {
             style.inlay_paint(kind).font_size != style.font_size.as_f32()
+                || style.inlay.font_family.is_some()
         }
         _ => false,
     }
@@ -570,10 +571,13 @@ fn hint_lines(
             let Some(text) = row.text.get(start..at) else {
                 continue;
             };
-            let text_run = TextRun {
+            let mut text_run = TextRun {
                 color: paint.foreground,
                 ..plain_run(style, text.len(), paint.foreground)
             };
+            if let Some(family) = &style.inlay.font_family {
+                text_run.font = font(family.clone());
+            }
             let line = window.text_system().shape_line(
                 SharedString::from(text.to_string()),
                 px(paint.font_size),
@@ -741,6 +745,7 @@ impl Element for EditorElement {
                 diagnostics: view.editor.diagnostics_generation(),
                 semantic: view.editor.semantic_generation(),
                 link: view.link.clone(),
+                inline_active: view.inline_active,
                 injections: view.editor.injection_generation(),
                 display: view.editor.display_generation(),
                 bracket_match: bracket_foreground.then(|| highlights.brackets.clone()),
@@ -774,7 +779,7 @@ impl Element for EditorElement {
                             .into_iter()
                             .map(|line| {
                                 let m = plan::marked_in_line(&line, marked.as_ref());
-                                let inline = plan::line_inline(
+                                let mut inline = plan::line_inline(
                                     &line,
                                     view.editor.diagnostics(),
                                     view.editor.semantic_tokens(),
@@ -782,6 +787,18 @@ impl Element for EditorElement {
                                     key.link.as_ref(),
                                     key.bracket_match.as_deref().unwrap_or(&[]),
                                 );
+                                if let Some((id, link)) = key.inline_active
+                                    && let Some(span) = line.injected.iter().find(|s| s.id == id)
+                                {
+                                    inline.push((
+                                        span.text_range.clone(),
+                                        if link {
+                                            nv_editor::InlineStyle::Link
+                                        } else {
+                                            nv_editor::InlineStyle::Underline
+                                        },
+                                    ));
+                                }
                                 let cache_key = LayoutKey {
                                     version: key.version,
                                     row: line.row,
@@ -812,6 +829,19 @@ impl Element for EditorElement {
             // VS Code `_maxLineWidth`: the widest visible line (ceiled), kept while scrolling
             // and recomputed when every line is visible.
             let visible = plan::editor_visible_rows(&view.editor, &metrics);
+            // Features that ask for what is on screen (inlay hints) hear when it changes.
+            let shown = if visible.is_empty() {
+                0..0
+            } else {
+                let map = view.editor.display_map();
+                let rope = view.editor.rope();
+                map.buffer_row_of(&rope, visible.start)
+                    ..map.buffer_row_of(&rope, visible.end - 1) + 1
+            };
+            if shown != view.visible_lines {
+                view.visible_lines = shown;
+                cx.emit(crate::EditorEvent::Scrolled);
+            }
             let widest = shaped
                 .iter()
                 .filter(|(l, _)| visible.contains(&l.row))

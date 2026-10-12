@@ -8,7 +8,7 @@ use crate::workbench::Workbench;
 use nv_lsp::lsp::{ServerCapabilities, Uri};
 
 /// The registration methods behind each of [`PROVIDER_KEYS`], in that order.
-pub const PROVIDER_METHODS: [&[&str]; 11] = [
+pub const PROVIDER_METHODS: [&[&str]; 12] = [
     &["textDocument/codeAction"],
     &["textDocument/completion"],
     &["textDocument/definition"],
@@ -20,6 +20,7 @@ pub const PROVIDER_METHODS: [&[&str]; 11] = [
     &["textDocument/signatureHelp"],
     &["textDocument/declaration"],
     &["textDocument/typeDefinition"],
+    &["textDocument/inlayHint"],
 ];
 
 /// [`provider_keys`] with every key also on when `registered(method)` holds for one of its
@@ -27,7 +28,7 @@ pub const PROVIDER_METHODS: [&[&str]; 11] = [
 pub fn provider_keys_with(
     caps: Option<&ServerCapabilities>,
     registered: impl Fn(&str) -> bool,
-) -> [(&'static str, bool); 11] {
+) -> [(&'static str, bool); 12] {
     let mut keys = provider_keys(caps);
     debug_assert_eq!(keys.len(), PROVIDER_KEYS.len());
     for (key, methods) in keys.iter_mut().zip(PROVIDER_METHODS) {

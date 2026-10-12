@@ -53,6 +53,9 @@ pub enum InlineStyle {
     Control,
     /// A matched bracket (`bracket-match-inline`): its colour is `editorBracketMatch.foreground`.
     BracketMatch,
+    /// Underlined, the colour kept (an inlay hint part that has a command or location, under
+    /// the pointer).
+    Underline,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -4,6 +4,7 @@
 pub mod client;
 pub mod code_action;
 pub mod completion;
+pub mod debounce;
 pub mod diagnostics;
 pub mod document_symbol;
 pub mod dynamic;
@@ -12,6 +13,7 @@ pub mod format;
 pub mod framing;
 pub mod fuzzy;
 pub mod hub;
+pub mod inlay_hint;
 pub mod launch;
 pub mod locations;
 pub mod markdown;

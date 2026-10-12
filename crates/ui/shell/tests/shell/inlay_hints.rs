@@ -1,0 +1,610 @@
+//! Inlay hints over the fake server: the hints of the lines on screen (and 30 either side)
+//! are asked for once the server is ready, again when the editor scrolls or is edited, and
+//! when the server asks for a refresh; a reply for text that has changed is dropped; the
+//! hints move with edits until replaced; `editor.inlayHints.*` and Ctrl+Alt decide what
+//! shows; cmd+click and a double click on a hint act on it.
+use crate::support;
+
+use gpui::{
+    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    point, px,
+};
+use nv_editor::InjectOwner;
+use serde_json::json;
+use std::time::Duration;
+use support::Harness;
+use support::fake::{ready, server_log, server_runs, set_text, setup, until};
+
+fn user_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+}
+
+/// Draw a frame, so the editor has a layout (and reports the lines it shows).
+fn draw(h: &Harness, cx: &mut TestAppContext) {
+    let _ = h.bounds(cx, "hover-widget");
+}
+
+/// The text and offset of each hint decoration, in order.
+fn hints(h: &Harness, cx: &mut TestAppContext) -> Vec<(usize, String)> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            v.editor()
+                .injections()
+                .filter(|(o, _)| *o == InjectOwner::INLAY_HINTS)
+                .map(|(_, i)| (i.offset, i.text.to_string()))
+                .collect()
+        })
+        .unwrap()
+}
+
+fn labels(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    hints(h, cx).into_iter().map(|(_, t)| t).collect()
+}
+
+/// The `inlayHint` requests the server logged, as `SL:SC-EL:EC`.
+fn requests(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    server_log(h, cx)
+        .into_iter()
+        .filter_map(|l| l.strip_prefix("inlayHint ").map(str::to_string))
+        .filter(|l| !l.starts_with("/resolve"))
+        .collect()
+}
+
+fn resolves(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    server_log(h, cx)
+        .into_iter()
+        .filter_map(|l| l.strip_prefix("inlayHint/resolve ").map(str::to_string))
+        .collect()
+}
+
+fn lines_of(range: &str) -> (u32, u32) {
+    let (a, b) = range.split_once('-').unwrap();
+    let line = |s: &str| s.split(':').next().unwrap().parse().unwrap();
+    (line(a), line(b))
+}
+
+fn wait(cx: &mut TestAppContext, ms: u64) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+fn lets(n: usize) -> String {
+    (0..n).map(|i| format!("let a{i} = 1;\n")).collect()
+}
+
+#[gpui::test]
+fn hints_appear_for_the_visible_range_only(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", &lets(400));
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    until(cx, "the first range", |cx| !requests(&h, cx).is_empty());
+    // Only the first screen and 30 lines below it: far fewer lines than the file has.
+    let log = requests(&h, cx);
+    let (start, end) = lines_of(log.last().unwrap());
+    assert_eq!(start, 0);
+    assert!((30..120).contains(&end), "{log:?}");
+    // One hint per `let`, labelled as the server answered: `: ` and `Num` parts.
+    let shown = hints(&h, cx);
+    assert!(shown.len() >= 2 * (end as usize - 5), "{}", shown.len());
+    assert_eq!(&shown[0], &(6, ": ".replace(' ', "\u{a0}")));
+    assert_eq!(&shown[1], &(6, "Num".to_string()));
+    // Nothing for the lines beyond.
+    let last = shown.last().unwrap().0;
+    let line = h.text(cx)[..last].matches('\n').count() as u32;
+    assert!(line <= end, "{line} > {end}");
+}
+
+#[gpui::test]
+fn scrolling_requests_the_new_range(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", &lets(600));
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    let before = requests(&h, cx).len();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.set_scroll_position((400.0, 0.0), cx);
+            });
+        })
+        .unwrap();
+    draw(&h, cx);
+    // Not before the wait.
+    assert_eq!(requests(&h, cx).len(), before);
+    wait(cx, 700);
+    until(cx, "a request for the new lines", |cx| {
+        requests(&h, cx).len() > before
+    });
+    let (start, end) = lines_of(requests(&h, cx).last().unwrap());
+    assert!((360..=400).contains(&start), "{start}");
+    assert!(end > 400 && end < 520, "{end}");
+    until(cx, "hints for them", |cx| {
+        hints(&h, cx).iter().any(|(o, _)| *o > 400 * 13)
+    });
+    // The hints of the first screen are still there: the reply replaced only its own range.
+    assert!(hints(&h, cx).iter().any(|(o, _)| *o < 13 * 20));
+}
+
+#[gpui::test]
+fn a_reply_for_an_older_version_is_dropped(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "textDocument/inlayHint", "400"]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    // The server holds the request for 400 ms; the edit comes while it is out.
+    until(cx, "the request", |cx| {
+        server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("delayed textDocument/inlayHint"))
+    });
+    set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
+    // The late reply lands on text that is gone: nothing is painted.
+    until(cx, "the late reply", |cx| !requests(&h, cx).is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(hints(&h, cx).is_empty(), "{:?}", hints(&h, cx));
+    // The edit asked again.
+    wait(cx, 700);
+    until(cx, "the second reply", |cx| !hints(&h, cx).is_empty());
+    assert_eq!(labels(&h, cx).len(), 4);
+}
+
+#[gpui::test]
+fn typing_waits_before_asking_again(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    let base = requests(&h, cx).len();
+    set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
+    cx.run_until_parked();
+    wait(cx, 20);
+    assert_eq!(requests(&h, cx).len(), base, "not within the 25 ms floor");
+    // After the wait (25 to 625 ms): one request.
+    wait(cx, 610);
+    until(cx, "the request after the wait", |cx| {
+        requests(&h, cx).len() == base + 1
+    });
+    until(cx, "the hints of both lines", |cx| {
+        labels(&h, cx).len() == 4
+    });
+    // The wait alone does not bring a second one...
+    wait(cx, 100);
+    assert_eq!(requests(&h, cx).len(), base + 1);
+    // ...but the one forced `max(wait, 800 ms)` after the edit does.
+    wait(cx, 100);
+    until(cx, "the forced request", |cx| {
+        requests(&h, cx).len() == base + 2
+    });
+}
+
+#[gpui::test]
+fn a_refresh_notification_reloads(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    let base = requests(&h, cx).len();
+    server_runs(&h, cx, "fake.refreshInlayHints", json!([]));
+    cx.run_until_parked();
+    // At the normal wait, not at once.
+    assert_eq!(requests(&h, cx).len(), base);
+    wait(cx, 700);
+    until(cx, "the reload", |cx| requests(&h, cx).len() > base);
+}
+
+#[gpui::test]
+fn off_removes_every_hint_and_stops_requests(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    user_settings(&h, cx, r#"{"editor.inlayHints.enabled": "off"}"#);
+    assert!(hints(&h, cx).is_empty());
+    let base = requests(&h, cx).len();
+    set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
+    wait(cx, 1000);
+    assert_eq!(requests(&h, cx).len(), base);
+    assert!(hints(&h, cx).is_empty());
+    // A boolean is read as on and off.
+    user_settings(&h, cx, r#"{"editor.inlayHints.enabled": true}"#);
+    until(cx, "the hints again", |cx| !hints(&h, cx).is_empty());
+}
+
+fn press(h: &Harness, cx: &mut TestAppContext, modifiers: Modifiers) {
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_modifiers_change(modifiers);
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn ctrl_alt_toggles_visibility_for_the_unless_pressed_modes(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    user_settings(
+        &h,
+        cx,
+        r#"{"editor.inlayHints.enabled": "onUnlessPressed"}"#,
+    );
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    let held = Modifiers {
+        control: true,
+        alt: true,
+        ..Modifiers::default()
+    };
+    press(&h, cx, held);
+    assert!(hints(&h, cx).is_empty(), "hidden while Ctrl+Alt is held");
+    // Shift cancels it: the hints are back.
+    press(
+        &h,
+        cx,
+        Modifiers {
+            shift: true,
+            ..held
+        },
+    );
+    assert!(!hints(&h, cx).is_empty());
+    press(&h, cx, held);
+    assert!(hints(&h, cx).is_empty());
+    press(&h, cx, Modifiers::default());
+    until(cx, "the hints back", |cx| !hints(&h, cx).is_empty());
+    // The other mode is the reverse.
+    user_settings(
+        &h,
+        cx,
+        r#"{"editor.inlayHints.enabled": "offUnlessPressed"}"#,
+    );
+    until(cx, "the hints gone", |cx| hints(&h, cx).is_empty());
+    press(&h, cx, held);
+    until(cx, "the hints while held", |cx| !hints(&h, cx).is_empty());
+    press(&h, cx, Modifiers::default());
+    assert!(hints(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn a_key_that_does_not_change_the_mode_redraws_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    let generation = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .injection_generation()
+            })
+            .unwrap()
+    };
+    let before = generation(&h, cx);
+    let base = requests(&h, cx).len();
+    // `on` ignores Ctrl+Alt: no decoration is touched and nothing is asked.
+    press(
+        &h,
+        cx,
+        Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::default()
+        },
+    );
+    press(&h, cx, Modifiers::default());
+    wait(cx, 700);
+    assert_eq!(generation(&h, cx), before);
+    assert_eq!(requests(&h, cx).len(), base);
+}
+
+#[gpui::test]
+fn hints_move_with_edits_until_replaced(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "textDocument/inlayHint", "300"]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    assert_eq!(hints(&h, cx)[0].0, 5);
+    // Text in front: the hint keeps its place relative to its word at once, before any reply.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "// c\n".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(hints(&h, cx)[0].0, 10);
+}
+
+#[gpui::test]
+fn a_server_without_the_provider_gets_no_requests(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--no-inlay-hint-provider"]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    wait(cx, 1000);
+    assert!(requests(&h, cx).is_empty());
+    assert!(hints(&h, cx).is_empty());
+    assert!(!h.context_true(cx, "editorHasInlayHintsProvider"));
+    // A registration makes it one.
+    server_runs(
+        &h,
+        cx,
+        "fake.register",
+        json!(["i", "textDocument/inlayHint", {"documentSelector": [{"language": "rust"}]}]),
+    );
+    until(cx, "the key", |cx| {
+        h.context_true(cx, "editorHasInlayHintsProvider")
+    });
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    assert!(!requests(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn the_context_key_editor_has_inlay_hints_provider_is_set(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    assert!(h.context_true(cx, "editorHasInlayHintsProvider"));
+    let bare = setup(cx, &["--bare"]);
+    let p = bare.file("a.rs", "let a = 1;\n");
+    bare.open(cx, &p);
+    ready(&bare, cx);
+    assert!(!bare.context_true(cx, "editorHasInlayHintsProvider"));
+}
+
+/// Where the hint part `index` (0 is `: `, 1 is `Num`) of a hint after `name_end` (the end of a
+/// word) is on screen: the pointer in the middle of it. `rest` is the offset of the first
+/// character after the hint's line text that follows the word (a character on the line).
+fn point_of_part(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    name_start: usize,
+    rest: usize,
+    index: usize,
+) -> Point<Pixels> {
+    draw(h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            let origin = v.last_bounds().unwrap().origin;
+            let (a, b) = (v.line_box(name_start).unwrap(), v.line_box(rest).unwrap());
+            let (top, bottom) = (a.top, a.bottom);
+            // The word is one char; `rest` is the char after `<name> = `: columns 4 and 11
+            // (`let x: Num = 1;` when the hint is in), so one column is (b - a) / 7.
+            let w = (b.x - a.x) / 7.0;
+            let columns = [2.0, 4.5];
+            origin + point(px(a.x + columns[index] * w), px((top + bottom) / 2.0))
+        })
+        .unwrap()
+}
+
+fn click(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    at: Point<Pixels>,
+    modifiers: Modifiers,
+    count: usize,
+) {
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers,
+        button: MouseButton::Left,
+        click_count: count,
+        first_mouse: false,
+    });
+    vcx.run_until_parked();
+}
+
+fn cursor(h: &Harness, cx: &mut TestAppContext) -> (usize, usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let s = wb
+                .active_view()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .selections()
+                .primary();
+            (s.anchor, s.head)
+        })
+        .unwrap()
+}
+
+const CMD: Modifiers = Modifiers {
+    control: false,
+    alt: false,
+    shift: false,
+    platform: true,
+    function: false,
+};
+
+#[gpui::test]
+fn cmd_click_on_a_location_part_opens_it_after_resolve(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "struct Num\nlet x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    assert!(
+        resolves(&h, cx).is_empty(),
+        "not asked before the pointer is on a hint"
+    );
+    // The `Num` part is the second of the hint after `x` (offset 15).
+    let at = point_of_part(&h, cx, 15, 17, 1);
+    click(&h, cx, at, CMD, 1);
+    until(cx, "the location", |cx| cursor(&h, cx) == (7, 7));
+    assert_eq!(resolves(&h, cx), [": Num"]);
+}
+
+#[gpui::test]
+fn double_click_applies_text_edits_as_one_undo_step(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    let at = point_of_part(&h, cx, 4, 6, 1);
+    // One click only places the cursor.
+    click(&h, cx, at, Modifiers::default(), 1);
+    assert_eq!(h.text(cx), "let x = 1;\n");
+    click(&h, cx, at, Modifiers::default(), 2);
+    until(cx, "the edit", |cx| h.text(cx) == "let x: Num = 1;\n");
+    // One undo takes the whole insert back.
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.update(|window, cx| {
+        nv_shell::globals::dispatch_command("undo", &nv_command::Args::none(), window, cx)
+    });
+    vcx.run_until_parked();
+    assert_eq!(h.text(cx), "let x = 1;\n");
+}
+
+#[gpui::test]
+fn cmd_click_on_a_command_part_runs_the_servers_command(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    // No definition of `Num` here, so the resolved part has `fake.applyEdit`, which the
+    // server lists among its commands; it asks the client to insert a line.
+    let at = point_of_part(&h, cx, 4, 6, 1);
+    click(&h, cx, at, CMD, 1);
+    until(cx, "the server's edit", |cx| {
+        h.text(cx).starts_with("// applied\n")
+    });
+}
+
+#[gpui::test]
+fn a_command_nobody_has_shows_an_error(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let bad = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    let at = point_of_part(&h, cx, 6, 8, 1);
+    click(&h, cx, at, CMD, 1);
+    until(cx, "the error", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.notifications()
+                    .items()
+                    .iter()
+                    .any(|n| n.raw_message() == "command 'no.such.command' not found")
+            })
+            .unwrap()
+    });
+    assert_eq!(h.text(cx), "let bad = 1;\n");
+}
+
+#[gpui::test]
+fn a_plain_click_on_a_hint_places_the_cursor(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "struct Num\nlet x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    let before = cursor(&h, cx);
+    let at = point_of_part(&h, cx, 15, 17, 1);
+    click(&h, cx, at, Modifiers::default(), 1);
+    // Not taken as a link: the press went to the text, and the location was not opened.
+    assert_ne!(cursor(&h, cx), before);
+    assert_ne!(cursor(&h, cx), (7, 7));
+}
+
+fn hover_text(h: &Harness, cx: &mut TestAppContext) -> Option<Vec<String>> {
+    h.window
+        .update(cx, |wb, _, cx| wb.hover_widget().map(|w| w.read(cx).text()))
+        .unwrap()
+}
+
+#[gpui::test]
+fn resting_on_a_hint_shows_its_tooltips_in_the_bundles_order(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "struct Num\nlet x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    let at = point_of_part(&h, cx, 15, 17, 1);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+    drop(vcx);
+    wait(cx, 299);
+    assert_eq!(hover_text(&h, cx), None, "not before editor.hover.delay");
+    wait(cx, 1);
+    until(cx, "the tooltip", |cx| hover_text(&h, cx).is_some());
+    // The hint's tooltip, the part's, what cmd+click does, and the double click.
+    assert_eq!(
+        hover_text(&h, cx).unwrap(),
+        [
+            "resolved x",
+            "Num type",
+            "Go to Definition (cmd + click)",
+            "Double-click to insert"
+        ]
+    );
+    assert_eq!(resolves(&h, cx), [": Num"]);
+}
+
+#[gpui::test]
+fn the_maximum_length_truncates_a_line_of_hints(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    user_settings(&h, cx, r#"{"editor.inlayHints.maximumLength": 8}"#);
+    let p = h.file("a.rs", "let a = 1; let b = 2; let c = 3;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    // 5 + 2 + 3 = 10 is 2 over: the last part of the second hint is cut, the third is skipped.
+    assert_eq!(labels(&h, cx), [":\u{a0}", "Num", ":\u{a0}", "N\u{2026}"]);
+    user_settings(&h, cx, r#"{"editor.inlayHints.maximumLength": 0}"#);
+    until(cx, "all of them", |cx| labels(&h, cx).len() == 6);
+}
+
+#[gpui::test]
+fn padding_adds_spacers_for_hints_that_ask_for_them(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = f(1);\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    // The parameter hint `arg:` has `paddingRight`: a three-per-em space follows it.
+    until(cx, "the hints", |cx| labels(&h, cx).len() == 4);
+    assert_eq!(labels(&h, cx), [":\u{a0}", "Num", "arg:", "\u{2004}"]);
+}

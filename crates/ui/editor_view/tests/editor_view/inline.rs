@@ -58,6 +58,8 @@ fn parameter(padding: bool) -> InjectStyle {
     InjectStyle::Inlay {
         kind: InlayKind::Parameter,
         padding,
+        first: true,
+        last: true,
     }
 }
 
@@ -234,6 +236,53 @@ fn padding_adds_a_quarter_em_on_each_side_of_a_single_label() {
 }
 
 #[test]
+fn with_padding_only_the_first_part_is_padded_and_rounded_on_the_left_and_the_last_on_the_right() {
+    let part = |first, last| InjectStyle::Inlay {
+        kind: InlayKind::Parameter,
+        padding: true,
+        first,
+        last,
+    };
+    let mut ed = editor("f(1|, 2)");
+    // Three parts of one hint, `a`, `b`, `c`, one char each, side by side.
+    ed.set_injections(
+        InjectOwner::INLAY_HINTS,
+        vec![
+            hint(2, InjectSide::Before, "a", part(true, false)),
+            hint(2, InjectSide::Before, "b", part(false, false)),
+            hint(2, InjectSide::Before, "c", part(false, true)),
+        ],
+    );
+    let plan = plan(&mut ed, &focused());
+    let rects: Vec<_> = plan
+        .rects
+        .iter()
+        .filter(|r| matches!(r.kind, RectKind::InlayBackground(_)))
+        .collect();
+    assert_eq!(rects.len(), 3);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let x0 = TEXT_X + CHAR * 2.0;
+    // `a`: 3px on its left, rounded there only.
+    assert!(near(rects[0].x, x0 - 3.0) && near(rects[0].w, CHAR + 3.0));
+    assert_eq!(
+        (rects[0].radii.top_left, rects[0].radii.top_right),
+        (3.0, 0.0)
+    );
+    // `b`: no horizontal padding, square.
+    assert!(near(rects[1].x, x0 + CHAR) && near(rects[1].w, CHAR));
+    assert_eq!(
+        (rects[1].radii.top_left, rects[1].radii.top_right),
+        (0.0, 0.0)
+    );
+    // `c`: 3px on its right, rounded there only.
+    assert!(near(rects[2].x, x0 + CHAR * 2.0) && near(rects[2].w, CHAR + 3.0));
+    assert_eq!(
+        (rects[2].radii.top_left, rects[2].radii.top_right),
+        (0.0, 3.0)
+    );
+}
+
+#[test]
 fn the_fold_placeholder_uses_the_fold_placeholder_colour() {
     let style = EditorStyle::from_theme(&Theme::dark_2026());
     assert_eq!(style.fold_placeholder, hex(0x808080ff));
@@ -335,7 +384,10 @@ fn clicking_a_hint_runs_its_on_click_and_does_not_move_the_cursor(cx: &mut TestA
     let counter = clicks.clone();
     view.update(cx, |v, cx| {
         let mut d = decoration(2, "a: ");
-        d.on_click = Some(Rc::new(move |_, _| counter.set(counter.get() + 1)));
+        d.on_click = Some(Rc::new(move |_, _, _| {
+            counter.set(counter.get() + 1);
+            true
+        }));
         v.set_inline_decorations(DecorationOwner::INLAY_HINTS, vec![d], cx);
     });
     repaint(cx);
@@ -370,6 +422,77 @@ fn clicking_a_hint_runs_its_on_click_and_does_not_move_the_cursor(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_press_on_a_hint_carries_its_modifiers_and_click_count_and_may_decline(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = open(cx, "f(1, 2)|");
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    view.update(cx, |v, cx| {
+        let mut d = decoration(2, "a: ");
+        // Takes only a double click.
+        d.on_click = Some(Rc::new(move |click, _, _| {
+            log.borrow_mut()
+                .push((click.modifiers.platform, click.click_count));
+            click.click_count == 2
+        }));
+        v.set_inline_decorations(DecorationOwner::INLAY_HINTS, vec![d], cx);
+    });
+    repaint(cx);
+    let before = view.read_with(cx, |v, _| marked(v.editor()));
+    let press = |cx: &mut gpui::VisualTestContext, platform: bool, click_count: usize| {
+        cx.simulate_event(MouseDownEvent {
+            position: at(0, 3.0),
+            modifiers: Modifiers {
+                platform,
+                ..Modifiers::default()
+            },
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+    };
+    press(cx, true, 1);
+    assert_eq!(*seen.borrow(), vec![(true, 1)]);
+    // Declined: the press went on to the text and moved the cursor.
+    assert_ne!(view.read_with(cx, |v, _| marked(v.editor())), before);
+    press(cx, false, 2);
+    assert_eq!(*seen.borrow(), vec![(true, 1), (false, 2)]);
+}
+
+#[gpui::test]
+fn the_view_reports_the_lines_it_shows_when_they_change(cx: &mut TestAppContext) {
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let (view, cx) = open(cx, &format!("|{text}"));
+    let events = Rc::new(Cell::new(0));
+    let counter = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &nv_editor_view::EditorEvent, _| {
+            if *ev == nv_editor_view::EditorEvent::Scrolled {
+                counter.set(counter.get() + 1);
+            }
+        })
+        .detach();
+    });
+    repaint(cx);
+    let first = view.read_with(cx, |v, _| v.visible_lines());
+    assert_eq!(first.start, 0);
+    assert!(first.end > 3 && first.end < 100, "{first:?}");
+    let before = events.get();
+    repaint(cx);
+    assert_eq!(
+        events.get(),
+        before,
+        "a repaint of the same lines is silent"
+    );
+    view.update(cx, |v, cx| v.set_scroll_position((50.0, 0.0), cx));
+    repaint(cx);
+    assert_eq!(events.get(), before + 1);
+    let second = view.read_with(cx, |v, _| v.visible_lines());
+    assert_eq!(second.start, 50);
+}
+
+#[gpui::test]
 fn hovering_a_hint_reports_its_tooltip_and_leaving_clears_it(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "f(1, 2)|");
     view.update(cx, |v, cx| {
@@ -378,21 +501,39 @@ fn hovering_a_hint_reports_its_tooltip_and_leaving_clears_it(cx: &mut TestAppCon
         v.set_inline_decorations(DecorationOwner::INLAY_HINTS, vec![d], cx);
     });
     repaint(cx);
-    let events = Rc::new(RefCell::new(Vec::new()));
+    type Seen = Vec<Option<(gpui::SharedString, usize)>>;
+    let events: Rc<RefCell<Seen>> = Default::default();
     let sink = events.clone();
+    let hovers: Rc<RefCell<Vec<Option<usize>>>> = Default::default();
+    let hovered = hovers.clone();
     cx.update(|_, cx| {
-        cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
-            if let EditorEvent::InlineHover { tooltip, .. } = ev {
-                sink.borrow_mut().push(tooltip.clone());
-            }
+        cx.subscribe(&view, move |_, ev: &EditorEvent, _| match ev {
+            EditorEvent::InlineHover {
+                tooltip, offset, ..
+            } => sink
+                .borrow_mut()
+                .push(tooltip.clone().map(|t| (t, *offset))),
+            EditorEvent::MouseHover(h) => hovered.borrow_mut().push(*h),
+            _ => {}
         })
         .detach()
     });
     cx.simulate_mouse_move(at(0, 3.0), None, Modifiers::default());
     cx.simulate_mouse_move(at(0, 4.0), None, Modifiers::default());
-    assert_eq!(events.borrow().as_slice(), [Some("x".into())]);
+    // The tooltip, with the offset the hint is attached to.
+    assert_eq!(events.borrow().as_slice(), [Some(("x".into(), 2))]);
+    // The text under a hint has no hover of its own.
+    assert!(
+        hovers.borrow().iter().all(Option::is_none),
+        "{:?}",
+        hovers.borrow()
+    );
     cx.simulate_mouse_move(at(0, 8.0), None, Modifiers::default());
-    assert_eq!(events.borrow().as_slice(), [Some("x".into()), None]);
+    assert_eq!(events.borrow().as_slice(), [Some(("x".into(), 2)), None]);
+    assert!(
+        hovers.borrow().iter().any(Option::is_some),
+        "the text beside it does"
+    );
 }
 
 // ---- caches keyed on the injections --------------------------------------------------------

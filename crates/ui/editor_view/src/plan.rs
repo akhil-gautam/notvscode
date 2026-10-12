@@ -1747,6 +1747,7 @@ pub fn runs_with(
                         InlineStyle::Unnecessary => delta(&mut faded),
                         InlineStyle::Deprecated => delta(&mut struck),
                         InlineStyle::Link => delta(&mut link),
+                        InlineStyle::Underline => delta(&mut underline),
                         InlineStyle::Control => delta(&mut control),
                         InlineStyle::BracketMatch => delta(&mut matched),
                         InlineStyle::Semantic(_) => {
@@ -2646,7 +2647,13 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     };
     for l in lines.iter().filter(|l| in_view(l.row)) {
         for span in &l.injected {
-            let InjectStyle::Inlay { kind, padding } = span.style else {
+            let InjectStyle::Inlay {
+                kind,
+                padding,
+                first,
+                last,
+            } = span.style
+            else {
                 continue;
             };
             let x0 = measure.x_for_index(l, span.text_range.start);
@@ -2659,26 +2666,35 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             } else {
                 0.0
             };
+            // The first part carries the left padding and rounding, the last the right.
+            let (left, right) = (
+                if first { side } else { 0.0 },
+                if last { side } else { 0.0 },
+            );
             let radius = if padding {
                 (hint_size / 4.0).trunc()
             } else {
                 0.0
             };
+            let (r_left, r_right) = (
+                if first { radius } else { 0.0 },
+                if last { radius } else { 0.0 },
+            );
             let height =
                 ((hint_size * 1.2).round() + if padding { 2.0 } else { 0.0 }).min(m.line_height);
             let top = y_of(l.row) + ((m.line_height - height) / 2.0).floor();
             rects.push(Rect {
                 radii: Corners {
-                    top_left: radius,
-                    top_right: radius,
-                    bottom_right: radius,
-                    bottom_left: radius,
+                    top_left: r_left,
+                    top_right: r_right,
+                    bottom_right: r_right,
+                    bottom_left: r_left,
                 },
                 ..Rect::new(
                     RectKind::InlayBackground(kind),
-                    origin_x + x0 - side,
+                    origin_x + x0 - left,
                     top,
-                    x1 - x0 + 2.0 * side,
+                    x1 - x0 + left + right,
                     height,
                 )
             });

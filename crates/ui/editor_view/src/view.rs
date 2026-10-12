@@ -84,10 +84,18 @@ pub enum EditorEvent {
     /// The pointer rests over this buffer offset with no button down (`None`: it left the
     /// text or a button went down), for the hover.
     MouseHover(Option<usize>),
-    /// The pointer is over an inline decoration with a tooltip (`None`: it left it).
+    /// The buffer lines the viewport shows changed (scrolled, resized, or the text moved
+    /// them); read them with [`EditorView::visible_lines`].
+    Scrolled,
+    /// The pointer moved onto or off an inline decoration that has a tooltip or a click action.
     InlineHover {
         tooltip: Option<gpui::SharedString>,
         position: Point<Pixels>,
+        /// The buffer offset the item is attached to (0 when none).
+        offset: usize,
+        /// The item under the pointer: its owner and its place in what the owner set. Any item
+        /// with a tooltip or a click action is reported, not only those with a tooltip.
+        item: Option<(crate::DecorationOwner, usize)>,
     },
     /// `editor.action.toggleStickyScroll`: the host writes `editor.stickyScroll.enabled`.
     StickyScrollToggleRequested,
@@ -116,6 +124,8 @@ pub(crate) struct RowsKey {
     pub diagnostics: u64,
     pub semantic: u64,
     pub link: Option<Range<usize>>,
+    /// The hint part under the pointer that is underlined ([`EditorView::set_inline_active`]).
+    pub inline_active: Option<(u64, bool)>,
     /// Inline decorations changed or moved.
     pub injections: u64,
     /// Folds changed the rows without a text change.
@@ -320,6 +330,10 @@ pub struct EditorView {
     pub(crate) inline_items: std::collections::HashMap<u64, crate::inline::InlineItem>,
     /// The item whose tooltip the last [`EditorEvent::InlineHover`] reported.
     pub(crate) inline_hover: Option<u64>,
+    /// The item underlined, with whether the cmd key is held (the link colour).
+    pub(crate) inline_active: Option<(u64, bool)>,
+    /// The buffer lines the last layout showed (partly visible ones included).
+    pub(crate) visible_lines: std::ops::Range<u32>,
     /// The pointer is over the gutter: expanded folding controls show.
     pub(crate) fold_hover: bool,
     /// The fold control under the pointer, whose cell has a tooltip.
@@ -419,6 +433,8 @@ impl EditorView {
             mouse_hover: None,
             inline_items: Default::default(),
             inline_hover: None,
+            inline_active: None,
+            visible_lines: 0..0,
             fold_hover: false,
             fold_tooltip: None,
             fold_press: None,
@@ -753,6 +769,11 @@ impl EditorView {
         self.start_syntax_poll(cx);
         cx.emit(EditorEvent::Changed);
         cx.notify();
+    }
+
+    /// The buffer lines the last layout showed, partly visible ones included.
+    pub fn visible_lines(&self) -> std::ops::Range<u32> {
+        self.visible_lines.clone()
     }
 
     /// Rows scrolled from the top (fractional while pixel-scrolling) and pixels from the left.
@@ -1531,7 +1552,9 @@ impl EditorView {
         // The widget covers the text under it: no hover for that (no link either).
         let over_sticky = self.sticky_hit(ev.position).is_some();
         self.link_mouse_move(ev, cx);
-        let hover = if ev.pressed_button.is_some() || over_sticky {
+        // The text of a hint has its own hover (its tooltip); the text under it has none.
+        let over_hint = self.inline_at(ev.position).is_some();
+        let hover = if ev.pressed_button.is_some() || over_sticky || over_hint {
             None
         } else {
             self.text_offset_at(ev.position)
@@ -2011,7 +2034,11 @@ impl EditorView {
             return;
         }
         // A hint with an action takes the press: the cursor stays where it is.
-        if self.inline_click(ev.position, window, cx) {
+        let click = crate::inline::InlineClick {
+            modifiers: ev.modifiers,
+            click_count: ev.click_count,
+        };
+        if self.inline_click(ev.position, click, window, cx) {
             return;
         }
         // So does a folding control.

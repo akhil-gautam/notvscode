@@ -27,7 +27,9 @@ mod zones;
 
 pub use content_widget::{ContentWidget, LineBox, Placement, WidgetPlacement};
 pub use element::EditorElement;
-pub use inline::{DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineDecoration};
+pub use inline::{
+    DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineClick, InlineDecoration, OnClick,
+};
 pub use plan::WordHighlight;
 pub use style::{
     BracketStyle, CONTROL_BACKGROUND, CONTROL_FOREGROUND, DiffStyle, EditorStyle, FindStyle,
