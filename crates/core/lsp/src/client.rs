@@ -866,6 +866,12 @@ pub fn client_capabilities() -> ClientCapabilities {
             "declaration": {"dynamicRegistration": false, "linkSupport": true},
             "typeDefinition": {"dynamicRegistration": false, "linkSupport": true},
             "implementation": {"dynamicRegistration": false, "linkSupport": true},
+            "documentSymbol": {
+                "dynamicRegistration": true,
+                "hierarchicalDocumentSymbolSupport": true,
+                "symbolKind": {"valueSet": (1..=26).collect::<Vec<u32>>()},
+                "tagSupport": {"valueSet": [1]}
+            },
             "references": {"dynamicRegistration": false},
             "documentHighlight": {"dynamicRegistration": false},
             "formatting": {"dynamicRegistration": false},

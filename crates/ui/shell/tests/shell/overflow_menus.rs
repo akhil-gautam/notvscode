@@ -117,11 +117,12 @@ fn the_enable_preview_row_is_unchecked_when_the_setting_is_false() {
 
 fn view_keys(open_editors_visible: bool) -> ContextKeys {
     let mut k = ContextKeys::new();
-    let visible = [open_editors_visible, true];
+    let visible = [open_editors_visible, true, true];
     let count = visible.iter().filter(|v| **v).count();
     for (i, (id, can)) in [
         ("workbench.explorer.openEditorsView", true),
         ("workbench.explorer.fileView", false),
+        ("outline", true),
     ]
     .into_iter()
     .enumerate()
@@ -148,12 +149,12 @@ fn the_views_submenu_lists_open_editors_then_folders_with_their_states() {
     };
     assert_eq!(
         build(&view_keys(false)),
-        ["Views > [Open Editors, ✓ Folders~]"],
+        ["Views > [Open Editors, ✓ Folders~, ✓ Outline]"],
         "hidden Open Editors may be shown; Folders cannot be hidden"
     );
     assert_eq!(
         build(&view_keys(true)),
-        ["Views > [✓ Open Editors, ✓ Folders~]"]
+        ["Views > [✓ Open Editors, ✓ Folders~, ✓ Outline]"]
     );
 }
 
@@ -163,6 +164,8 @@ fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
     let rows = |view: &str, visible: [bool; 2], enabled: [bool; 2]| {
         let mut k = ContextKeys::new();
         k.set("view", view);
+        k.set_bool("outline.visible", true);
+        k.set_bool("outline.enabled", true);
         for (i, id) in [
             "workbench.explorer.openEditorsView",
             "workbench.explorer.fileView",
@@ -196,21 +199,45 @@ fn the_view_header_menu_says_hide_with_the_view_name_then_lists_every_view() {
     let fv = "workbench.explorer.fileView";
     assert_eq!(
         rows(oe, [true, true], [true, false]),
-        ["Hide 'Open Editors'", "|", "✓ Open Editors", "✓ Folders~"]
+        [
+            "Hide 'Open Editors'",
+            "|",
+            "✓ Open Editors",
+            "✓ Folders~",
+            "✓ Outline"
+        ]
     );
     assert_eq!(
         rows(fv, [true, true], [true, false]),
-        ["Hide 'Folders'~", "|", "✓ Open Editors", "✓ Folders~"]
+        [
+            "Hide 'Folders'~",
+            "|",
+            "✓ Open Editors",
+            "✓ Folders~",
+            "✓ Outline"
+        ]
     );
     // A hidden Open Editors may be shown from the Folders header; it has no Hide row.
     assert_eq!(
         rows(fv, [false, true], [true, false]),
-        ["Hide 'Folders'~", "|", "Open Editors", "✓ Folders~"]
+        [
+            "Hide 'Folders'~",
+            "|",
+            "Open Editors",
+            "✓ Folders~",
+            "✓ Outline"
+        ]
     );
     // The other view's visibility does not leak into this view's Hide row.
     assert_eq!(
         rows(fv, [true, true], [true, true]),
-        ["Hide 'Folders'", "|", "✓ Open Editors", "✓ Folders"]
+        [
+            "Hide 'Folders'",
+            "|",
+            "✓ Open Editors",
+            "✓ Folders",
+            "✓ Outline"
+        ]
     );
 }
 
@@ -585,7 +612,10 @@ fn the_views_menu_toggles_open_editors_and_the_view_appears_and_disappears(
     open_files(&h, cx, &["a.txt"]);
     assert!(h.bounds(cx, "open-editors").is_none());
     h.click(cx, "explorer-more");
-    assert_eq!(menu_labels(&h, cx), ["Views > [Open Editors, ✓ Folders~]"]);
+    assert_eq!(
+        menu_labels(&h, cx),
+        ["Views > [Open Editors, ✓ Folders~, ✓ Outline]"]
+    );
     choose_in_submenu(&h, cx, "Views", "Open Editors");
     assert!(
         h.window
@@ -598,7 +628,7 @@ fn the_views_menu_toggles_open_editors_and_the_view_appears_and_disappears(
     h.click(cx, "explorer-more");
     assert_eq!(
         menu_labels(&h, cx),
-        ["Views > [✓ Open Editors, ✓ Folders~]"]
+        ["Views > [✓ Open Editors, ✓ Folders~, ✓ Outline]"]
     );
     choose_in_submenu(&h, cx, "Views", "Open Editors");
     assert!(
@@ -639,7 +669,13 @@ fn right_clicking_the_open_editors_header_offers_hide(cx: &mut TestAppContext) {
     // toggle in `2_toggleVisibility`, checked while the view shows and disabled as the Hide row.
     assert_eq!(
         menu_labels(&h, cx),
-        ["Hide 'Open Editors'", "|", "✓ Open Editors", "✓ Folders~"]
+        [
+            "Hide 'Open Editors'",
+            "|",
+            "✓ Open Editors",
+            "✓ Folders~",
+            "✓ Outline"
+        ]
     );
     choose(&h, cx, "Hide 'Open Editors'");
     assert!(
@@ -651,7 +687,13 @@ fn right_clicking_the_open_editors_header_offers_hide(cx: &mut TestAppContext) {
     right_click(&h, cx, "explorer-folder-header");
     assert_eq!(
         menu_labels(&h, cx),
-        ["Hide 'Folders'~", "|", "Open Editors", "✓ Folders~"]
+        [
+            "Hide 'Folders'~",
+            "|",
+            "Open Editors",
+            "✓ Folders~",
+            "✓ Outline"
+        ]
     );
 }
 
@@ -676,6 +718,7 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
         [
             "Open Editors",
             "✓ Folders~",
+            "✓ Outline",
             "|",
             "Activity Bar Position > [✓ Default, Hidden]",
             "Move Primary Side Bar Right",
@@ -695,6 +738,7 @@ fn right_clicking_the_explorer_title_lists_the_views_and_moves_the_side_bar(
         [
             "Open Editors",
             "✓ Folders~",
+            "✓ Outline",
             "|",
             "Activity Bar Position > [✓ Default, Hidden]",
             "Move Primary Side Bar Left",

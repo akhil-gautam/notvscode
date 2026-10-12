@@ -356,6 +356,7 @@ impl Workbench {
             self.peek = None;
         }
         self.semantic_tokens_closed(id);
+        self.outline_document_closed(id);
         self.suggest_document_closed(id);
         self.rename_document_closed(id);
         self.parameter_hints_document_closed(id);
@@ -446,7 +447,10 @@ impl Workbench {
                 }
                 HubEvent::Request { server, request } => self.answer(&server, request),
                 // A new or restarted server knows no earlier result.
-                HubEvent::CapabilitiesChanged => refresh = Some(false),
+                HubEvent::CapabilitiesChanged => {
+                    refresh = Some(false);
+                    self.outline_servers_changed(cx);
+                }
                 HubEvent::Refresh { method, .. } => {
                     if method == "workspace/semanticTokens/refresh" {
                         refresh = Some(refresh.unwrap_or(true));

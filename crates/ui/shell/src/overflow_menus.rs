@@ -25,9 +25,10 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// The views of the Explorer container: the id, the name and whether the user may hide it
 /// (`canToggleVisibility`). Open Editors is hidden by default; Folders cannot be hidden.
-pub const EXPLORER_VIEW_IDS: [(&str, &str, bool); 2] = [
+pub const EXPLORER_VIEW_IDS: [(&str, &str, bool); 3] = [
     ("workbench.explorer.openEditorsView", "Open Editors", true),
     ("workbench.explorer.fileView", "Folders", false),
+    ("outline", "Outline", true),
 ];
 
 /// Whether a view's toggle may be used: it may be hidden at all, and hiding it leaves another
@@ -65,6 +66,7 @@ impl Workbench {
     fn explorer_view_visible(&self, id: &str) -> bool {
         match id {
             "workbench.explorer.openEditorsView" => self.open_editors_visible(),
+            "outline" => self.panes.is_visible(id),
             // The Folders view cannot be hidden.
             _ => true,
         }
@@ -308,6 +310,10 @@ impl Workbench {
         }
         if view_id == "workbench.explorer.openEditorsView" {
             self.set_open_editors_visible(!visible, cx);
+        } else if view_id == "outline" {
+            self.panes.set_visible(view_id, !visible);
+            self.outline_sync(false, cx);
+            cx.notify();
         }
     }
 
@@ -389,5 +395,19 @@ pub(crate) fn register(reg: &mut Registry<AppHandler>) {
         "Hide 'Folders'",
         None,
         |wb, _, cx| wb.toggle_explorer_view("workbench.explorer.fileView", true, cx),
+    );
+    crate::commands::register_on_workbench(
+        reg,
+        "outline.toggleVisibility",
+        "Outline",
+        None,
+        |wb, _, cx| wb.toggle_explorer_view("outline", false, cx),
+    );
+    crate::commands::register_on_workbench(
+        reg,
+        "outline.removeView",
+        "Hide 'Outline'",
+        None,
+        |wb, _, cx| wb.toggle_explorer_view("outline", true, cx),
     );
 }

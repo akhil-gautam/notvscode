@@ -64,12 +64,15 @@ mod new_window;
 mod notifications;
 mod open_editors;
 mod open_paths;
+mod outline_view;
 mod output_view;
 mod overflow_menus;
 mod palette;
+
 mod palette_audit;
 mod palette_when;
 mod panel;
+mod panes;
 mod parameter_hints;
 mod part_position;
 mod part_sizes;

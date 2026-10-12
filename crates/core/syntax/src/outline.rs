@@ -143,6 +143,39 @@ impl SymbolKind {
         }
     }
 
+    /// The kind's name (`SymbolKinds.toString`, the outline row's tooltip `{name} ({kind})`).
+    pub fn label(self) -> &'static str {
+        use SymbolKind::*;
+        match self {
+            File => "file",
+            Module => "module",
+            Namespace => "namespace",
+            Package => "package",
+            Class => "class",
+            Method => "method",
+            Property => "property",
+            Field => "field",
+            Constructor => "constructor",
+            Enum => "enumeration",
+            Interface => "interface",
+            Function => "function",
+            Variable => "variable",
+            Constant => "constant",
+            String => "string",
+            Number => "number",
+            Boolean => "boolean",
+            Array => "array",
+            Object => "object",
+            Key => "key",
+            Null => "null",
+            EnumMember => "enumeration member",
+            Struct => "struct",
+            Event => "event",
+            Operator => "operator",
+            TypeParameter => "type parameter",
+        }
+    }
+
     /// Go to Symbol by Category (`@:`) group label; `{0}` is the count.
     pub fn group_label(self) -> &'static str {
         use SymbolKind::*;
@@ -188,6 +221,8 @@ pub struct Symbol {
     /// The name; Go to Symbol selects it.
     pub selection_range: Range<usize>,
     pub children: Vec<Symbol>,
+    /// The server tagged it deprecated (`SymbolTag.Deprecated`): drawn struck through.
+    pub deprecated: bool,
 }
 
 /// A symbol in document order with its parent's name (Go to Symbol's description).
@@ -304,6 +339,7 @@ fn symbol(kind: SymbolKind, name: String, node: Node, name_node: Node) -> Symbol
         range: node.byte_range(),
         selection_range: name_node.byte_range(),
         children: Vec::new(),
+        deprecated: false,
     }
 }
 

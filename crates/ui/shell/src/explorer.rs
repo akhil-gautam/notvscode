@@ -579,17 +579,41 @@ impl Workbench {
             Some(_) => self.render_folders(c, cx),
             None => self.render_no_folder(cx),
         };
-        let Some(open_editors) = self.render_open_editors(cx) else {
-            return folders;
-        };
+        let open_editors = self.render_open_editors(cx);
+        // The panes below Open Editors share what is left of the container (Folders flexes).
+        let used = open_editors.as_ref().map_or(0., |_| {
+            l::PANE_HEADER_HEIGHT
+                + if self.open_editors.collapsed {
+                    0.
+                } else {
+                    self.open_editors_body_height()
+                }
+        });
+        let total = (self.panes_height.get() - used).max(0.);
+        let boxes = self.panes.layout(crate::panes::EXPLORER, total);
+        let outline = boxes
+            .iter()
+            .find(|b| b.id == crate::panes::OUTLINE)
+            .map(|b| self.render_outline_pane(b, cx));
+        let measure = self.panes_height.clone();
         div()
             .debug_selector(|| "explorer-views".into())
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(open_editors)
-            .child(folders)
+            .child(
+                gpui::canvas(
+                    move |b, _, _| measure.set(f32::from(b.size.height)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(open_editors)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(folders))
+            .children(outline)
             .into_any_element()
     }
 

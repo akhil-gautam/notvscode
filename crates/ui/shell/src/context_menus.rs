@@ -63,6 +63,8 @@ pub const VIEW_CONTAINER_TITLE_CONTEXT: MenuId = MenuId("ViewContainerTitleConte
 pub const ACTIVITY_BAR_POSITION_MENU: MenuId = MenuId("ActivityBarPositionMenu");
 /// Right click on a view's header (`MenuId.ViewTitleContext`).
 pub const VIEW_TITLE_CONTEXT: MenuId = MenuId("ViewTitleContext");
+/// A view's title "..." (`MenuId.ViewTitle` minus its `navigation` group).
+pub const VIEW_TITLE: MenuId = MenuId("ViewTitle");
 /// The panel title's "..." (`MenuId.PanelTitle` minus its `navigation` group).
 pub const PANEL_TITLE: MenuId = MenuId("PanelTitle");
 /// The Output view's filter dropdown (`submenu.view.filter`): the log level toggles.
@@ -144,6 +146,8 @@ const fn cmd(
 }
 
 /// A row that is checked while `toggled` holds.
+const ALL_EXPLORER_VIEWS: &str = "view == workbench.explorer.openEditorsView || view == workbench.explorer.fileView || view == outline";
+
 const fn toggle(
     menu: MenuId,
     command: &'static str,
@@ -1078,6 +1082,15 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "workbench.explorer.fileView.visible",
         "workbench.explorer.fileView.enabled",
     ),
+    toggle(
+        VIEWS_SUBMENU,
+        "outline.toggleVisibility",
+        "Outline",
+        "",
+        2.0,
+        "outline.visible",
+        "outline.enabled",
+    ),
     // MenuId.ViewContainerTitleContext: the same rows, flat, on a right click of the title.
     toggle(
         VIEW_CONTAINER_TITLE_CONTEXT,
@@ -1096,6 +1109,15 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         1.,
         "workbench.explorer.fileView.visible",
         "workbench.explorer.fileView.enabled",
+    ),
+    toggle(
+        VIEW_CONTAINER_TITLE_CONTEXT,
+        "outline.toggleVisibility",
+        "Outline",
+        "1_toggleVisibility",
+        2.0,
+        "outline.visible",
+        "outline.enabled",
     ),
     // "Move Primary Side Bar Right/Left" (`3_workbench_layout_move`, order 1): the container
     // is the side bar's (`viewContainerLocation == sidebar`); both rows run
@@ -1154,6 +1176,67 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "config.workbench.activityBar.location == hidden",
         "",
     ),
+    // MenuId.ViewTitle for the Outline view (`outline.*` registrations).
+    MenuItem {
+        when: "view == outline",
+        ..toggle(
+            VIEW_TITLE,
+            "outline.followCursor",
+            "Follow Cursor",
+            "config",
+            1.0,
+            "outlineFollowsCursor",
+            "",
+        )
+    },
+    MenuItem {
+        when: "view == outline",
+        ..toggle(
+            VIEW_TITLE,
+            "outline.filterOnType",
+            "Filter on Type",
+            "config",
+            2.0,
+            "outlineFiltersOnType",
+            "",
+        )
+    },
+    MenuItem {
+        when: "view == outline",
+        ..toggle(
+            VIEW_TITLE,
+            "outline.sortByPosition",
+            "Sort By: Position",
+            "sort",
+            1.0,
+            "outlineSortMode == 0",
+            "",
+        )
+    },
+    MenuItem {
+        when: "view == outline",
+        ..toggle(
+            VIEW_TITLE,
+            "outline.sortByName",
+            "Sort By: Name",
+            "sort",
+            2.0,
+            "outlineSortMode == 1",
+            "",
+        )
+    },
+    MenuItem {
+        when: "view == outline",
+        ..toggle(
+            VIEW_TITLE,
+            "outline.sortByKind",
+            "Sort By: Category",
+            "sort",
+            3.0,
+            "outlineSortMode == 2",
+            "",
+        )
+    },
     // MenuId.ViewTitleContext: "Hide '<view>'" (`1_hide`, `view == X && X.visible`; `{0}` is
     // filled from the request), disabled under the same condition as the toggle, then every
     // view's toggle (`2_toggleVisibility`, `view` is one of the visible views).
@@ -1175,8 +1258,17 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "view == workbench.explorer.fileView && workbench.explorer.fileView.visible",
         "workbench.explorer.fileView.enabled",
     ),
+    cmd(
+        VIEW_TITLE_CONTEXT,
+        "outline.removeView",
+        "Hide '{0}'",
+        "1_hide",
+        1.,
+        "view == outline && outline.visible",
+        "outline.enabled",
+    ),
     MenuItem {
-        when: "view == workbench.explorer.openEditorsView || view == workbench.explorer.fileView",
+        when: ALL_EXPLORER_VIEWS,
         ..toggle(
             VIEW_TITLE_CONTEXT,
             "workbench.explorer.openEditorsView.toggleVisibility",
@@ -1188,7 +1280,7 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         )
     },
     MenuItem {
-        when: "view == workbench.explorer.openEditorsView || view == workbench.explorer.fileView",
+        when: ALL_EXPLORER_VIEWS,
         ..toggle(
             VIEW_TITLE_CONTEXT,
             "workbench.explorer.fileView.toggleVisibility",
@@ -1197,6 +1289,18 @@ pub const MENU_ITEMS: &[MenuItem] = &[
             1.,
             "workbench.explorer.fileView.visible",
             "workbench.explorer.fileView.enabled",
+        )
+    },
+    MenuItem {
+        when: ALL_EXPLORER_VIEWS,
+        ..toggle(
+            VIEW_TITLE_CONTEXT,
+            "outline.toggleVisibility",
+            "Outline",
+            "2_toggleVisibility",
+            2.0,
+            "outline.visible",
+            "outline.enabled",
         )
     },
     MenuItem {
@@ -1794,6 +1898,8 @@ pub const MENU_CONTEXT_KEYS: &[&str] = &[
     "workbench.explorer.openEditorsView.enabled",
     "workbench.explorer.fileView.visible",
     "workbench.explorer.fileView.enabled",
+    "outline.visible",
+    "outline.enabled",
     "groupFocusedInOpenEditors",
     "dirtyEditorFocusedInOpenEditors",
     "readonlyEditorFocusedInOpenEditors",

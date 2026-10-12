@@ -10,6 +10,13 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The Outline view (outline_view.rs, panes.rs): its settings and a focus command id.
+    "outline.collapseItems",
+    "outline.problems.enabled",
+    "outline.problems.colors",
+    "outline.problems.badges",
+    "outline.icons",
+    "workbench.explorer.fileView.focus",
     // The Problems view (problems.rs, problems_filter.rs, marker_widget.rs,
     // context_menus.rs): two settings, its view id and its filter menu's id.
     "problems.autoReveal",

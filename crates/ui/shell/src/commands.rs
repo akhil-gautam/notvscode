@@ -88,6 +88,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::tab_modes::register(reg);
     crate::part_position::register(reg);
     crate::overflow_menus::register(reg);
+    crate::outline_view::register_outline_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

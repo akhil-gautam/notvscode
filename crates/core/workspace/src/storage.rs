@@ -79,9 +79,36 @@ pub struct Storage {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub git_autofetch_informed: bool,
+    /// View state VS Code keeps in WORKSPACE-scope storage as JSON text under a key (the
+    /// Outline's `outline/state`, the Explorer panes' collapsed flags), by folder. Read
+    /// leniently: an entry that is not text is dropped.
+    #[serde(
+        rename = "viewState",
+        deserialize_with = "lenient_text_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    view_state: BTreeMap<String, String>,
 }
 
 impl Storage {
+    fn view_key(folder: Option<&Path>, key: &str) -> String {
+        format!(
+            "{}\u{0}{key}",
+            folder.map(|f| f.display().to_string()).unwrap_or_default()
+        )
+    }
+
+    /// The text stored under `key` for the window's folder (`None`: no folder).
+    pub fn view_state(&self, folder: Option<&Path>, key: &str) -> Option<&str> {
+        self.view_state
+            .get(&Self::view_key(folder, key))
+            .map(String::as_str)
+    }
+
+    pub fn set_view_state(&mut self, folder: Option<&Path>, key: &str, text: String) {
+        self.view_state.insert(Self::view_key(folder, key), text);
+    }
+
     /// Whether "Don't Show Again" was chosen for the notice `id`.
     pub fn is_never_show_again(&self, id: &str) -> bool {
         self.never_show_again.iter().any(|n| n == id)
@@ -116,6 +143,21 @@ fn lenient_session<'de, D: serde::Deserializer<'de>>(
 fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_bool().unwrap_or(false))
+}
+
+/// The string values of an object; anything else is empty.
+fn lenient_text_map<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 fn lenient_strings<'de, D: serde::Deserializer<'de>>(

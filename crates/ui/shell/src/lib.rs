@@ -56,10 +56,12 @@ pub mod navigation;
 pub mod notifications;
 pub mod open_editors;
 pub mod open_paths;
+pub mod outline_view;
 pub mod output_view;
 pub mod overflow_menus;
 pub mod palette_commands;
 pub mod panel;
+pub mod panes;
 pub mod parameter_hints;
 pub mod part_position;
 pub mod part_sizes;
@@ -135,7 +137,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 204] = [
+pub const CONTEXT_KEYS: [&str; 209] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -340,6 +342,11 @@ pub const CONTEXT_KEYS: [&str; 204] = [
     "settingRowFocus",
     "settingsTocRowFocus",
     "settingFirstRowFocus",
+    "outlineFollowsCursor",
+    "outlineFiltersOnType",
+    "outlineSortMode",
+    "outlineAllCollapsed",
+    "outlineFocused",
 ];
 
 pub fn init(cx: &mut App) {

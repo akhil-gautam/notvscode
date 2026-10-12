@@ -568,6 +568,7 @@ impl<W: Write> Server<W> {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}
             },
+            "documentSymbolProvider": true,
             "workspaceSymbolProvider": if self.options.lazy_symbols {
                 json!({"resolveProvider": true})
             } else {
@@ -820,6 +821,10 @@ impl<W: Write> Server<W> {
                     }),
                 }
             }
+            "textDocument/documentSymbol" => {
+                let _ = self.log("textDocument/documentSymbol".to_string());
+                document_symbols(&text)
+            }
             "workspace/symbol" => {
                 let query = params["query"].as_str().unwrap_or_default().to_lowercase();
                 if self.options.lazy_symbols {
@@ -1048,6 +1053,57 @@ impl<W: Write> Server<W> {
         }
         out
     }
+}
+
+/// `textDocument/documentSymbol`: a line `fn name`, `struct name`, `type name` or
+/// `let name` is a symbol; an indented one belongs to the last unindented symbol above it
+/// (a `fn` there is a method). A top-level symbol spans its line and the indented lines
+/// that follow it.
+fn document_symbols(text: &str) -> Value {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut tops: Vec<Value> = Vec::new();
+    let mut last_children: Option<usize> = None;
+    for (row, line) in lines.iter().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        let mut words = line[indent..].split_whitespace();
+        let (Some(kw), Some(name)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let name: String = name
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let nested = indent > 0 && last_children.is_some();
+        let kind = match (kw, nested) {
+            ("fn", true) => 6,
+            ("fn", false) => 12,
+            ("type" | "struct", _) => 23,
+            ("let", _) => 13,
+            _ => continue,
+        };
+        let name_col = line.find(name.as_str()).unwrap_or(0);
+        let col16 = |col: usize| line[..col].encode_utf16().count();
+        let selection = json!({"start": {"line": row, "character": col16(name_col)},
+            "end": {"line": row, "character": col16(name_col + name.len())}});
+        let end = json!({"line": row, "character": line.encode_utf16().count()});
+        let symbol = json!({"name": name, "kind": kind,
+            "range": {"start": {"line": row, "character": 0}, "end": end},
+            "selectionRange": selection, "children": []});
+        match (nested, last_children) {
+            (true, Some(at)) => {
+                tops[at]["range"]["end"] = end;
+                tops[at]["children"].as_array_mut().unwrap().push(symbol);
+            }
+            _ => {
+                tops.push(symbol);
+                last_children = Some(tops.len() - 1);
+            }
+        }
+    }
+    json!(tops)
 }
 
 fn js<T: serde::Serialize>(value: &T) -> Value {

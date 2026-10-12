@@ -1,0 +1,304 @@
+//! The Outline view: symbols from the language server (the syntax outline until it answers),
+//! built once per document version, with the view's state, filter and reveal behaviour.
+use crate::support;
+use gpui::TestAppContext;
+use nv_shell::outline_view::Source;
+use support::{Harness, fake};
+
+const TEXT: &str = "struct Alpha\n    fn beta\nfn gamma\n";
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn names(h: &Harness, cx: &mut TestAppContext) -> Vec<(usize, String)> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.outline_rows()
+                .into_iter()
+                .map(|r| (r.depth, r.name))
+                .collect()
+        })
+        .unwrap()
+}
+
+fn open_outline(cx: &mut TestAppContext) -> Harness {
+    let h = fake::setup(cx, &[]);
+    let a = h.file("a.rs", TEXT);
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    fake::until(cx, "server symbols", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_source() == Some(Source::Server))
+            .unwrap()
+    });
+    h
+}
+
+fn d(depth: usize, name: &str) -> (usize, String) {
+    (depth, name.to_string())
+}
+
+#[gpui::test]
+fn the_outline_pane_starts_collapsed_and_opens_with_the_symbols(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &[]);
+    let a = h.file("a.rs", TEXT);
+    h.open(cx, &a);
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.outline_rows().is_empty())
+            .unwrap()
+    );
+    assert!(h.bounds(cx, "outline-header").is_some(), "the header shows");
+    assert!(
+        h.bounds(cx, "outline-body").is_none(),
+        "no body while collapsed"
+    );
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    assert!(h.bounds(cx, "outline-body").is_some());
+    fake::until(cx, "the rows", |cx| {
+        h.window
+            .update(cx, |wb, _, _| !wb.outline_rows().is_empty())
+            .unwrap()
+    });
+    assert_eq!(names(&h, cx), [d(0, "Alpha"), d(1, "beta"), d(0, "gamma")]);
+}
+
+#[gpui::test]
+fn server_symbols_replace_the_syntax_outline(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.outline_source()).unwrap(),
+        Some(Source::Server)
+    );
+    assert!(names(&h, cx).contains(&d(0, "gamma")));
+}
+
+#[gpui::test]
+fn no_editor_says_so(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &[]);
+    run(&h, cx, "outline.focus");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.outline_message())
+            .unwrap()
+            .as_deref(),
+        Some("The active editor cannot provide outline information.")
+    );
+}
+
+#[gpui::test]
+fn the_rows_are_built_once_per_document_version(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    let builds = h.window.update(cx, |wb, _, _| wb.outline_builds()).unwrap();
+    let requests = h
+        .window
+        .update(cx, |wb, _, _| wb.outline_requests())
+        .unwrap();
+    for _ in 0..5 {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.outline_resync(cx);
+                window.refresh()
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.outline_builds()).unwrap(),
+        builds
+    );
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.outline_requests())
+            .unwrap(),
+        requests
+    );
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input("fn only\n");
+    vcx.run_until_parked();
+    // The pause after the typing asks the server again.
+    cx.executor()
+        .advance_clock(nv_shell::breadcrumbs::SYMBOLS_DEBOUNCE);
+    fake::until(cx, "the new symbols", |cx| {
+        names(&h, cx).contains(&d(0, "only"))
+    });
+    assert!(h.window.update(cx, |wb, _, _| wb.outline_builds()).unwrap() > builds);
+}
+
+#[gpui::test]
+fn collapse_all_and_expand_all_follow_the_context_key(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    assert!(!h.context_true(cx, "outlineAllCollapsed"));
+    run(&h, cx, "outline.collapse");
+    assert_eq!(names(&h, cx), [d(0, "Alpha"), d(0, "gamma")]);
+    assert!(h.context_true(cx, "outlineAllCollapsed"));
+    run(&h, cx, "outline.expand");
+    assert_eq!(names(&h, cx).len(), 3);
+    assert!(!h.context_true(cx, "outlineAllCollapsed"));
+}
+
+#[gpui::test]
+fn sort_and_the_toggles_are_state_and_keys(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    assert!(!h.context_true(cx, "outlineFollowsCursor"));
+    assert!(h.context_true(cx, "outlineFiltersOnType"));
+    run(&h, cx, "outline.followCursor");
+    run(&h, cx, "outline.filterOnType");
+    assert!(h.context_true(cx, "outlineFollowsCursor"));
+    assert!(!h.context_true(cx, "outlineFiltersOnType"));
+    run(&h, cx, "outline.sortByName");
+    assert_eq!(
+        h.context(cx).get("outlineSortMode"),
+        Some(&nv_keymap::Value::Num(1.))
+    );
+    assert_eq!(names(&h, cx)[0], d(0, "Alpha"));
+    run(&h, cx, "outline.sortByKind");
+    assert_eq!(
+        h.context(cx).get("outlineSortMode"),
+        Some(&nv_keymap::Value::Num(2.))
+    );
+    run(&h, cx, "outline.sortByPosition");
+    assert_eq!(
+        h.context(cx).get("outlineSortMode"),
+        Some(&nv_keymap::Value::Num(0.))
+    );
+}
+
+#[gpui::test]
+fn typing_filters_the_rows_and_escape_clears_it(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    h.window
+        .update(cx, |wb, window, cx| window.focus(&wb.outline_focus(), cx))
+        .unwrap();
+    cx.simulate_keystrokes(h.window.into(), "g a m");
+    assert_eq!(names(&h, cx), [d(0, "gamma")]);
+    cx.simulate_keystrokes(h.window.into(), "escape");
+    assert_eq!(names(&h, cx).len(), 3);
+}
+
+fn selection(h: &Harness, cx: &mut TestAppContext) -> std::ops::Range<usize> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.selections().primary().range())
+            })
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_click_moves_the_cursor_and_a_double_click_selects_the_symbol(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    let start = TEXT.find("gamma").unwrap();
+    // Row 2 is `gamma`, on the third line.
+    h.click(cx, "outline-label-2");
+    assert_eq!(
+        selection(&h, cx),
+        0..0,
+        "a single click waits to see a second"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(
+        selection(&h, cx),
+        start..start,
+        "the cursor goes to the name"
+    );
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.outline_selected())
+            .unwrap(),
+        Some(vec![1])
+    );
+    // Double click on `Alpha`: the whole symbol.
+    let at = h.bounds(cx, "outline-label-0").unwrap().center();
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    for n in [1, 2] {
+        vcx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: n,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: n,
+        });
+    }
+    vcx.run_until_parked();
+    let sel = selection(&h, cx);
+    assert_eq!(sel.start, 0);
+    assert!(
+        sel.end > "struct Alpha".len(),
+        "the range spans the children: {sel:?}"
+    );
+}
+
+#[gpui::test]
+fn follow_cursor_selects_the_row_around_the_cursor(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    run(&h, cx, "outline.followCursor");
+    let at = TEXT.find("beta").unwrap();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.select_and_reveal(at..at))
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| wb.outline_resync(cx))
+        .unwrap();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.outline_selected())
+            .unwrap(),
+        Some(vec![0, 0])
+    );
+}
+
+#[gpui::test]
+fn only_the_last_ten_documents_keep_their_tree_state(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    for n in 0..13 {
+        let f = h.file(&format!("f{n}.rs"), TEXT);
+        h.open(cx, &f);
+        run(&h, cx, "outline.focus");
+    }
+    let kept = h
+        .window
+        .update(cx, |wb, _, _| wb.outline_remembered_docs())
+        .unwrap();
+    assert!(kept <= 10, "{kept} trees kept");
+    assert!(kept > 1);
+}
+
+#[gpui::test]
+fn a_document_remembers_what_was_folded_when_it_is_shown_again(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    run(&h, cx, "outline.collapse");
+    assert_eq!(names(&h, cx).len(), 2);
+    let b = h.file("b.rs", TEXT);
+    h.open(cx, &b);
+    run(&h, cx, "outline.focus");
+    fake::until(cx, "the other document's rows", |cx| {
+        names(&h, cx).len() == 3
+    });
+    let a = h.dir.join("a.rs");
+    h.open(cx, &a);
+    fake::until(cx, "folded rows again", |cx| names(&h, cx).len() == 2);
+}

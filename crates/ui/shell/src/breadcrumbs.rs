@@ -106,6 +106,7 @@ impl Workbench {
             let Some(view) = self.doc(id).map(|d| d.cursor_view().clone()) else {
                 continue;
             };
+            let server = self.outline.server.get(&id).cloned();
             let (path, version) = view.update(cx, |v, cx| {
                 v.update_editor(cx, |e| {
                     let head = e.selections().primary().head;
@@ -116,6 +117,11 @@ impl Workbench {
                         e.document_symbols()
                     } else {
                         e.last_document_symbols().map_or(&[][..], |(s, _)| s)
+                    };
+                    // The server's symbols stand while they are for this text.
+                    let symbols = match &server {
+                        Some(s) if s.version == version => &s.symbols[..],
+                        _ => symbols,
                     };
                     let indices = nv_syntax::symbol_indices_at(symbols, head);
                     let path = nv_syntax::symbol_path_at(symbols, head)
@@ -132,7 +138,10 @@ impl Workbench {
                 stale.push((id, version));
             }
             self.breadcrumb_symbols.insert(id, path);
+            let current = view.read(cx).editor().version();
+            self.outline_request_if_needed(id, current, rebuild, cx);
         }
+        self.outline_sync(rebuild, cx);
         if stale.is_empty() {
             self.breadcrumb_debounce = None;
         } else if self

@@ -14,7 +14,9 @@ lsp-types.workspace = true
 nv_fs.workspace = true
 nv_process.workspace = true
 nv_shell_env.workspace = true
+nv_syntax.workspace = true
 nv_text.workspace = true
+nv_workspace.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true

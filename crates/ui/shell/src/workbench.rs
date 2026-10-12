@@ -209,6 +209,10 @@ pub struct Workbench {
     pub tabs_cursor: Option<u32>,
     /// The Open Editors view above the Folders view.
     pub(crate) open_editors: crate::open_editors::OpenEditors,
+    pub(crate) outline: crate::outline_view::OutlineView,
+    pub(crate) panes: crate::panes::Panes,
+    /// The Explorer's pane area height as last measured.
+    pub(crate) panes_height: std::rc::Rc<std::cell::Cell<f32>>,
     /// Tab decorations by document, recomputed when their inputs change.
     pub(crate) decorations: std::cell::RefCell<crate::tab_decorations::DecorationCache>,
     /// The Explorer's file decorations, rebuilt when their inputs change.
@@ -453,6 +457,10 @@ impl Workbench {
         let tabs_focus = cx.focus_handle();
         let open_editors = crate::open_editors::OpenEditors::new(cx);
         let open_editors_focus = open_editors.focus.clone();
+        let outline = crate::outline_view::OutlineView::new(cx);
+        let outline_focus = outline.focus.clone();
+        let mut panes = crate::panes::Panes::default();
+        crate::panes::register_explorer_panes(&mut panes);
         let picker_focus = cx.focus_handle();
         let panel_focus = cx.focus_handle();
         let focus_subscriptions = vec![
@@ -509,6 +517,14 @@ impl Workbench {
             }),
             cx.on_blur(&open_editors_focus, window, |wb: &mut Self, _, cx| {
                 wb.open_editors.focused = false;
+                cx.notify();
+            }),
+            cx.on_focus(&outline_focus, window, |wb: &mut Self, _, cx| {
+                wb.outline.focused = true;
+                cx.notify();
+            }),
+            cx.on_blur(&outline_focus, window, |wb: &mut Self, _, cx| {
+                wb.outline.focused = false;
                 cx.notify();
             }),
         ];
@@ -651,6 +667,9 @@ impl Workbench {
             tabs_focused: false,
             tabs_cursor: None,
             open_editors,
+            outline,
+            panes,
+            panes_height: Default::default(),
             decorations: Default::default(),
             explorer_decorations: Default::default(),
             grid_geometry: Default::default(),
@@ -800,6 +819,7 @@ impl Workbench {
         self.write_settings_context(&mut view, cx);
         self.write_notification_context(&mut view);
         self.write_open_editors_context(&mut view);
+        self.write_outline_context(&mut view);
         self.write_list_context(&mut view, cx);
         self.write_keybindings_context(&mut view, cx);
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {

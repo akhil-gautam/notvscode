@@ -706,6 +706,11 @@ impl Editor {
         Some((symbols, *version == self.version()))
     }
 
+    /// The buffer version [`Editor::last_document_symbols`] was built for.
+    pub fn last_document_symbols_version(&self) -> Option<u64> {
+        self.symbols.as_ref().map(|(v, _)| *v)
+    }
+
     // ---- viewport -------------------------------------------------------------------------
 
     /// The layout row at the viewport's top (display rows plus the zones above them;

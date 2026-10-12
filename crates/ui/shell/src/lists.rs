@@ -35,6 +35,8 @@ pub enum FocusedList {
     Problems,
     /// The terminal tabs list.
     TerminalTabs,
+    /// The Outline view's tree.
+    Outline,
 }
 
 /// How many rows `list.focusPageDown` and `list.focusPageUp` move.
@@ -96,6 +98,8 @@ impl Workbench {
             })
         } else if self.open_editors.focused && self.open_editors.visible {
             Some(FocusedList::OpenEditors)
+        } else if self.outline.focused && !self.panes.is_collapsed(crate::panes::OUTLINE) {
+            Some(FocusedList::Outline)
         } else if self.explorer_focused && self.explorer.is_some() {
             Some(FocusedList::Explorer)
         } else if self.scm_list_focused() {
@@ -128,6 +132,7 @@ impl Workbench {
             ) => true,
             Some(FocusedList::Scm) => !self.scm_rows().is_empty(),
             Some(FocusedList::Problems) => !self.problem_rows().is_empty(),
+            Some(FocusedList::Outline) => !self.outline_rows().is_empty(),
             None => false,
         };
         keys.set_bool("listHasSelectionOrFocus", has_selection_or_focus);
@@ -159,6 +164,7 @@ impl Workbench {
             // what the table's `onDidOpen` does with it.
             Some(FocusedList::Keybindings) => self.keybindings_list_command(command, window, cx),
             Some(FocusedList::Scm) => self.scm_list_command(command, window, cx),
+            Some(FocusedList::Outline) => self.outline_list_command(command, window, cx),
             Some(FocusedList::Problems) => self.problems_list_command(command, window, cx),
             Some(FocusedList::TerminalTabs) => self.terminal_tabs_list_command(command, window, cx),
         }

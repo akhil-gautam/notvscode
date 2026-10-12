@@ -111,6 +111,7 @@ fn symbol(rope: &Rope, start: u32, end: u32, selection: u32, children: Vec<Symbo
         kind: SymbolKind::Function,
         range: row(start)..end_at,
         selection_range: row(selection)..row(selection) + 1,
+        deprecated: false,
         children,
     }
 }

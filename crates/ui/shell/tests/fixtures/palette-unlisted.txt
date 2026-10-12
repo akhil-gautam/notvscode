@@ -206,6 +206,16 @@ nv.minimap.toggleRenderCharacters
 openEditors.closeAll
 openEditors.newUntitledFile
 outdent
+outline.collapse
+outline.expand
+outline.filterOnType
+outline.focus
+outline.followCursor
+outline.removeView
+outline.sortByKind
+outline.sortByName
+outline.sortByPosition
+outline.toggleVisibility
 problems.action.clearFilterText
 problems.action.copy
 problems.action.copyMessage
