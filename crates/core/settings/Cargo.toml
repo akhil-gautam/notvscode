@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dependencies]
 nv_jsonc.workspace = true
-serde_json.workspace = true
+# Objects keep their file order: `files.associations` ties go to the later key in the file,
+# as in VS Code (and not by gpui's transitive feature alone).
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tracing.workspace = true
 

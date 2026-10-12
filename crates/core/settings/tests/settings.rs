@@ -505,3 +505,24 @@ fn the_restore_settings_have_the_bundles_defaults_and_scopes() {
     );
     assert!(defaults.for_language("rust").workbench.restore_view_state);
 }
+
+/// C4 R2-4: an object setting keeps the file's key order (`files.associations` ties go to the
+/// later key in the file): `serde_json`'s `preserve_order` is this crate's own feature, not
+/// only one a dependent happens to turn on.
+#[test]
+fn an_object_setting_keeps_the_files_key_order() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{ "files.associations": { "x.??": "python", "*.ab": "rust" } }"#,
+        ))
+        .unwrap();
+    let value = store.value("files.associations").unwrap();
+    let keys: Vec<&str> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["x.??", "*.ab"]);
+}

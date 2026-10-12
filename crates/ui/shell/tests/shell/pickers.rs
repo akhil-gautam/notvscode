@@ -672,8 +672,8 @@ fn editing_files_associations_re_detects_open_documents_without_a_chosen_languag
 }
 
 /// Bundle `updateMime`/`bin()`: a user association is a file pattern only, the longest
-/// matching pattern wins (a longer glob beats a shorter literal name), the later key wins a
-/// tie (the settings map is key-ordered), and matching ignores case.
+/// matching pattern wins (a longer glob beats a shorter literal name), the later key in the
+/// file wins a tie (the settings map keeps the file's order), and matching ignores case.
 #[gpui::test]
 fn association_patterns_are_matched_by_length_case_insensitively(cx: &mut TestAppContext) {
     let h = setup(cx);
@@ -702,6 +702,21 @@ fn association_patterns_are_matched_by_length_case_insensitively(cx: &mut TestAp
         "python",
         "the later key wins an equal length"
     );
+}
+
+/// C4 R2-3/R2-4: a tie goes to the later key in the file, also when sorted order would put it
+/// first (`*.ab` sorts before `x.??`).
+#[gpui::test]
+fn an_association_tie_goes_to_the_later_key_in_the_file(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(
+        &h,
+        cx,
+        r#"{ "files.associations": { "x.??": "python", "*.ab": "rust" } }"#,
+    );
+    let tie = h.file("x.ab", "x\n");
+    h.open(cx, &tie);
+    assert_eq!(language(&h, cx), "rust", "the later key in the file wins");
 }
 
 /// Auto Detect with nothing detected leaves the language alone (it does not set Plain Text).
