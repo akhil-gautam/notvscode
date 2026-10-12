@@ -352,3 +352,27 @@ fn auto_reveal_expands_the_active_files_row_unless_it_is_off(cx: &mut TestAppCon
         "not revealed with problems.autoReveal off"
     );
 }
+
+/// A row finds its file and marker by lookup: the visible list is shorter than the file list
+/// under a filter, and each path still gets its own markers.
+#[gpui::test]
+fn rows_find_their_file_and_marker_when_the_filter_hides_earlier_files(cx: &mut TestAppContext) {
+    let (h, a, b) = problems(cx);
+    let lookup = |h: &Harness, cx: &mut TestAppContext, path: &PathBuf, i: usize| {
+        h.window
+            .update(cx, |wb, _, _| wb.problem_lookup_for_test(path, i))
+            .unwrap()
+    };
+    assert_eq!(lookup(&h, cx, &a, 1).0, 2);
+    assert_eq!(lookup(&h, cx, &a, 1).1.as_deref(), Some("found warning"));
+    // Only `info` matches: b.rs is the second file but the first (and only) visible one.
+    set_filter(&h, cx, "info");
+    assert_eq!(lookup(&h, cx, &b, 0).0, 1);
+    assert!(lookup(&h, cx, &b, 0).1.is_some());
+    assert_eq!(lookup(&h, cx, &a, 0).0, 0, "a.rs is hidden");
+    assert!(
+        lookup(&h, cx, &a, 0).1.is_some(),
+        "its markers are still there"
+    );
+    assert_eq!(lookup(&h, cx, &b, 9).1, None);
+}

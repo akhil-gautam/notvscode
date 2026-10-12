@@ -14,7 +14,7 @@ use nv_lsp::{Marker, Severity, lsp};
 use nv_workspace::markers_filter::{MarkerRef, MarkersFilter, Sev, Visibility};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -163,6 +163,10 @@ pub(crate) struct ProblemsSnapshot {
     pub files: Rc<Vec<ProblemFile>>,
     pub visible: Rc<Vec<VisibleFile>>,
     pub rows: Rc<Vec<ProblemRow>>,
+    /// Where each file is in `files` and in `visible`: a row finds its file in one lookup,
+    /// not a scan of the list.
+    files_at: Rc<HashMap<PathBuf, usize>>,
+    visible_at: Rc<HashMap<PathBuf, usize>>,
     /// The problems there are, and the ones that pass the filter.
     pub total: usize,
     pub shown: usize,
@@ -174,15 +178,30 @@ impl ProblemsSnapshot {
             files: Rc::default(),
             visible: Rc::default(),
             rows: Rc::default(),
+            files_at: Rc::default(),
+            visible_at: Rc::default(),
             total: 0,
             shown: 0,
         }
     }
 
     pub(crate) fn visible_file(&self, path: &Path) -> Option<&VisibleFile> {
-        self.visible
-            .iter()
-            .find(|v| self.files[v.file].path == path)
+        self.visible.get(*self.visible_at.get(path)?)
+    }
+
+    /// The `index`th marker of `path`'s file, borrowed.
+    pub(crate) fn marker(&self, path: &Path, index: usize) -> Option<&Marker> {
+        self.files
+            .get(*self.files_at.get(path)?)?
+            .markers
+            .get(index)
+    }
+
+    /// Where the filter matched the first line of that marker's message.
+    pub(crate) fn marker_ranges(&self, path: &Path, index: usize) -> Option<&Vec<Range<usize>>> {
+        let markers = &self.visible_file(path)?.markers;
+        let at = markers.binary_search_by_key(&index, |m| m.index).ok()?;
+        Some(&markers[at].ranges)
     }
 }
 
@@ -202,6 +221,8 @@ struct ProblemsCache {
     /// What `visible` was worked out for; `None` until it is.
     visible_for: Option<VisibleKey>,
     visible: Rc<Vec<VisibleFile>>,
+    files_at: Rc<HashMap<PathBuf, usize>>,
+    visible_at: Rc<HashMap<PathBuf, usize>>,
     shown: usize,
     /// Bumped each time `visible` is.
     visible_gen: u64,
@@ -329,10 +350,17 @@ impl Workbench {
                     markers: markers.into_iter().cloned().collect(),
                 })
                 .collect();
+            let files_at = files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.path.clone(), i))
+                .collect();
             *cache = Some(ProblemsCache {
                 version,
                 total: files.iter().map(|f| f.markers.len()).sum(),
                 files: Rc::new(files),
+                files_at: Rc::new(files_at),
+                visible_at: Rc::default(),
                 visible_for: None,
                 visible: Rc::default(),
                 shown: 0,
@@ -351,6 +379,13 @@ impl Workbench {
             view.filterings.set(view.filterings.get() + 1);
             let filter = self.problems_matcher();
             let (visible, shown) = filter_files(&c.files, &filter, view.filter.active_file, active);
+            c.visible_at = Rc::new(
+                visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (c.files[v.file].path.clone(), i))
+                    .collect(),
+            );
             c.visible = Rc::new(visible);
             c.shown = shown;
             c.visible_gen += 1;
@@ -386,6 +421,8 @@ impl Workbench {
             files: c.files.clone(),
             visible: c.visible.clone(),
             rows: c.rows.clone(),
+            files_at: c.files_at.clone(),
+            visible_at: c.visible_at.clone(),
             total: c.total,
             shown: c.shown,
         }
@@ -425,6 +462,17 @@ impl Workbench {
     /// The Problems tree's rows, collapsed files without their markers.
     pub fn problem_rows(&self) -> Vec<ProblemRow> {
         self.problems_cache().rows.to_vec()
+    }
+
+    /// What a row finds for a file and a marker: the markers of the file that show, and the
+    /// marker's message, from the snapshot's lookups (a test hook).
+    #[doc(hidden)]
+    pub fn problem_lookup_for_test(&self, path: &Path, index: usize) -> (usize, Option<String>) {
+        let snapshot = self.problems_cache();
+        (
+            snapshot.visible_file(path).map_or(0, |v| v.markers.len()),
+            snapshot.marker(path, index).map(|m| m.message.clone()),
+        )
     }
 
     fn problem_marker(&self, path: &Path, index: usize) -> Option<Marker> {
@@ -740,17 +788,16 @@ impl Workbench {
                 )
             }
             ProblemRow::Marker(path, index) => {
-                let Some(m) = self.problem_marker(&path, index) else {
+                let snapshot = self.problems_cache();
+                let Some(m) = snapshot.marker(&path, index) else {
                     return base;
                 };
                 let (i, key) = severity_icon(m.severity);
                 // The first line of the message (the row shows one line).
                 let message = m.message.lines().next().unwrap_or("").to_string();
-                let ranges = self
-                    .problems_cache()
-                    .visible_file(&path)
-                    .and_then(|v| v.markers.iter().find(|vm| vm.index == index))
-                    .map(|vm| vm.ranges.clone())
+                let ranges = snapshot
+                    .marker_ranges(&path, index)
+                    .cloned()
                     .unwrap_or_default();
                 let source = match (&m.source, &m.code) {
                     (Some(s), Some(c)) => Some(format!("{s}({c})")),

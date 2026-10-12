@@ -66,6 +66,8 @@ pub struct TerminalView {
     /// which of them is the current one.
     pub(crate) find_matches: std::rc::Rc<Vec<Match>>,
     pub(crate) find_current: Option<usize>,
+    /// The ruler's ticks for `find_matches`.
+    pub(crate) ruler_cache: std::cell::RefCell<crate::element::RulerCache>,
     /// What `hovered_link` was looked up for: the pointer's cell, the scroll position and
     /// the output generation.
     pub(crate) link_key: Option<(usize, usize, usize, u64)>,
@@ -137,6 +139,7 @@ impl TerminalView {
             bounds: None,
             hovered_link: None,
             find_matches: Default::default(),
+            ruler_cache: Default::default(),
             find_current: None,
             link_key: None,
             content_epoch: 0,

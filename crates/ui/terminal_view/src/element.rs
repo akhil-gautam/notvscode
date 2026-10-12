@@ -73,7 +73,7 @@ pub struct Prepaint {
     /// The find matches on screen: row, columns, whether it is the current match.
     matches: Vec<(usize, std::ops::RangeInclusive<usize>, bool)>,
     /// The overview ruler's ticks: the y of each, from the top of the view.
-    ruler: Vec<f32>,
+    ruler: std::rc::Rc<Vec<f32>>,
 }
 
 /// Ticks beside the scrollbar for the find matches (the overview ruler's lane).
@@ -130,6 +130,46 @@ fn ruler_ticks(matches: &[Match], frame: &Frame, height: f32) -> Vec<f32> {
         }
     }
     ticks
+}
+
+/// The ruler's ticks, kept until the matches, the buffer's size or the view's height change:
+/// a frame (every cursor blink and output batch) asks for them, and walking up to 20000
+/// matches each time is work for nothing.
+#[derive(Default)]
+pub(crate) struct RulerCache {
+    /// A weak reference: the cache does not keep the list alive, and a freed list's address
+    /// is never taken for a new one while this exists.
+    key: Option<(std::rc::Weak<Vec<Match>>, usize, usize, u32)>,
+    ticks: std::rc::Rc<Vec<f32>>,
+    /// How often the ticks were computed.
+    pub(crate) builds: u32,
+}
+
+impl RulerCache {
+    pub(crate) fn get(
+        &mut self,
+        matches: &std::rc::Rc<Vec<Match>>,
+        frame: &Frame,
+        height: f32,
+    ) -> std::rc::Rc<Vec<f32>> {
+        let same = self.key.as_ref().is_some_and(|(m, history, rows, h)| {
+            m.ptr_eq(&std::rc::Rc::downgrade(matches))
+                && *history == frame.history_size
+                && *rows == frame.rows
+                && *h == height.to_bits()
+        });
+        if !same {
+            self.ticks = std::rc::Rc::new(ruler_ticks(matches, frame, height));
+            self.key = Some((
+                std::rc::Rc::downgrade(matches),
+                frame.history_size,
+                frame.rows,
+                height.to_bits(),
+            ));
+            self.builds += 1;
+        }
+        self.ticks.clone()
+    }
 }
 
 /// Minimum slider height, VS Code's `ScrollbarState` `MINIMUM_SLIDER_SIZE`.
@@ -288,7 +328,11 @@ impl Element for TerminalElement {
                 .flatten()
                 .map(|b| (b, style.slider));
             let matches = visible_matches(&view.find_matches, view.find_current, &frame);
-            let ruler = ruler_ticks(&view.find_matches, &frame, bounds.size.height.as_f32());
+            let ruler = view.ruler_cache.borrow_mut().get(
+                &view.find_matches,
+                &frame,
+                bounds.size.height.as_f32(),
+            );
             Prepaint {
                 matches,
                 ruler,
@@ -536,7 +580,7 @@ impl Element for TerminalElement {
                     tracing::warn!(%err, "failed to paint the composition");
                 }
             }
-            for y in &p.ruler {
+            for y in p.ruler.iter() {
                 window.paint_quad(fill(
                     Bounds::new(
                         point(
@@ -642,6 +686,28 @@ mod tests {
             vec![(0, 0..=1, false), (2, 8..=9, false), (3, 0..=1, false)]
         );
         assert!(visible_matches(&[], None, &f).is_empty());
+    }
+
+    #[test]
+    fn the_ruler_ticks_are_computed_when_their_inputs_change_not_per_frame() {
+        let many: std::rc::Rc<Vec<Match>> =
+            std::rc::Rc::new((0..100).map(|l| found((l, 0), (l, 1))).collect());
+        let f = frame(10, 10, 0, 90);
+        let mut cache = RulerCache::default();
+        let first = cache.get(&many, &f, 50.0);
+        for _ in 0..50 {
+            // Frames with the same matches, buffer and height (the cursor blinks).
+            assert!(std::rc::Rc::ptr_eq(&first, &cache.get(&many, &f, 50.0)));
+        }
+        assert_eq!(cache.builds, 1);
+        // A scroll changes nothing the ticks depend on.
+        cache.get(&many, &frame(10, 10, 5, 90), 50.0);
+        assert_eq!(cache.builds, 1);
+        // New output grows the buffer; a resize changes the height; a new search the list.
+        cache.get(&many, &frame(10, 10, 0, 91), 50.0);
+        cache.get(&many, &frame(10, 10, 0, 91), 60.0);
+        cache.get(&std::rc::Rc::new(Vec::new()), &frame(10, 10, 0, 91), 60.0);
+        assert_eq!(cache.builds, 4);
     }
 
     #[test]
