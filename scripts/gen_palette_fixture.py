@@ -1305,6 +1305,38 @@ class Bundle:
                     except Unresolved as e:
                         self.warnings.append(f"f1 patch {s[k:k+80]!r}: {e}")
 
+        # 1c. The terminal contribution's registration helper: `function Os(s){s.f1=s.f1??!0,
+        # s.category=s.category??Cat,s.precondition=s.precondition??Ctx.processSupported;...
+        # B(class extends Action2{...})}` and the helpers that wrap it (`Dd`, `gf`, `UDi`:
+        # `function Dd(s){...return Os({...s,run:...})}`). A call `Helper({id, title, ...})`
+        # lists the command (f1 unless `f1:!1`) under that category, with that precondition
+        # unless it gives its own.
+        for hm in re.finditer(
+            r"function ([\w$]+)\(s\)\{s\.f1=s\.f1\?\?!0,s\.category=s\.category\?\?([\w$]+),"
+            r"s\.precondition=s\.precondition\?\?([\w$]+)\.([\w$]+);",
+            s,
+        ):
+            helpers = {hm.group(1)}
+            for wm in re.finditer(r"function ([\w$]+)\(s\)\{[^{}]*?return (?:%s)\(\{\.\.\.s," % "|".join(map(re.escape, helpers)), s):
+                helpers.add(wm.group(1))
+            default_cat = ("id", hm.group(2))
+            default_pre = ("mem", ("id", hm.group(3)), hm.group(4))
+            call = re.compile(r"(?<![\w$.])(?:%s)\(\{" % "|".join(map(re.escape, sorted(helpers))))
+            for m in call.finditer(s):
+                at = m.end() - 1
+                try:
+                    node, _ = self.p.obj(at)
+                    d = dict(node[1])
+                    if "id" not in d or "title" not in d:
+                        continue
+                    d.setdefault("category", default_cat)
+                    d.setdefault("precondition", default_pre)
+                    if d.get("f1") != ("bool", False):
+                        d["f1"] = ("bool", True)
+                    self.with_bindings(at, lambda: self.emit_action(d, at, items, add, f1=True))
+                except (Unresolved, KeyError, IndexError, ValueError) as e:
+                    self.warnings.append(f"terminal helper {s[at:at+80]!r}: {e}")
+
         # 2. Action2 with menu: {id: MenuId.CommandPalette}
         for m in re.finditer(r"id:N\.CommandPalette", s):
             found = self.enclosing(m.start(), lambda d: "id" in d and "title" in d and "menu" in d)

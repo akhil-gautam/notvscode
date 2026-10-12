@@ -364,3 +364,64 @@ fn the_registered_commands_the_fixture_does_not_list_are_the_checked_in_ones(
         "the unlisted registered commands changed; review and re-bless with NV_BLESS=1"
     );
 }
+
+/// The terminal commands the terminal contribution registers through its helper (`f1` on by
+/// default, category "Terminal", precondition `terminalProcessSupported`) are in the
+/// fixture, and the palette lists them; `renameActiveTab` is `f1: false` and is not.
+#[test]
+fn the_terminal_helpers_commands_are_in_the_palette_table() {
+    for (id, title, when) in [
+        (
+            "workbench.action.terminal.rename",
+            "Rename...",
+            "terminalProcessSupported || terminalHasBeenCreated",
+        ),
+        (
+            "workbench.action.terminal.selectDefaultShell",
+            "Select Default Profile",
+            "terminalProcessSupported",
+        ),
+        (
+            "workbench.action.terminal.runSelectedText",
+            "Run Selected Text In Active Terminal",
+            "terminalProcessSupported",
+        ),
+        (
+            "workbench.action.terminal.runActiveFile",
+            "Run Active File In Active Terminal",
+            "terminalProcessSupported || terminalHasBeenCreated",
+        ),
+        (
+            "workbench.action.terminal.focusFind",
+            "Focus Find",
+            "terminalProcessSupported || terminalHasBeenCreated",
+        ),
+    ] {
+        let row = tsv_rows()
+            .into_iter()
+            .find(|f| f[0] == id)
+            .unwrap_or_else(|| panic!("{id} is not in palette_commands.tsv"));
+        assert_eq!(row[1], "Terminal", "{id}");
+        assert_eq!(row[2], title, "{id}");
+        assert_eq!(row[5], when, "{id}");
+    }
+    assert!(
+        tsv_rows()
+            .iter()
+            .all(|f| f[0] != "workbench.action.terminal.renameActiveTab"),
+        "f1: false"
+    );
+}
+
+#[gpui::test]
+fn rename_and_select_default_profile_are_in_the_palette(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "cmd-shift-p");
+    cx.simulate_input(h.any, "Terminal: ");
+    let labels: Vec<String> = rows(cx, &h).into_iter().map(|r| r.0).collect();
+    for want in ["Terminal: Rename...", "Terminal: Select Default Profile"] {
+        assert!(labels.iter().any(|l| l == want), "{want} in {labels:?}");
+    }
+}

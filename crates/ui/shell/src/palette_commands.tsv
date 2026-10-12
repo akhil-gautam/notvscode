@@ -595,6 +595,8 @@ workbench.action.configureMeteredConnection		Configure Metered Connection	menu	a
 workbench.action.configureRuntimeArguments	Preferences	Configure Runtime Arguments	menu	always	
 workbench.action.copyEditorGroupToNewWindow	View	Copy Editor Group into New Window	menu	always	
 workbench.action.copyEditorToNewWindow	View	Copy Editor into New Window	menu	conditional	activeEditor
+workbench.action.createTerminalEditor	Terminal	Create New Terminal in Editor Area	menu	conditional	terminalProcessSupported
+workbench.action.createTerminalEditorSide	Terminal	Create New Terminal in Editor Area to the Side	menu	conditional	terminalProcessSupported
 workbench.action.customizeLayout		Customize Layout...	menu	always	
 workbench.action.debug.callStackBottom	Debug	Navigate to Bottom of Call Stack	menu	conditional	debuggersAvailable && inDebugMode && debugState == 'stopped'
 workbench.action.debug.callStackDown	Debug	Navigate Down Call Stack	menu	conditional	debuggersAvailable && inDebugMode && debugState == 'stopped'
@@ -847,6 +849,7 @@ workbench.action.quickOpenPreviousRecentlyUsedEditor	View	Quick Open Previous Re
 workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup	View	Quick Open Previous Recently Used Editor in Group	menu	conditional	!activeEditorGroupEmpty
 workbench.action.quickOpenSelectNext		Select Next in Quick Open	menu	always	
 workbench.action.quickOpenSelectPrevious		Select Previous in Quick Open	menu	always	
+workbench.action.quickOpenTerm	Terminal	Switch Active Terminal	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
 workbench.action.quickTextSearch	Search	Quick Search	menu	always	
 workbench.action.reloadWindow	Developer	Reload Window	menu	always	
 workbench.action.reloadWindowWithExtensionsDisabled	Developer	Reload with Extensions Disabled	menu	always	
@@ -933,22 +936,116 @@ workbench.action.tasks.showLog	Tasks	Show Task Log	menu	conditional	shellExecuti
 workbench.action.tasks.showTasks	Tasks	Show Running Tasks	menu	conditional	shellExecutionSupported && processExecutionSupported || customExecutionSupported
 workbench.action.tasks.terminate	Tasks	Terminate Task	menu	conditional	shellExecutionSupported && processExecutionSupported || customExecutionSupported
 workbench.action.tasks.test	Tasks	Run Test Task	menu	conditional	shellExecutionSupported && processExecutionSupported || customExecutionSupported
+workbench.action.terminal.accessibleBufferGoToNextCommand	Terminal	Accessible Buffer Go to Next Command	menu	conditional	terminalProcessSupported || terminalHasBeenCreated || accessibleViewIsShown && accessibleViewCurrentProviderId == 'terminal'
+workbench.action.terminal.accessibleBufferGoToPreviousCommand	Terminal	Accessible Buffer Go to Previous Command	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && accessibleViewIsShown && accessibleViewCurrentProviderId == 'terminal'
+workbench.action.terminal.attachToSession	Terminal	Attach to Session	menu	conditional	terminalProcessSupported
+workbench.action.terminal.changeColor	Terminal	Change Color...	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.changeIcon	Terminal	Change Icon...	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.chat.addTerminalSelection	Terminal	Add Terminal Selection to Chat	menu	conditional	chatIsEnabled && (terminalProcessSupported || terminalHasBeenCreated)
 workbench.action.terminal.chat.close	Inline Chat	Close	menu	conditional	chatIsEnabled && terminalChatVisible
 workbench.action.terminal.chat.focusMostRecentChatTerminal		Chat: Focus Most Recent Terminal	menu	conditional	inChat
 workbench.action.terminal.chat.focusMostRecentChatTerminalOutput		Chat: Focus Most Recent Terminal Output	menu	conditional	inChat
+workbench.action.terminal.chat.insertCommand	Inline Chat	Insert Chat Command	menu	conditional	chatIsEnabled && (terminalProcessSupported || terminalHasBeenCreated) && !terminalChatActiveRequest && terminalChatResponseContainsCodeBlock && !terminalChatResponseContainsMultipleCodeBlocks
+workbench.action.terminal.chat.insertFirstCommand	Inline Chat	Insert First Chat Command	menu	conditional	chatIsEnabled && (terminalProcessSupported || terminalHasBeenCreated) && !terminalChatActiveRequest && terminalChatResponseContainsMultipleCodeBlocks
+workbench.action.terminal.chat.runCommand	Inline Chat	Run Chat Command	menu	conditional	chatIsEnabled && (terminalProcessSupported || terminalHasBeenCreated) && !terminalChatActiveRequest && terminalChatResponseContainsCodeBlock && !terminalChatResponseContainsMultipleCodeBlocks
+workbench.action.terminal.chat.runFirstCommand	Inline Chat	Run First Chat Command	menu	conditional	chatIsEnabled && (terminalProcessSupported || terminalHasBeenCreated) && !terminalChatActiveRequest && terminalChatResponseContainsMultipleCodeBlocks
 workbench.action.terminal.chat.start	Terminal	Open Inline Chat	menu	conditional	chatIsEnabled && (terminalProcessSupported || terminalHasBeenCreated) && terminalChatAgentRegistered
 workbench.action.terminal.chat.viewHiddenChatTerminals	Terminal	View Hidden Chat Terminals	menu	conditional	hasHiddenChatTerminals && chatIsEnabled
+workbench.action.terminal.chat.viewInChat	Inline Chat	View in Chat	menu	conditional	chatIsEnabled && (terminalProcessSupported || terminalHasBeenCreated) && !terminalChatActiveRequest && !terminalChatUsesAgentHost
+workbench.action.terminal.clear	Terminal	Clear	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.clearPreviousSessionHistory	Terminal	Clear Previous Session History	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.clearSelection	Terminal	Clear Selection	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.copyAndClearSelection	Terminal	Copy and Clear Selection	menu	conditional	terminalTextSelectedInFocused || (terminalProcessSupported || terminalHasBeenCreated) && terminalTextSelected
+workbench.action.terminal.copyLastCommand	Terminal	Copy Last Command	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.copyLastCommandAndLastCommandOutput	Terminal	Copy Last Command and Output	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.copyLastCommandOutput	Terminal	Copy Last Command Output	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.copySelection	Terminal	Copy Selection	menu	conditional	terminalTextSelectedInFocused || (terminalProcessSupported || terminalHasBeenCreated) && terminalTextSelected
 workbench.action.terminal.copySelectionAsHtml	Terminal	Copy Selection as HTML	menu	conditional	terminalTextSelectedInFocused || (terminalProcessSupported || terminalHasBeenCreated) && terminalTextSelected
+workbench.action.terminal.detachSession	Terminal	Detach Session	menu	conditional	terminalProcessSupported
+workbench.action.terminal.findNext	Terminal	Find Next	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.findPrevious	Terminal	Find Previous	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.focus	Terminal	Focus Terminal	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.focusFind	Terminal	Focus Find	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.focusHover	Terminal	Focus Hover	menu	conditional	terminalProcessSupported || terminalHasBeenCreated || terminalIsOpen
+workbench.action.terminal.focusNext	Terminal	Focus Next Terminal Group	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.focusNextPane	Terminal	Focus Next Terminal in Terminal Group	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.focusPrevious	Terminal	Focus Previous Terminal Group	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.focusPreviousPane	Terminal	Focus Previous Terminal in Terminal Group	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.focusTabs	Terminal	Focus Terminal Tabs View	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.fontZoomIn	Terminal	Increase Font Size	menu	conditional	terminalProcessSupported
+workbench.action.terminal.fontZoomOut	Terminal	Decrease Font Size	menu	conditional	terminalProcessSupported
+workbench.action.terminal.fontZoomReset	Terminal	Reset Font Size	menu	conditional	terminalProcessSupported
+workbench.action.terminal.goToRecentDirectory	Terminal	Go to Recent Directory...	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.hideFind	Terminal	Hide Find	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.join	Terminal	Join Terminals...	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.joinActiveTab	Terminal	Join Terminals	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && !terminalTabsSingularSelection
+workbench.action.terminal.kill	Terminal	Kill the Active Terminal Instance	menu	conditional	terminalProcessSupported || terminalHasBeenCreated || terminalIsOpen
+workbench.action.terminal.killAll	Terminal	Kill All Terminals	menu	conditional	terminalProcessSupported || terminalHasBeenCreated || terminalIsOpen
+workbench.action.terminal.killEditor	Terminal	Kill the Active Terminal in Editor Area	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.moveIntoNewWindow	Terminal	Move Terminal into New Window	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && terminalIsOpen
+workbench.action.terminal.moveToEditor	Terminal	Move Terminal into Editor Area	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && terminalIsOpen
+workbench.action.terminal.moveToTerminalPanel	Terminal	Move Terminal into Panel	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && terminalEditorActive
+workbench.action.terminal.new	Terminal	Create New Terminal	menu	conditional	terminalProcessSupported || terminalWebExtensionContributedProfile
+workbench.action.terminal.newInActiveWorkspace	Terminal	Create New Terminal (In Active Workspace)	menu	conditional	terminalProcessSupported
+workbench.action.terminal.newInNewWindow	Terminal	New Terminal Window	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.newLocal	Terminal	Create New Integrated Terminal (Local)	menu	conditional	terminalProcessSupported
+workbench.action.terminal.newWithCwd	Terminal	Create New Terminal Starting in a Custom Working Directory	menu	conditional	terminalProcessSupported
 workbench.action.terminal.newWithProfile		Create New Terminal (With Profile)	menu	conditional	terminalProcessSupported || terminalWebExtensionContributedProfile
 workbench.action.terminal.openDetectedLink	Terminal	Open Detected Link...	menu	conditional	terminalHasBeenCreated
 workbench.action.terminal.openFileLink	Terminal	Open Last Local File Link	menu	conditional	terminalHasBeenCreated
 workbench.action.terminal.openNativeConsole		Open New External Terminal	menu	always	
+workbench.action.terminal.openSettings	Terminal	Configure Terminal Settings	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
 workbench.action.terminal.openUrlLink	Terminal	Open Last URL Link	menu	conditional	terminalHasBeenCreated
+workbench.action.terminal.paste	Terminal	Paste into Active Terminal	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.pasteSelection	Terminal	Paste Selection into Active Terminal	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.recordSession	Developer	Record Terminal Session	menu	conditional	terminalProcessSupported
+workbench.action.terminal.relaunch	Terminal	Relaunch Active Terminal	menu	conditional	terminalProcessSupported
+workbench.action.terminal.rename	Terminal	Rename...	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.resetSuggestWidgetSize	Terminal	Reset Suggest Widget Size	menu	conditional	terminalProcessSupported
+workbench.action.terminal.resizePaneDown	Terminal	Resize Terminal Down	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.resizePaneLeft	Terminal	Resize Terminal Left	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.resizePaneRight	Terminal	Resize Terminal Right	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.resizePaneUp	Terminal	Resize Terminal Up	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.restartPtyHost	Developer	Restart Pty Host	menu	conditional	terminalProcessSupported
+workbench.action.terminal.runActiveFile	Terminal	Run Active File In Active Terminal	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.runRecentCommand	Terminal	Run Recent Command...	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.runSelectedText	Terminal	Run Selected Text In Active Terminal	menu	conditional	terminalProcessSupported
+workbench.action.terminal.scrollDown	Terminal	Scroll Down (Line)	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.scrollDownPage	Terminal	Scroll Down (Page)	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.scrollToBottom	Terminal	Scroll to Bottom	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.scrollToBottomAccessibleView	Terminal	Scroll to Accessible View Bottom	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && accessibleViewIsShown && accessibleViewCurrentProviderId == 'terminal'
+workbench.action.terminal.scrollToNextCommand	Terminal	Scroll to Next Command	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.scrollToPreviousCommand	Terminal	Scroll to Previous Command	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.scrollToTop	Terminal	Scroll to Top	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.scrollToTopAccessibleView	Terminal	Scroll to Accessible View Top	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && accessibleViewIsShown && accessibleViewCurrentProviderId == 'terminal'
+workbench.action.terminal.scrollUp	Terminal	Scroll Up (Line)	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
 workbench.action.terminal.scrollUpPage		Scroll Up (Page)	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.searchWorkspace	Terminal	Search Workspace	menu	conditional	terminalProcessSupported
+workbench.action.terminal.selectAll	Terminal	Select All	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.selectDefaultShell	Terminal	Select Default Profile	menu	conditional	terminalProcessSupported
+workbench.action.terminal.selectToNextCommand	Terminal	Select to Next Command	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.selectToNextLine	Terminal	Select to Next Line	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.selectToPreviousCommand	Terminal	Select to Previous Command	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.selectToPreviousLine	Terminal	Select to Previous Line	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
 workbench.action.terminal.sendSequence		Send Sequence	menu	always	
+workbench.action.terminal.sendSignal	Terminal	Send Signal	menu	conditional	terminalProcessSupported
+workbench.action.terminal.setDimensions	Terminal	Set Fixed Dimensions	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && terminalIsOpen
+workbench.action.terminal.showEnvironmentContributions	Terminal	Show Environment Contributions	menu	conditional	terminalProcessSupported
+workbench.action.terminal.showQuickFixes	Terminal	Show Terminal Quick Fixes	menu	conditional	terminalFocus
+workbench.action.terminal.showTextureAtlas	Developer	Show Terminal Texture Atlas	menu	conditional	terminalIsOpen
+workbench.action.terminal.sizeToContentWidth	Terminal	Toggle Size to Content Width	menu	conditional	(terminalProcessSupported || terminalHasBeenCreated) && terminalIsOpen
+workbench.action.terminal.split	Terminal	Split Terminal	menu	conditional	terminalProcessSupported || terminalWebExtensionContributedProfile
+workbench.action.terminal.splitInActiveWorkspace	Terminal	Split Terminal (In Active Workspace)	menu	conditional	terminalProcessSupported
 workbench.action.terminal.startVoice	Voice	Start Dictation in Terminal	menu	conditional	(hasSpeechProvider || chatIsEnabled && chatSpeechToTextConfigured) && (!speechToTextInProgress || terminalDictationInProgress) && (terminalProcessSupported || terminalHasBeenCreated)
 workbench.action.terminal.stopVoice	Voice	Stop Dictation in Terminal	menu	conditional	terminalDictationInProgress
+workbench.action.terminal.switchTerminal	Terminal	Switch Terminal	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.toggleFindCaseSensitive	Terminal	Toggle Find Using Case Sensitive	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.toggleFindRegex	Terminal	Toggle Find Using Regex	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.toggleFindWholeWord	Terminal	Toggle Find Using Whole Word	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.toggleStickyScroll	Terminal	Toggle Sticky Scroll	menu	conditional	terminalProcessSupported
 workbench.action.terminal.toggleTerminal	View	Toggle Terminal	menu	conditional	terminal.active
+workbench.action.terminal.unsplit	Terminal	Unsplit Terminal	menu	conditional	terminalProcessSupported || terminalHasBeenCreated
+workbench.action.terminal.writeDataToTerminal	Developer	Write Data to Terminal	menu	conditional	terminalProcessSupported
 workbench.action.toggleAutoSave	File	Toggle Auto Save	menu	conditional	!isSessionsWindow
 workbench.action.toggleAuxiliaryBar	View	Toggle Secondary Side Bar Visibility	menu	always	
 workbench.action.toggleCenteredLayout	View	Toggle Centered Layout	menu	conditional	!isAuxiliaryWindowFocusedContext && !isSessionsWindow
