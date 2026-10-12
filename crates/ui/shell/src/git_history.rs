@@ -773,11 +773,15 @@ impl Workbench {
         );
     }
 
-    fn undo_last_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn undo_last_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The repository this undo runs in: when the folder changed before it finished, its
+        // message belongs to a repository that is no longer open.
+        let generation = self.scm.generation;
         self.run_git_result(
             Some(LocalOp::History),
             |r| r.undo_last_commit(),
-            |wb, result, window, cx| match result {
+            move |wb, result, window, cx| match result {
+                Ok(_) if wb.scm.generation != generation => {}
                 Ok(out) => {
                     wb.scm.restored_message = Some(out.message.clone());
                     if let Some(v) = &wb.scm.view {
@@ -1012,5 +1016,13 @@ mod tests {
     fn the_drop_all_question_has_a_singular_and_a_plural() {
         assert!(strings::DROP_ALL_ONE.contains("There is 1 stash"));
         assert!(strings::drop_all_many(3).contains("There are 3 stashes"));
+    }
+}
+
+impl Workbench {
+    /// Undo Last Commit without its merge check, for a test.
+    #[doc(hidden)]
+    pub fn undo_last_commit_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.undo_last_commit(window, cx)
     }
 }

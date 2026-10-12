@@ -1268,6 +1268,40 @@ fn a_queued_operation_never_runs_in_the_next_folder(cx: &mut TestAppContext) {
     );
 }
 
+/// An Undo Last Commit still running when the folder changes does not write the old
+/// repository's message into the new one's input.
+#[gpui::test]
+fn an_undo_that_finishes_after_a_folder_switch_writes_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    h.file("b.txt", "b\n");
+    commit_all(&h.dir, "second\nline two");
+    // Started in this folder, finished (when the app next runs) in the other.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.undo_last_commit_for_test(window, cx)
+        })
+        .unwrap();
+    let other = h.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    init_repo(&other);
+    std::fs::write(other.join("f.txt"), "f\n").unwrap();
+    commit_all(&other, "other first");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(other.clone(), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            assert_eq!(wb.restored_message_for_test(), None);
+            let input = wb.scm.view.as_ref().map(|v| v.input.read(cx).text());
+            assert!(input.is_none_or(|t| t.is_empty()), "{input:?}");
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn entries_that_start_nothing_do_not_stall_the_queue(cx: &mut TestAppContext) {
     let h = setup(cx);

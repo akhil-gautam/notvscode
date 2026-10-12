@@ -51,7 +51,7 @@ pub struct Scm {
     pub status: ScmStatus,
     /// Bumped when the folder changes, so a discovery or status that finishes for an older
     /// folder is dropped.
-    generation: u64,
+    pub(crate) generation: u64,
     /// A `git status` is running; `refresh_again` asks for another one when it ends.
     refreshing: bool,
     refresh_again: bool,
