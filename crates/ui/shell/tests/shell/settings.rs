@@ -425,3 +425,25 @@ fn editor_style_carries_the_wrap_settings(cx: &mut TestAppContext) {
     assert_eq!(mode, nv_settings::WordWrap::Bounded);
     assert_eq!(column, 100);
 }
+
+// P7C-FWC-M1: the app-level settings are built once per change of the user's file, not per
+// frame or keystroke (the Welcome page and the command palette read them while rendering).
+
+#[gpui::test]
+fn the_app_settings_are_built_once_per_change_of_the_user_file(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = with_user_settings(cx, &h, r#"{ "workbench.commandPalette.history": 7 }"#);
+    let read = |cx: &mut TestAppContext| cx.update(|cx| nv_shell::settings::app_settings(cx));
+    let (a, b) = (read(cx), read(cx));
+    assert_eq!(a.workbench.command_palette_history, 7);
+    assert!(
+        std::sync::Arc::ptr_eq(&a, &b),
+        "built again with nothing changed"
+    );
+    std::fs::write(&path, r#"{ "workbench.commandPalette.history": 9 }"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    let c = read(cx);
+    assert_eq!(c.workbench.command_palette_history, 9, "the change is seen");
+    assert!(std::sync::Arc::ptr_eq(&c, &read(cx)));
+}

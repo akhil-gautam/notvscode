@@ -259,7 +259,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let settings = crate::settings::app_settings(cx).window;
+        let settings = crate::settings::app_settings(cx).window.clone();
         let plan = plan_open(
             &existing,
             origin,

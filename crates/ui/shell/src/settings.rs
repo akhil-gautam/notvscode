@@ -34,6 +34,9 @@ pub struct UserSettings {
     /// Why the file could not be applied (the status bar says so), until it can.
     pub error: Option<String>,
     watch: Option<SettingsWatch>,
+    /// [`app_settings`] for `text`, built when it changes (the Welcome page and the command
+    /// palette read it while rendering).
+    app: Option<Arc<Settings>>,
 }
 impl Global for UserSettings {}
 
@@ -68,13 +71,17 @@ pub fn user_settings_text(cx: &App) -> Option<String> {
 }
 
 /// The settings the app reads before any window exists: defaults and the user's file (the
-/// application-scope ones, such as `window.restoreWindows`).
-pub fn app_settings(cx: &App) -> nv_settings::Settings {
+/// application-scope ones, such as `window.restoreWindows`). Built once per change of the
+/// user's file.
+pub fn app_settings(cx: &App) -> Arc<Settings> {
+    if let Some(app) = cx.try_global::<UserSettings>().and_then(|u| u.app.clone()) {
+        return app;
+    }
     let mut store = SettingsStore::new();
     if let Err(err) = store.set_user(user_settings_text(cx).as_deref()) {
         tracing::warn!(%err, "user settings not applied");
     }
-    store.settings().clone()
+    Arc::new(store.settings().clone())
 }
 
 /// Write `key` as the JSON `value` text into the loaded user `settings.json` (comments and
@@ -132,6 +139,7 @@ pub fn load_user_settings(cx: &mut App, path: PathBuf) {
         text: None,
         error: None,
         watch: Some(watch),
+        app: None,
     });
     reload_user_settings(cx);
 }
@@ -335,6 +343,10 @@ pub fn reload_user_settings(cx: &mut App) {
             wb.clear_message(&MessageSource::UserSettings);
             cx.notify();
         });
+    }
+    let user = cx.global_mut::<UserSettings>();
+    if user.app.is_none() || user.text != text {
+        user.app = Some(Arc::new(store.settings().clone()));
     }
     if cx
         .try_global::<UserSettings>()
