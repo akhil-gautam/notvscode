@@ -286,6 +286,33 @@ fn the_timeline_lists_the_files_commits_newest_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_relative_times_are_built_once_not_per_drawn_row(cx: &mut TestAppContext) {
+    let h = open_timeline(cx);
+    let builds = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.timeline_time_builds())
+            .unwrap()
+    };
+    let before = builds(cx);
+    assert!(before >= 1, "the first frame builds them");
+    for _ in 0..5 {
+        h.window.update(cx, |_, w, _| w.refresh()).unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        builds(cx),
+        before,
+        "five more frames of three rows rebuild nothing"
+    );
+    // The minute moving on rebuilds them once.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(61));
+    h.window.update(cx, |_, w, _| w.refresh()).unwrap();
+    cx.run_until_parked();
+    assert!(builds(cx) <= before + 1);
+}
+
+#[gpui::test]
 fn the_timeline_follows_the_active_editor_and_pin_stops_it(cx: &mut TestAppContext) {
     let h = open_timeline(cx);
     h.open(cx, &h.dir.join("b.txt"));

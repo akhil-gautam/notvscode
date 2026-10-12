@@ -74,6 +74,14 @@ struct Fingerprint {
     working: Option<&'static str>,
 }
 
+/// The relative times of the loaded items and what they were built for: the list's revision,
+/// its length and the minute.
+#[derive(Default)]
+struct TimesCache {
+    key: Option<(u64, usize, i64)>,
+    rows: Vec<(String, bool)>,
+}
+
 pub struct TimelineView {
     pub(crate) focus: FocusHandle,
     pub(crate) focused: bool,
@@ -101,6 +109,13 @@ pub struct TimelineView {
     operation_ms: i64,
     /// The pane's body height as last drawn, for a `null` page size.
     pub(crate) body_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Bumped whenever `items` changes, so the cached times know when to be rebuilt.
+    items_rev: u64,
+    /// `rjn`'s output (the relative time and whether it repeats the row above) for each item,
+    /// built once per list change or minute rather than once per drawn row.
+    times: std::cell::RefCell<TimesCache>,
+    /// How many times the times were built. For tests.
+    pub(crate) time_builds: std::cell::Cell<u64>,
     /// The log requests made. For tests.
     pub(crate) requests: std::cell::Cell<u64>,
     /// The `-n` of each request. For tests.
@@ -128,6 +143,9 @@ impl TimelineView {
             settings_seen: None,
             operation_ms: now_ms(),
             body_height: Default::default(),
+            items_rev: 0,
+            times: Default::default(),
+            time_builds: Default::default(),
             requests: Default::default(),
             asked: Default::default(),
         }
@@ -178,6 +196,35 @@ impl Workbench {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.show_uncommitted),
         }
+    }
+
+    /// The list was emptied: the cached times go with it.
+    fn timeline_items_changed(&mut self) {
+        self.timeline.items.clear();
+        self.timeline.items_rev += 1;
+    }
+
+    /// The settings the pane draws with: those the list was built with, read once per change
+    /// rather than once per row.
+    fn timeline_settings_cached(&self) -> Settings {
+        self.timeline
+            .settings_seen
+            .unwrap_or_else(|| self.timeline_settings())
+    }
+
+    /// The `(time, repeats the row above)` of item `ix`, built once per list change or minute.
+    fn timeline_time(&self, ix: usize) -> (String, bool) {
+        let minute = now_ms() / 60_000;
+        let key = (self.timeline.items_rev, self.timeline.items.len(), minute);
+        let mut cache = self.timeline.times.borrow_mut();
+        if cache.key != Some(key) {
+            cache.rows = relative_times(&self.timeline.items, now_ms() / 1000);
+            cache.key = Some(key);
+            self.timeline
+                .time_builds
+                .set(self.timeline.time_builds.get() + 1);
+        }
+        cache.rows.get(ix).cloned().unwrap_or_default()
     }
 
     /// The active editor's file (not an untitled, diff or pane tab).
@@ -243,7 +290,7 @@ impl Workbench {
         self.timeline.stale = false;
         self.timeline.loaded = self.timeline.uri.clone();
         if reset {
-            self.timeline.items.clear();
+            self.timeline_items_changed();
             self.timeline.cursor = None;
             self.timeline.selected = None;
         }
@@ -261,12 +308,12 @@ impl Workbench {
     /// Ask the log for a page: the first (`reset`) or the one at `cursor`.
     fn timeline_load(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.timeline.uri.clone() else {
-            self.timeline.items.clear();
+            self.timeline_items_changed();
             cx.notify();
             return;
         };
         if self.scm.repository().is_none() || !self.git_allowed() {
-            self.timeline.items.clear();
+            self.timeline_items_changed();
             cx.notify();
             return;
         }
@@ -329,6 +376,7 @@ impl Workbench {
                         }
                         items.extend(page.items);
                         wb.timeline.items.extend(items);
+                        wb.timeline.items_rev += 1;
                         wb.timeline.cursor = page.cursor;
                     }
                     Err(err) => {
@@ -550,6 +598,11 @@ impl Workbench {
     }
 
     #[doc(hidden)]
+    pub fn timeline_time_builds(&self) -> u64 {
+        self.timeline.time_builds.get()
+    }
+
+    #[doc(hidden)]
     pub fn timeline_items(&self) -> Vec<Item> {
         self.timeline.items.clone()
     }
@@ -644,7 +697,8 @@ impl Workbench {
             .w_full()
             .overflow_hidden();
         let message = self.timeline_message();
-        let more = self.timeline.cursor.is_some() && !self.timeline_settings().page_on_scroll;
+        let more =
+            self.timeline.cursor.is_some() && !self.timeline_settings_cached().page_on_scroll;
         let count = self.timeline.items.len() + usize::from(more);
         let list = (count > 0).then(|| {
             uniform_list(
@@ -729,7 +783,7 @@ impl Workbench {
         if ix + 1 == self.timeline.items.len()
             && self.timeline.cursor.is_some()
             && !self.timeline.loading
-            && self.timeline_settings().page_on_scroll
+            && self.timeline_settings_cached().page_on_scroll
         {
             let window = self.window;
             cx.spawn(async move |this, cx| {
@@ -737,8 +791,7 @@ impl Workbench {
             })
             .detach();
         }
-        let times = relative_times(&self.timeline.items, now_ms() / 1000);
-        let (time, duplicate) = times.get(ix).cloned().unwrap_or_default();
+        let (time, duplicate) = self.timeline_time(ix);
         let icon_kind = if item.kind == ItemKind::Uncommitted {
             Icon::CircleOutline
         } else {
