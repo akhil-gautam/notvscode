@@ -72,6 +72,24 @@ fn flat_symbol_information_is_nested_by_range() {
 }
 
 #[test]
+fn flat_symbols_with_equal_ranges_are_siblings() {
+    // `_asDocumentSymbolTree` nests only when the parent contains the child and the ranges
+    // differ.
+    let text = Rope::from_str("fn a() {}\n");
+    let loc = |a, b| json!({"uri": "file:///t.rs", "range": range(a, b)});
+    let resp = parse(json!([
+        {"name": "a", "kind": 12, "location": loc((0, 0), (0, 9))},
+        {"name": "a2", "kind": 12, "location": loc((0, 0), (0, 9))},
+        {"name": "inner", "kind": 13, "location": loc((0, 3), (0, 4))},
+    ]));
+    let symbols = symbols_from_response(resp, &text);
+    let names: Vec<&str> = symbols.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["a", "a2"]);
+    assert!(symbols[0].children.is_empty());
+    assert_eq!(symbols[1].children.len(), 1);
+}
+
+#[test]
 fn bad_ranges_are_clamped_and_empty_names_dropped() {
     let text = Rope::from_str("ab\n");
     let resp = parse(json!([

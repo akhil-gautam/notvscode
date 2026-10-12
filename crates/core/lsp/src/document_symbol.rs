@@ -124,7 +124,10 @@ fn flat(list: &[SymbolInformation], text: &Rope) -> Vec<Symbol> {
     }
     for item in items {
         while stack.last().is_some_and(|top| {
-            !(top.range.start <= item.range.start && item.range.end <= top.range.end)
+            // `containsRange(parent, child) && !equalsRange(parent, child)`.
+            !(top.range.start <= item.range.start
+                && item.range.end <= top.range.end
+                && top.range != item.range)
         }) {
             close(&mut stack, &mut roots);
         }
