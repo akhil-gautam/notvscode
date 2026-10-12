@@ -348,8 +348,8 @@ fn a_marker_copies_as_vscodes_marker_json() {
     let m = nv_lsp::Marker::from_lsp(&p("a.rs"), "own", &d).unwrap();
     assert_eq!(
         m.to_json(),
-        "{\n\t\"owner\": \"own\",\n\t\"resource\": \"/ws/a.rs\",\n\t\"severity\": 4,\n\
-         \t\"code\": \"W1\",\n\t\"message\": \"unused \\\"x\\\"\",\n\t\"source\": \"rustc\",\n\
+        "{\n\t\"resource\": \"/ws/a.rs\",\n\t\"owner\": \"own\",\n\t\"code\": \"W1\",\n\
+         \t\"severity\": 4,\n\t\"message\": \"unused \\\"x\\\"\",\n\t\"source\": \"rustc\",\n\
          \t\"startLineNumber\": 4,\n\t\"startColumn\": 2,\n\t\"endLineNumber\": 4,\n\
          \t\"endColumn\": 5,\n\t\"tags\": [\n\t\t1\n\t]\n}"
     );
@@ -363,7 +363,18 @@ fn a_marker_copies_as_vscodes_marker_json() {
     let json: serde_json::Value = serde_json::from_str(&with.to_json()).unwrap();
     assert_eq!(json["relatedInformation"][0]["resource"], "/ws/b.rs");
     assert_eq!(json["relatedInformation"][0]["startLineNumber"], 1);
-    assert!(with.to_json().ends_with("\t\t}\n\t]\n}"));
+    // The related information comes before the tags, as in VS Code's marker.
+    assert_eq!(
+        with.to_json(),
+        "{\n\t\"resource\": \"/ws/a.rs\",\n\t\"owner\": \"own\",\n\t\"code\": \"W1\",\n\
+         \t\"severity\": 4,\n\t\"message\": \"unused \\\"x\\\"\",\n\t\"source\": \"rustc\",\n\
+         \t\"startLineNumber\": 4,\n\t\"startColumn\": 2,\n\t\"endLineNumber\": 4,\n\
+         \t\"endColumn\": 5,\n\t\"relatedInformation\": [\n\t\t{\n\
+         \t\t\t\"resource\": \"/ws/b.rs\",\n\t\t\t\"message\": \"see\",\n\
+         \t\t\t\"startLineNumber\": 1,\n\t\t\t\"startColumn\": 1,\n\
+         \t\t\t\"endLineNumber\": 1,\n\t\t\t\"endColumn\": 2\n\t\t}\n\t],\n\
+         \t\"tags\": [\n\t\t1\n\t]\n}"
+    );
     // A plain error has no code, source or tags.
     let e = nv_lsp::Marker::from_lsp(&p("a.rs"), "o", &diag(0, 0, 1, E, "m")).unwrap();
     assert!(!e.to_json().contains("\"code\"") && !e.to_json().contains("tags"));

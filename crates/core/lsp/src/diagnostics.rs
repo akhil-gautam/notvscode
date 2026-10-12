@@ -109,26 +109,21 @@ impl Marker {
             Severity::Warning => 4,
             Severity::Error => 8,
         };
+        // `_toMarker`'s key order: resource, owner, code, severity, message, source, the
+        // position, relatedInformation, then tags.
         let mut fields: Vec<(&str, String)> = vec![
-            ("owner", string(&self.owner)),
             ("resource", string(&self.path.to_string_lossy())),
-            ("severity", severity.to_string()),
+            ("owner", string(&self.owner)),
         ];
         if let Some(code) = &self.code {
             fields.push(("code", string(code)));
         }
+        fields.push(("severity", severity.to_string()));
         fields.push(("message", string(&self.message)));
         if let Some(source) = &self.source {
             fields.push(("source", string(source)));
         }
         fields.extend(position(&self.range).map(|(k, v)| (k, v.to_string())));
-        let tags: Vec<&str> = [(self.unnecessary, "1"), (self.deprecated, "2")]
-            .into_iter()
-            .filter_map(|(on, tag)| on.then_some(tag))
-            .collect();
-        if !tags.is_empty() {
-            fields.push(("tags", format!("[\n\t\t{}\n\t]", tags.join(",\n\t\t"))));
-        }
         if !self.related.is_empty() {
             let items: Vec<String> = self
                 .related
@@ -150,6 +145,13 @@ impl Marker {
                 "relatedInformation",
                 format!("[\n{}\n\t]", items.join(",\n")),
             ));
+        }
+        let tags: Vec<&str> = [(self.unnecessary, "1"), (self.deprecated, "2")]
+            .into_iter()
+            .filter_map(|(on, tag)| on.then_some(tag))
+            .collect();
+        if !tags.is_empty() {
+            fields.push(("tags", format!("[\n\t\t{}\n\t]", tags.join(",\n\t\t"))));
         }
         let body: Vec<String> = fields
             .iter()

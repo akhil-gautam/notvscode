@@ -184,7 +184,7 @@ fn copy_writes_the_json_of_the_shown_problems_and_copy_message_their_messages(
     assert_eq!(array[0]["severity"], 4);
     assert_eq!(array[0]["resource"], a.to_string_lossy().as_ref());
     assert_eq!(array[0]["startLineNumber"], 2);
-    assert!(text.starts_with("[{\n\t\"owner\""), "{text}");
+    assert!(text.starts_with("[{\n\t\"resource\""), "{text}");
     // Nothing filtered: every problem; their messages one per line, in the view's order.
     set_filter(&h, cx, "");
     run(&h, cx, COPY_MESSAGE);
