@@ -639,10 +639,18 @@ fn the_session_is_saved_five_seconds_after_a_change_and_on_close(cx: &mut TestAp
     let h = support::setup(cx);
     let file = h.file("a.txt", "a\n");
     git::open_folder(&h, cx, &h.dir.clone());
+    // The folder is written at once (M4); the tab opened after it waits for the delay.
+    let tabs = |cx: &mut TestAppContext| {
+        stored(cx)
+            .windows
+            .first()
+            .map(|w| w.groups.iter().map(|g| g.tabs.len()).sum::<usize>())
+    };
+    assert_eq!(tabs(cx), Some(0));
     h.open(cx, &file);
     cx.executor().advance_clock(Duration::from_millis(4900));
     cx.run_until_parked();
-    assert!(stored(cx).windows.is_empty(), "not before the delay");
+    assert_eq!(tabs(cx), Some(0), "not before the delay");
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     let session = stored(cx);
@@ -666,6 +674,36 @@ fn the_session_is_saved_five_seconds_after_a_change_and_on_close(cx: &mut TestAp
         .expect("the closed window is remembered");
     assert_eq!(last.folder.as_deref(), Some(h.dir.as_path()));
     assert_eq!(last.backup_id, w.backup_id);
+}
+
+/// M4: a folder change is written at once, not after the 5 s delay: a crash right after Open
+/// Folder or Close Folder restores the folder the window had then.
+#[gpui::test]
+fn a_folder_change_is_saved_at_once(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let (a, b) = (h.dir.join("a"), h.dir.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    git::open_folder(&h, cx, &a);
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    let folder = |cx: &mut TestAppContext| {
+        let session = stored(cx);
+        assert!(session.windows.len() <= 1, "{session:?}");
+        session.windows.first().and_then(|w| w.folder.clone())
+    };
+    assert_eq!(folder(cx).as_deref(), Some(a.as_path()));
+    git::open_folder(&h, cx, &b);
+    assert_eq!(
+        folder(cx).as_deref(),
+        Some(b.as_path()),
+        "the switch, at once"
+    );
+    h.window
+        .update(cx, |wb, window, cx| wb.close_folder(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(folder(cx), None, "Close Folder, at once");
 }
 
 #[gpui::test]

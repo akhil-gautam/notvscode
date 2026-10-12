@@ -529,7 +529,14 @@ impl Workbench {
         self.search_again_in_new_folder(cx);
         crate::chat::folder_changed(self, cx);
         self.discover_repository(window, cx);
-        self.note_session_dirty(cx);
+        // Written at once, not after the session's delay (M4): a folder change is rare and
+        // small, and a crash within the delay would bring the old folder back and leave the
+        // new one's backups waiting. After this update, so the tabs a restore opens with the
+        // folder are in it.
+        cx.defer_in(window, |wb, window, cx| {
+            wb.save_session_entry(window, cx);
+            flush_storage(cx);
+        });
         cx.notify();
     }
 }
