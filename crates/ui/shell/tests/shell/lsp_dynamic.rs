@@ -4,8 +4,6 @@ use crate::support;
 
 use gpui::TestAppContext;
 use nv_keymap::WhenExpr;
-use nv_lsp::lsp::ExecuteCommandParams;
-use nv_lsp::lsp::request::ExecuteCommand;
 use nv_output::{ChannelId, LogLevel};
 use nv_shell::palette_commands;
 use serde_json::{Value, json};
