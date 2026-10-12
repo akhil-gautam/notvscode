@@ -7,7 +7,8 @@ use nv_settings::NewWindowDimensions as Mode;
 use nv_shell::{
     Workbench,
     window::{
-        NEW_WINDOW_OFFSET, ensure_no_overlap, new_window_bounds, open_new_window, window_bounds_for,
+        NEW_WINDOW_OFFSET, ensure_no_overlap, new_window_bounds, open_new_window, reopen,
+        window_bounds_for,
     },
 };
 
@@ -280,4 +281,35 @@ fn the_new_window_shows_welcome_by_the_startup_editor_and_nothing_when_it_is_non
         });
         cx.run_until_parked();
     }
+}
+
+/// I5: a Dock click with no window open opens an empty one (`app.on("activate")`, MAIN
+/// 1141444), placed where the last window closed (`lastClosedState`, MAIN 899400, C6 m-5);
+/// with a window open it opens none.
+#[gpui::test]
+fn the_dock_icon_opens_an_empty_window_only_when_none_is_open(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    cx.update(reopen);
+    cx.run_until_parked();
+    assert_eq!(workbenches(cx).len(), 1, "a window is open: nothing opens");
+    let closed = h
+        .window
+        .update(cx, |_, window, _| window.window_bounds())
+        .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| wb.close_window(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(workbenches(cx).is_empty());
+    cx.update(reopen);
+    cx.run_until_parked();
+    let all = workbenches(cx);
+    assert_eq!(all.len(), 1, "one empty window opened");
+    let (folder, bounds) = all[0]
+        .update(cx, |wb, window, _| {
+            (wb.folder.clone(), window.window_bounds())
+        })
+        .unwrap();
+    assert_eq!(folder, None);
+    assert_eq!(bounds, closed, "where the last window was");
 }

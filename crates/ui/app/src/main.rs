@@ -28,6 +28,8 @@ fn main() {
     application.on_open_urls(move |urls| {
         let _ = urls_tx.send_blocking(urls);
     });
+    // A Dock click with no window open opens an empty one (MAIN 1141444).
+    application.on_reopen(nv_window::reopen);
     application.run(move |cx: &mut App| {
         nv_shell::init(cx);
         if trust_disabled {

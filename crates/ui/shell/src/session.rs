@@ -660,17 +660,24 @@ impl Workbench {
 
     /// The window is closing. Unless the app is quitting (which keeps every window), the
     /// session forgets it: the last one to close is what `window.restoreWindows: one`
-    /// reopens. Written at once.
+    /// reopens. Written at once. The last window to close leaves its bounds to the next
+    /// window this process opens with none open.
     pub(crate) fn record_window_closed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.session.quitting || !writes_enabled(cx) {
+        if self.session.quitting {
             return;
         }
-        let ws = capture_window(self, window, cx);
         let me = window.window_handle().window_id();
         let others_remain = cx
             .windows()
             .iter()
             .any(|w| w.window_id() != me && w.downcast::<Workbench>().is_some());
+        if !others_remain {
+            cx.set_global(crate::window::LastClosedWindow(window.window_bounds()));
+        }
+        if !writes_enabled(cx) {
+            return;
+        }
+        let ws = capture_window(self, window, cx);
         let hollow = is_hollow(&ws);
         update_storage(cx, |s| {
             if hollow {

@@ -280,6 +280,11 @@ fn open_window_bounds(cx: &mut App, anchor: Option<WindowBounds>) -> Vec<Bounds<
     out
 }
 
+/// The state of the last window that closed while no other stayed open (the bundle's
+/// `lastClosedState`): a window opened with none open takes it.
+pub(crate) struct LastClosedWindow(pub WindowBounds);
+impl gpui::Global for LastClosedWindow {}
+
 /// The bounds of a window with no saved state: the first of the process takes the default
 /// ([`WindowEnv::bounds_spec`] pins it); a later one follows `window.newWindowDimensions`
 /// ([`window_bounds_for`]) on the display of the window it opens from. `anchor` is that
@@ -319,6 +324,12 @@ pub fn new_window_bounds(cx: &mut App, anchor: Option<WindowBounds>, folder: boo
         .try_global::<WindowEnv>()
         .and_then(|e| e.bounds_spec.clone());
     if !another {
+        // `doGetNewWindowState` (MAIN 899400): with no window open, where the last one closed.
+        if spec.is_none()
+            && let Some(last) = cx.try_global::<LastClosedWindow>()
+        {
+            return last.0;
+        }
         let spec_bounds = initial_bounds_sized(display, work_area, spec.as_deref(), size_pair)
             .or_else(|err| {
                 tracing::error!(%err, "ignoring window bounds");
@@ -427,6 +438,18 @@ fn backup_id_in_use(id: &str, cx: &App) -> bool {
             .into_iter()
             .filter_map(|w| w.downcast::<Workbench>())
             .any(|w| w.read(cx).is_ok_and(|wb| wb.session.backup_id == id))
+}
+
+/// A click on the Dock icon (`app.on("activate")`, MAIN 1141444): with no window open, an empty
+/// window opens (`openEmptyWindow`); otherwise nothing happens here.
+pub fn reopen(cx: &mut App) {
+    let open = cx
+        .windows()
+        .into_iter()
+        .any(|w| w.downcast::<Workbench>().is_some());
+    if !open {
+        open_new_window(cx, None);
+    }
 }
 
 /// `workbench.action.newWindow`: an empty window (no restore, its own backup id, trusted by
