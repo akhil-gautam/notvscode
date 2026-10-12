@@ -87,7 +87,8 @@ fn visible_matches(
     current: Option<usize>,
     frame: &Frame,
 ) -> Vec<(usize, std::ops::RangeInclusive<usize>, bool)> {
-    let first = -(frame.display_offset as i32);
+    // Buffer rows: the viewport's top row is the history less the scrolled-back lines.
+    let first = frame.history_size as i32 - frame.display_offset as i32;
     let last = first + frame.rows as i32 - 1;
     let from = matches.partition_point(|m| m.end.line < first);
     let mut out = Vec::new();
@@ -122,7 +123,7 @@ fn ruler_ticks(matches: &[Match], frame: &Frame, height: f32) -> Vec<f32> {
     let total = (frame.history_size + frame.rows) as f32;
     let mut ticks: Vec<f32> = Vec::new();
     for m in matches {
-        let line = (m.start.line + frame.history_size as i32).max(0) as f32;
+        let line = m.start.line.max(0) as f32;
         let y = (line / total * height).floor();
         if ticks.last() != Some(&y) {
             ticks.push(y);
@@ -622,13 +623,14 @@ mod tests {
     #[test]
     fn only_the_matches_on_screen_are_drawn_each_per_row() {
         let matches = [
-            found((-30, 0), (-30, 2)),
-            found((-1, 3), (-1, 5)),
-            found((0, 0), (0, 1)),
-            found((2, 8), (3, 1)), // wraps over rows 2 and 3
-            found((9, 0), (9, 1)),
+            found((0, 0), (0, 2)),
+            found((29, 3), (29, 5)),
+            found((30, 0), (30, 1)),
+            found((32, 8), (33, 1)), // wraps over rows 2 and 3
+            found((39, 0), (39, 1)),
         ];
-        // Four rows, scrolled 2 lines up: lines -2..=1 show.
+        // Buffer rows are counted from the oldest history line (30 of them). Four rows,
+        // scrolled 2 lines up: rows 28..=31 show.
         let f = frame(4, 10, 2, 30);
         let on_screen = visible_matches(&matches, Some(1), &f);
         assert_eq!(on_screen, vec![(1, 3..=5, true), (2, 0..=1, false)]);
@@ -646,7 +648,7 @@ mod tests {
     fn the_ruler_has_at_most_one_tick_per_pixel_row() {
         let f = frame(10, 10, 0, 90);
         // 100 lines over 50 px: two lines per pixel.
-        let many: Vec<Match> = (-90..10).map(|l| found((l, 0), (l, 1))).collect();
+        let many: Vec<Match> = (0..100).map(|l| found((l, 0), (l, 1))).collect();
         let ticks = ruler_ticks(&many, &f, 50.0);
         assert_eq!(ticks.len(), 50);
         assert_eq!(ticks[0], 0.0);

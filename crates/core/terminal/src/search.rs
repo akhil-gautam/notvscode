@@ -30,8 +30,11 @@ pub struct SearchQuery {
     pub regex: bool,
 }
 
-/// A cell of the buffer: `line` is negative in the scrollback (`-1` the line just above the
-/// screen), `0` the screen's first line.
+/// A cell of the buffer: `line` is the buffer row, `0` the oldest line kept in the
+/// scrollback. New output at the bottom pushes the screen into history without changing a
+/// row's number, so a match stays on its text while output arrives (xterm.js keeps its
+/// results as buffer rows too). Once the scrollback is full, the oldest rows fall off and
+/// every row moves up by the lines dropped; a search made after that sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GridPoint {
     pub line: i32,
@@ -39,16 +42,17 @@ pub struct GridPoint {
 }
 
 impl GridPoint {
-    fn of(p: Point) -> GridPoint {
+    /// `history` is the scrollback's length now.
+    fn of(p: Point, history: usize) -> GridPoint {
         GridPoint {
-            line: p.line.0,
+            line: p.line.0 + history as i32,
             column: p.column.0,
         }
     }
 
-    fn point(self) -> Point {
+    fn point(self, history: usize) -> Point {
         Point::new(
-            alacritty_terminal::index::Line(self.line),
+            alacritty_terminal::index::Line(self.line - history as i32),
             Column(self.column),
         )
     }
@@ -63,10 +67,10 @@ pub struct Match {
 }
 
 impl Match {
-    fn of(m: &GridMatch) -> Match {
+    fn of(m: &GridMatch, history: usize) -> Match {
         Match {
-            start: GridPoint::of(*m.start()),
-            end: GridPoint::of(*m.end()),
+            start: GridPoint::of(*m.start(), history),
+            end: GridPoint::of(*m.end(), history),
         }
     }
 }
@@ -112,7 +116,7 @@ impl Terminal {
             let end = Point::new(term.bottommost_line(), term.last_column());
             RegexIter::new(start, end, Direction::Right, term, &mut regex)
                 .take(MAX_MATCHES)
-                .map(|m| Match::of(&m))
+                .map(|m| Match::of(&m, term.history_size()))
                 .collect()
         })
     }
@@ -122,11 +126,14 @@ impl Terminal {
         let mut regex = compile(q)?;
         self.with_term(|term| {
             let origin = match from {
-                Some(m) => m.end.point().add(term, Boundary::None, 1),
+                Some(m) => m
+                    .end
+                    .point(term.history_size())
+                    .add(term, Boundary::None, 1),
                 None => Point::new(term.topmost_line(), Column(0)),
             };
             term.search_next(&mut regex, origin, Direction::Right, Side::Left, None)
-                .map(|m| Match::of(&m))
+                .map(|m| Match::of(&m, term.history_size()))
         })
     }
 
@@ -135,11 +142,14 @@ impl Terminal {
         let mut regex = compile(q)?;
         self.with_term(|term| {
             let origin = match from {
-                Some(m) => m.start.point().sub(term, Boundary::None, 1),
+                Some(m) => m
+                    .start
+                    .point(term.history_size())
+                    .sub(term, Boundary::None, 1),
                 None => Point::new(term.bottommost_line(), term.last_column()),
             };
             term.search_next(&mut regex, origin, Direction::Left, Side::Right, None)
-                .map(|m| Match::of(&m))
+                .map(|m| Match::of(&m, term.history_size()))
         })
     }
 
@@ -150,12 +160,14 @@ impl Terminal {
         self.with_term_mut(|term| {
             let rows = term.screen_lines() as i32;
             let offset = term.grid().display_offset() as i32;
+            let history = term.history_size() as i32;
             // The viewport shows lines `-offset ..= rows - 1 - offset`.
             let (first, last) = (-offset, rows - 1 - offset);
-            if m.start.line >= first && m.end.line <= last {
+            let (start, end) = (m.start.line - history, m.end.line - history);
+            if start >= first && end <= last {
                 return;
             }
-            let want = (rows / 2 - m.start.line).clamp(0, term.history_size() as i32);
+            let want = (rows / 2 - start).clamp(0, history);
             term.scroll_display(Scroll::Delta(want - offset));
         });
     }

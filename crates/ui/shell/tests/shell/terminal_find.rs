@@ -403,3 +403,30 @@ fn output_searches_again_after_a_pause_not_per_batch(cx: &mut TestAppContext) {
     assert_eq!(searches(&h, cx), before + 1, "once, after the pause");
     assert_eq!(state(&h, cx).1, 21);
 }
+
+/// Output that scrolls the screen moves the text but not the matches: the refresh keeps the
+/// current match and the next step goes on from it.
+#[gpui::test]
+fn output_between_searches_keeps_the_current_match_and_stepping_continues(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "a hit\r\nb hit\r\nc hit\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("2 of 3"));
+    let filler: String = (0..60).map(|i| format!("filler {i}\r\n")).collect();
+    feed(&h, cx, &filler);
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(
+        state(&h, cx).0.as_deref(),
+        Some("2 of 3"),
+        "the refresh keeps the current match"
+    );
+    // Shift+Enter is Find Next: from the second to the third, not from the top.
+    cx.simulate_keystrokes(h.any, "shift-enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("3 of 3"));
+}

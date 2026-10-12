@@ -1,4 +1,5 @@
 //! Find in the terminal buffer.
+use alacritty_terminal::grid::Dimensions;
 use nv_terminal::search::{GridPoint, MAX_MATCHES, Match, SearchQuery, pattern};
 use nv_terminal::{Terminal, TerminalOptions, TerminalSize};
 use std::time::{Duration, Instant};
@@ -30,6 +31,10 @@ fn at(line: i32, column: usize) -> GridPoint {
     GridPoint { line, column }
 }
 
+fn history(t: &Terminal) -> i32 {
+    t.with_term(|term| term.history_size() as i32)
+}
+
 #[test]
 fn finds_text_on_the_screen_and_in_the_scrollback() {
     let mut t = term(20, 10, 1000);
@@ -40,7 +45,7 @@ fn finds_text_on_the_screen_and_in_the_scrollback() {
     // line 7, 70..=79 and 700.. does not exist: 11 lines.
     assert_eq!(found.len(), 11);
     assert!(
-        found[0].start.line < 0,
+        found[0].start.line < history(&t),
         "line 7 is far up in the scrollback"
     );
     assert_eq!(found[0].start.column, 0);
@@ -52,7 +57,7 @@ fn finds_text_on_the_screen_and_in_the_scrollback() {
     // The screen shows lines 191..=199 and the cursor's line; "line 195" is on it.
     let on_screen = t.find_all(&q("line 195"));
     assert_eq!(on_screen.len(), 1);
-    assert!(on_screen[0].start.line >= 0);
+    assert!(on_screen[0].start.line >= history(&t));
 }
 
 #[test]
@@ -225,10 +230,8 @@ fn scroll_to_brings_a_match_into_view_and_leaves_a_visible_one() {
     t.scroll_to(first);
     let o = offset(&t) as i32;
     // The match's line is inside the window of lines the viewport shows.
-    assert!(
-        first.start.line >= -o && first.start.line <= 5 - o,
-        "{o} {first:?}"
-    );
+    let line = first.start.line - history(&t);
+    assert!(line >= -o && line <= 5 - o, "{o} {first:?}");
     // A match already on screen does not move it.
     let visible = t.find_all(&q("row 98"))[0];
     t.scroll_to(visible);
@@ -274,4 +277,64 @@ fn search_does_not_block_on_a_large_buffer() {
     );
     let m: Option<Match> = t.find_previous(&q("lorem"), None);
     assert!(m.is_some());
+}
+
+/// The text of buffer row `row` (0 = the oldest kept line).
+fn row_text(t: &Terminal, row: i32) -> String {
+    use alacritty_terminal::index::{Column, Line, Point};
+    t.with_term(|term| {
+        let line = Line(row - term.history_size() as i32);
+        (0..term.columns())
+            .map(|c| term.grid()[Point::new(line, Column(c))].c)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    })
+}
+
+#[test]
+fn a_match_keeps_its_row_while_output_scrolls_the_screen() {
+    let mut t = term(20, 4, 1000);
+    for i in 0..10 {
+        t.feed(format!("hit {i}\r\n").as_bytes());
+    }
+    let before = t.find_all(&q("hit"));
+    assert_eq!(before.len(), 10);
+    let third = before[2];
+    assert_eq!(row_text(&t, third.start.line), "hit 2");
+    // Output that matches nothing pushes the screen up into the scrollback.
+    for i in 0..5 {
+        t.feed(format!("filler {i}\r\n").as_bytes());
+    }
+    assert_eq!(
+        row_text(&t, third.start.line),
+        "hit 2",
+        "the stored match still sits on its text"
+    );
+    let after = t.find_all(&q("hit"));
+    assert_eq!(after, before, "a new search finds the same rows");
+    // Stepping from the match continues from it, not from the top.
+    assert_eq!(t.find_next(&q("hit"), Some(third)), Some(before[3]));
+    assert_eq!(t.find_previous(&q("hit"), Some(third)), Some(before[1]));
+}
+
+#[test]
+fn scroll_to_follows_a_match_after_output() {
+    let mut t = term(20, 4, 1000);
+    for i in 0..30 {
+        t.feed(format!("row {i}\r\n").as_bytes());
+    }
+    let first = t.find_all(&q("row 3"))[0];
+    for i in 0..10 {
+        t.feed(format!("more {i}\r\n").as_bytes());
+    }
+    t.scroll_to(first);
+    let (offset, history) = t.with_term(|term| {
+        (
+            term.grid().display_offset() as i32,
+            term.history_size() as i32,
+        )
+    });
+    let line = first.start.line - history;
+    assert!(line >= -offset && line <= 3 - offset, "{offset} {first:?}");
 }
