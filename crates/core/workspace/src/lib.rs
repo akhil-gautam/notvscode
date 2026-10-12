@@ -10,6 +10,7 @@ mod gitignore;
 pub mod grid;
 mod groups;
 pub mod instance;
+pub mod markers_filter;
 mod names;
 pub mod nav_history;
 pub mod notifications;

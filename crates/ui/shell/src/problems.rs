@@ -11,6 +11,7 @@ use gpui::{
 };
 use nv_icons::{Icon, icon};
 use nv_lsp::{Marker, Severity, lsp};
+use nv_workspace::markers_filter::{MarkerRef, MarkersFilter, Sev, Visibility};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -30,6 +31,159 @@ pub struct ProblemsView {
     /// How often the files' markers were sorted (they are again only when the store's
     /// version changes).
     pub sorts: Cell<u32>,
+    /// The filter box's text and the toggles of its menu (`MarkersFilters`).
+    pub filter: ProblemsFilter,
+    /// The matcher compiled for the filter text and toggles it was made for: one per text,
+    /// not one per marker or per keystroke's frame.
+    compiled: RefCell<Option<(FilterKey, Rc<MarkersFilter>)>>,
+    /// How often a matcher was compiled.
+    pub compiles: Cell<u32>,
+    /// Bumped when `files.exclude` may have changed: the matcher is compiled again.
+    pub(crate) settings_gen: u64,
+    /// How often the visible markers were worked out (not on every frame).
+    pub filterings: Cell<u32>,
+    /// "Show message in multiple lines" (the rows are one line each so far).
+    pub multiline: bool,
+}
+
+/// The filter box's text and the menu's toggles. Everything shows by default, and excluded
+/// files too (`excludedFiles` is whether `files.exclude` hides files).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProblemsFilter {
+    pub text: String,
+    pub errors: bool,
+    pub warnings: bool,
+    pub infos: bool,
+    /// Only the active editor's file.
+    pub active_file: bool,
+    /// `files.exclude` applies.
+    pub excluded_files: bool,
+}
+
+impl Default for ProblemsFilter {
+    fn default() -> Self {
+        ProblemsFilter {
+            text: String::new(),
+            errors: true,
+            warnings: true,
+            infos: true,
+            active_file: false,
+            excluded_files: false,
+        }
+    }
+}
+
+impl ProblemsFilter {
+    /// Whether any filter narrows the list (the filter button shows it).
+    pub fn is_filtering(&self) -> bool {
+        !self.errors || !self.warnings || !self.infos || self.excluded_files || self.active_file
+    }
+}
+
+/// What a compiled matcher was made for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FilterKey {
+    text: String,
+    errors: bool,
+    warnings: bool,
+    infos: bool,
+    excluded_files: bool,
+    root: Option<PathBuf>,
+    settings_gen: u64,
+}
+
+impl FilterKey {
+    fn new(f: &ProblemsFilter, root: Option<&Path>, settings_gen: u64) -> FilterKey {
+        FilterKey {
+            text: f.text.clone(),
+            errors: f.errors,
+            warnings: f.warnings,
+            infos: f.infos,
+            excluded_files: f.excluded_files,
+            root: root.map(Path::to_path_buf),
+            settings_gen,
+        }
+    }
+
+    /// Whether `f` is what this key was made for, without making a key.
+    fn matches(&self, f: &ProblemsFilter, root: Option<&Path>, settings_gen: u64) -> bool {
+        self.text == f.text
+            && self.errors == f.errors
+            && self.warnings == f.warnings
+            && self.infos == f.infos
+            && self.excluded_files == f.excluded_files
+            && self.root.as_deref() == root
+            && self.settings_gen == settings_gen
+    }
+}
+
+/// What the visible markers were worked out for: the matcher's key and, under "Show Active
+/// File Only", the active file.
+#[derive(Clone, Debug)]
+struct VisibleKey {
+    filter: FilterKey,
+    active: Option<PathBuf>,
+}
+
+impl VisibleKey {
+    fn matches(
+        &self,
+        f: &ProblemsFilter,
+        root: Option<&Path>,
+        settings_gen: u64,
+        active: Option<&Path>,
+    ) -> bool {
+        self.filter.matches(f, root, settings_gen)
+            && self.active.as_deref() == f.active_file.then_some(active).flatten()
+    }
+}
+
+/// A file that passes the filter, and the markers of it that do.
+#[derive(Debug)]
+pub struct VisibleFile {
+    /// Index into the sorted files.
+    pub file: usize,
+    /// Where the filter matched the file's name.
+    pub name_ranges: Vec<Range<usize>>,
+    pub markers: Vec<VisibleMarker>,
+}
+
+/// A marker that passes the filter.
+#[derive(Debug)]
+pub struct VisibleMarker {
+    /// Index into the file's markers (all of them).
+    pub index: usize,
+    /// Where the filter matched the first line of the message.
+    pub ranges: Vec<Range<usize>>,
+}
+
+/// The sorted files, which of them and their markers pass the filter, and the rows.
+#[derive(Clone)]
+pub(crate) struct ProblemsSnapshot {
+    pub files: Rc<Vec<ProblemFile>>,
+    pub visible: Rc<Vec<VisibleFile>>,
+    pub rows: Rc<Vec<ProblemRow>>,
+    /// The problems there are, and the ones that pass the filter.
+    pub total: usize,
+    pub shown: usize,
+}
+
+impl ProblemsSnapshot {
+    fn empty() -> ProblemsSnapshot {
+        ProblemsSnapshot {
+            files: Rc::default(),
+            visible: Rc::default(),
+            rows: Rc::default(),
+            total: 0,
+            shown: 0,
+        }
+    }
+
+    pub(crate) fn visible_file(&self, path: &Path) -> Option<&VisibleFile> {
+        self.visible
+            .iter()
+            .find(|v| self.files[v.file].path == path)
+    }
 }
 
 /// A file with problems and its markers in Problems order, hints left out.
@@ -44,9 +198,27 @@ pub struct ProblemFile {
 struct ProblemsCache {
     version: u64,
     files: Rc<Vec<ProblemFile>>,
-    /// The folds `rows` were made for; `None` until they are.
-    rows_for: Option<HashSet<PathBuf>>,
+    total: usize,
+    /// What `visible` was worked out for; `None` until it is.
+    visible_for: Option<VisibleKey>,
+    visible: Rc<Vec<VisibleFile>>,
+    shown: usize,
+    /// Bumped each time `visible` is.
+    visible_gen: u64,
+    /// The folds and `visible` `rows` were made for; `None` until they are.
+    rows_for: Option<(HashSet<PathBuf>, u64)>,
     rows: Rc<Vec<ProblemRow>>,
+}
+
+pub mod strings {
+    /// `MARKERS_PANEL_NO_PROBLEMS_BUILT` (nls 19941).
+    pub const NO_PROBLEMS: &str = "No problems have been detected in the workspace.";
+    /// `MARKERS_PANEL_NO_PROBLEMS_ACTIVE_FILE_BUILT` (nls 19940).
+    pub const NO_PROBLEMS_ACTIVE_FILE: &str = "No problems have been detected in the current file.";
+    /// `MARKERS_PANEL_NO_PROBLEMS_FILTERS` (nls 19942).
+    pub const NO_RESULTS: &str = "No results found with provided filter criteria.";
+    /// The link after it (nls 19917).
+    pub const CLEAR_FILTERS: &str = "Clear Filters";
 }
 
 /// One row of the tree.
@@ -75,19 +247,81 @@ pub(crate) fn severity_icon(s: Severity) -> (Icon, &'static str) {
     }
 }
 
+fn severity_of(s: Severity) -> Sev {
+    match s {
+        Severity::Error => Sev::Error,
+        Severity::Warning => Sev::Warning,
+        _ => Sev::Info,
+    }
+}
+
+/// The files and markers that pass `filter` (a file only with a marker that does), and how
+/// many markers that is. Under "Show Active File Only" (`active_only`) a file shows only if
+/// it is `active`. Only indexes and match ranges are made, no marker is copied.
+fn filter_files(
+    files: &[ProblemFile],
+    filter: &MarkersFilter,
+    active_only: bool,
+    active: Option<&Path>,
+) -> (Vec<VisibleFile>, usize) {
+    let mut visible = Vec::new();
+    let mut shown = 0;
+    for (file, f) in files.iter().enumerate() {
+        if active_only && active != Some(f.path.as_path()) {
+            continue;
+        }
+        let name = f.path.file_name().map(|n| n.to_string_lossy());
+        let verdict = filter.filter_resource(&f.path, name.as_deref().unwrap_or(""));
+        if verdict.visibility == Visibility::Hidden {
+            continue;
+        }
+        let markers: Vec<VisibleMarker> = f
+            .markers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, m)| {
+                let v = filter.filter_marker(
+                    &MarkerRef {
+                        severity: severity_of(m.severity),
+                        message: &m.message,
+                        source: m.source.as_deref(),
+                        code: m.code.as_deref(),
+                    },
+                    verdict.visibility,
+                );
+                v.shown().then(|| VisibleMarker {
+                    index,
+                    ranges: v.line_matches.into_iter().next().unwrap_or_default(),
+                })
+            })
+            .collect();
+        if markers.is_empty() {
+            continue;
+        }
+        shown += markers.len();
+        visible.push(VisibleFile {
+            file,
+            name_ranges: verdict.name_matches,
+            markers,
+        });
+    }
+    (visible, shown)
+}
+
 impl Workbench {
-    /// The sorted files and the rows, from the cache when the diagnostics and the folds are
-    /// as they were.
-    fn problems_cache(&self) -> (Rc<Vec<ProblemFile>>, Rc<Vec<ProblemRow>>) {
+    /// The sorted files, the markers that pass the filter and the rows, from the cache when
+    /// the diagnostics, the filter and the folds are as they were. Nothing here allocates
+    /// while they are.
+    pub(crate) fn problems_cache(&self) -> ProblemsSnapshot {
         let Some(store) = self.diagnostics() else {
-            return (Rc::default(), Rc::default());
+            return ProblemsSnapshot::empty();
         };
         let view = &self.problems;
         let mut cache = view.cache.borrow_mut();
         let version = store.version();
         if cache.as_ref().is_none_or(|c| c.version != version) {
             view.sorts.set(view.sorts.get() + 1);
-            let files = store
+            let files: Vec<ProblemFile> = store
                 .problem_files()
                 .into_iter()
                 .map(|(path, markers)| ProblemFile {
@@ -97,36 +331,105 @@ impl Workbench {
                 .collect();
             *cache = Some(ProblemsCache {
                 version,
+                total: files.iter().map(|f| f.markers.len()).sum(),
                 files: Rc::new(files),
+                visible_for: None,
+                visible: Rc::default(),
+                shown: 0,
+                visible_gen: 0,
                 rows_for: None,
                 rows: Rc::default(),
             });
         }
         let c = cache.as_mut().expect("built above");
-        if c.rows_for.as_ref() != Some(&view.collapsed) {
+        let root = self.folder.as_deref();
+        let active = self.active_document().and_then(|d| d.path.as_deref());
+        if c.visible_for
+            .as_ref()
+            .is_none_or(|k| !k.matches(&view.filter, root, view.settings_gen, active))
+        {
+            view.filterings.set(view.filterings.get() + 1);
+            let filter = self.problems_matcher();
+            let (visible, shown) = filter_files(&c.files, &filter, view.filter.active_file, active);
+            c.visible = Rc::new(visible);
+            c.shown = shown;
+            c.visible_gen += 1;
+            c.visible_for = Some(VisibleKey {
+                filter: FilterKey::new(&view.filter, root, view.settings_gen),
+                active: view
+                    .filter
+                    .active_file
+                    .then(|| active.map(Path::to_path_buf))
+                    .flatten(),
+            });
+            c.rows_for = None;
+        }
+        if c.rows_for.as_ref().is_none_or(|(folds, generation)| {
+            *generation != c.visible_gen || *folds != view.collapsed
+        }) {
             let mut rows = Vec::new();
-            for file in c.files.iter() {
-                rows.push(ProblemRow::File(file.path.clone()));
-                if !view.collapsed.contains(&file.path) {
+            for v in c.visible.iter() {
+                let path = &c.files[v.file].path;
+                rows.push(ProblemRow::File(path.clone()));
+                if !view.collapsed.contains(path) {
                     rows.extend(
-                        (0..file.markers.len()).map(|i| ProblemRow::Marker(file.path.clone(), i)),
+                        v.markers
+                            .iter()
+                            .map(|m| ProblemRow::Marker(path.clone(), m.index)),
                     );
                 }
             }
             c.rows = Rc::new(rows);
-            c.rows_for = Some(view.collapsed.clone());
+            c.rows_for = Some((view.collapsed.clone(), c.visible_gen));
         }
-        (c.files.clone(), c.rows.clone())
+        ProblemsSnapshot {
+            files: c.files.clone(),
+            visible: c.visible.clone(),
+            rows: c.rows.clone(),
+            total: c.total,
+            shown: c.shown,
+        }
+    }
+
+    /// The matcher for the filter box's text and toggles: compiled once per text (not per
+    /// keystroke's frame, marker or file).
+    fn problems_matcher(&self) -> Rc<MarkersFilter> {
+        let view = &self.problems;
+        let root = self.folder.as_deref();
+        let mut compiled = view.compiled.borrow_mut();
+        if let Some((key, filter)) = compiled.as_ref()
+            && key.matches(&view.filter, root, view.settings_gen)
+        {
+            return filter.clone();
+        }
+        view.compiles.set(view.compiles.get() + 1);
+        let f = &view.filter;
+        let exclude = if f.excluded_files {
+            self.settings.settings().files.exclude.clone()
+        } else {
+            Vec::new()
+        };
+        let filter = Rc::new(MarkersFilter::parse(
+            &f.text, &exclude, root, f.warnings, f.errors, f.infos,
+        ));
+        *compiled = Some((FilterKey::new(f, root, view.settings_gen), filter.clone()));
+        filter
+    }
+
+    /// The problems there are and the ones that pass the filter.
+    pub fn problem_filter_stats(&self) -> (usize, usize) {
+        let snapshot = self.problems_cache();
+        (snapshot.total, snapshot.shown)
     }
 
     /// The Problems tree's rows, collapsed files without their markers.
     pub fn problem_rows(&self) -> Vec<ProblemRow> {
-        self.problems_cache().1.to_vec()
+        self.problems_cache().rows.to_vec()
     }
 
     fn problem_marker(&self, path: &Path, index: usize) -> Option<Marker> {
-        let (files, _) = self.problems_cache();
-        let file = files.iter().find(|f| f.path == path)?;
+        let snapshot = self.problems_cache();
+        let file = snapshot.files.iter().find(|f| f.path == path)?;
         file.markers.get(index).cloned()
     }
 
@@ -229,7 +532,11 @@ impl Workbench {
     }
 
     pub(crate) fn render_problems(&self, cx: &Context<Self>) -> AnyElement {
-        let (_, rows) = self.problems_cache();
+        let snapshot = self.problems_cache();
+        if snapshot.rows.is_empty() {
+            return self.render_problems_message(&snapshot, cx);
+        }
+        let rows = snapshot.rows;
         let count = rows.len();
         let list = uniform_list(
             "problems",
@@ -254,6 +561,66 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// `text` with the filter's matches bold in `list.highlightForeground`.
+    fn highlighted(&self, text: String, ranges: &[Range<usize>], cx: &Context<Self>) -> AnyElement {
+        if ranges.is_empty() {
+            return text.into_any_element();
+        }
+        let style = gpui::HighlightStyle {
+            font_weight: Some(gpui::FontWeight::BOLD),
+            color: Some(color(cx.theme(), "list.highlightForeground")),
+            ..gpui::HighlightStyle::default()
+        };
+        gpui::StyledText::new(text)
+            .with_highlights(ranges.iter().map(|r| (r.clone(), style)))
+            .into_any_element()
+    }
+
+    /// What the view says when no problem shows (`renderMessage`): there are none, none in
+    /// the active file, or the filter hides them all, with a link that clears the filters.
+    fn render_problems_message(
+        &self,
+        snapshot: &ProblemsSnapshot,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = cx.theme();
+        let active = self.active_document().and_then(|d| d.path.as_deref());
+        let filtered = if self.problems.filter.active_file {
+            active.is_some_and(|a| snapshot.files.iter().any(|f| f.path == a))
+        } else {
+            snapshot.total > 0
+        };
+        let body = div()
+            .debug_selector(|| "problems-message".into())
+            .flex_1()
+            .min_h_0()
+            .pl(px(l::PANEL_MESSAGE_PADDING))
+            .line_height(px(l::LIST_ROW_HEIGHT))
+            .text_color(color(t, "foreground"));
+        if filtered {
+            body.flex()
+                .child(strings::NO_RESULTS)
+                .child(
+                    div()
+                        .id("problems-clear-filters")
+                        .debug_selector(|| "problems-clear-filters".into())
+                        .ml(px(4.))
+                        .cursor_pointer()
+                        .text_color(color(t, "textLink.foreground"))
+                        .hover(|d| d.text_color(color(t, "textLink.activeForeground")))
+                        .child(strings::CLEAR_FILTERS)
+                        .on_click(cx.listener(|wb, _, _, cx| wb.clear_problem_filters(cx))),
+                )
+                .child(".")
+                .into_any_element()
+        } else if self.problems.filter.active_file {
+            body.child(strings::NO_PROBLEMS_ACTIVE_FILE)
+                .into_any_element()
+        } else {
+            body.child(strings::NO_PROBLEMS).into_any_element()
+        }
+    }
+
     fn render_problem_row(
         &self,
         ix: usize,
@@ -269,6 +636,7 @@ impl Workbench {
                 ProblemRow::Marker(p, i) => (p.clone(), Some(*i)),
             });
         let click_row = row.clone();
+        let menu_row = row.clone();
         let base = div()
             .id(("problem-row", ix))
             .debug_selector(move || format!("problem-row-{ix}"))
@@ -291,16 +659,22 @@ impl Workbench {
             })
             .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
                 wb.open_problem_row(click_row.clone(), ev.click_count() >= 2, window, cx)
-            }));
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |wb, ev: &gpui::MouseDownEvent, window, cx| {
+                    wb.show_problem_context_menu(menu_row.clone(), ev.position, window, cx);
+                    cx.stop_propagation();
+                }),
+            );
         let faded = |text: String| div().flex_none().ml(px(6.)).opacity(0.7).child(text);
         match row {
             ProblemRow::File(path) => {
-                let count = self
-                    .problems_cache()
-                    .0
-                    .iter()
-                    .find(|f| f.path == path)
-                    .map_or(0, |f| f.markers.len());
+                let snapshot = self.problems_cache();
+                let visible = snapshot.visible_file(&path);
+                // The badge counts the markers that show.
+                let count = visible.map_or(0, |v| v.markers.len());
+                let name_ranges = visible.map(|v| v.name_ranges.clone()).unwrap_or_default();
                 let collapsed = self.problems.collapsed.contains(&path);
                 let dir = path
                     .parent()
@@ -330,7 +704,11 @@ impl Workbench {
                         )),
                 )
                 .child(file_icon(&path, 13., fg, cx))
-                .child(div().flex_none().child(folder::folder_name(&path)))
+                .child(div().flex_none().child(self.highlighted(
+                    folder::folder_name(&path).to_string(),
+                    &name_ranges,
+                    cx,
+                )))
                 .child(
                     div()
                         .flex_1()
@@ -368,6 +746,12 @@ impl Workbench {
                 let (i, key) = severity_icon(m.severity);
                 // The first line of the message (the row shows one line).
                 let message = m.message.lines().next().unwrap_or("").to_string();
+                let ranges = self
+                    .problems_cache()
+                    .visible_file(&path)
+                    .and_then(|v| v.markers.iter().find(|vm| vm.index == index))
+                    .map(|vm| vm.ranges.clone())
+                    .unwrap_or_default();
                 let source = match (&m.source, &m.code) {
                     (Some(s), Some(c)) => Some(format!("{s}({c})")),
                     (Some(s), None) => Some(s.clone()),
@@ -399,7 +783,7 @@ impl Workbench {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .child(message),
+                                    .child(self.highlighted(message, &ranges, cx)),
                             )
                             .children(source.map(faded))
                             .child(faded(line_col(&m.range))),

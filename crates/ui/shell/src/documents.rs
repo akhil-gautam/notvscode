@@ -1322,6 +1322,9 @@ impl Workbench {
             .and_then(|d| Some((d.id, d.path.clone()?)));
         if active.is_some() && active != self.revealed_editor {
             self.revealed_editor = active.clone();
+            if let Some((_, path)) = &active {
+                self.problems_auto_reveal(path);
+            }
             let auto_reveal = self.settings.settings().explorer.auto_reveal;
             if auto_reveal != nv_settings::AutoReveal::Off
                 && let Some((_, path)) = active
@@ -2841,6 +2844,7 @@ impl Workbench {
         self.autofetch_setting_applied();
         self.autofetch_sync(window, cx);
         self.refresh_output_font(cx);
+        self.problems_settings_changed();
         self.sync_chrome_settings();
         self.apply_zen_settings(window, cx);
         self.apply_window_zoom_setting(window, cx);

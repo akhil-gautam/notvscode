@@ -105,6 +105,8 @@
 "git.promptToSaveFilesBeforeCommit":"always",
 "git.showReferenceDetails":true,
 "git.suggestSmartCommit":true,
+"problems.autoReveal":true,
+"problems.sortOrder":"severity",
 "search.exclude":{"**/*.code-search":true,"**/bower_components":true,"**/node_modules":true},
 "search.searchOnTypeDebouncePeriod":300,
 "search.useIgnoreFiles":true,

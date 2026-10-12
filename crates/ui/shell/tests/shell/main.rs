@@ -76,6 +76,7 @@ mod peek;
 mod pickers;
 mod pinned_tabs;
 mod problems;
+mod problems_filter;
 mod quick_diff;
 mod quick_open;
 mod quit_agents;

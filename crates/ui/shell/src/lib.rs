@@ -67,6 +67,7 @@ pub mod path_commands;
 pub mod peek;
 pub mod pickers;
 pub mod problems;
+pub mod problems_filter;
 pub mod quick_diff;
 pub mod quick_input;
 pub mod quick_open;
@@ -131,7 +132,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 187] = [
+pub const CONTEXT_KEYS: [&str; 199] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -227,6 +228,18 @@ pub const CONTEXT_KEYS: [&str; 187] = [
     "fileCopied",
     "explorerResourceCut",
     "workbench.panel.markers.view.active",
+    "problemsViewMode",
+    "problemsVisibility",
+    "problemFocus",
+    "problemsFilterFocus",
+    "relatedInformationFocus",
+    "problems.filter.errors",
+    "problems.filter.warnings",
+    "problems.filter.info",
+    "problems.filter.activeFile",
+    "problems.filter.excludedFiles",
+    "focusedView",
+    "view.workbench.panel.markers.view.visible",
     "workbench.panel.output.active",
     "workbench.panel.repl.view.active",
     "terminal.active",

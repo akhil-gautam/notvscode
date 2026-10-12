@@ -10,6 +10,12 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The Problems view (problems.rs, problems_filter.rs, marker_widget.rs,
+    // context_menus.rs): two settings, its view id and its filter menu's id.
+    "problems.autoReveal",
+    "problems.sortOrder",
+    "workbench.panel.markers.view",
+    "submenu.problems.filter",
     // The sync item and the Source Control "..." menu (scm_sync.rs, statusbar.rs,
     // context_menus.rs): a setting, a status entry id and the git extension's menu ids.
     "git.enableStatusBarSync",

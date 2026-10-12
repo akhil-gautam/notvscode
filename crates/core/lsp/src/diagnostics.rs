@@ -88,6 +88,75 @@ impl Marker {
             diagnostic: d.clone(),
         })
     }
+
+    /// The Problems view's `Marker.toString()`: `JSON.stringify` of the `IMarker` with the
+    /// resource as its path and the related information, one tab per level.
+    pub fn to_json(&self) -> String {
+        fn string(s: &str) -> String {
+            serde_json::to_string(s).unwrap_or_default()
+        }
+        fn position(range: &Range) -> [(&'static str, u32); 4] {
+            [
+                ("startLineNumber", range.start.line + 1),
+                ("startColumn", range.start.character + 1),
+                ("endLineNumber", range.end.line + 1),
+                ("endColumn", range.end.character + 1),
+            ]
+        }
+        let severity = match self.severity {
+            Severity::Hint => 1,
+            Severity::Info => 2,
+            Severity::Warning => 4,
+            Severity::Error => 8,
+        };
+        let mut fields: Vec<(&str, String)> = vec![
+            ("owner", string(&self.owner)),
+            ("resource", string(&self.path.to_string_lossy())),
+            ("severity", severity.to_string()),
+        ];
+        if let Some(code) = &self.code {
+            fields.push(("code", string(code)));
+        }
+        fields.push(("message", string(&self.message)));
+        if let Some(source) = &self.source {
+            fields.push(("source", string(source)));
+        }
+        fields.extend(position(&self.range).map(|(k, v)| (k, v.to_string())));
+        let tags: Vec<&str> = [(self.unnecessary, "1"), (self.deprecated, "2")]
+            .into_iter()
+            .filter_map(|(on, tag)| on.then_some(tag))
+            .collect();
+        if !tags.is_empty() {
+            fields.push(("tags", format!("[\n\t\t{}\n\t]", tags.join(",\n\t\t"))));
+        }
+        if !self.related.is_empty() {
+            let items: Vec<String> = self
+                .related
+                .iter()
+                .map(|r| {
+                    let mut f: Vec<(&str, String)> = vec![
+                        ("resource", string(&r.path.to_string_lossy())),
+                        ("message", string(&r.message)),
+                    ];
+                    f.extend(position(&r.range).map(|(k, v)| (k, v.to_string())));
+                    let body: Vec<String> = f
+                        .iter()
+                        .map(|(k, v)| format!("\t\t\t\"{k}\": {v}"))
+                        .collect();
+                    format!("\t\t{{\n{}\n\t\t}}", body.join(",\n"))
+                })
+                .collect();
+            fields.push((
+                "relatedInformation",
+                format!("[\n{}\n\t]", items.join(",\n")),
+            ));
+        }
+        let body: Vec<String> = fields
+            .iter()
+            .map(|(k, v)| format!("\t\"{k}\": {v}"))
+            .collect();
+        format!("{{\n{}\n}}", body.join(",\n"))
+    }
 }
 
 /// VS Code's `MarkerStatistics` (hints are not counted).
@@ -284,14 +353,41 @@ pub struct Selected<'a> {
 #[derive(Clone, Debug)]
 pub struct MarkerNav {
     filter: Option<PathBuf>,
+    order: SortOrder,
     markers: Vec<(String, Marker)>,
     next: isize,
 }
 
+/// `problems.sortOrder`: how the walk orders the problems of one file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortOrder {
+    /// Most severe first, then by position.
+    #[default]
+    Severity,
+    /// By position, then most severe first.
+    Position,
+}
+
+impl SortOrder {
+    /// The setting's value; anything but `position` is the default (`severity`).
+    pub fn from_setting(value: &str) -> Self {
+        if value == "position" {
+            SortOrder::Position
+        } else {
+            SortOrder::Severity
+        }
+    }
+}
+
 impl MarkerNav {
     pub fn new(store: &DiagnosticStore, filter: Option<&Path>) -> Self {
+        Self::with_order(store, filter, SortOrder::Severity)
+    }
+
+    pub fn with_order(store: &DiagnosticStore, filter: Option<&Path>, order: SortOrder) -> Self {
         let mut nav = MarkerNav {
             filter: filter.map(Path::to_path_buf),
+            order,
             markers: Vec::new(),
             next: -1,
         };
@@ -306,11 +402,17 @@ impl MarkerNav {
             .filter(|m| self.filter.as_ref().is_none_or(|f| *f == m.path))
             .map(|m| (path_to_uri(&m.path).as_str().to_string(), m.clone()))
             .collect();
+        let order = self.order;
         markers.sort_by(|(ua, a), (ub, b)| {
-            ua.cmp(ub)
-                .then_with(|| b.severity.cmp(&a.severity))
-                .then_with(|| position_key(a.range.start).cmp(&position_key(b.range.start)))
-                .then_with(|| position_key(a.range.end).cmp(&position_key(b.range.end)))
+            let position = || {
+                position_key(a.range.start)
+                    .cmp(&position_key(b.range.start))
+                    .then_with(|| position_key(a.range.end).cmp(&position_key(b.range.end)))
+            };
+            ua.cmp(ub).then_with(|| match order {
+                SortOrder::Severity => b.severity.cmp(&a.severity).then_with(position),
+                SortOrder::Position => position().then_with(|| b.severity.cmp(&a.severity)),
+            })
         });
         markers
     }

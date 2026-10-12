@@ -284,6 +284,7 @@ pub struct Workbench {
     /// A range (from a server, or the Problems view) to select once its file is active.
     pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
     pub problems: crate::problems::ProblemsView,
+    pub(crate) problems_filter_box: crate::problems_filter::ProblemsFilterBox,
     /// The Output panel's channels (shared with the threads that log into them).
     pub(crate) output_hub: crate::output_view::SharedHub,
     pub output: crate::output_view::OutputState,
@@ -683,6 +684,7 @@ impl Workbench {
             lsp,
             pending_lsp_selection: None,
             problems: Default::default(),
+            problems_filter_box: crate::problems_filter::ProblemsFilterBox::new(window, cx),
             output_hub: crate::output_view::new_hub(),
             output: crate::output_view::OutputState::new(window, cx),
             marker_nav: None,
@@ -784,6 +786,7 @@ impl Workbench {
         self.write_search_context(&mut view, cx);
         self.write_panel_context(&mut view);
         self.write_output_context(&mut view);
+        self.write_problems_context(&mut view);
         self.write_terminal_context(&mut view, cx);
         self.write_scm_context(&mut view);
         self.write_peek_context(&mut view, cx);

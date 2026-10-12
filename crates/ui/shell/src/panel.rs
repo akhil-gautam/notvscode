@@ -155,7 +155,8 @@ impl Workbench {
 
     /// The panel shows the Problems view's tree (there are problems to list).
     fn shows_problems(&self) -> bool {
-        self.panel_view == PanelView::Problems && self.problem_counts().total() > 0
+        self.panel_view == PanelView::Problems
+            && (self.problem_counts().total() > 0 || self.problems.filter.active_file)
     }
 
     /// A view's open command (VS Code's panel view-container toggle): show and focus the
@@ -433,6 +434,9 @@ impl Workbench {
             })
             .when(self.panel_view == PanelView::Output, |d| {
                 d.children(self.render_output_actions(cx))
+            })
+            .when(self.panel_view == PanelView::Problems, |d| {
+                d.children(self.render_problems_actions(cx))
             })
             .when(!self.panel_overflow_is_empty(cx), |d| {
                 d.child(

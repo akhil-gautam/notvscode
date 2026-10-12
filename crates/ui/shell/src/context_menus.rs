@@ -67,6 +67,10 @@ pub const VIEW_TITLE_CONTEXT: MenuId = MenuId("ViewTitleContext");
 pub const PANEL_TITLE: MenuId = MenuId("PanelTitle");
 /// The Output view's filter dropdown (`submenu.view.filter`): the log level toggles.
 pub const OUTPUT_FILTER_MENU: MenuId = MenuId("submenu.view.filter");
+/// The Problems view's filter dropdown (the toggles of `MarkersFilters`).
+pub const PROBLEMS_FILTER_MENU: MenuId = MenuId("submenu.problems.filter");
+/// The Problems view's row menu (`MenuId.ProblemsPanelContext`).
+pub const PROBLEMS_PANEL_CONTEXT: MenuId = MenuId("ProblemsPanelContext");
 /// The Source Control view's "..." menu (`MenuId.SCMTitle`).
 pub const SCM_TITLE: MenuId = MenuId("SCMTitle");
 /// The git extension's Commit submenu.
@@ -1255,6 +1259,81 @@ pub const MENU_ITEMS: &[MenuItem] = &[
             "",
         )
     },
+    // The Problems view's filter menu: the severities, then the file filters (the excluded
+    // files row is checked while `files.exclude` does not apply).
+    toggle(
+        PROBLEMS_FILTER_MENU,
+        "workbench.actions.workbench.panel.markers.view.toggleErrors",
+        "Show Errors",
+        "1_filter",
+        1.,
+        "problems.filter.errors",
+        "",
+    ),
+    toggle(
+        PROBLEMS_FILTER_MENU,
+        "workbench.actions.workbench.panel.markers.view.toggleWarnings",
+        "Show Warnings",
+        "1_filter",
+        2.,
+        "problems.filter.warnings",
+        "",
+    ),
+    toggle(
+        PROBLEMS_FILTER_MENU,
+        "workbench.actions.workbench.panel.markers.view.toggleInfos",
+        "Show Infos",
+        "1_filter",
+        3.,
+        "problems.filter.info",
+        "",
+    ),
+    toggle(
+        PROBLEMS_FILTER_MENU,
+        "workbench.actions.workbench.panel.markers.view.toggleActiveFile",
+        "Show Active File Only",
+        "2_filter",
+        1.,
+        "problems.filter.activeFile",
+        "",
+    ),
+    toggle(
+        PROBLEMS_FILTER_MENU,
+        "workbench.actions.workbench.panel.markers.view.toggleExcludedFiles",
+        "Show Excluded Files",
+        "2_filter",
+        2.,
+        "!problems.filter.excludedFiles",
+        "",
+    ),
+    // `MenuId.ProblemsPanelContext`.
+    cmd(
+        PROBLEMS_PANEL_CONTEXT,
+        "problems.action.copy",
+        "Copy",
+        "navigation",
+        0.,
+        "focusedView == workbench.panel.markers.view && problemsVisibility && !relatedInformationFocus",
+        "",
+    ),
+    cmd(
+        PROBLEMS_PANEL_CONTEXT,
+        "problems.action.copyMessage",
+        "Copy Message",
+        "navigation",
+        0.,
+        "problemFocus",
+        "",
+    ),
+    cmd(
+        PROBLEMS_PANEL_CONTEXT,
+        "problems.action.copyRelatedInformationMessage",
+        "Copy Message",
+        "navigation",
+        0.,
+        "relatedInformationFocus",
+        "",
+    ),
     // MenuId.SCMTitle and the git extension's submenus (package.json `menus`). Rows of
     // commands that are not registered yet are hidden by `build_menu`.
     cmd(

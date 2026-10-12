@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 370 implemented, 634 deferred
-# when keys: 130 implemented, 306 deferred
+# commands: 377 implemented, 627 deferred
+# when keys: 135 implemented, 301 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -180,6 +180,13 @@ implemented notifications.hideList
 implemented notifications.hideToasts
 implemented notifications.showList
 implemented outdent
+implemented problems.action.clearFilterText
+implemented problems.action.copy
+implemented problems.action.focusFilter
+implemented problems.action.focusProblemsFromFilter
+implemented problems.action.open
+implemented problems.action.openToSide
+implemented problems.action.showQuickFixes
 implemented redo
 implemented references-view.findReferences
 implemented references-view.next
@@ -709,13 +716,6 @@ deferred notebook.unfold
 deferred openReferenceToSide
 deferred previewSelectedCodeAction
 deferred previousCompressedFolder
-deferred problems.action.clearFilterText
-deferred problems.action.copy
-deferred problems.action.focusFilter
-deferred problems.action.focusProblemsFromFilter
-deferred problems.action.open
-deferred problems.action.openToSide
-deferred problems.action.showQuickFixes
 deferred quickInput.accept
 deferred quickInput.acceptInBackground
 deferred quickInput.first
@@ -1053,6 +1053,7 @@ when-implemented fileMatchOrMatchFocus
 when-implemented filesExplorerFocus
 when-implemented findInputFocussed
 when-implemented findWidgetVisible
+when-implemented focusedView
 when-implemented foldersViewVisible
 when-implemented foldingEnabled
 when-implemented hasNextTabstop
@@ -1091,9 +1092,13 @@ when-implemented openFolderWorkspaceSupport
 when-implemented outputFilterFocus
 when-implemented parameterHintsMultipleSignatures
 when-implemented parameterHintsVisible
+when-implemented problemFocus
+when-implemented problemsFilterFocus
+when-implemented problemsVisibility
 when-implemented reference-list.hasResult
 when-implemented referenceSearchVisible
 when-implemented references-view.canNavigate
+when-implemented relatedInformationFocus
 when-implemented replaceActive
 when-implemented replaceInputFocussed
 when-implemented resourceScheme
@@ -1265,7 +1270,6 @@ when-deferred expressionSelected
 when-deferred false
 when-deferred firstMatchFocus
 when-deferred focusedSessionIsAttach
-when-deferred focusedView
 when-deferred folderMatchFocus
 when-deferred folderMatchWithResourceFocus
 when-deferred hasAIResultProviderKey
@@ -1362,15 +1366,11 @@ when-deferred notebookOutputFocused
 when-deferred notebookOutputInputFocused
 when-deferred operationInProgress
 when-deferred pasteWidgetVisible
-when-deferred problemFocus
-when-deferred problemsFilterFocus
-when-deferred problemsVisibility
 when-deferred quickChatHasFocus
 when-deferred quickDiffDecorationCount
 when-deferred quickInputType
 when-deferred refactorPreview.enabled
 when-deferred refactorPreview.hasCheckedChanges
-when-deferred relatedInformationFocus
 when-deferred remoteFileDialogVisible
 when-deferred renameInputVisible
 when-deferred replaceInputBoxFocus

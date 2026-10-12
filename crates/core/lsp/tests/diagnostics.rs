@@ -138,6 +138,27 @@ fn f8_walks_errors_first_then_warnings_then_infos_across_files() {
 }
 
 #[test]
+fn the_position_sort_order_walks_a_file_top_to_bottom() {
+    let store = store();
+    let mut nav = MarkerNav::with_order(&store, None, nv_lsp::SortOrder::Position);
+    let top = Position::new(0, 0);
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "a-warn-1 1/4");
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "a-err-5 2/4");
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "a-info-9 3/4");
+    assert_eq!(walk(&mut nav, true, &p("a.rs"), top), "b-err-0 4/4");
+    assert_eq!(
+        nv_lsp::SortOrder::from_setting("position"),
+        nv_lsp::SortOrder::Position
+    );
+    for other in ["severity", "", "Position", "x"] {
+        assert_eq!(
+            nv_lsp::SortOrder::from_setting(other),
+            nv_lsp::SortOrder::Severity
+        );
+    }
+}
+
+#[test]
 fn the_walk_starts_at_the_cursor() {
     let store = store();
     let mut nav = MarkerNav::new(&store, None);
@@ -316,4 +337,34 @@ fn republishing_the_same_diagnostics_is_not_a_change() {
     let v = store.version();
     store.set(&p("zz.rs"), "1", &[]);
     assert_eq!(store.version(), v);
+}
+
+#[test]
+fn a_marker_copies_as_vscodes_marker_json() {
+    let mut d = diag(3, 1, 4, W, "unused \"x\"");
+    d.code = Some(NumberOrString::String("W1".into()));
+    d.source = Some("rustc".into());
+    d.tags = Some(vec![DiagnosticTag::UNNECESSARY]);
+    let m = nv_lsp::Marker::from_lsp(&p("a.rs"), "own", &d).unwrap();
+    assert_eq!(
+        m.to_json(),
+        "{\n\t\"owner\": \"own\",\n\t\"resource\": \"/ws/a.rs\",\n\t\"severity\": 4,\n\
+         \t\"code\": \"W1\",\n\t\"message\": \"unused \\\"x\\\"\",\n\t\"source\": \"rustc\",\n\
+         \t\"startLineNumber\": 4,\n\t\"startColumn\": 2,\n\t\"endLineNumber\": 4,\n\
+         \t\"endColumn\": 5,\n\t\"tags\": [\n\t\t1\n\t]\n}"
+    );
+    // With related information it is still JSON, the related item last.
+    let mut with = m.clone();
+    with.related.push(nv_lsp::Related {
+        path: p("b.rs"),
+        range: lsp::Range::new(Position::new(0, 0), Position::new(0, 1)),
+        message: "see".into(),
+    });
+    let json: serde_json::Value = serde_json::from_str(&with.to_json()).unwrap();
+    assert_eq!(json["relatedInformation"][0]["resource"], "/ws/b.rs");
+    assert_eq!(json["relatedInformation"][0]["startLineNumber"], 1);
+    assert!(with.to_json().ends_with("\t\t}\n\t]\n}"));
+    // A plain error has no code, source or tags.
+    let e = nv_lsp::Marker::from_lsp(&p("a.rs"), "o", &diag(0, 0, 1, E, "m")).unwrap();
+    assert!(!e.to_json().contains("\"code\"") && !e.to_json().contains("tags"));
 }

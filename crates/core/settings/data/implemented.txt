@@ -106,6 +106,8 @@ git.enableSmartCommit
 git.promptToSaveFilesBeforeCommit
 git.showReferenceDetails
 git.suggestSmartCommit
+problems.autoReveal
+problems.sortOrder
 search.exclude
 search.searchOnTypeDebouncePeriod
 search.useIgnoreFiles

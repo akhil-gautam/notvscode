@@ -415,7 +415,14 @@ impl Workbench {
             let Some(store) = self.diagnostics() else {
                 return;
             };
-            let mut nav = MarkerNav::new(store, filter);
+            let order = nv_lsp::SortOrder::from_setting(
+                self.settings
+                    .value("problems.sortOrder")
+                    .as_ref()
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default(),
+            );
+            let mut nav = MarkerNav::with_order(store, filter, order);
             if reuse {
                 nav.step(true, &path, cursor, word_at);
             }
