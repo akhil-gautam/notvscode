@@ -388,7 +388,6 @@ pub struct ExplorerSettings {
     pub sort_order_reverse: bool,
     pub confirm_delete: bool,
     pub confirm_drag_and_drop: bool,
-    pub confirm_paste_native: bool,
     /// `explorer.copyPathSeparator` and `explorer.copyRelativePathSeparator`: `/`, `\` or
     /// `auto` (the platform's, `/` on macOS).
     pub copy_path_separator: &'static str,
@@ -1062,7 +1061,6 @@ impl Settings {
             sort_order_reverse: r.bool("explorer.sortOrderReverse"),
             confirm_delete: r.bool("explorer.confirmDelete"),
             confirm_drag_and_drop: r.bool("explorer.confirmDragAndDrop"),
-            confirm_paste_native: r.bool("explorer.confirmPasteNative"),
             copy_path_separator: r.one_of(
                 "explorer.copyPathSeparator",
                 &[("/", "/"), ("\\", "\\"), ("auto", "auto")],

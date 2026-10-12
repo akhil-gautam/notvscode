@@ -85,7 +85,6 @@ explorer.excludeGitIgnore
 explorer.compactFolders
 explorer.confirmDelete
 explorer.confirmDragAndDrop
-explorer.confirmPasteNative
 explorer.copyPathSeparator
 explorer.copyRelativePathSeparator
 explorer.decorations.badges
