@@ -1164,3 +1164,46 @@ fn a_workspace_write_for_another_folder_is_dropped_silently(cx: &mut TestAppCont
     assert!(!b.join(".vscode").exists());
     assert_eq!(h.status_message(cx), None);
 }
+
+/// The box is one line: a value with a line break shows folded, and the fold is not an edit, so
+/// the file changing under the box does not make the editor write the folded text back.
+#[gpui::test]
+fn a_value_with_a_line_break_is_never_written_back_folded(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let first = "{\n  \"editor.fontFamily\": \"a\\nb\"\n}\n";
+    let path = user_settings(cx, &h, first);
+    open(&h, cx);
+    query(&h, cx, "@id:editor.fontFamily");
+    h.bounds(cx, "settings-tree");
+    let input =
+        state(&h, cx, |e| e.setting_input("editor.fontFamily")).expect("the input is drawn");
+    assert_eq!(
+        h.window
+            .update(cx, |_, _, cx| input.read(cx).text().to_string())
+            .unwrap(),
+        "a b"
+    );
+    advance(cx, 2001);
+    assert_eq!(read(&path), first);
+    // Another window (or a text editor) changes the value.
+    let second = "{\n  \"editor.fontFamily\": \"a\\nbc\"\n}\n";
+    std::fs::write(&path, second).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            nv_shell::reload_user_settings(cx);
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.bounds(cx, "settings-tree");
+    cx.run_until_parked();
+    advance(cx, 2001);
+    assert_eq!(
+        h.window
+            .update(cx, |_, _, cx| input.read(cx).text().to_string())
+            .unwrap(),
+        "a bc",
+        "the box shows the new value"
+    );
+    assert_eq!(read(&path), second, "nothing was written back");
+}

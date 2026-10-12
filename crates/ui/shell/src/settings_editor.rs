@@ -835,7 +835,11 @@ impl SettingsEditor {
             return;
         }
         // The text the file gave is no edit (and undoing back to it cancels a pending one).
-        if self.inputs.get(&spec.key).is_some_and(|c| c.shown == text) {
+        // The box is one line, so a value with a line break shows folded (and the fold is what
+        // `set_text` reports back): that is no edit either.
+        if self.inputs.get(&spec.key).is_some_and(|c| {
+            c.shown == text || nv_widgets::text_input::fold_line_breaks(&c.shown) == text
+        }) {
             self.edit_generation += 1;
             self.errors.remove(&spec.key);
             cx.notify();
