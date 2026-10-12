@@ -972,6 +972,17 @@ impl Workbench {
         let mut opened = false;
         for key in store.list(&backup_id) {
             let located = (backup_id.clone(), key.clone());
+            if self.hot_exit.owned.contains(&located)
+                && self
+                    .documents
+                    .iter()
+                    .any(|d| self.backup_key(d.id).as_ref() == Some(&key))
+            {
+                // This window's own backup of a document it has open: the window left the
+                // folder and came back before that document's backup under the other folder
+                // was written, so this one is still there. The document is the text.
+                continue;
+            }
             let Some((meta, content)) = store.read(&backup_id, &key) else {
                 // Whole by its length but unreadable now: it stays where it is.
                 self.hot_exit.unrestored.insert(located);

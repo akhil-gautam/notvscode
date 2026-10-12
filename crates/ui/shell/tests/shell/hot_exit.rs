@@ -1947,3 +1947,38 @@ fn coming_back_to_a_folder_brings_back_what_could_not_be_restored_the_first_time
         "A's backups were not restored again"
     );
 }
+
+// P7C-FWB-3 (N1): coming back to a folder before the moved document's backup is written
+// brings back nothing this window already has open.
+
+#[gpui::test]
+fn coming_back_to_a_folder_within_the_backup_delay_opens_no_second_copy_of_an_untitled(
+    cx: &mut TestAppContext,
+) {
+    let (h, root) = with_backups(cx);
+    let (a, b) = (h.dir.join("proj_a"), h.dir.join("proj_b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    open_folder_in(h.window, cx, &a);
+    untitled_with(h.window, cx, "typed in A");
+    wait(cx, 1000);
+    settle(cx);
+    let dir_a = nv_workspace::backup::folder_dir(&a.canonicalize().unwrap());
+    let store = BackupStore::new(root);
+    assert_eq!(store.list(&dir_a), [BackupKey::Untitled(1)]);
+
+    // A → B → A, all inside the one second before the backup under B is written.
+    open_folder_in(h.window, cx, &b);
+    open_folder_in(h.window, cx, &a);
+    assert_eq!(texts(h.window, cx), ["typed in A"], "a second copy opened");
+
+    wait(cx, 1000);
+    settle(cx);
+    assert_eq!(texts(h.window, cx), ["typed in A"]);
+    let kept: Vec<String> = store
+        .list(&dir_a)
+        .iter()
+        .filter_map(|k| store.read(&dir_a, k).map(|b| b.1))
+        .collect();
+    assert_eq!(kept, ["typed in A"]);
+}
