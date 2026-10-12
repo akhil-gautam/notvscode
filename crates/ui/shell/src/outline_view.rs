@@ -112,6 +112,14 @@ pub struct OutlineRow {
     pub collapsed: bool,
 }
 
+/// The settings every row of a frame draws with.
+#[derive(Clone, Copy)]
+struct RowLook {
+    colors: bool,
+    badges: bool,
+    icons: bool,
+}
+
 /// What the rows were built from; the rows stay while this does.
 #[derive(Clone, PartialEq)]
 struct RowsKey {
@@ -171,7 +179,19 @@ pub struct OutlineView {
     message: Option<Message>,
     loading_task: Option<gpui::Task<()>>,
     show_loading: bool,
+    /// The document that became active and has had no symbols since: only it says "Loading".
+    awaiting: Option<DocId>,
+    /// The document the last sync was for.
+    last_doc: Option<DocId>,
+    /// What Follow Cursor last revealed (document, cursor, symbols generation).
+    followed: Option<(DocId, usize, u64)>,
+    /// `outlineAllCollapsed`, worked out when the rows were built.
+    all_collapsed: bool,
     open_epoch: u64,
+    /// How many times the syntax symbols were copied. For tests.
+    pub(crate) syntax_copies: Cell<u64>,
+    /// How many boolean settings were read. For tests.
+    pub(crate) bool_reads: Cell<u64>,
     /// How many times the rows were built. For tests.
     pub(crate) builds: Rc<Cell<u64>>,
     /// The request count per document. For tests.
@@ -200,7 +220,13 @@ impl OutlineView {
             message: Some(Message::NoEditor),
             loading_task: None,
             show_loading: false,
+            awaiting: None,
+            last_doc: None,
+            followed: None,
+            all_collapsed: false,
             open_epoch: 0,
+            syntax_copies: Cell::new(0),
+            bool_reads: Cell::new(0),
             builds: Rc::default(),
             requests: Cell::new(0),
         }
@@ -231,6 +257,9 @@ fn one_of<T>(c: &Option<lsp::OneOf<bool, T>>) -> bool {
 
 impl Workbench {
     fn outline_bool(&self, key: &str, default: bool) -> bool {
+        self.outline
+            .bool_reads
+            .set(self.outline.bool_reads.get() + 1);
         self.settings
             .value(key)
             .and_then(|v| v.as_bool())
@@ -316,6 +345,9 @@ impl Workbench {
         if self.outline.inflight.is_empty() {
             self.outline.loading_task = None;
             self.outline.show_loading = false;
+        }
+        if self.outline.awaiting == Some(id) {
+            self.outline.awaiting = None;
         }
         let Some(view) = self.doc(id).map(|d| d.cursor_view().clone()) else {
             return;
@@ -403,6 +435,7 @@ impl Workbench {
             self.outline.model = None;
             self.outline.rows = Rc::default();
             self.outline.rows_key = None;
+            self.outline.all_collapsed = false;
             self.outline.message = Some(Message::NoEditor);
             return;
         };
@@ -412,6 +445,14 @@ impl Workbench {
         let server = provider
             .then(|| self.outline.server.get(&id).cloned())
             .flatten();
+        // The syntax symbols already held, by the version they were built for.
+        let held_syntax = self
+            .outline
+            .model
+            .as_ref()
+            .filter(|m| m.doc == id && m.source == Source::Syntax)
+            .map(|m| m.version);
+        let copies = &self.outline.syntax_copies;
         let (version, head, syntax) = view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 let head = e.selections().primary().head;
@@ -424,7 +465,16 @@ impl Workbench {
                     e.document_symbols();
                 }
                 let built = e.last_document_symbols_version();
-                let symbols = e.last_document_symbols().map(|(s, _)| s.to_vec());
+                // Copied only when the outline was rebuilt: not on every cursor move.
+                let symbols = built.map(|b| {
+                    if held_syntax == Some(b) {
+                        Vec::new()
+                    } else {
+                        copies.set(copies.get() + 1);
+                        e.last_document_symbols()
+                            .map_or_else(Vec::new, |(s, _)| s.to_vec())
+                    }
+                });
                 (version, head, built.zip(symbols))
             })
         });
@@ -461,19 +511,24 @@ impl Workbench {
             m.name = name;
         }
         let model = self.outline.model.clone().expect("set above");
-        // The pending request is why an empty tree says "loading", not "no symbols".
+        // The loading message belongs to a document that just became active and is waiting for
+        // its first symbols, once the delay passed; a re-request while typing never flips it.
+        if self.outline.last_doc != Some(id) {
+            self.outline.last_doc = Some(id);
+            self.outline.awaiting = Some(id);
+            self.outline.followed = None;
+        }
         let pending = self.outline.inflight.contains_key(&id);
-        self.outline.message = if model.symbols.is_empty() {
-            Some(if pending && self.outline.show_loading {
-                Message::Loading(model.name.clone())
-            } else if pending {
-                // Nothing is shown during the first moments of a request.
-                Message::Loading(model.name.clone())
-            } else {
-                Message::NoSymbols(model.name.clone())
-            })
-        } else {
+        let loading = pending && self.outline.awaiting == Some(id);
+        self.outline.message = if !model.symbols.is_empty() {
             None
+        } else if loading {
+            // Nothing is shown during the first moments of the request.
+            self.outline
+                .show_loading
+                .then(|| Message::Loading(model.name.clone()))
+        } else {
+            Some(Message::NoSymbols(model.name.clone()))
         };
         // A document opened for the first time folds as `outline.collapseItems` says.
         let always_collapse = self
@@ -508,8 +563,11 @@ impl Workbench {
             self.outline_build_rows(&model, &view, cx);
             self.outline.rows_key = Some(key);
         }
-        if self.outline.state.follow_cursor {
-            self.outline_follow(&model, head);
+        if self.outline.state.follow_cursor
+            && self.outline.followed != Some((id, head, model.generation))
+        {
+            self.outline.followed = Some((id, head, model.generation));
+            self.outline_follow(&model, &view, head, cx);
         }
     }
 
@@ -590,6 +648,11 @@ impl Workbench {
                 })
                 .collect(),
         );
+        self.outline.all_collapsed = model
+            .symbols
+            .iter()
+            .enumerate()
+            .all(|(i, s)| s.children.is_empty() || collapsed.contains([i].as_slice()));
         self.outline.builds.set(self.outline.builds.get() + 1);
         // A selection that is no longer a row goes.
         if let Some(sel) = &self.outline.selected
@@ -599,18 +662,40 @@ impl Workbench {
         }
     }
 
-    /// Follow cursor: select the row of the symbol around the cursor, or the nearest visible
-    /// ancestor of it, and scroll it into view.
-    fn outline_follow(&mut self, model: &Model, head: usize) {
-        let mut path = reveal_path(&model.symbols, head);
+    /// Follow cursor (`reveal`): the symbol around the cursor is selected, its collapsed
+    /// ancestors opened; the list scrolls (centred) only when its row is out of view. A symbol
+    /// the filter hides gives way to its nearest visible ancestor.
+    fn outline_follow(
+        &mut self,
+        model: &Model,
+        view: &gpui::Entity<nv_editor_view::EditorView>,
+        head: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let target = reveal_path(&model.symbols, head);
+        if target.is_empty() {
+            return;
+        }
+        let c = self.outline.collapse_for(model.doc);
+        let before = c.paths.len();
+        for n in 1..target.len() {
+            c.paths.remove(&target[..n]);
+        }
+        if c.paths.len() != before {
+            self.outline.collapse_rev += 1;
+            self.outline_build_rows(model, view, cx);
+            if let Some(key) = &mut self.outline.rows_key {
+                key.collapsed = self.outline.collapse_rev;
+            }
+        }
+        let mut path = target;
         while !path.is_empty() {
             if let Some(ix) = self.outline.rows.iter().position(|r| r.path == path) {
-                if self.outline.selected.as_ref() != Some(&path) {
-                    self.outline.selected = Some(path);
-                    self.outline
-                        .scroll
-                        .scroll_to_item(ix, gpui::ScrollStrategy::Center);
-                }
+                self.outline.selected = Some(path);
+                // The list scrolls only when the row is out of its viewport.
+                self.outline
+                    .scroll
+                    .scroll_to_item(ix, gpui::ScrollStrategy::Center);
                 return;
             }
             path.pop();
@@ -636,6 +721,7 @@ impl Workbench {
     pub(crate) fn outline_toggle_follow_cursor(&mut self, cx: &mut Context<Self>) {
         let mut s = self.outline.state.clone();
         s.follow_cursor = !s.follow_cursor;
+        self.outline.followed = None;
         self.outline_set_state(s, cx);
     }
 
@@ -677,20 +763,15 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `outlineAllCollapsed`: every top-level symbol is a leaf or folded.
+    /// `outlineAllCollapsed`: every top-level symbol is a leaf or folded (worked out when the
+    /// rows were built).
     pub(crate) fn outline_all_collapsed(&self) -> bool {
-        let Some(model) = &self.outline.model else {
-            return false;
-        };
-        model.symbols.iter().enumerate().all(|(i, s)| {
-            s.children.is_empty()
-                || self
-                    .outline
-                    .collapse
-                    .iter()
-                    .find(|(d, _)| *d == model.doc)
-                    .is_some_and(|(_, c)| c.paths.contains(&vec![i]))
-        })
+        self.outline.all_collapsed
+    }
+
+    /// Whether the Outline lists anything (without copying the rows).
+    pub(crate) fn outline_has_rows(&self) -> bool {
+        !self.outline.rows.is_empty()
     }
 
     /// The rows now shown. For tests.
@@ -732,6 +813,22 @@ impl Workbench {
     #[doc(hidden)]
     pub fn outline_builds(&self) -> u64 {
         self.outline.builds.get()
+    }
+
+    #[doc(hidden)]
+    pub fn outline_syntax_copies(&self) -> u64 {
+        self.outline.syntax_copies.get()
+    }
+
+    #[doc(hidden)]
+    pub fn outline_bool_reads(&self) -> u64 {
+        self.outline.bool_reads.get()
+    }
+
+    #[doc(hidden)]
+    pub fn outline_scroll_top(&self) -> usize {
+        let offset = self.outline.scroll.0.borrow().base_handle.offset();
+        (-offset.y / gpui::px(l::LIST_ROW_HEIGHT)).floor().max(0.) as usize
     }
 
     #[doc(hidden)]
@@ -987,8 +1084,9 @@ impl Workbench {
             cx.processor(
                 move |wb: &mut Workbench, range: Range<usize>, _window, cx| {
                     let rows = wb.outline.rows.clone();
+                    let look = wb.outline_row_look();
                     range
-                        .filter_map(|ix| Some(wb.render_outline_row(ix, rows.get(ix)?, cx)))
+                        .filter_map(|ix| Some(wb.render_outline_row(ix, rows.get(ix)?, look, cx)))
                         .collect()
                 },
             ),
@@ -1019,10 +1117,21 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// The settings a row draws with, read once per frame.
+    fn outline_row_look(&self) -> RowLook {
+        let problems_on = self.outline_bool("problems.visibility", true);
+        RowLook {
+            colors: problems_on && self.outline_bool("outline.problems.colors", true),
+            badges: problems_on && self.outline_bool("outline.problems.badges", true),
+            icons: self.outline_bool("outline.icons", true),
+        }
+    }
+
     fn render_outline_row(
         &self,
         ix: usize,
         row: &OutlineRow,
+        look: RowLook,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let t = cx.theme();
@@ -1034,9 +1143,7 @@ impl Workbench {
         } else {
             color(t, "sideBar.foreground")
         };
-        let problems_on = self.outline_bool("problems.visibility", true);
-        let problem_colors = problems_on && self.outline_bool("outline.problems.colors", true);
-        let problem_badges = problems_on && self.outline_bool("outline.problems.badges", true);
+        let (problem_colors, problem_badges) = (look.colors, look.badges);
         let problem_color = row.problems.map(|p| {
             color(
                 t,
@@ -1096,7 +1203,7 @@ impl Workbench {
                     .into_any_element()
             }
         });
-        let icons_on = self.outline_bool("outline.icons", true);
+        let icons_on = look.icons;
         div()
             .id(("outline-row", ix))
             .debug_selector(move || format!("outline-row-{ix}"))

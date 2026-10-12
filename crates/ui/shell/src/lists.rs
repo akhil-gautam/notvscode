@@ -136,7 +136,7 @@ impl Workbench {
             ) => true,
             Some(FocusedList::Scm) => !self.scm_rows().is_empty(),
             Some(FocusedList::Problems) => !self.problem_rows().is_empty(),
-            Some(FocusedList::Outline) => !self.outline_rows().is_empty(),
+            Some(FocusedList::Outline) => self.outline_has_rows(),
             Some(FocusedList::Timeline) => !self.timeline.items.is_empty(),
             None => false,
         };

@@ -129,6 +129,112 @@ fn a_parent_whose_problems_are_all_in_children_shows_the_bubble(cx: &mut TestApp
     assert_eq!(strings::problem_title(3), "3 problems in this element");
 }
 
+/// Draw one frame.
+fn frame(h: &Harness, cx: &mut TestAppContext) {
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+#[gpui::test]
+fn the_syntax_symbols_are_copied_when_rebuilt_not_on_every_cursor_move(cx: &mut TestAppContext) {
+    // No provider: the syntax outline is shown.
+    let h = fake::setup(cx, &["--no-document-symbol-provider"]);
+    let text: String = (0..30).map(|n| format!("fn f{n:02}() {{}}\n")).collect();
+    let a = h.file("a.rs", &text);
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    let copies = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_syntax_copies())
+            .unwrap()
+    };
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.outline_source()).unwrap(),
+        Some(Source::Syntax)
+    );
+    let before = copies(&h, cx);
+    assert!(before >= 1);
+    for n in 0..6 {
+        select_at(&h, cx, text.find(&format!("f{:02}", n * 4)).unwrap());
+    }
+    assert_eq!(copies(&h, cx), before, "cursor moves copy nothing");
+}
+
+#[gpui::test]
+fn a_frame_reads_the_row_settings_once_not_per_row(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &[]);
+    let text: String = (0..30).map(|n| format!("fn f{n:02}\n")).collect();
+    let a = h.file("a.rs", &text);
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    fake::until(cx, "30 rows", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_rows().len() == 30)
+            .unwrap()
+    });
+    frame(&h, cx);
+    let reads = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_bool_reads())
+            .unwrap()
+    };
+    let before = reads(&h, cx);
+    frame(&h, cx);
+    let per_frame = reads(&h, cx) - before;
+    // Four settings per pass over the visible rows (the list measures, then lays out), not
+    // four per row of the nine on screen.
+    assert!(
+        per_frame <= 12,
+        "{per_frame} settings read for nine visible rows"
+    );
+}
+
+#[gpui::test]
+fn a_re_request_while_typing_does_not_flip_to_loading(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &["--delay", "textDocument/documentSymbol", "300"]);
+    let a = h.file("a.rs", "\n");
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    let message = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_message())
+            .unwrap()
+    };
+    fake::until(cx, "the answer", |cx| {
+        message(&h, cx).is_some_and(|m| m.starts_with("No symbols found"))
+    });
+    let asked = h
+        .window
+        .update(cx, |wb, _, _| wb.outline_requests())
+        .unwrap();
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+    cx.executor()
+        .advance_clock(nv_shell::breadcrumbs::SYMBOLS_DEBOUNCE);
+    fake::until(cx, "the re-request", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_requests())
+            .unwrap()
+            > asked
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    assert!(
+        message(&h, cx).is_some_and(|m| m.starts_with("No symbols found")),
+        "{:?}",
+        message(&h, cx)
+    );
+}
+
 #[gpui::test]
 fn no_editor_says_so(cx: &mut TestAppContext) {
     let h = fake::setup(cx, &[]);
@@ -294,6 +400,80 @@ fn a_click_moves_the_cursor_and_a_double_click_selects_the_symbol(cx: &mut TestA
         sel.end > "struct Alpha".len(),
         "the range spans the children: {sel:?}"
     );
+}
+
+fn select_at(h: &Harness, cx: &mut TestAppContext, at: usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.select_and_reveal(at..at))
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.outline_resync(cx);
+            window.refresh()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // Frames: the list applies a requested scroll when it paints.
+    let _ = h.bounds(cx, "outline-body");
+    let _ = h.bounds(cx, "outline-body");
+}
+
+#[gpui::test]
+fn follow_cursor_opens_collapsed_ancestors_and_keeps_a_visible_row_where_it_is(
+    cx: &mut TestAppContext,
+) {
+    let h = open_outline(cx);
+    run(&h, cx, "outline.collapse");
+    assert_eq!(names(&h, cx), [d(0, "Alpha"), d(0, "gamma")]);
+    run(&h, cx, "outline.followCursor");
+    select_at(&h, cx, TEXT.find("beta").unwrap());
+    // The method is revealed: its parent opens and the method itself is selected.
+    assert_eq!(names(&h, cx), [d(0, "Alpha"), d(1, "beta"), d(0, "gamma")]);
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.outline_selected())
+            .unwrap(),
+        Some(vec![0, 0])
+    );
+    // Folding the parent again with the cursor inside it is not undone by a sync.
+    run(&h, cx, "outline.collapse");
+    assert_eq!(names(&h, cx), [d(0, "Alpha"), d(0, "gamma")]);
+}
+
+#[gpui::test]
+fn follow_cursor_does_not_recentre_a_row_that_is_in_view(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &[]);
+    let text: String = (0..80).map(|n| format!("fn f{n:02}\n")).collect();
+    let a = h.file("a.rs", &text);
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    fake::until(cx, "server symbols", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_source() == Some(Source::Server))
+            .unwrap()
+    });
+    cx.run_until_parked();
+    run(&h, cx, "outline.followCursor");
+    select_at(&h, cx, text.find("f03").unwrap());
+    cx.run_until_parked();
+    let top = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.outline_scroll_top())
+            .unwrap()
+    };
+    assert_eq!(top(&h, cx), 0, "row 3 is in view");
+    select_at(&h, cx, text.find("f07").unwrap());
+    cx.run_until_parked();
+    assert_eq!(top(&h, cx), 0, "row 7 is in view too: no centring");
+    select_at(&h, cx, text.find("f70").unwrap());
+    assert!(top(&h, cx) > 0, "row 70 is out of view: it scrolls");
 }
 
 #[gpui::test]
