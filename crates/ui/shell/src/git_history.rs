@@ -944,7 +944,6 @@ impl Workbench {
     }
 }
 
-/// The stash picker's rows: `#N: description` with the date, or one "no stashes" row.
 /// `HD(stash)`: the commit date in short words, then ` \u{2022} ` and the branch.
 fn stash_description(s: &Stash, now: i64) -> Option<String> {
     let mut parts = Vec::new();
@@ -957,6 +956,7 @@ fn stash_description(s: &Stash, now: i64) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" \u{2022} "))
 }
 
+/// The stash picker's rows: `#N: description` with the date, or one "no stashes" row.
 fn stash_items(op: StashOp, stashes: &[Stash]) -> Vec<PickItem> {
     if stashes.is_empty() {
         return vec![PickItem::new(strings::NO_STASHES_ROW, PickAction::Nothing)];

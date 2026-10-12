@@ -1223,3 +1223,71 @@ fn the_delete_tag_picker_shows_the_date_with_reference_details(cx: &mut TestAppC
     let (_, rows) = picker(&h, cx);
     assert_eq!(rows[0].1, "now");
 }
+
+// ---- chunk 3 re-review 1: the queue across a repository change ----
+
+#[gpui::test]
+fn a_queued_operation_never_runs_in_the_next_folder(cx: &mut TestAppContext) {
+    use nv_shell::scm_sync::LocalOp;
+    let h = setup(cx);
+    repo(&h, cx);
+    git(&h.dir, &["branch", "topic"]);
+    let queued = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.hold_local_op_for_test(Some(LocalOp::History));
+            wb.merge_ref("topic".into(), window, cx);
+            wb.set_restored_message_for_test(Some("kept\nmessage".into()));
+            wb.queued_git_ops()
+        })
+        .unwrap();
+    assert_eq!(queued, 1);
+    // Another folder: what waited for the first one's repository is gone.
+    let other = h.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    init_repo(&other);
+    std::fs::write(other.join("f.txt"), "f\n").unwrap();
+    commit_all(&other, "other first");
+    git(&other, &["branch", "topic"]);
+    open_folder(&h, cx, &other);
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.queued_git_ops(), 0);
+            assert_eq!(wb.restored_message_for_test(), None);
+            wb.hold_local_op_for_test(None);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !git_log_lines(&h, cx)
+            .iter()
+            .any(|l| l.contains("git merge")),
+        "{:?}",
+        git_log_lines(&h, cx)
+    );
+}
+
+#[gpui::test]
+fn entries_that_start_nothing_do_not_stall_the_queue(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    git(&h.dir, &["branch", "topic"]);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.merge_ref("topic".into(), window, cx);
+            wb.merge_ref("topic".into(), window, cx);
+            wb.merge_ref("topic".into(), window, cx);
+            assert_eq!(wb.queued_git_ops(), 2);
+            // The repository goes while they wait (without the folder change that would clear them).
+            wb.scm.status = nv_shell::scm::ScmStatus::NoFolder;
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.queued_git_ops(), 0, "none is left waiting");
+            assert_eq!(wb.local_op_for_test(), None);
+        })
+        .unwrap();
+}

@@ -421,6 +421,12 @@ impl EditorView {
             || self.find_widget.control_focused
     }
 
+    /// The find box, for a test that looks at its caret.
+    #[doc(hidden)]
+    pub fn find_input_for_test(&self) -> gpui::Entity<nv_widgets::TextInput> {
+        self.find_widget.find.clone()
+    }
+
     /// After a command: the inputs show the find state (a seeded search string), a find
     /// command's focus request moves focus into the widget, and closing the widget from
     /// inside it puts focus back in the text.
@@ -430,10 +436,11 @@ impl EditorView {
             self.find_widget.find.clone(),
             self.find_widget.replace.clone(),
         );
-        if find.read(cx).text() != state.search {
+        // The boxes are one line: a text with line breaks shows folded, and that is "in sync".
+        if find.read(cx).text() != nv_widgets::text_input::fold_line_breaks(&state.search) {
             find.update(cx, |i, cx| i.set_text(state.search.clone(), cx));
         }
-        if replace.read(cx).text() != state.replace {
+        if replace.read(cx).text() != nv_widgets::text_input::fold_line_breaks(&state.replace) {
             replace.update(cx, |i, cx| i.set_text(state.replace.clone(), cx));
         }
         match self.editor.take_find_focus() {

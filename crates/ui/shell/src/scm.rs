@@ -250,9 +250,17 @@ impl Workbench {
         .detach();
     }
 
+    /// What belongs to the repository that is going: the operations waiting for it and the
+    /// message an undo took off (they must not reach the next repository).
+    fn forget_repository_state(&mut self) {
+        self.scm.queued_ops.clear();
+        self.scm.restored_message = None;
+    }
+
     /// The folder changed: find its repository on a background thread.
     pub(crate) fn discover_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scm.generation += 1;
+        self.forget_repository_state();
         self.scm.refreshing = false;
         self.scm.refresh_again = false;
         let Some(folder) = self.folder.clone() else {
@@ -289,6 +297,7 @@ impl Workbench {
     /// status read finds, and stop showing git's data.
     pub(crate) fn restrict_scm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scm.generation += 1;
+        self.forget_repository_state();
         self.scm.refreshing = false;
         self.scm.refresh_again = false;
         self.scm.rediscovering = false;

@@ -166,7 +166,9 @@ impl Workbench {
                 }
                 then(wb, result, window, cx);
                 wb.refresh_scm(window, cx);
-                if wb.scm.local_op.is_none()
+                // An entry that starts nothing (the repository went, trust was lost) leaves the
+                // next one its turn.
+                while wb.scm.local_op.is_none()
                     && let Some(next) = wb.scm.queued_ops.pop_front()
                 {
                     next(wb, window, cx);
@@ -190,6 +192,17 @@ impl Workbench {
     #[doc(hidden)]
     pub fn hold_local_op_for_test(&mut self, op: Option<crate::scm_sync::LocalOp>) {
         self.scm.local_op = op;
+    }
+
+    /// The message Undo Last Commit took off, for a test.
+    #[doc(hidden)]
+    pub fn restored_message_for_test(&self) -> Option<String> {
+        self.scm.restored_message.clone()
+    }
+
+    #[doc(hidden)]
+    pub fn set_restored_message_for_test(&mut self, message: Option<String>) {
+        self.scm.restored_message = message;
     }
 
     /// How many local operations wait for the running one.

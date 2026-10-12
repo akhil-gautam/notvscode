@@ -666,3 +666,23 @@ fn find_with_a_multi_line_selection_keeps_the_line_breaks(cx: &mut TestAppContex
         assert_eq!(v.editor().find_state().search, "one\ntwo");
     });
 }
+
+/// With a multi-line search active the box shows it folded; a command that syncs the widget
+/// again must leave the box (its caret, its undo history) alone.
+#[gpui::test]
+fn syncing_the_widget_does_not_reset_a_box_that_shows_the_folded_search(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "«one\ntwo»\nx one\ntwo");
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.run_command("actions.findWithSelection", &nv_command::Args::none(), cx);
+            v.sync_find_widget(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let input = view.read_with(cx, |v, _| v.find_input_for_test());
+    cx.update(|_, cx| input.update(cx, |i, cx| i.select_range(1..1, cx)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.sync_find_widget(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(input.read_with(cx, |i, _| i.selected_range()), 1..1);
+    assert_eq!(input.read_with(cx, |i, _| i.text().to_string()), "one two");
+}
