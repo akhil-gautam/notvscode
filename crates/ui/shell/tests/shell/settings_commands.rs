@@ -529,7 +529,8 @@ fn a_settings_file_with_a_syntax_error_is_not_edited(cx: &mut TestAppContext) {
     let obj = "{\n    \"b\": 2\n}";
     for (fine, expected) in [
         ("", obj.to_string()),
-        ("  \n", obj.to_string()),
+        // The formatted line loses its trailing blanks; the line break stays.
+        ("  \n", format!("{obj}\n")),
         ("// only a comment\n", format!("{obj} // only a comment\n")),
         ("/* block */\n", format!("{obj} /* block */\n")),
         ("\u{feff}", format!("\u{feff}{obj}")),

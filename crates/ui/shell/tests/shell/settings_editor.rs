@@ -263,7 +263,9 @@ fn reset_setting_removes_the_key_and_the_modified_bar_disappears(cx: &mut TestAp
     cx.run_until_parked();
     let after = read(&path);
     assert!(!after.contains("editor.tabSize"), "{after}");
-    assert!(after.contains("// keep") && after.contains("files.autoSave"));
+    // The bundle's `setProperty` removes the first property from just after `{` to the next
+    // one, so the comment above it goes too (WB ~4924000).
+    assert_eq!(after, "{\n  \"files.autoSave\": \"off\"\n}\n");
     // @modified no longer lists it, so ask for it by id again.
     assert!(drawn(&h, cx, "setting-row", "editor.tabSize"));
     assert!(!drawn(&h, cx, "setting-modified-bar", "editor.tabSize"));

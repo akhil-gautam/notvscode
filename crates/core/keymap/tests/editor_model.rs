@@ -338,9 +338,10 @@ fn remove_a_user_entry_deletes_it() {
     let text = "[\n    { \"key\": \"cmd+j\", \"command\": \"my.unbound\" },\n    { \"key\": \"cmd+l\", \"command\": \"x.y\" }\n]";
     let m = model(text);
     let out = remove_keybinding(text, &row(&m, "my.unbound")).unwrap();
+    // `withFormatting` lays out the line the deletion left (C4 M-9).
     assert_eq!(
         out,
-        "[\n    { \"key\": \"cmd+l\", \"command\": \"x.y\" }\n]"
+        "[\n    {\n        \"key\": \"cmd+l\",\n        \"command\": \"x.y\"\n    }\n]"
     );
 }
 
@@ -354,9 +355,10 @@ fn reset_a_user_entry_deletes_it_and_its_minus_entries() {
         .find(|r| r.command == "workbench.action.showCommands")
         .unwrap();
     let out = reset_keybinding(text, &user_row).unwrap();
+    // `withFormatting` lays out the line the deletion left (C4 M-9).
     assert_eq!(
         out,
-        "[\n    { \"key\": \"cmd+l\", \"command\": \"x.y\" }\n]"
+        "[\n    {\n        \"key\": \"cmd+l\",\n        \"command\": \"x.y\"\n    }\n]"
     );
 }
 

@@ -411,10 +411,11 @@ mod tests {
         assert!(matches!(edit_settings_file(&path, &change), Ok(true)));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("// mine") && text.contains("\"editor.fontSize\": 14"));
+        // `withFormatting` lays the inserted array out one element per line, as VS Code does.
         assert!(
-            text.contains(&format!(
-                "\"terminal.integrated.allowedLinkSchemes\": {list}"
-            )),
+            text.contains(
+                "\"terminal.integrated.allowedLinkSchemes\": [\n    \"file\",\n    \"http\",\n    \"smb\"\n  ]"
+            ),
             "{text}"
         );
         // The same value again writes nothing.

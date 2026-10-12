@@ -837,6 +837,9 @@ fn show_system_and_show_user_filter_by_source(cx: &mut TestAppContext) {
 const EA: &str = "    { \"key\": \"cmd+1\", \"command\": \"my.a\" }";
 const EB: &str = "    { \"key\": \"cmd+2\", \"command\": \"my.b\" }";
 const EC: &str = "    { \"key\": \"cmd+3\", \"command\": \"my.c\" }";
+/// `[EC]` after the entry before it was deleted: the line is laid out again.
+const EC_LAID_OUT: &str =
+    "[\n    {\n        \"key\": \"cmd+3\",\n        \"command\": \"my.c\"\n    }\n]";
 
 fn entries_file(entries: &[&str]) -> String {
     format!("[\n{}\n]", entries.join(",\n"))
@@ -867,7 +870,8 @@ fn remove_after_an_external_edit_deletes_the_right_entry(cx: &mut TestAppContext
     let pos = position(&h, cx, "my.b", Some("cmd+2"));
     std::fs::write(&path, entries_file(&[EB, EC])).unwrap();
     menu_action(&h, cx, pos, "remove");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), entries_file(&[EC]));
+    // The bundle's `withFormatting` lays out the line the deletion left (C4 M-9).
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), EC_LAID_OUT);
 }
 
 #[gpui::test]
@@ -880,7 +884,8 @@ fn reset_after_an_external_edit_deletes_the_right_entries(cx: &mut TestAppContex
     let pos = position(&h, cx, "my.b", Some("cmd+2"));
     std::fs::write(&path, entries_file(&[EB, minus, EC])).unwrap();
     menu_action(&h, cx, pos, "reset");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), entries_file(&[EC]));
+    // The bundle's `withFormatting` lays out the line the deletion left (C4 M-9).
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), EC_LAID_OUT);
 }
 
 #[gpui::test]

@@ -53,24 +53,42 @@ fn json_string(s: &str) -> String {
     serde_json::to_string(s).expect("a string serialises")
 }
 
-/// The element for a rule, written the way VS Code lays it out.
+/// The element for a rule as `JSON.stringify` writes the bundle's `asObject` (`key`, `command`,
+/// `when`); the edit lays it out.
 fn element(key: Option<&str>, command: &str, when: Option<&str>) -> String {
     let mut fields = Vec::new();
     if let Some(key) = key {
-        fields.push(format!("    \"key\": {}", json_string(key)));
+        fields.push(format!("\"key\":{}", json_string(key)));
     }
-    fields.push(format!("    \"command\": {}", json_string(command)));
+    fields.push(format!("\"command\":{}", json_string(command)));
     if let Some(when) = when.map(str::trim).filter(|w| !w.is_empty()) {
-        fields.push(format!("    \"when\": {}", json_string(when)));
+        fields.push(format!("\"when\":{}", json_string(when)));
     }
-    format!("{{\n{}\n}}", fields.join(",\n"))
+    format!("{{{}}}", fields.join(","))
+}
+
+/// `resolveAndValidate`'s preparation of the file, which every edit makes first: an empty file
+/// gets the new-file text, and a file without a value (blank, or comments only) gets `[]` on a
+/// line of its own after its text.
+fn prepare(text: &str) -> String {
+    let (bom, body) = text.split_at(if text.starts_with('\u{feff}') { 3 } else { 0 });
+    if body.is_empty() {
+        return format!("{bom}{}", strings::NEW_FILE);
+    }
+    if !nv_jsonc::has_unterminated_block_comment(body)
+        && nv_jsonc::strip_comments(body).trim().is_empty()
+    {
+        return format!("{text}{}[]", nv_jsonc::model_eol(body));
+    }
+    text.to_string()
 }
 
 fn append(text: &str, json: &str) -> Result<String, EditError> {
     if nv_jsonc::has_unterminated_block_comment(text) {
         return Err(refusal(text));
     }
-    nv_jsonc::append_array_element(text, json).ok_or_else(|| refusal(text))
+    let text = prepare(text);
+    nv_jsonc::append_array_element(&text, json).ok_or_else(|| refusal(&text))
 }
 
 /// The user's entries: `(index, key, command, when)`.
@@ -171,6 +189,8 @@ pub fn edit_keybinding(
     key: &str,
     when: Option<&str>,
 ) -> Result<String, EditError> {
+    let prepared = prepare(text);
+    let text = prepared.as_str();
     let out = match find_user_entry(text, row) {
         Some(index) => {
             let when = when.map(str::trim).filter(|w| !w.is_empty());
@@ -193,6 +213,8 @@ pub fn edit_keybinding(
 /// Removes the key from `row`: a default rule gets the `-<command>` entry, a user rule goes (an
 /// entry that is no longer there leaves the file as it is).
 pub fn remove_keybinding(text: &str, row: &KeybindingRow) -> Result<String, EditError> {
+    let prepared = prepare(text);
+    let text = prepared.as_str();
     if row.is_default {
         if row.key.is_none() {
             // Nothing to remove, but a file that cannot be edited is still reported.
@@ -209,6 +231,8 @@ pub fn remove_keybinding(text: &str, row: &KeybindingRow) -> Result<String, Edit
 /// Puts `row`'s command back to its defaults: a user rule is deleted together with the entries
 /// that removed the command's default keys (`doResetKeybinding`; a default row is left alone).
 pub fn reset_keybinding(text: &str, row: &KeybindingRow) -> Result<String, EditError> {
+    let prepared = prepare(text);
+    let text = prepared.as_str();
     if row.is_default {
         return Ok(text.to_string());
     }

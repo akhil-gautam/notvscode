@@ -1,11 +1,21 @@
 //! Minimal JSONC → JSON: strips `//` and `/* */` comments outside strings and
 //! trailing commas before `]` / `}`. Byte-oriented; string escapes respected.
 mod edit;
+mod format;
+mod scanner;
 
 pub use edit::{
-    append_array_element, remove_array_element, remove_top_level_property,
+    append_array_element, model_eol, remove_array_element, remove_top_level_property,
     set_array_element_property, set_top_level_property,
 };
+
+/// The end of the line comment that starts at `i`: the next line break (`\n`, `\r`, U+2028 or
+/// U+2029, as the bundle's scanner has it, WB 3770585), or the end of the text.
+fn line_comment_end(src: &str, i: usize) -> usize {
+    src[i..]
+        .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .map_or(src.len(), |n| i + n)
+}
 
 /// Whether `src` has a `/*` outside strings and line comments that is never closed. VS Code's
 /// scanner gives that token error 1 (UnexpectedEndOfComment), which `hasParseErrors` reports,
@@ -22,11 +32,7 @@ pub fn has_unterminated_block_comment(src: &str) -> bool {
                 }
                 i += 1;
             }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
+            b'/' if b.get(i + 1) == Some(&b'/') => i = line_comment_end(src, i),
             b'/' if b.get(i + 1) == Some(&b'*') => {
                 i += 2;
                 while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
@@ -69,11 +75,7 @@ pub fn strip_comments(src: &str) -> String {
                 out.push(c);
                 i += 1;
             }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
+            b'/' if b.get(i + 1) == Some(&b'/') => i = line_comment_end(src, i),
             b'/' if b.get(i + 1) == Some(&b'*') => {
                 i += 2;
                 while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
@@ -88,9 +90,7 @@ pub fn strip_comments(src: &str) -> String {
                         j += 1;
                     }
                     if b.get(j) == Some(&b'/') && b.get(j + 1) == Some(&b'/') {
-                        while j < b.len() && b[j] != b'\n' {
-                            j += 1;
-                        }
+                        j = line_comment_end(src, j);
                         continue;
                     }
                     if b.get(j) == Some(&b'/') && b.get(j + 1) == Some(&b'*') {
