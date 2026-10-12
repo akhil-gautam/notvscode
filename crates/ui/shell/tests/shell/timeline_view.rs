@@ -258,6 +258,14 @@ fn set_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
 /// A repository with `a.txt` (three commits) and `b.txt` (one), open, a.txt shown, and the
 /// Timeline pane open and loaded.
 fn open_timeline(cx: &mut TestAppContext) -> Harness {
+    let h = collapsed_timeline(cx);
+    run(&h, cx, "timeline.focus");
+    until(cx, "the timeline", |cx| items(&h, cx).len() == 3);
+    h
+}
+
+/// The same repository with a.txt shown and the Timeline pane still collapsed.
+fn collapsed_timeline(cx: &mut TestAppContext) -> Harness {
     let h = setup(cx);
     init_repo(&h.dir);
     for n in 1..=3 {
@@ -268,9 +276,20 @@ fn open_timeline(cx: &mut TestAppContext) -> Harness {
     commit_all(&h.dir, "add b");
     open_folder(&h, cx, &h.dir);
     h.open(cx, &h.dir.join("a.txt"));
-    run(&h, cx, "timeline.focus");
-    until(cx, "the timeline", |cx| items(&h, cx).len() == 3);
     h
+}
+
+#[gpui::test]
+fn clicking_the_collapsed_header_expands_the_pane_and_loads_it(cx: &mut TestAppContext) {
+    let h = collapsed_timeline(cx);
+    assert!(items(&h, cx).is_empty());
+    h.click(cx, "timeline-header");
+    until(cx, "the timeline", |cx| items(&h, cx).len() == 3);
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.timeline_pane_open())
+            .unwrap()
+    );
 }
 
 #[gpui::test]
@@ -541,11 +560,24 @@ fn staged_changes_show_above_the_commits_and_uncommitted_when_enabled(cx: &mut T
 
 #[gpui::test]
 fn open_timeline_pins_the_pane_to_the_explorer_file(cx: &mut TestAppContext) {
-    let h = open_timeline(cx);
+    // From a collapsed pane: `setUri` opens the view (WB 18568031).
+    let h = collapsed_timeline(cx);
+    assert!(
+        !h.window
+            .update(cx, |wb, _, _| wb.timeline_pane_open())
+            .unwrap()
+    );
     let b = h.dir.join("b.txt");
     h.window
-        .update(cx, |wb, _, cx| wb.timeline_open_for(b.clone(), cx))
+        .update(cx, |wb, window, cx| {
+            wb.timeline_open_for(b.clone(), window, cx)
+        })
         .unwrap();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.timeline_pane_open())
+            .unwrap()
+    );
     until(cx, "b's timeline", |cx| labels(&h, cx) == ["add b"]);
     assert!(
         !h.window

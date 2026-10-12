@@ -1212,6 +1212,7 @@ impl Workbench {
             .on_click(cx.listener(move |wb, _, _, cx| {
                 wb.panes.toggle(id);
                 wb.outline_sync(false, cx);
+                wb.timeline_sync(cx);
                 wb.note_session_dirty(cx);
                 cx.notify();
             }))

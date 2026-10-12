@@ -475,22 +475,23 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `files.openTimeline`: show this file's timeline, pinned.
+    /// `files.openTimeline`: `TimelineService.setUri` opens the view (expanded, list focused),
+    /// then the pane pins itself to the file and loads it.
     #[doc(hidden)]
-    pub fn timeline_open_for(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn timeline_open_for(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.timeline.follow = false;
-        if self.timeline.uri.as_ref() != Some(&path) {
-            self.timeline.uri = Some(path);
-            self.timeline.stale = true;
-        }
-        if self.timeline_shown() {
-            self.timeline_schedule(true, cx);
-        }
-        cx.notify();
+        self.timeline.uri = Some(path);
+        self.timeline.stale = true;
+        self.open_timeline_view(window, cx);
     }
 
-    /// `timeline.focus`: show the Explorer, open the pane and focus its list.
-    pub fn focus_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show the Explorer with the Timeline pane open, and schedule its load.
+    fn open_timeline_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = true;
         self.sidebar_view = crate::search_view::SidebarView::Explorer;
         self.panes.set_visible(TIMELINE, true);
@@ -498,6 +499,11 @@ impl Workbench {
         self.timeline_sync(cx);
         window.focus(&self.timeline.focus.clone(), cx);
         cx.notify();
+    }
+
+    /// `timeline.focus`: show the Explorer, open the pane and focus its list.
+    pub fn focus_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_timeline_view(window, cx);
     }
 
     /// The next page (the end of the list was reached, or "Load more" was clicked).
@@ -595,6 +601,11 @@ impl Workbench {
     /// The row a command from a menu names (`{"index": n}`), else the selected one.
     pub(crate) fn timeline_target(&self, args: &nv_command::Args) -> Option<usize> {
         args.get::<usize>("index").or(self.timeline.selected)
+    }
+
+    #[doc(hidden)]
+    pub fn timeline_pane_open(&self) -> bool {
+        self.timeline_shown()
     }
 
     #[doc(hidden)]
@@ -1053,9 +1064,9 @@ pub(crate) fn register_timeline_commands(
         },
         std::rc::Rc::new(|args: &nv_command::Args, _window, cx| {
             let path = args.get::<PathBuf>("path");
-            Workbench::update_active(cx, move |wb, _, cx| {
+            Workbench::update_active(cx, move |wb, window, cx| {
                 if let Some(path) = path.or_else(|| wb.timeline_active_file()) {
-                    wb.timeline_open_for(path, cx)
+                    wb.timeline_open_for(path, window, cx)
                 }
             })
         }),
