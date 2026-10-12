@@ -1564,6 +1564,16 @@ HAND_READ = [
     # category:t` (t = "Preferences"), `menu:[{id:N.CommandPalette}, ...]`, no `when`.
     {"id": "workbench.action.openGlobalKeybindings", "category": "Preferences",
      "title": "Open Keyboard Shortcuts", "source": "menu", "state": "always"},
+    # `registerFocusViewAction(view, container.title)` (offset 7575040) runs for every view added
+    # to a container: `id: view.focusCommand.id, title: "Focus on {0} View" (name),
+    # category: container title, menu: [{id: CommandPalette, when: view.when}]`. The views are
+    # `registerViews([{id: "outline", name: "Outline", focusCommand: {id: "outline.focus"}, ...}],
+    # OPe)` (offset 18371568, no `when`) and `ELo` (offset 18589188: `when: xPi` =
+    # `new Z("timelineHasProvider", false)`), in the Explorer container.
+    {"id": "outline.focus", "category": "Explorer", "title": "Focus on Outline View",
+     "source": "menu", "state": "always"},
+    {"id": "timeline.focus", "category": "Explorer", "title": "Focus on Timeline View",
+     "source": "menu", "state": "conditional", "when": "timelineHasProvider"},
 ]
 
 

@@ -332,6 +332,23 @@ fn the_relative_times_are_built_once_not_per_drawn_row(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn focus_on_timeline_view_is_in_the_palette_while_a_provider_is_registered(
+    cx: &mut TestAppContext,
+) {
+    use nv_keymap::WhenExpr;
+    let h = open_timeline(cx);
+    let row = |h: &Harness, cx: &mut TestAppContext, id: &str| {
+        let when = nv_shell::palette_commands::when_of(id).expect("the row has a clause");
+        WhenExpr::parse(when).unwrap().eval(&h.context(cx))
+    };
+    assert!(row(&h, cx, "timeline.focus"));
+    set_settings(&h, cx, r#"{"git.enabled": false}"#);
+    assert!(!row(&h, cx, "timeline.focus"));
+    // The Outline's row has no clause: always listed.
+    assert_eq!(nv_shell::palette_commands::when_of("outline.focus"), None);
+}
+
+#[gpui::test]
 fn the_timeline_follows_the_active_editor_and_pin_stops_it(cx: &mut TestAppContext) {
     let h = open_timeline(cx);
     h.open(cx, &h.dir.join("b.txt"));

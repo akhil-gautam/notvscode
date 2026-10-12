@@ -350,6 +350,7 @@ notifications.hideList	Notifications	Hide Notifications	menu	conditional	notific
 notifications.showList	Notifications	Show Notifications	menu	always	
 notifications.toggleDoNotDisturbMode	Notifications	Toggle Do Not Disturb Mode	menu	always	
 notifications.toggleDoNotDisturbModeBySource	Notifications	Toggle Do Not Disturb Mode By Source...	menu	always	
+outline.focus	Explorer	Focus on Outline View	menu	always	
 perf.event.profiling	Developer	Print Emitter Profiles	menu	always	
 perf.insta.printAsyncCycles	Developer	Print Service Cycles	menu	always	
 perf.insta.printTraces	Developer	Print Service Traces	menu	always	
@@ -418,6 +419,7 @@ testing.toggleCoverageInExplorer	Test	Toggle Coverage in Explorer	menu	condition
 testing.toggleInlineCoverage	Test	Toggle Inline Coverage	menu	conditional	testing.isTestCoverageOpen
 testing.toggleInlineTestOutput	Test	Toggle Inline Test Output	menu	conditional	testing.hasAnyResults == true
 testing.toggleTestingPeekHistory	Test	Toggle Test History in Peek	menu	always	
+timeline.focus	Explorer	Focus on Timeline View	menu	conditional	timelineHasProvider
 toggle.diff.renderSideBySide	Compare	Toggle Inline View	menu	conditional	textCompareEditorActive || activeCustomEditorDiffCanToggleLayout
 toggleSearchEditorCaseSensitive	Search Editor	Toggle Match Case	menu	conditional	inSearchEditor
 toggleSearchEditorContextLines	Search Editor	Toggle Context Lines	menu	conditional	inSearchEditor

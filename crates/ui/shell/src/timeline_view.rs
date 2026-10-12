@@ -683,6 +683,13 @@ impl Workbench {
     }
 
     pub(crate) fn write_timeline_context(&self, keys: &mut nv_keymap::ContextKeys) {
+        // `updateHasProviderContext`: the Git extension's timeline provider is registered.
+        let git_on = self
+            .settings
+            .value("git.enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        keys.set_bool("timelineHasProvider", git_on && self.git_allowed());
         keys.set_bool("timelineFollowActiveEditor", self.timeline.follow);
         keys.set_bool(
             "timelineFocused",
@@ -990,7 +997,7 @@ pub(crate) fn register_timeline_commands(
         reg,
         "timeline.focus",
         "Focus on Timeline View",
-        None,
+        Some("Explorer"),
         Workbench::focus_timeline,
     );
     register(

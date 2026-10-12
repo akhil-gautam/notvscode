@@ -1489,7 +1489,7 @@ pub(crate) fn register_outline_commands(
         reg,
         "outline.focus",
         "Focus on Outline View",
-        None,
+        Some("Explorer"),
         Workbench::focus_outline,
     );
     register(

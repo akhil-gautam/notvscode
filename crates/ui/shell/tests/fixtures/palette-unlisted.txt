@@ -216,7 +216,6 @@ outdent
 outline.collapse
 outline.expand
 outline.filterOnType
-outline.focus
 outline.followCursor
 outline.removeView
 outline.sortByKind
@@ -273,7 +272,6 @@ showNextParameterHint
 showPrevParameterHint
 tab
 terminal
-timeline.focus
 timeline.refresh
 timeline.removeView
 timeline.toggleFollowActiveEditor
