@@ -93,7 +93,7 @@ pub fn attach_sticky(
 /// reuses the last widget.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StickyKey {
-    editor: [u64; 5],
+    editor: [u64; 6],
     /// The scroll row and the viewport rows, as bits, and the cursor's line.
     position: [u32; 3],
     /// `stale`, `show_end_for` and `hover_numbers`.
@@ -121,6 +121,7 @@ impl StickyKey {
                 editor.display_generation(),
                 editor.semantic_generation(),
                 editor.diagnostics_generation(),
+                editor.injection_generation(),
             ],
             position: [
                 editor.scroll_row().to_bits(),

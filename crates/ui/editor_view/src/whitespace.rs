@@ -180,6 +180,8 @@ pub struct WhitespaceKey {
     rows: u64,
     /// The selections, hashed: only `selection` mode reads them.
     selections: u64,
+    /// Inline decorations move the marks right of them without an edit.
+    injections: u64,
 }
 
 impl WhitespaceKey {
@@ -190,6 +192,7 @@ impl WhitespaceKey {
         sizes: [f32; 4],
         rows: u64,
         selections: u64,
+        injections: u64,
     ) -> Self {
         Self {
             version,
@@ -198,6 +201,7 @@ impl WhitespaceKey {
             sizes: sizes.map(f32::to_bits),
             rows,
             selections,
+            injections,
         }
     }
 }

@@ -394,3 +394,99 @@ fn hovering_a_hint_reports_its_tooltip_and_leaving_clears_it(cx: &mut TestAppCon
     cx.simulate_mouse_move(at(0, 8.0), None, Modifiers::default());
     assert_eq!(events.borrow().as_slice(), [Some("x".into()), None]);
 }
+
+// ---- caches keyed on the injections --------------------------------------------------------
+
+fn open_view<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    whitespace: nv_settings::RenderWhitespace,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let text = text.to_string();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let mut style = EditorStyle {
+            render_whitespace: whitespace,
+            minimap: None,
+            ..EditorStyle::from_theme(&Theme::dark_2026())
+        };
+        style.display.sticky_scroll.default_model = nv_settings::StickyModel::Indentation;
+        EditorView::new(
+            nv_editor::testing::editor_with(&text, None, nv_editor::EditorOptions::default()),
+            style,
+            window,
+            cx,
+        )
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[gpui::test]
+fn inline_decorations_arriving_without_an_edit_move_the_whitespace_marks(cx: &mut TestAppContext) {
+    let (view, cx) = open_view(cx, "|a b c\n", nv_settings::RenderWhitespace::All);
+    repaint(cx);
+    let builds = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.whitespace_builds())
+    };
+    let first = builds(&view, cx);
+    repaint(cx);
+    assert_eq!(builds(&view, cx), first, "a repaint reuses the marks");
+    let marks_x = |view: &Entity<EditorView>, cx: &mut VisualTestContext| -> Vec<f32> {
+        view.read_with(cx, |v, _| {
+            v.last_plan()
+                .unwrap()
+                .whitespace
+                .iter()
+                .flat_map(|r| r.glyphs.iter().map(|g| g.x))
+                .collect()
+        })
+    };
+    let before = marks_x(&view, cx);
+    // A hint before the first space: no edit, so no version change.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_injections(
+                InjectOwner::INLAY_HINTS,
+                vec![hint(1, InjectSide::Before, "xyz: ", parameter(false))],
+            )
+        })
+    });
+    repaint(cx);
+    assert_eq!(builds(&view, cx), first + 1, "the marks are built again");
+    assert_ne!(marks_x(&view, cx), before, "and sit right of the hint");
+}
+
+#[gpui::test]
+fn inline_decorations_arriving_without_an_edit_refresh_the_sticky_lines(cx: &mut TestAppContext) {
+    let text = "|fn main() {\n    a\n    b\n    c\n    d\n    e\n    f\n    g\n}\n";
+    let (view, cx) = open_view(cx, text, nv_settings::RenderWhitespace::None);
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_viewport_rows(4);
+            ed.set_scroll_row(3.0)
+        })
+    });
+    repaint(cx);
+    let builds = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.sticky_builds())
+    };
+    let first = builds(&view, cx);
+    assert!(first >= 1);
+    repaint(cx);
+    assert_eq!(builds(&view, cx), first, "a repaint reuses the widget");
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_injections(
+                InjectOwner::INLAY_HINTS,
+                vec![hint(3, InjectSide::Before, "xyz: ", parameter(false))],
+            )
+        })
+    });
+    repaint(cx);
+    assert_eq!(builds(&view, cx), first + 1, "the widget is built again");
+}

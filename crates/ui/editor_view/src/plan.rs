@@ -1095,6 +1095,7 @@ fn whitespace_rows(
         ],
         rows_hash,
         selections_hash,
+        editor.injection_generation(),
     );
     let local;
     let cache = match &state.whitespace_cache {
