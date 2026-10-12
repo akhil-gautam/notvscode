@@ -395,6 +395,7 @@ pub fn open_workbench_window(
             return None;
         }
     };
+    let opens_folder = plan.open_folder.is_some();
     let _ = window.update(cx, |wb, window, cx| {
         match plan.session {
             Some(session) => wb.restore_session(session, plan.restore_editors, window, cx),
@@ -412,6 +413,7 @@ pub fn open_workbench_window(
         } else {
             wb.apply_startup_editor(window, cx);
         }
+        wb.settle_trust(opens_folder, cx);
     });
     Some(window)
 }

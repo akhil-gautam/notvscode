@@ -502,7 +502,8 @@ fn choosing_open_in_new_window_opens_the_files_in_a_new_window(cx: &mut TestAppC
 
 /// The new window was opened for the files: they are its startup files, which decide its
 /// trust (VS Code's `_canonicalStartupFiles`, read with the new window's own empty memento),
-/// so it never sends them on to yet another window, whatever other empty windows decided.
+/// so it never sends them on to yet another window, whatever other empty windows decided:
+/// untrusted, they make the window untrusted, and an untrusted window opens anything.
 #[gpui::test]
 fn the_new_window_opens_the_files_it_was_opened_for_and_sends_them_nowhere_else(
     cx: &mut TestAppContext,
@@ -677,7 +678,7 @@ fn restricting_one_empty_window_leaves_another_trusted(cx: &mut TestAppContext) 
     let undecided = open_window(cx, restored("undecided"));
     assert!(
         window_trusted(undecided, cx),
-        "a saved empty window that decided nothing"
+        "a saved empty window that decided nothing (a session saved by an earlier version)"
     );
 
     // A saved empty window comes back with its own decision.
@@ -691,8 +692,8 @@ fn restricting_one_empty_window_leaves_another_trusted(cx: &mut TestAppContext) 
     assert!(!window_trusted(saved, cx));
 }
 
-// P7C-FWB-2 (FWA-B1): the files a window was opened with skip the untrusted-files rules only
-// while the window has no trust decision of its own (they decide its trust then).
+// P7C-FWB-2 (FWA-B1): a restored window with a trust decision of its own asks about an
+// untrusted launch file; a new one, whose trust its launch files decide, opens it.
 
 fn documents(w: gpui::WindowHandle<nv_shell::Workbench>, cx: &mut TestAppContext) -> usize {
     w.read_with(cx, |wb, _| {
@@ -738,6 +739,104 @@ fn a_restored_trusted_empty_window_asks_before_opening_an_untrusted_launch_file(
     assert!(!window_trusted(fresh, cx));
     assert!(!fresh.read_with(cx, |wb, _| wb.dialog_open()).unwrap());
     assert_eq!(documents(fresh, cx), 1);
+}
+
+// P7C-FWB-F1-D2: an empty window's computed trust is its stored decision once its startup
+// files have decided it (WB ~4436520 `_workspaceTrustInitializedPromise.then(...)`, and the
+// `isTrusted` setter on every change, WB ~4441520).
+
+#[gpui::test]
+fn a_window_restricted_by_its_untrusted_startup_file_is_restricted_again_after_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let (h, env) = window(
+        cx,
+        r#"{ "security.workspace.trust.untrustedFiles": "newWindow" }"#,
+    );
+    git::open_folder(&h, cx, &h.dir);
+    open_paths(&h, cx, vec![untrusted_file(&env)]);
+    let new = cx
+        .update(|cx| cx.windows())
+        .last()
+        .unwrap()
+        .downcast::<nv_shell::Workbench>()
+        .unwrap();
+    assert!(!window_trusted(new, cx), "its untrusted startup file");
+    let session = new
+        .update(cx, |wb, window, cx| {
+            nv_shell::session::capture_window(wb, window, cx)
+        })
+        .unwrap();
+    let id = session.backup_id.clone();
+    // Quit: the window goes, its session stays.
+    new.update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    let back = open_window(
+        cx,
+        WindowPlan {
+            session: Some(session),
+            restore_editors: true,
+            ..Default::default()
+        },
+    );
+    let back_id = back
+        .update(cx, |wb, window, cx| {
+            nv_shell::session::capture_window(wb, window, cx).backup_id
+        })
+        .unwrap();
+    assert_eq!(back_id, id, "the same window");
+    assert!(
+        !window_trusted(back, cx),
+        "restricted again, with no launch files"
+    );
+    assert!(!back.read_with(cx, |wb, _| wb.dialog_open()).unwrap());
+    assert_eq!(
+        cx.update(|cx| {
+            nv_shell::folder::storage(cx)
+                .unwrap()
+                .workspace_trust
+                .stored_empty_window_trust(&id)
+        }),
+        Some(false)
+    );
+}
+
+#[gpui::test]
+fn a_change_of_an_empty_windows_trust_is_stored_as_its_decision(cx: &mut TestAppContext) {
+    let (h, _env) = window(cx, r#"{ "security.workspace.trust.emptyWindow": false }"#);
+    let w = open_window(
+        cx,
+        WindowPlan {
+            open_folder: Some(h.dir.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(window_trusted(w, cx), "the harness's folder");
+    let id = w
+        .update(cx, |wb, window, cx| {
+            nv_shell::session::capture_window(wb, window, cx).backup_id
+        })
+        .unwrap();
+    let stored = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            nv_shell::folder::storage(cx)
+                .unwrap()
+                .workspace_trust
+                .stored_empty_window_trust(&id)
+        })
+    };
+    assert_eq!(
+        stored(cx),
+        None,
+        "a folder window stores no empty-window decision"
+    );
+    w.update(cx, |wb, window, cx| wb.close_folder(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!window_trusted(w, cx));
+    assert_eq!(stored(cx), Some(false));
 }
 
 #[gpui::test]

@@ -491,11 +491,45 @@ impl Workbench {
         // The servers' roots follow the store whether or not this window's own trust moved.
         self.sync_root_trust(cx);
         self.apply_trust(next.trusted, window, cx);
+        if next.enabled {
+            self.store_empty_window_trust(next.trusted, cx);
+        }
         if let Some(lsp) = &mut self.lsp {
             lsp.hub.recheck_roots();
         }
         self.lsp_drain(cx);
         self.sync_trust_editor(cx);
+    }
+
+    /// The window's trust is settled: its session is restored and its startup files are
+    /// applied (`open_workbench_window` calls this last). An empty window without a decision
+    /// stores the trust it computed (WB ~4436520, `_workspaceTrustInitializedPromise.then`:
+    /// `isEmptyWorkspaceTrusted===void 0 && (isEmptyWorkspaceTrusted = isWorkspaceTrusted())`),
+    /// so a window its untrusted startup files restricted comes back restricted. Never
+    /// earlier: before the startup files decide, the computed value is the setting's.
+    /// `opens_folder`: the window is opening a folder, and is no empty window.
+    pub(crate) fn settle_trust(&mut self, opens_folder: bool, cx: &mut Context<Self>) {
+        self.trust_settled = true;
+        if !opens_folder && self.trust.is_enabled() {
+            self.store_empty_window_trust(self.trust.trusted, cx);
+        }
+    }
+
+    /// Once the trust is settled, an empty window's trust is its stored decision: a value
+    /// computed without one is stored, and so is every change (the bundle's `isTrusted`
+    /// setter, WB ~4441520). The caller has checked that trust is enabled and not forced.
+    fn store_empty_window_trust(&mut self, trusted: bool, cx: &mut Context<Self>) {
+        if !self.trust_settled || self.folder.is_some() || self.session.backup_id.is_empty() {
+            return;
+        }
+        let ws = WorkspaceId::EmptyWindow(self.session.backup_id.clone());
+        let stored = folder::storage(cx).and_then(|s| {
+            s.workspace_trust
+                .stored_empty_window_trust(&self.session.backup_id)
+        });
+        if stored != Some(trusted) {
+            update_storage(cx, |s| s.workspace_trust.set_workspace_trust(&ws, trusted));
+        }
     }
 
     /// Hand the language servers the trust store as it is now.

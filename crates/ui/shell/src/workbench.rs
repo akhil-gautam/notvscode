@@ -164,6 +164,9 @@ pub struct Workbench {
     pub(crate) trust_flag: crate::trust::TrustFlag,
     /// The files the window was started with, for the trust of an empty window.
     pub(crate) startup_files: Vec<PathBuf>,
+    /// The window's trust is settled (its startup files applied): from now on an empty
+    /// window's computed trust is stored as its decision.
+    pub(crate) trust_settled: bool,
     /// How many times the settings were applied. For tests.
     pub(crate) settings_applied: u64,
     /// The `window.zoomLevel` last applied: the setting re-applies only when its value changes.
@@ -621,6 +624,7 @@ impl Workbench {
             trust_prompts: Default::default(),
             startup_modal_wait: None,
             startup_files: Vec::new(),
+            trust_settled: false,
             settings_applied: 0,
             zoom_configured_seen: None,
             associations_seen: None,

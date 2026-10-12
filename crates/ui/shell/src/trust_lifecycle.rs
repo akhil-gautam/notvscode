@@ -121,9 +121,6 @@ impl Workbench {
 
     /// The paths are opened with what the user decided about untrusted files.
     fn open_files_action(&self, paths: &[PathBuf], cx: &App) -> UntrustedFilesAction {
-        if self.are_startup_files(paths, cx) {
-            return UntrustedFilesAction::Open;
-        }
         let store = folder::storage(cx).map(|s| &s.workspace_trust);
         let all_trusted = paths.iter().all(|p| {
             canonical_or_self(p)
@@ -136,28 +133,6 @@ impl Workbench {
             self.settings.settings().security.untrusted_files,
             store.is_some_and(|s| s.accepts_out_of_workspace_files(&self.trust_workspace_id())),
         )
-    }
-
-    /// Whether `paths` are files this window without a folder was opened with, while it has
-    /// no trust decision of its own. They decide its trust then (VS Code's
-    /// `_canonicalStartupFiles`, read with a new window's own empty memento), so they open in
-    /// it: sending them on would open another window for them, which they would decide the
-    /// same way. A window with a stored decision (a restored one) asks as for any file.
-    fn are_startup_files(&self, paths: &[PathBuf], cx: &App) -> bool {
-        let absolute = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone());
-        let decided = folder::storage(cx).is_some_and(|s| {
-            s.workspace_trust
-                .stored_empty_window_trust(&self.session.backup_id)
-                .is_some()
-        });
-        self.folder.is_none()
-            && !decided
-            && !paths.is_empty()
-            && paths.iter().all(|p| {
-                self.startup_files
-                    .iter()
-                    .any(|s| absolute(s) == absolute(p))
-            })
     }
 
     /// `requestOpenFilesTrust`: may these files open in this window? Settled by the rules at
