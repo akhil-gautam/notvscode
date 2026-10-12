@@ -134,7 +134,7 @@ impl Workbench {
             self.is_workspace_trusted() && self.is_workspace_trust_enabled(),
             all_trusted,
             self.settings.settings().security.untrusted_files,
-            store.is_some_and(|s| s.accepts_out_of_workspace_files),
+            store.is_some_and(|s| s.accepts_out_of_workspace_files(&self.trust_workspace_id())),
         )
     }
 
@@ -192,8 +192,10 @@ impl Workbench {
             _ => OpenFilesTrust::Cancel,
         };
         if choice == OpenFilesTrust::Open {
+            let ws = self.trust_workspace_id();
             update_storage(cx, |s| {
-                s.workspace_trust.accepts_out_of_workspace_files = true
+                s.workspace_trust
+                    .set_accepts_out_of_workspace_files(&ws, true)
             });
         }
         let remembered = match choice {

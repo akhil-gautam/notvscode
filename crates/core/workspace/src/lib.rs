@@ -43,4 +43,4 @@ pub use ops::{
 };
 pub use storage::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage, WorkspaceFlags};
 pub use tree::{DirEntryInfo, EntryKind, FileTree, Row, listing_lookup_count, read_dir_entries};
-pub use trust::TrustStore;
+pub use trust::{TrustStore, WorkspaceId};

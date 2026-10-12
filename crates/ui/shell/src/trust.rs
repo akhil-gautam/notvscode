@@ -25,7 +25,7 @@ use nv_command::Registry;
 use nv_icons::{Icon, icon};
 use nv_settings::{BannerMode, SettingsStore};
 use nv_threads::{Thread, ThreadStore};
-use nv_workspace::TrustStore;
+use nv_workspace::{TrustStore, WorkspaceId};
 use std::{
     collections::HashMap,
     io,
@@ -222,12 +222,14 @@ impl TrustModel {
     }
 
     /// The model for the window as it is now: from the store, the open folder (canonicalised,
-    /// so a case or symlink alias resolves to the real path), the empty-window setting and the
-    /// files the window was started with. Every failure is "not trusted".
+    /// so a case or symlink alias resolves to the real path), an empty window's stored decision
+    /// (by its backup id), the empty-window setting and the files the window was started with.
+    /// Every failure is "not trusted".
     pub(crate) fn evaluate(
         &self,
         settings: &SettingsStore,
         folder: Option<&Path>,
+        empty_window: Option<&str>,
         startup_files: &[PathBuf],
         cx: &App,
     ) -> TrustModel {
@@ -255,7 +257,7 @@ impl TrustModel {
                         .iter()
                         .all(|f| canonical_or_self(f).is_some_and(|f| store.is_path_trusted(&f)))
                 });
-                store.empty_window_trusted(startup, security.empty_window)
+                store.empty_window_trusted(empty_window, startup, security.empty_window)
             }
         };
         TrustModel {
@@ -294,6 +296,31 @@ impl RootTrustState {
         dir.canonicalize()
             .ok()
             .is_some_and(|real| store.is_path_trusted(&real))
+    }
+}
+
+/// Startup housekeeping for the per-workspace trust mementos: a folder that no longer exists
+/// loses its memento, and so does a window without a folder that can never open again (one
+/// neither in the saved session nor holding backups: its id is not reused).
+pub fn prune_workspace_trust(cx: &mut App) {
+    let Some(storage) = folder::storage(cx) else {
+        return;
+    };
+    let mut live: std::collections::HashSet<String> = storage
+        .session
+        .windows
+        .iter()
+        .chain(&storage.session.last_active)
+        .map(|w| w.backup_id.clone())
+        .collect();
+    live.extend(crate::hot_exit::empty_window_backups(cx));
+    let mut pruned = storage.workspace_trust.clone();
+    pruned.retain_workspaces(|ws| match ws {
+        WorkspaceId::Folder(folder) => folder.is_dir(),
+        WorkspaceId::EmptyWindow(id) => live.contains(id),
+    });
+    if pruned != storage.workspace_trust {
+        update_storage(cx, |s| s.workspace_trust = pruned);
     }
 }
 
@@ -415,27 +442,51 @@ impl Workbench {
         self.folder.iter().map(|f| canonical_folder(f)).collect()
     }
 
-    /// The window's trust model at creation: an empty window, decided from the store.
+    /// The workspace whose trust memento this window reads and writes: the open folder (as
+    /// [`Workbench::trust_folders`] has it), or this empty window by its backup id.
+    pub(crate) fn trust_workspace_id(&self) -> WorkspaceId {
+        match &self.folder {
+            Some(folder) => WorkspaceId::Folder(canonical_folder(folder)),
+            None => WorkspaceId::EmptyWindow(self.session.backup_id.clone()),
+        }
+    }
+
+    /// The window's trust model at creation: a new empty window (no decision of its own yet),
+    /// decided from the store.
     pub(crate) fn initial_trust(settings: &SettingsStore, cx: &App) -> TrustModel {
         let base = if cx.has_global::<TrustDisabled>() {
             TrustModel::disabled()
         } else {
             TrustModel::restricted()
         };
-        base.evaluate(settings, None, &[], cx)
+        base.evaluate(settings, None, None, &[], cx)
     }
 
     /// Recompute from `Storage::workspace_trust`, the open folder (canonicalised), the
     /// empty-window setting and the forced flag. Any failure (no storage loaded, canonicalise
-    /// error) is untrusted. Applies a change through `apply_trust`.
+    /// error) is untrusted. Applies a change through `apply_trust`. An untrusted workspace
+    /// does not accept out-of-workspace files (the bundle's `isTrusted` setter resets the
+    /// flag).
     pub fn refresh_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.trust.evaluate(
             &self.settings,
             self.folder.as_deref(),
+            Some(&self.session.backup_id),
             &self.startup_files,
             cx,
         );
         self.trust.enabled = next.enabled;
+        let ws = self.trust_workspace_id();
+        if next.enabled
+            && !next.trusted
+            && folder::storage(cx)
+                .is_some_and(|s| s.workspace_trust.accepts_out_of_workspace_files(&ws))
+        {
+            update_storage(cx, |s| {
+                s.workspace_trust
+                    .set_accepts_out_of_workspace_files(&ws, false)
+            });
+        }
         self.write_trust_context();
         // The servers' roots follow the store whether or not this window's own trust moved.
         self.sync_root_trust(cx);
@@ -470,10 +521,8 @@ impl Workbench {
         if self.trust.forced.is_some() || !self.trust.enabled {
             return;
         }
-        let folders = self.trust_folders();
-        update_storage(cx, |s| {
-            s.workspace_trust.set_workspace_trust(&folders, trusted)
-        });
+        let ws = self.trust_workspace_id();
+        update_storage(cx, |s| s.workspace_trust.set_workspace_trust(&ws, trusted));
         self.refresh_trust(window, cx);
     }
 

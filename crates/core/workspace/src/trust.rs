@@ -18,7 +18,10 @@
 //! "not trusted".
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// Lexically normalise: must be absolute; drops `.`, resolves `..` against the components
 /// before it (never above the root), strips a trailing separator. `None` for a relative path.
@@ -26,18 +29,85 @@ pub fn normalize(path: &Path) -> Option<PathBuf> {
     path.is_absolute().then(|| nv_fs::clean_path(path))
 }
 
+/// The workspace a trust memento belongs to. The bundle keeps `acceptsOutOfWorkspaceFiles`
+/// and `isEmptyWorkspaceTrusted` in the `workspaceTrust` memento of WORKSPACE scope (WB
+/// 4449519, `getMemento(1, 1)`): each folder has its own, and so does each empty window.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorkspaceId {
+    /// A folder window, by the folder's canonical path.
+    Folder(PathBuf),
+    /// A window without a folder, by its backup id.
+    EmptyWindow(String),
+}
+
+/// One workspace's `workspaceTrust` memento.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Memento {
+    /// `acceptsOutOfWorkspaceFiles`: the user chose to open untrusted files in this trusted
+    /// workspace.
+    accepts_out_of_workspace_files: bool,
+    /// `isEmptyWorkspaceTrusted`: the stored decision of an empty window.
+    is_empty_workspace_trusted: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrustStore {
     /// Normalised, unique, only `trusted: true`.
     trusted: Vec<PathBuf>,
-    /// `acceptsOutOfWorkspaceFiles`: the user chose to open untrusted files in this trusted
-    /// workspace.
-    pub accepts_out_of_workspace_files: bool,
-    /// `isEmptyWorkspaceTrusted`: the stored decision for a window without a folder.
-    pub is_empty_workspace_trusted: Option<bool>,
+    /// The workspaces' mementos; one left at its defaults is not kept.
+    mementos: BTreeMap<WorkspaceId, Memento>,
 }
 
 impl TrustStore {
+    /// The key `ws` is stored under: a folder by its normalised path. `None` (nothing is
+    /// stored) for a relative folder or an empty window without an id.
+    fn slot(ws: &WorkspaceId) -> Option<WorkspaceId> {
+        match ws {
+            WorkspaceId::Folder(folder) => normalize(folder).map(WorkspaceId::Folder),
+            WorkspaceId::EmptyWindow(id) => {
+                (!id.is_empty()).then(|| WorkspaceId::EmptyWindow(id.clone()))
+            }
+        }
+    }
+
+    fn memento(&self, ws: &WorkspaceId) -> Memento {
+        Self::slot(ws)
+            .and_then(|k| self.mementos.get(&k).copied())
+            .unwrap_or_default()
+    }
+
+    fn update_memento(&mut self, ws: &WorkspaceId, f: impl FnOnce(&mut Memento)) {
+        let Some(key) = Self::slot(ws) else { return };
+        let mut memento = self.mementos.get(&key).copied().unwrap_or_default();
+        f(&mut memento);
+        if memento == Memento::default() {
+            self.mementos.remove(&key);
+        } else {
+            self.mementos.insert(key, memento);
+        }
+    }
+
+    /// `acceptsOutOfWorkspaceFiles` of workspace `ws`.
+    pub fn accepts_out_of_workspace_files(&self, ws: &WorkspaceId) -> bool {
+        self.memento(ws).accepts_out_of_workspace_files
+    }
+
+    pub fn set_accepts_out_of_workspace_files(&mut self, ws: &WorkspaceId, accepts: bool) {
+        self.update_memento(ws, |m| m.accepts_out_of_workspace_files = accepts);
+    }
+
+    /// `isEmptyWorkspaceTrusted` of the empty window `id`.
+    pub fn stored_empty_window_trust(&self, id: &str) -> Option<bool> {
+        self.memento(&WorkspaceId::EmptyWindow(id.to_string()))
+            .is_empty_workspace_trusted
+    }
+
+    /// Keeps the mementos of the workspaces `keep` accepts (the startup prunes those of
+    /// folders and empty windows that are gone).
+    pub fn retain_workspaces(&mut self, mut keep: impl FnMut(&WorkspaceId) -> bool) {
+        self.mementos.retain(|ws, _| keep(ws));
+    }
+
     /// The entry that decides for `path`: the longest stored entry equal to or a parent of it.
     pub fn matching_entry(&self, path: &Path) -> Option<&Path> {
         let path = normalize(path)?;
@@ -61,10 +131,16 @@ impl TrustStore {
         Some(folders.iter().all(|folder| self.is_path_trusted(folder)))
     }
 
-    /// An empty window: the stored decision, else the trust of the files it was started
-    /// with, else the `security.workspace.trust.emptyWindow` setting.
-    pub fn empty_window_trusted(&self, startup_files_trusted: Option<bool>, setting: bool) -> bool {
-        self.is_empty_workspace_trusted
+    /// The empty window `id` (`None`: one not given an id yet): its stored decision, else the
+    /// trust of the files it was started with, else the `security.workspace.trust.emptyWindow`
+    /// setting (`calculateWorkspaceTrust`, WB 4439115).
+    pub fn empty_window_trusted(
+        &self,
+        id: Option<&str>,
+        startup_files_trusted: Option<bool>,
+        setting: bool,
+    ) -> bool {
+        id.and_then(|id| self.stored_empty_window_trust(id))
             .or(startup_files_trusted)
             .unwrap_or(setting)
     }
@@ -139,20 +215,23 @@ impl TrustStore {
         })
     }
 
-    /// `setWorkspaceTrust`: the empty window stores its decision; folders get (or lose)
-    /// entries. Becoming untrusted resets `accepts_out_of_workspace_files` (the bundle's
-    /// `isTrusted` setter); a folder still trusted through a parent entry leaves it alone.
-    pub fn set_workspace_trust(&mut self, folders: &[PathBuf], trusted: bool) {
-        if folders.is_empty() {
-            self.is_empty_workspace_trusted = Some(trusted);
-        } else {
-            self.set_paths_trust(folders, trusted);
-        }
-        let now_trusted = self
-            .is_workspace_trusted(folders)
-            .unwrap_or_else(|| self.is_empty_workspace_trusted.unwrap_or(false));
+    /// `setWorkspaceTrust`: an empty window stores its decision; a folder gets (or loses) its
+    /// entry. Becoming untrusted resets that workspace's `acceptsOutOfWorkspaceFiles` (the
+    /// bundle's `isTrusted` setter); a folder still trusted through a parent entry leaves it
+    /// alone.
+    pub fn set_workspace_trust(&mut self, ws: &WorkspaceId, trusted: bool) {
+        let now_trusted = match ws {
+            WorkspaceId::EmptyWindow(_) => {
+                self.update_memento(ws, |m| m.is_empty_workspace_trusted = Some(trusted));
+                trusted
+            }
+            WorkspaceId::Folder(folder) => {
+                self.set_paths_trust(std::slice::from_ref(folder), trusted);
+                self.is_path_trusted(folder)
+            }
+        };
         if !now_trusted {
-            self.accepts_out_of_workspace_files = false;
+            self.set_accepts_out_of_workspace_files(ws, false);
         }
     }
 }
@@ -166,13 +245,27 @@ impl Serialize for TrustStore {
             .collect();
         let mut map = Map::new();
         map.insert("uriTrustInfo".into(), Value::Array(entries));
-        map.insert(
-            "acceptsOutOfWorkspaceFiles".into(),
-            Value::Bool(self.accepts_out_of_workspace_files),
-        );
-        if let Some(trusted) = self.is_empty_workspace_trusted {
-            map.insert("isEmptyWorkspaceTrusted".into(), Value::Bool(trusted));
-        }
+        let workspaces: Vec<Value> = self
+            .mementos
+            .iter()
+            .map(|(ws, m)| {
+                let mut entry = Map::new();
+                match ws {
+                    WorkspaceId::Folder(f) => {
+                        entry.insert("folder".into(), json!(f.to_string_lossy()))
+                    }
+                    WorkspaceId::EmptyWindow(id) => entry.insert("emptyWindow".into(), json!(id)),
+                };
+                if m.accepts_out_of_workspace_files {
+                    entry.insert("acceptsOutOfWorkspaceFiles".into(), Value::Bool(true));
+                }
+                if let Some(trusted) = m.is_empty_workspace_trusted {
+                    entry.insert("isEmptyWorkspaceTrusted".into(), Value::Bool(trusted));
+                }
+                Value::Object(entry)
+            })
+            .collect();
+        map.insert("workspaces".into(), Value::Array(workspaces));
         Value::Object(map).serialize(serializer)
     }
 }
@@ -186,7 +279,10 @@ impl<'de> Deserialize<'de> for TrustStore {
 
 impl TrustStore {
     /// Reads leniently: anything that is not an object is an empty store; an entry counts
-    /// only as `{"uri": <absolute path string>, "trusted": true}`.
+    /// only as `{"uri": <absolute path string>, "trusted": true}`, and a workspace's memento
+    /// only with an absolute `folder` or a non-empty `emptyWindow` id. The top-level
+    /// `acceptsOutOfWorkspaceFiles` and `isEmptyWorkspaceTrusted` of earlier versions were one
+    /// value for every workspace: they read as unset (the user is asked again).
     fn from_value(value: &Value) -> Self {
         let mut store = TrustStore::default();
         let Some(object) = value.as_object() else {
@@ -201,13 +297,37 @@ impl TrustStore {
                 .collect();
             store.set_trusted_paths(paths);
         }
-        store.accepts_out_of_workspace_files = object
-            .get("acceptsOutOfWorkspaceFiles")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        store.is_empty_workspace_trusted = object
-            .get("isEmptyWorkspaceTrusted")
-            .and_then(Value::as_bool);
+        for entry in object
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let folder = entry
+                .get("folder")
+                .and_then(Value::as_str)
+                .and_then(|f| normalize(Path::new(f)));
+            let empty = entry
+                .get("emptyWindow")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty());
+            let ws = match (folder, empty) {
+                (Some(f), None) => WorkspaceId::Folder(f),
+                (None, Some(id)) => WorkspaceId::EmptyWindow(id.to_string()),
+                _ => continue,
+            };
+            let accepts = entry
+                .get("acceptsOutOfWorkspaceFiles")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let empty_trusted = entry
+                .get("isEmptyWorkspaceTrusted")
+                .and_then(Value::as_bool);
+            store.update_memento(&ws, |m| {
+                m.accepts_out_of_workspace_files = accepts;
+                m.is_empty_workspace_trusted = empty_trusted;
+            });
+        }
         store
     }
 }

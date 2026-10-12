@@ -1,11 +1,19 @@
 //! The Workspace Trust store: longest-prefix matching, the empty window, the parent-folder
 //! rules and the lenient, fail-closed (de)serialisation.
-use nv_workspace::{Storage, TrustStore, trust::normalize};
+use nv_workspace::{Storage, TrustStore, WorkspaceId, trust::normalize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn p(s: &str) -> PathBuf {
     PathBuf::from(s)
+}
+
+fn empty(id: &str) -> WorkspaceId {
+    WorkspaceId::EmptyWindow(id.to_string())
+}
+
+fn folder(path: &str) -> WorkspaceId {
+    WorkspaceId::Folder(p(path))
 }
 
 fn store(paths: &[&str]) -> TrustStore {
@@ -50,7 +58,7 @@ fn a_folder_trusted_only_through_its_parent_cannot_be_distrusted_alone() {
     assert!(s.can_set_workspace_trust(&[p("/w")], None));
     assert!(!s.can_set_workspace_trust(&[p("/w")], Some(true)));
     assert!(!s.can_set_workspace_trust(&[p("/w")], Some(false)));
-    s.set_workspace_trust(&[p("/w")], false);
+    s.set_workspace_trust(&folder("/w"), false);
     assert!(!s.is_path_trusted(&p("/w/a")));
     // Untrusted: always settable.
     assert!(s.can_set_workspace_trust(&[p("/w/a")], None));
@@ -85,11 +93,18 @@ fn the_empty_window_uses_the_stored_value_then_the_startup_files_then_the_settin
     ];
     for (stored, files, setting, expected) in cases {
         let mut s = TrustStore::default();
-        s.is_empty_workspace_trusted = stored;
+        if let Some(stored) = stored {
+            s.set_workspace_trust(&empty("w1"), stored);
+        }
         assert_eq!(
-            s.empty_window_trusted(files, setting),
+            s.empty_window_trusted(Some("w1"), files, setting),
             expected,
             "{stored:?} {files:?} {setting}"
+        );
+        // A window without an id has no stored decision.
+        assert_eq!(
+            s.empty_window_trusted(None, files, setting),
+            files.unwrap_or(setting)
         );
     }
 }
@@ -98,10 +113,95 @@ fn the_empty_window_uses_the_stored_value_then_the_startup_files_then_the_settin
 fn the_empty_window_decision_is_stored_by_set_workspace_trust() {
     let mut s = TrustStore::default();
     assert!(s.can_set_workspace_trust(&[], None));
-    s.set_workspace_trust(&[], false);
-    assert_eq!(s.is_empty_workspace_trusted, Some(false));
-    s.set_workspace_trust(&[], true);
-    assert_eq!(s.is_empty_workspace_trusted, Some(true));
+    s.set_workspace_trust(&empty("w1"), false);
+    assert_eq!(s.stored_empty_window_trust("w1"), Some(false));
+    s.set_workspace_trust(&empty("w1"), true);
+    assert_eq!(s.stored_empty_window_trust("w1"), Some(true));
+}
+
+// P7C-FWB-1 (I3): the `workspaceTrust` memento is per workspace (WB 4449519, WORKSPACE scope).
+
+#[test]
+fn each_empty_window_keeps_its_own_decision() {
+    let mut s = TrustStore::default();
+    s.set_workspace_trust(&empty("w1"), false);
+    assert_eq!(s.stored_empty_window_trust("w1"), Some(false));
+    assert_eq!(
+        s.stored_empty_window_trust("w2"),
+        None,
+        "another window's decision"
+    );
+    assert!(s.empty_window_trusted(Some("w2"), None, true));
+}
+
+#[test]
+fn accepting_out_of_workspace_files_is_per_workspace() {
+    let mut s = store(&["/w"]);
+    s.set_accepts_out_of_workspace_files(&folder("/w/a"), true);
+    assert!(s.accepts_out_of_workspace_files(&folder("/w/a")));
+    assert!(!s.accepts_out_of_workspace_files(&folder("/w/b")));
+    assert!(!s.accepts_out_of_workspace_files(&empty("w1")));
+    // A folder is one workspace however its path is spelled.
+    assert!(s.accepts_out_of_workspace_files(&folder("/w/a/")));
+    // Becoming untrusted resets that workspace's flag only.
+    s.set_accepts_out_of_workspace_files(&folder("/w/b"), true);
+    s.set_paths_trust(&[p("/w/a"), p("/w/b")], true);
+    s.set_workspace_trust(&folder("/w/b"), false);
+    assert!(s.accepts_out_of_workspace_files(&folder("/w/a")));
+}
+
+#[test]
+fn the_global_values_of_earlier_versions_read_as_unset() {
+    let v = json!({
+        "uriTrustInfo": [],
+        "acceptsOutOfWorkspaceFiles": true,
+        "isEmptyWorkspaceTrusted": false,
+    });
+    let s: TrustStore = serde_json::from_value(v).unwrap();
+    assert!(!s.accepts_out_of_workspace_files(&folder("/w")));
+    assert_eq!(s.stored_empty_window_trust("w1"), None);
+    let out = serde_json::to_value(&s).unwrap();
+    assert!(out.get("acceptsOutOfWorkspaceFiles").is_none(), "{out}");
+    assert!(out.get("isEmptyWorkspaceTrusted").is_none(), "{out}");
+}
+
+#[test]
+fn the_mementos_round_trip_and_bad_entries_are_dropped() {
+    let mut s = TrustStore::default();
+    s.set_accepts_out_of_workspace_files(&folder("/w"), true);
+    s.set_workspace_trust(&empty("w1"), false);
+    s.set_workspace_trust(&empty("w2"), true);
+    s.set_accepts_out_of_workspace_files(&empty("w2"), true);
+    let back: TrustStore = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+    let v = json!({"workspaces": [
+        {"folder": "rel", "acceptsOutOfWorkspaceFiles": true},
+        {"emptyWindow": "", "isEmptyWorkspaceTrusted": true},
+        {"folder": "/a", "emptyWindow": "x", "acceptsOutOfWorkspaceFiles": true},
+        {"emptyWindow": 4},
+        "junk",
+        {"folder": "/b/", "acceptsOutOfWorkspaceFiles": "yes"},
+        {"emptyWindow": "w3", "isEmptyWorkspaceTrusted": true},
+    ]});
+    let s: TrustStore = serde_json::from_value(v).unwrap();
+    assert!(!s.accepts_out_of_workspace_files(&folder("/a")));
+    assert!(!s.accepts_out_of_workspace_files(&folder("/b")));
+    assert_eq!(s.stored_empty_window_trust("x"), None);
+    assert_eq!(s.stored_empty_window_trust("w3"), Some(true));
+}
+
+#[test]
+fn retaining_workspaces_drops_the_others_mementos() {
+    let mut s = TrustStore::default();
+    s.set_accepts_out_of_workspace_files(&folder("/gone"), true);
+    s.set_accepts_out_of_workspace_files(&folder("/kept"), true);
+    s.set_workspace_trust(&empty("old"), true);
+    s.set_workspace_trust(&empty("live"), false);
+    s.retain_workspaces(|ws| *ws == folder("/kept") || *ws == empty("live"));
+    assert!(!s.accepts_out_of_workspace_files(&folder("/gone")));
+    assert!(s.accepts_out_of_workspace_files(&folder("/kept")));
+    assert_eq!(s.stored_empty_window_trust("old"), None);
+    assert_eq!(s.stored_empty_window_trust("live"), Some(false));
 }
 
 #[test]
@@ -124,16 +224,22 @@ fn parent_folder_trust_trusts_the_parent_directory() {
 #[test]
 fn becoming_untrusted_resets_accepts_out_of_workspace_files() {
     let mut s = store(&["/w"]);
-    s.accepts_out_of_workspace_files = true;
-    s.set_workspace_trust(&[p("/w")], false);
-    assert!(!s.accepts_out_of_workspace_files);
+    s.set_accepts_out_of_workspace_files(&folder("/w"), true);
+    s.set_workspace_trust(&folder("/w"), false);
+    assert!(!s.accepts_out_of_workspace_files(&folder("/w")));
 
     // A parent entry keeps the folder trusted: the flag is left alone.
     let mut s = store(&["/w", "/w/a"]);
-    s.accepts_out_of_workspace_files = true;
-    s.set_workspace_trust(&[p("/w/a")], false);
+    s.set_accepts_out_of_workspace_files(&folder("/w/a"), true);
+    s.set_workspace_trust(&folder("/w/a"), false);
     assert!(s.is_path_trusted(&p("/w/a")));
-    assert!(s.accepts_out_of_workspace_files);
+    assert!(s.accepts_out_of_workspace_files(&folder("/w/a")));
+
+    // An empty window restricted by the user resets its own.
+    let mut s = TrustStore::default();
+    s.set_accepts_out_of_workspace_files(&empty("w1"), true);
+    s.set_workspace_trust(&empty("w1"), false);
+    assert!(!s.accepts_out_of_workspace_files(&empty("w1")));
 }
 
 #[test]
@@ -170,8 +276,11 @@ fn a_mistyped_trust_field_does_not_reject_the_rest_of_storage() {
         std::fs::write(&path, text).unwrap();
         let s = Storage::load(&path);
         assert_eq!(s.recent_folders, [p("/r")], "{text}");
-        assert!(!s.workspace_trust.accepts_out_of_workspace_files);
-        assert_eq!(s.workspace_trust.is_empty_workspace_trusted, None);
+        assert!(
+            !s.workspace_trust
+                .accepts_out_of_workspace_files(&folder("/a"))
+        );
+        assert_eq!(s.workspace_trust.stored_empty_window_trust("w1"), None);
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("storage.json");
@@ -207,8 +316,9 @@ fn storage_round_trips_the_trust_store_and_the_flags() {
     let mut s = Storage::default();
     s.workspace_trust
         .set_paths_trust(&[p("/w"), p("/x/y")], true);
-    s.workspace_trust.accepts_out_of_workspace_files = true;
-    s.workspace_trust.is_empty_workspace_trusted = Some(false);
+    s.workspace_trust
+        .set_accepts_out_of_workspace_files(&folder("/w"), true);
+    s.workspace_trust.set_workspace_trust(&empty("w1"), false);
     s.flags_mut(Path::new("/w")).trust_prompt_shown = true;
     s.flags_mut(Path::new("/w")).restricted_banner_dismissed = true;
     s.save(&path).unwrap();
@@ -217,15 +327,11 @@ fn storage_round_trips_the_trust_store_and_the_flags() {
     assert!(text.contains("\"acceptsOutOfWorkspaceFiles\""));
     assert_eq!(Storage::load(&path), s);
 
-    // `isEmptyWorkspaceTrusted` is omitted while unset.
+    // A workspace whose memento is unset has no entry.
     let mut unset = Storage::default();
     unset.workspace_trust.set_paths_trust(&[p("/w")], true);
     let json: Value = serde_json::from_str(&unset.to_json().unwrap()).unwrap();
-    assert!(
-        json["workspaceTrust"]
-            .get("isEmptyWorkspaceTrusted")
-            .is_none()
-    );
+    assert_eq!(json["workspaceTrust"]["workspaces"], json!([]));
 }
 
 #[test]

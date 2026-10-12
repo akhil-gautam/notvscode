@@ -9,6 +9,10 @@ use nv_shell::lsp::LspConfig;
 use nv_shell::trust::{
     OpenFilesTrust, StartupDecision, UntrustedFilesAction, startup_decision, untrusted_files_action,
 };
+use nv_workspace::{
+    WorkspaceId,
+    session::{WindowPlan, WindowSession},
+};
 use support::{Harness, fake::fake_launcher, git};
 
 use std::{
@@ -159,12 +163,14 @@ fn open_paths(h: &Harness, cx: &mut TestAppContext, paths: Vec<PathBuf>) {
     cx.run_until_parked();
 }
 
-fn accepted(cx: &mut TestAppContext) -> bool {
+/// Whether the folder `folder` accepts out-of-workspace files.
+fn accepted(cx: &mut TestAppContext, folder: &Path) -> bool {
+    let ws = WorkspaceId::Folder(folder.canonicalize().unwrap());
     cx.update(|cx| {
         nv_shell::folder::storage(cx)
             .unwrap()
             .workspace_trust
-            .accepts_out_of_workspace_files
+            .accepts_out_of_workspace_files(&ws)
     })
 }
 
@@ -496,8 +502,7 @@ fn choosing_open_in_new_window_opens_the_files_in_a_new_window(cx: &mut TestAppC
 
 /// The new window was opened for the files: they are its startup files, which decide its
 /// trust (VS Code's `_canonicalStartupFiles`, read with the new window's own empty memento),
-/// so it never sends them on to yet another window, even when an empty window's trust was
-/// stored as trusted.
+/// so it never sends them on to yet another window, whatever other empty windows decided.
 #[gpui::test]
 fn the_new_window_opens_the_files_it_was_opened_for_and_sends_them_nowhere_else(
     cx: &mut TestAppContext,
@@ -508,7 +513,8 @@ fn the_new_window_opens_the_files_it_was_opened_for_and_sends_them_nowhere_else(
     );
     cx.update(|cx| {
         nv_shell::folder::update_storage(cx, |s| {
-            s.workspace_trust.is_empty_workspace_trusted = Some(true)
+            s.workspace_trust
+                .set_workspace_trust(&WorkspaceId::EmptyWindow("other".into()), true)
         })
     });
     git::open_folder(&h, cx, &h.dir);
@@ -538,7 +544,7 @@ fn choosing_open_remembers_the_acceptance_and_the_checkbox_writes_the_setting(
     // Open, without the checkbox.
     press(&h, cx, "enter");
     assert_eq!(h.tabs(cx), 1);
-    assert!(accepted(cx));
+    assert!(accepted(cx, &h.dir));
     assert!(
         user_settings_text(&env)
             .get("security.workspace.trust.untrustedFiles")
@@ -587,8 +593,140 @@ fn cancel_opens_nothing_and_changes_nothing(cx: &mut TestAppContext) {
     press(&h, cx, "shift-tab space escape");
     assert!(!dialog_open(&h, cx));
     assert_eq!(h.tabs(cx), 0);
-    assert!(!accepted(cx));
+    assert!(!accepted(cx, &h.dir));
     assert_eq!(std::fs::read_to_string(env.settings_path()).unwrap(), "{}");
+}
+
+// P7C-FWB-1 (I3): `acceptsOutOfWorkspaceFiles` and `isEmptyWorkspaceTrusted` are kept per
+// workspace (the `workspaceTrust` memento is WORKSPACE scoped, WB 4449519).
+
+#[gpui::test]
+fn accepting_open_in_one_folder_leaves_another_folder_asking(cx: &mut TestAppContext) {
+    let (h, env) = window(cx, "{}");
+    // Both trusted: `c` through the harness's directory.
+    let c = h.dir.join("c");
+    std::fs::create_dir_all(&c).unwrap();
+    git::open_folder(&h, cx, &h.dir);
+    open_paths(&h, cx, vec![untrusted_file(&env)]);
+    assert!(dialog_open(&h, cx));
+    press(&h, cx, "enter");
+    assert!(accepted(cx, &h.dir));
+
+    open_folder(&h, cx, &c);
+    assert!(trusted(&h, cx));
+    assert!(!accepted(cx, &c));
+    let second = env.outside().join("second.txt");
+    std::fs::write(&second, "2\n").unwrap();
+    open_paths(&h, cx, vec![second.clone()]);
+    assert!(
+        dialog_open(&h, cx),
+        "the other folder has not accepted anything"
+    );
+    press(&h, cx, "escape");
+
+    // The first folder still has.
+    open_folder(&h, cx, &h.dir);
+    open_paths(&h, cx, vec![second]);
+    assert!(!dialog_open(&h, cx));
+}
+
+fn window_trusted(w: gpui::WindowHandle<nv_shell::Workbench>, cx: &mut TestAppContext) -> bool {
+    w.read_with(cx, |wb, _| wb.is_workspace_trusted()).unwrap()
+}
+
+fn open_window(
+    cx: &mut TestAppContext,
+    plan: WindowPlan,
+) -> gpui::WindowHandle<nv_shell::Workbench> {
+    let w = cx
+        .update(|cx| nv_shell::window::open_workbench_window(cx, plan, None))
+        .expect("a window");
+    cx.run_until_parked();
+    w
+}
+
+fn restored(id: &str) -> WindowPlan {
+    WindowPlan {
+        session: Some(WindowSession {
+            backup_id: id.into(),
+            ..Default::default()
+        }),
+        restore_editors: true,
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn restricting_one_empty_window_leaves_another_trusted(cx: &mut TestAppContext) {
+    let (h, _env) = window(cx, "{}");
+    assert!(trusted(&h, cx), "an empty window is trusted by default");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.set_workspace_trust(false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!trusted(&h, cx));
+
+    let other = open_window(cx, WindowPlan::default());
+    assert!(
+        window_trusted(other, cx),
+        "a new empty window has no decision"
+    );
+    assert!(!trusted(&h, cx), "the restricted window stays restricted");
+    let undecided = open_window(cx, restored("undecided"));
+    assert!(
+        window_trusted(undecided, cx),
+        "a saved empty window that decided nothing"
+    );
+
+    // A saved empty window comes back with its own decision.
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| {
+            s.workspace_trust
+                .set_workspace_trust(&WorkspaceId::EmptyWindow("saved".into()), false)
+        })
+    });
+    let saved = open_window(cx, restored("saved"));
+    assert!(!window_trusted(saved, cx));
+}
+
+#[gpui::test]
+fn the_mementos_of_workspaces_that_are_gone_are_pruned(cx: &mut TestAppContext) {
+    let (h, env) = window(cx, "{}");
+    let gone = env.outside().join("gone");
+    let folder = |p: &Path| WorkspaceId::Folder(p.to_path_buf());
+    let empty = |id: &str| WorkspaceId::EmptyWindow(id.into());
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| {
+            let t = &mut s.workspace_trust;
+            t.set_accepts_out_of_workspace_files(&folder(&gone), true);
+            t.set_accepts_out_of_workspace_files(&folder(&h.dir), true);
+            t.set_workspace_trust(&empty("closed"), true);
+            t.set_workspace_trust(&empty("saved"), false);
+            t.set_workspace_trust(&empty("last"), true);
+            s.session.windows.push(WindowSession {
+                backup_id: "saved".into(),
+                ..Default::default()
+            });
+            s.session.last_active = Some(WindowSession {
+                backup_id: "last".into(),
+                ..Default::default()
+            });
+        });
+        nv_shell::trust::prune_workspace_trust(cx);
+    });
+    let t = cx.update(|cx| {
+        nv_shell::folder::storage(cx)
+            .unwrap()
+            .workspace_trust
+            .clone()
+    });
+    assert!(!t.accepts_out_of_workspace_files(&folder(&gone)));
+    assert!(t.accepts_out_of_workspace_files(&folder(&h.dir)));
+    assert_eq!(t.stored_empty_window_trust("closed"), None);
+    assert_eq!(t.stored_empty_window_trust("saved"), Some(false));
+    assert_eq!(t.stored_empty_window_trust("last"), Some(true));
 }
 
 #[gpui::test]

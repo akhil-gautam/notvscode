@@ -390,6 +390,9 @@ impl Workbench {
         if let Some(folder) = ws.folder.as_ref().filter(|f| f.is_dir()) {
             let folder = folder.canonicalize().unwrap_or_else(|_| folder.clone());
             self.open_folder_now(folder, window, cx);
+        } else if self.folder.is_none() {
+            // The empty window is the saved one again: its own trust decision applies.
+            self.refresh_trust(window, cx);
         }
         self.apply_layout_state(&ws.layout);
         if let Some(level) = ws.zoom_level {

@@ -62,13 +62,14 @@ fn main() {
         // (the parity capture) writes none. Nothing is deleted here but folders that hold no
         // backup: a folder's backups wait until that folder is opened again, and a window
         // without a folder that left backups opens again, as VS Code's `BackupMainService`
-        // does (`getEmptyWindowBackups`).
+        // does (`getEmptyWindowBackups`). The trust mementos of workspaces that are gone go.
         if let Some(root) = nv_workspace::Storage::default_path()
             .and_then(|p| p.parent().map(|d| d.join("Backups")))
         {
             nv_shell::hot_exit::install_backups(cx, root, session_enabled(&env));
             if session_enabled(&env) {
                 nv_shell::hot_exit::prune_backups(cx);
+                nv_shell::trust::prune_workspace_trust(cx);
                 plans =
                     with_empty_window_backups(plans, nv_shell::hot_exit::empty_window_backups(cx));
             }
