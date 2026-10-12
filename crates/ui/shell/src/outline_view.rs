@@ -19,7 +19,7 @@ use gpui::{
 use nv_icons::{Icon, icon};
 use nv_lsp::lsp::{self, request::DocumentSymbolRequest};
 use nv_lsp::outline::{
-    FilterMode, KindFilter, OutlineState, Problems, SortBy, problem_badge, problems_in,
+    FilterMode, KindFilter, OutlineState, Problems, SortBy, problem_badge, problems_by_path,
     reveal_path, rows_with,
 };
 use nv_syntax::{Symbol, SymbolKind};
@@ -47,6 +47,14 @@ pub mod strings {
     pub const CONTAINS_PROBLEMS: &str = "Contains elements with problems";
     pub fn problems(count: u32) -> String {
         format!("{count} problems in this element")
+    }
+    /// The badge's title (`decoration.title`): the count's sentence, or the bubble's.
+    pub fn problem_title(count: u32) -> String {
+        match count {
+            0 => CONTAINS_PROBLEMS.to_string(),
+            1 => ONE_PROBLEM.to_string(),
+            n => problems(n),
+        }
     }
 }
 
@@ -542,7 +550,8 @@ impl Workbench {
             }
             _ => Vec::new(),
         };
-        let lookup = |range: Range<usize>| problems_in(&range, &markers);
+        let by_path = problems_by_path(&model.symbols, &markers);
+        let lookup = |path: &[usize]| by_path.get(path).copied();
         let mode = if self.outline.state.filter_on_type {
             FilterMode::Hide
         } else {
@@ -1060,8 +1069,14 @@ impl Workbench {
         let badge = row.problems.filter(|_| problem_badges).map(|p| {
             let c = problem_color.unwrap_or(fg);
             let c = if on_selection { fg } else { c };
+            let title = strings::problem_title(p.count);
             let base = div()
+                .id(("outline-badge", ix))
                 .debug_selector(move || format!("outline-badge-{ix}"))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| crate::code_actions::ReasonTip(title.clone()))
+                        .into()
+                })
                 .flex_none()
                 .ml_auto()
                 .pl(px(5.))

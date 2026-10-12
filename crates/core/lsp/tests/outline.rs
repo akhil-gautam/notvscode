@@ -2,7 +2,7 @@
 use nv_lsp::Severity;
 use nv_lsp::outline::{
     FilterMode, KIND_SETTINGS, KindFilter, OutlineState, Problems, SortBy, problem_badge,
-    problems_in, reveal_path, rows, rows_with, sort_children,
+    problems_by_path, reveal_path, rows, rows_with, sort_children,
 };
 use nv_syntax::{Symbol, SymbolKind};
 use std::collections::HashSet;
@@ -30,7 +30,7 @@ fn names(rows: &[nv_lsp::outline::Row]) -> Vec<String> {
         .collect()
 }
 
-fn none(_: std::ops::Range<usize>) -> Option<Problems> {
+fn none(_: &[usize]) -> Option<Problems> {
     None
 }
 
@@ -186,39 +186,80 @@ fn problem_badge_is_the_number_under_ten_else_plus_9() {
     assert_eq!(problem_badge(250), "+9");
 }
 
+fn count_and_top(
+    map: &std::collections::HashMap<Vec<usize>, Problems>,
+    path: &[usize],
+) -> Option<(u32, Severity)> {
+    map.get(path).map(|p| (p.count, p.top))
+}
+
 #[test]
-fn problems_count_the_intersecting_errors_and_warnings() {
-    let markers = vec![
-        (12..14, Severity::Warning),
-        (20..22, Severity::Error),
-        (45..46, Severity::Hint),
-        (120..121, Severity::Info),
-    ];
-    // Widget holds all three of the first; the hint and the info do not count.
-    assert_eq!(
-        problems_in(&(0..100), &markers),
-        Some(Problems {
-            count: 2,
-            top: Severity::Error,
-            deep: false
-        })
+fn a_symbols_problems_are_the_ones_its_children_did_not_claim() {
+    // class 0..100 { method 10..30, method 40..60 }, then a free function.
+    let class = sym(
+        "C",
+        SymbolKind::Class,
+        0..100,
+        vec![
+            sym("m1", SymbolKind::Method, 10..30, vec![]),
+            sym("m2", SymbolKind::Method, 40..60, vec![]),
+        ],
     );
-    assert_eq!(problems_in(&(10..30), &markers).map(|p| p.count), Some(2));
-    assert_eq!(problems_in(&(40..50), &markers), None);
-    assert_eq!(problems_in(&(110..150), &markers), None);
+    let tree = vec![class, sym("f", SymbolKind::Function, 100..120, vec![])];
+    // The parent's own error only.
+    let map = problems_by_path(&tree, &[(5..6, Severity::Error)]);
+    assert_eq!(count_and_top(&map, &[0]), Some((1, Severity::Error)));
+    assert_eq!(count_and_top(&map, &[0, 0]), None);
+    // A child's only: it counts, the parent claims none of its own and shows the bubble (0).
+    let map = problems_by_path(
+        &tree,
+        &[(12..14, Severity::Warning), (45..46, Severity::Error)],
+    );
+    assert_eq!(count_and_top(&map, &[0, 0]), Some((1, Severity::Warning)));
+    assert_eq!(count_and_top(&map, &[0, 1]), Some((1, Severity::Error)));
+    assert_eq!(count_and_top(&map, &[0]), Some((0, Severity::Error)));
+    // Both: the parent counts only what falls outside its children.
+    let map = problems_by_path(
+        &tree,
+        &[
+            (5..6, Severity::Warning),
+            (12..14, Severity::Warning),
+            (45..46, Severity::Error),
+        ],
+    );
+    assert_eq!(count_and_top(&map, &[0]), Some((1, Severity::Error)));
+    assert_eq!(count_and_top(&map, &[0, 0]), Some((1, Severity::Warning)));
+    // Hints and infos never count; a marker no symbol reaches is nobody's.
+    let map = problems_by_path(
+        &tree,
+        &[(12..14, Severity::Hint), (130..131, Severity::Error)],
+    );
+    assert!(map.is_empty());
     // Problems travel on the rows.
-    let t = tree();
+    let markers = [(12..14, Severity::Warning)];
+    let map = problems_by_path(&tree, &markers);
     let out = rows(
-        &t,
+        &tree,
         SortBy::Position,
         "",
         &HashSet::new(),
         &KindFilter::default(),
-        &|r| problems_in(&r, &markers),
+        &|p| map.get(p).copied(),
     );
-    assert_eq!(out[0].problems.map(|p| p.count), Some(2));
-    assert_eq!(out[1].problems.map(|p| p.top), Some(Severity::Error));
-    assert_eq!(out[3].problems, None);
+    assert_eq!(out[0].problems.map(|p| p.count), Some(0));
+    assert_eq!(out[1].problems.map(|p| p.count), Some(1));
+    assert_eq!(out[2].problems, None);
+}
+
+#[test]
+fn a_marker_goes_to_the_first_sibling_it_intersects() {
+    let tree = vec![
+        sym("a", SymbolKind::Function, 0..20, vec![]),
+        sym("b", SymbolKind::Function, 10..30, vec![]),
+    ];
+    let map = problems_by_path(&tree, &[(12..14, Severity::Error)]);
+    assert_eq!(count_and_top(&map, &[0]), Some((1, Severity::Error)));
+    assert_eq!(count_and_top(&map, &[1]), None);
 }
 
 #[test]

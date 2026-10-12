@@ -2,7 +2,7 @@
 //! built once per document version, with the view's state, filter and reveal behaviour.
 use crate::support;
 use gpui::TestAppContext;
-use nv_shell::outline_view::Source;
+use nv_shell::outline_view::{Source, strings};
 use support::{Harness, fake};
 
 const TEXT: &str = "struct Alpha\n    fn beta\nfn gamma\n";
@@ -100,6 +100,33 @@ fn a_documentsymbol_provider_registered_at_run_time_feeds_the_outline(cx: &mut T
     fake::until(cx, "server symbols", |cx| {
         source(&h, cx) == Some(Source::Server)
     });
+}
+
+#[gpui::test]
+fn a_parent_whose_problems_are_all_in_children_shows_the_bubble(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &[]);
+    let a = h.file("a.rs", "struct Alpha\n    fn beta error\nfn gamma\n");
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    let counts = |h: &Harness, cx: &mut TestAppContext| -> Vec<Option<u32>> {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.outline_rows()
+                    .into_iter()
+                    .map(|r| r.problems.map(|p| p.count))
+                    .collect()
+            })
+            .unwrap()
+    };
+    fake::until(cx, "the problem", |cx| {
+        counts(&h, cx).iter().any(Option::is_some)
+    });
+    // The method claims its error; the struct holds none of its own: the bubble (0).
+    assert_eq!(counts(&h, cx), [Some(0), Some(1), None]);
+    assert_eq!(strings::problem_title(0), "Contains elements with problems");
+    assert_eq!(strings::problem_title(1), "1 problem in this element");
+    assert_eq!(strings::problem_title(3), "3 problems in this element");
 }
 
 #[gpui::test]

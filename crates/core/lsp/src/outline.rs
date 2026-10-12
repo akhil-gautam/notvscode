@@ -7,7 +7,7 @@ use crate::fuzzy::{FuzzyOptions, fuzzy_score};
 use nv_syntax::{Symbol, SymbolKind};
 use serde_json::{Value, json};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// Where the state is kept (`wb.js`: `YAi.persist`).
@@ -119,16 +119,14 @@ impl KindFilter {
     }
 }
 
-/// The problems inside a symbol's range.
+/// The problems of a symbol (`OutlineElement.marker`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Problems {
-    /// The markers (errors and warnings) that intersect the symbol, those of its children
-    /// included.
+    /// The markers (errors and warnings) that intersect the symbol and that none of its
+    /// children claimed. A count of 0 draws the "contains elements with problems" dot.
     pub count: u32,
+    /// The worst severity of everything under the symbol, children included.
     pub top: Severity,
-    /// A count of 0 draws the "contains elements with problems" dot. The bundle's model
-    /// always counts the nested markers in the parent, so the model never produces it.
-    pub deep: bool,
 }
 
 pub struct Row<'a> {
@@ -194,7 +192,7 @@ pub fn rows<'a>(
     filter: &str,
     collapsed: &HashSet<Vec<usize>>,
     kinds: &KindFilter,
-    markers: &dyn Fn(Range<usize>) -> Option<Problems>,
+    markers: &dyn Fn(&[usize]) -> Option<Problems>,
 ) -> Vec<Row<'a>> {
     rows_with(
         symbols,
@@ -214,7 +212,7 @@ pub fn rows_with<'a>(
     mode: FilterMode,
     collapsed: &HashSet<Vec<usize>>,
     kinds: &KindFilter,
-    markers: &dyn Fn(Range<usize>) -> Option<Problems>,
+    markers: &dyn Fn(&[usize]) -> Option<Problems>,
 ) -> Vec<Row<'a>> {
     let mut out = Vec::new();
     let mut path = Vec::new();
@@ -265,7 +263,7 @@ fn level<'a>(
     mode: FilterMode,
     collapsed: &HashSet<Vec<usize>>,
     kinds: &KindFilter,
-    markers: &dyn Fn(Range<usize>) -> Option<Problems>,
+    markers: &dyn Fn(&[usize]) -> Option<Problems>,
     path: &mut Vec<usize>,
     out: &mut Vec<Row<'a>>,
 ) {
@@ -296,7 +294,7 @@ fn level<'a>(
             } else {
                 own.unwrap_or_default()
             },
-            problems: markers(s.range.clone()),
+            problems: markers(path.as_slice()),
         });
         if !s.children.is_empty() && (filtering || !collapsed.contains(path.as_slice())) {
             level(
@@ -315,27 +313,71 @@ fn level<'a>(
     }
 }
 
-/// The problems of a symbol from the file's markers, sorted by start: the errors and
-/// warnings whose range intersects `range` (`Range.areIntersecting`: touching ends count
-/// only when one is empty).
-pub fn problems_in(range: &Range<usize>, markers: &[(Range<usize>, Severity)]) -> Option<Problems> {
-    let mut count = 0u32;
-    let mut top: Option<Severity> = None;
-    for (r, sev) in markers {
-        if !matches!(sev, Severity::Error | Severity::Warning) {
-            continue;
-        }
-        let touches = r.start < range.end && range.start < r.end
-            || (r.start == r.end && r.start >= range.start && r.start <= range.end)
-            || (range.start == range.end && range.start >= r.start && range.start <= r.end);
-        if touches {
-            count += 1;
-            top = Some(top.map_or(*sev, |t| t.max(*sev)));
-        }
+fn intersects(range: &Range<usize>, r: &Range<usize>) -> bool {
+    r.start < range.end && range.start < r.end
+        || (r.start == r.end && r.start >= range.start && r.start <= range.end)
+        || (range.start == range.end && range.start >= r.start && range.start <= r.end)
+}
+
+/// `OutlineModel.updateMarker`: each symbol, depth first, claims the errors and warnings that
+/// intersect it and that no earlier symbol claimed; its children then claim theirs out of
+/// those. A symbol's count is what is left, its severity covers all it collected. The result
+/// is keyed by the symbol's path in the tree as it came.
+pub fn problems_by_path(
+    symbols: &[Symbol],
+    markers: &[(Range<usize>, Severity)],
+) -> HashMap<Vec<usize>, Problems> {
+    let mut left: Vec<(Range<usize>, Severity)> = markers
+        .iter()
+        .filter(|(_, sev)| matches!(sev, Severity::Error | Severity::Warning))
+        .cloned()
+        .collect();
+    left.sort_by_key(|(r, _)| (r.start, r.end));
+    let mut out = HashMap::new();
+    if left.is_empty() {
+        return out;
     }
-    top.map(|top| Problems {
-        count,
-        top,
-        deep: false,
-    })
+    let mut path = Vec::new();
+    for (i, s) in symbols.iter().enumerate() {
+        path.push(i);
+        claim(s, &mut left, &mut path, &mut out);
+        path.pop();
+    }
+    out
+}
+
+fn claim(
+    s: &Symbol,
+    left: &mut Vec<(Range<usize>, Severity)>,
+    path: &mut Vec<usize>,
+    out: &mut HashMap<Vec<usize>, Problems>,
+) {
+    // The first marker not before the symbol (by start, then end), one back when that one
+    // reaches into it.
+    let key = (s.range.start, s.range.end);
+    let mut n = left.partition_point(|(r, _)| (r.start, r.end) < key);
+    if n > 0 && intersects(&s.range, &left[n - 1].0) {
+        n -= 1;
+    }
+    let mut end = n;
+    let mut top: Option<Severity> = None;
+    while end < left.len() && intersects(&s.range, &left[end].0) {
+        top = Some(top.map_or(left[end].1, |t| t.max(left[end].1)));
+        end += 1;
+    }
+    let mut mine: Vec<_> = left.drain(n..end).collect();
+    for (i, c) in s.children.iter().enumerate() {
+        path.push(i);
+        claim(c, &mut mine, path, out);
+        path.pop();
+    }
+    if let Some(top) = top {
+        out.insert(
+            path.clone(),
+            Problems {
+                count: mine.len() as u32,
+                top,
+            },
+        );
+    }
 }
