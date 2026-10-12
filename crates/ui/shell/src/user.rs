@@ -69,6 +69,8 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
         }
         Err(err) => {
             tracing::warn!(path = %path.display(), %err, "cannot read user keybindings");
+            // Nothing is loaded now: the same text readable again is loaded again.
+            cx.set_global(LoadedKeybindingsText(None));
             return None;
         }
     };

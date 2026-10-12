@@ -484,3 +484,35 @@ fn the_catalog_lists_the_fixture_and_registered_commands(cx: &mut TestAppContext
     );
     assert!(rows.len() > 1500, "{}", rows.len());
 }
+
+/// C4 R2-2: a keybindings.json that cannot be read for a moment (permission denied) clears the
+/// user layer, and the same text readable again loads it again: the failed read records "no
+/// text", so the unchanged contents are not mistaken for what is loaded.
+#[gpui::test]
+fn a_transient_read_error_does_not_leave_the_user_keybindings_unloaded(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(cx);
+    let text = r#"[{ "key": "cmd+k cmd+9", "command": "workbench.action.togglePanel" }]"#;
+    let path = keybindings(&h, cx, Some(text));
+    // The keymap's bindings of the command: the default's and, while loaded, the user's.
+    let users = |_: &Harness, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            cx.global::<nv_shell::KeymapGlobal>()
+                .keymap
+                .bindings_for("workbench.action.togglePanel")
+                .iter()
+                .filter(|k| k.as_str() == "cmd+k cmd+9")
+                .count()
+        })
+    };
+    assert_eq!(users(&h, cx), 1);
+    let mode = |m: u32| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m));
+    mode(0o000).unwrap();
+    cx.update(nv_shell::user::simulate_keybindings_file_change);
+    cx.run_until_parked();
+    mode(0o644).unwrap();
+    assert_eq!(users(&h, cx), 0, "unreadable: the user layer is cleared");
+    cx.update(nv_shell::user::simulate_keybindings_file_change);
+    cx.run_until_parked();
+    assert_eq!(users(&h, cx), 1, "readable again: loaded again");
+}
