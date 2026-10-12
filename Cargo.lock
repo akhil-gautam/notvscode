@@ -4021,6 +4021,7 @@ dependencies = [
  "async-lsp",
  "blocking",
  "futures",
+ "globset",
  "lsp-types 0.97.0",
  "nv_fake_lsp",
  "nv_fs",

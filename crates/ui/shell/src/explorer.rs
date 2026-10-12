@@ -281,6 +281,7 @@ impl Workbench {
         // Open documents follow their files.
         self.check_documents_on_disk((!rescan).then_some(paths), window, cx);
         self.scm_files_changed(paths, rescan, window, cx);
+        self.lsp_files_changed(paths, window, cx);
         cx.notify();
     }
 

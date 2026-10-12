@@ -1,0 +1,315 @@
+//! What a language server registers at run time, the disk changes it is sent, and its
+//! Output channel.
+use crate::support;
+
+use gpui::TestAppContext;
+use nv_keymap::WhenExpr;
+use nv_lsp::lsp::ExecuteCommandParams;
+use nv_lsp::lsp::request::ExecuteCommand;
+use nv_output::{ChannelId, LogLevel};
+use nv_shell::palette_commands;
+use serde_json::{Value, json};
+use std::time::Duration;
+use support::fake::{ready, server_log, setup, until};
+
+/// The active document's server runs `command` (the fake registers or unregisters).
+fn server_runs(h: &support::Harness, cx: &mut TestAppContext, command: &str, args: Value) {
+    let request = h
+        .window
+        .update(cx, |wb, _, _| {
+            let id = wb.active_document().unwrap().id;
+            wb.server_for(id)
+                .unwrap()
+                .server
+                .request::<ExecuteCommand>(ExecuteCommandParams {
+                    command: command.into(),
+                    arguments: args.as_array().cloned().unwrap_or_default(),
+                    work_done_progress_params: Default::default(),
+                })
+        })
+        .unwrap();
+    futures::executor::block_on(request).expect("the fake runs it");
+}
+
+fn row_enabled(h: &support::Harness, cx: &mut TestAppContext, command: &str) -> bool {
+    let when = palette_commands::when_of(command).expect("the row has a clause");
+    WhenExpr::parse(when).unwrap().eval(&h.context(cx))
+}
+
+#[gpui::test]
+fn declaration_and_type_definition_rows_enable_with_the_provider_keys(cx: &mut TestAppContext) {
+    // A server with no static capabilities: only what it registers counts.
+    let h = setup(cx, &["--bare"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    assert!(!h.context_true(cx, "editorHasDeclarationProvider"));
+    assert!(!row_enabled(&h, cx, "editor.action.revealDeclaration"));
+    assert!(!row_enabled(&h, cx, "editor.action.goToTypeDefinition"));
+    server_runs(
+        &h,
+        cx,
+        "fake.register",
+        json!(["d", "textDocument/declaration", {"documentSelector": [{"language": "rust"}]}]),
+    );
+    until(cx, "the declaration key", |cx| {
+        h.context_true(cx, "editorHasDeclarationProvider")
+    });
+    assert!(row_enabled(&h, cx, "editor.action.revealDeclaration"));
+    assert!(!h.context_true(cx, "editorHasTypeDefinitionProvider"));
+    assert!(!row_enabled(&h, cx, "editor.action.goToTypeDefinition"));
+    // A registration for another language does not enable it.
+    server_runs(
+        &h,
+        cx,
+        "fake.register",
+        json!(["t", "textDocument/typeDefinition", {"documentSelector": [{"language": "go"}]}]),
+    );
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "editorHasTypeDefinitionProvider"));
+    server_runs(
+        &h,
+        cx,
+        "fake.register",
+        json!(["t2", "textDocument/typeDefinition", {"documentSelector": [{"pattern": "**/*.rs"}]}]),
+    );
+    until(cx, "the type definition key", |cx| {
+        h.context_true(cx, "editorHasTypeDefinitionProvider")
+    });
+    assert!(row_enabled(&h, cx, "editor.action.goToTypeDefinition"));
+    server_runs(
+        &h,
+        cx,
+        "fake.unregister",
+        json!(["d", "textDocument/declaration"]),
+    );
+    until(cx, "the declaration key to go", |cx| {
+        !h.context_true(cx, "editorHasDeclarationProvider")
+    });
+}
+
+fn channel_text(
+    h: &support::Harness,
+    cx: &mut TestAppContext,
+    id: &str,
+) -> Vec<(Option<LogLevel>, String)> {
+    h.window
+        .update(cx, |wb, _, _| {
+            let hub = wb.output_hub();
+            let hub = hub.lock().unwrap();
+            hub.get(&ChannelId(id.into()))
+                .map(|c| c.lines().map(|l| (l.level, l.text.clone())).collect())
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+/// Let the log poll run (its timer is the test clock's).
+fn poll(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn each_server_has_an_output_channel_with_its_stderr_and_log_messages(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--stderr", "booting up"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the channel's lines", |cx| {
+        poll(cx);
+        let lines = channel_text(&h, cx, "lsp:Fake");
+        lines.iter().any(|(l, t)| l.is_none() && t == "booting up")
+            && lines
+                .iter()
+                .any(|(l, t)| *l == Some(LogLevel::Debug) && t.contains("configuration"))
+    });
+    let (label, kind) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let hub = wb.output_hub();
+            let hub = hub.lock().unwrap();
+            let info = hub.info(&ChannelId("lsp:Fake".into())).unwrap().clone();
+            (info.label, info.kind)
+        })
+        .unwrap();
+    assert_eq!(label, "Fake");
+    assert_eq!(kind, nv_output::ChannelKind::Log);
+    // A line is copied once, however often the log is polled.
+    let count = channel_text(&h, cx, "lsp:Fake").len();
+    poll(cx);
+    poll(cx);
+    assert_eq!(channel_text(&h, cx, "lsp:Fake").len(), count);
+}
+
+#[gpui::test]
+fn restarting_a_server_keeps_its_channel(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--stderr", "booting up"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let booted = |cx: &mut TestAppContext| {
+        channel_text(&h, cx, "lsp:Fake")
+            .iter()
+            .filter(|(_, t)| t == "booting up")
+            .count()
+    };
+    until(cx, "the first boot line", |cx| {
+        poll(cx);
+        booted(cx) == 1
+    });
+    let first = h
+        .window
+        .update(cx, |wb, _, _| {
+            let id = wb.active_document().unwrap().id;
+            wb.server_for(id).unwrap().server.id()
+        })
+        .unwrap();
+    h.window
+        .update(cx, |wb, _, cx| wb.restart_language_servers(cx))
+        .unwrap();
+    until(cx, "the new server", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let id = wb.active_document().unwrap().id;
+                wb.server_for(id).is_some_and(|s| s.server.id() != first)
+            })
+            .unwrap()
+    });
+    // One channel, with the old server's line and the new one's.
+    until(cx, "both boot lines", |cx| {
+        poll(cx);
+        booted(cx) == 2
+    });
+    let channels = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.output_hub()
+                .lock()
+                .unwrap()
+                .registered()
+                .iter()
+                .filter(|i| i.id.0.starts_with("lsp:"))
+                .count()
+        })
+        .unwrap();
+    assert_eq!(channels, 1);
+    let _ = server_log(&h, cx);
+}
+
+fn watched(h: &support::Harness, cx: &mut TestAppContext) -> Vec<String> {
+    server_log(h, cx)
+        .into_iter()
+        .filter(|l| l.starts_with("watched "))
+        .collect()
+}
+
+fn disk_changed(h: &support::Harness, cx: &mut TestAppContext, paths: &[std::path::PathBuf]) {
+    let paths = paths.to_vec();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&paths, false, window, cx)
+        })
+        .unwrap();
+}
+
+fn queued(h: &support::Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, _| wb.lsp_watch_queued())
+        .unwrap()
+}
+
+#[gpui::test]
+fn disk_changes_reach_a_watching_server_in_one_debounced_batch(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--register-watch", "**/*.toml"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    let cargo = h.file("Cargo.toml", "[package]\n");
+    let other = h.file("notes.txt", "x\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the watchers", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let id = wb.active_document().unwrap().id;
+                wb.server_for(id)
+                    .is_some_and(|s| s.server.registrations().watcher_count() > 0)
+            })
+            .unwrap()
+    });
+    // A burst: queued, and nothing is sent before the debounce passes.
+    disk_changed(&h, cx, &[cargo.clone(), other.clone()]);
+    disk_changed(&h, cx, std::slice::from_ref(&cargo));
+    assert_eq!(queued(&h, cx), 2);
+    assert!(watched(&h, cx).is_empty());
+    cx.executor().advance_clock(Duration::from_millis(150));
+    until(cx, "the notification", |cx| !watched(&h, cx).is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    let lines = watched(&h, cx);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with("Cargo.toml"), "{lines:?}");
+    assert_eq!(queued(&h, cx), 0);
+}
+
+#[gpui::test]
+fn git_internals_and_watcher_excluded_folders_are_not_queued_for_the_servers(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &["--register-watch", "**"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    // `files.watcherExclude` applies under the window's folder.
+    support::git::open_folder(&h, cx, &h.dir);
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the watchers", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let id = wb.active_document().unwrap().id;
+                wb.server_for(id)
+                    .is_some_and(|s| s.server.registrations().watcher_count() > 0)
+            })
+            .unwrap()
+    });
+    let git = h.dir.join(".git").join("objects").join("ab");
+    let head = h.dir.join(".git").join("HEAD");
+    // `files.watcherExclude`'s default (the bundle's, which has no `node_modules`).
+    let module = h.dir.join(".hg").join("store").join("data");
+    disk_changed(&h, cx, &[git, head, module]);
+    assert_eq!(queued(&h, cx), 0, "neither .git nor .hg/store is queued");
+    disk_changed(&h, cx, &[h.dir.join("src.rs")]);
+    assert_eq!(queued(&h, cx), 1);
+}
+
+#[gpui::test]
+fn nothing_is_queued_when_no_server_watches_files(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let many: Vec<_> = (0..500).map(|i| h.dir.join(format!("f{i}.toml"))).collect();
+    disk_changed(&h, cx, &many);
+    assert_eq!(queued(&h, cx), 0);
+}
+
+#[gpui::test]
+fn the_queue_never_holds_more_than_its_bound(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--register-watch", "**/*.toml"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the watchers", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let id = wb.active_document().unwrap().id;
+                wb.server_for(id)
+                    .is_some_and(|s| s.server.registrations().watcher_count() > 0)
+            })
+            .unwrap()
+    });
+    let many: Vec<_> = (0..nv_lsp::watch::MAX_QUEUED + 500)
+        .map(|i| h.dir.join(format!("f{i}.toml")))
+        .collect();
+    disk_changed(&h, cx, &many);
+    assert_eq!(queued(&h, cx), nv_lsp::watch::MAX_QUEUED);
+}

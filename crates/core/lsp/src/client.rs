@@ -7,6 +7,7 @@
 //! requests are routed by method name and parsed here, so a malformed or unknown message is
 //! logged and skipped. When the connection ends (the server exited or crashed) the owner gets
 //! [`ServerEvent::Exited`] with the exit status and the end of stderr.
+use crate::dynamic::Registrations;
 use crate::launch::{Launcher, ServerCommand, Transport};
 use async_lsp::{AnyNotification, AnyRequest, ErrorCode, MainLoop, ResponseError, ServerSocket};
 use futures::{FutureExt, channel::oneshot};
@@ -134,6 +135,9 @@ pub enum ServerEvent {
     Progress(ProgressParams),
     /// `workspace/semanticTokens/refresh` and its siblings: the method name.
     Refresh(String),
+    /// `client/registerCapability` or `client/unregisterCapability` changed what the server
+    /// offers (see [`LanguageServer::registrations`]).
+    RegistrationsChanged,
     Request(ServerRequest),
     Exited(ExitInfo),
     /// Not from a server: the login shell's environment has been read (see
@@ -207,6 +211,7 @@ struct RouterState {
     events: Events,
     log: Log,
     folders: Vec<WorkspaceFolder>,
+    registrations: Arc<Mutex<Registrations>>,
     /// Keeps the loop's event channel open for as long as the loop runs.
     _socket: ServerSocket,
 }
@@ -217,24 +222,43 @@ impl RouterState {
     }
 }
 
+/// One line of a server's log: stderr (no level) or a `window/logMessage`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogLine {
+    pub level: Option<lsp_types::MessageType>,
+    pub text: String,
+}
+
+#[derive(Default)]
+struct LogRing {
+    lines: VecDeque<LogLine>,
+    /// Lines ever pushed, so a reader can ask for what came after the last it saw.
+    total: u64,
+}
+
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<VecDeque<String>>>);
+struct Log(Arc<Mutex<LogRing>>);
 
 impl Log {
-    fn push(&self, mut line: String) {
-        if line.len() > LOG_LINE_BYTES {
+    fn push(&self, line: String) {
+        self.push_at(None, line);
+    }
+
+    fn push_at(&self, level: Option<lsp_types::MessageType>, mut text: String) {
+        if text.len() > LOG_LINE_BYTES {
             let mut cut = LOG_LINE_BYTES;
-            while !line.is_char_boundary(cut) {
+            while !text.is_char_boundary(cut) {
                 cut -= 1;
             }
-            line.truncate(cut);
-            line.push_str("...");
+            text.truncate(cut);
+            text.push_str("...");
         }
-        let mut log = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if log.len() == LOG_LINES {
-            log.pop_front();
+        let mut ring = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if ring.lines.len() == LOG_LINES {
+            ring.lines.pop_front();
         }
-        log.push_back(line);
+        ring.lines.push_back(LogLine { level, text });
+        ring.total += 1;
     }
 }
 
@@ -248,6 +272,7 @@ pub struct LanguageServer {
     request_timeout_ms: Arc<std::sync::atomic::AtomicU64>,
     timers: crate::pending::Timers,
     log: Log,
+    registrations: Arc<Mutex<Registrations>>,
     child: Option<Arc<Mutex<nv_process::GroupChild>>>,
     stopping: Arc<Mutex<bool>>,
 }
@@ -314,12 +339,15 @@ impl LanguageServer {
         let router_events = events.clone();
         let router_log = log.clone();
         let folders = vec![folder.clone()];
+        let registrations = Arc::new(Mutex::new(Registrations::default()));
+        let router_registrations = registrations.clone();
         let (main_loop, socket) = MainLoop::new_client(move |socket| {
             router(RouterState {
                 id,
                 events: router_events,
                 log: router_log,
                 folders,
+                registrations: router_registrations,
                 _socket: socket,
             })
         });
@@ -334,6 +362,7 @@ impl LanguageServer {
         let handshake_events = events.clone();
         let thread_child = child.clone();
         let thread_stopping = stopping.clone();
+        let thread_registrations = registrations.clone();
         let name = options.name.clone();
         std::thread::Builder::new()
             .name(format!("lsp {name}"))
@@ -377,6 +406,8 @@ impl LanguageServer {
                 if let Some(err) = &error {
                     tracing::warn!(server = %name, %err, "language server connection failed");
                 }
+                // The connection is over: what the server registered goes with it.
+                lock_registrations(&thread_registrations).clear();
                 let code = thread_child.and_then(|c| reap(&c));
                 let requested = *thread_stopping.lock().unwrap_or_else(|e| e.into_inner());
                 // Give the stderr reader a moment to take the last lines.
@@ -400,6 +431,7 @@ impl LanguageServer {
             )),
             timers,
             log,
+            registrations,
             child,
             stopping,
         })
@@ -496,15 +528,41 @@ impl LanguageServer {
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .lines
             .iter()
-            .cloned()
+            .map(|l| l.text.clone())
             .collect()
+    }
+
+    /// The log lines after `cursor` (0 at first) that are still kept, and the cursor to
+    /// pass next time. Lines pushed out of the ring before they were read are gone.
+    pub fn log_since(&self, cursor: u64) -> (u64, Vec<LogLine>) {
+        let ring = self.log.0.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = ring.total.saturating_sub(cursor) as usize;
+        let skip = ring.lines.len().saturating_sub(fresh);
+        (ring.total, ring.lines.iter().skip(skip).cloned().collect())
+    }
+
+    /// What the server registered with `client/registerCapability`, as of now.
+    pub fn registrations(&self) -> Registrations {
+        lock_registrations(&self.registrations).clone()
+    }
+
+    /// Read the registrations without copying them.
+    pub fn with_registrations<R>(&self, f: impl FnOnce(&Registrations) -> R) -> R {
+        f(&lock_registrations(&self.registrations))
+    }
+
+    /// Whether a registration of `method` selects this document.
+    pub fn has_registration(&self, method: &str, uri: &lsp_types::Uri, language_id: &str) -> bool {
+        lock_registrations(&self.registrations).has(method, uri, language_id)
     }
 
     /// Stop the server in the background: `shutdown`, then `exit`, then kill it if it is
     /// still running after [`STOP_TIMEOUT`]. [`ServerEvent::Exited`] follows with
     /// `requested` set.
     pub fn stop(&self) {
+        lock_registrations(&self.registrations).clear();
         *self.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
         let socket = self.socket.clone();
         let (next_id, timers) = (self.next_id.clone(), self.timers.clone());
@@ -545,12 +603,17 @@ impl LanguageServer {
 
     /// Kill the process now (no `shutdown`).
     pub fn kill(&self) {
+        lock_registrations(&self.registrations).clear();
         *self.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
         if let Some(child) = &self.child {
             lock(child).kill();
         }
         let _ = self.socket.emit(Stop);
     }
+}
+
+fn lock_registrations(r: &Mutex<Registrations>) -> std::sync::MutexGuard<'_, Registrations> {
+    r.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn lock(
@@ -682,7 +745,7 @@ fn on_notification(state: &mut RouterState, n: AnyNotification) {
     let event = match method {
         "textDocument/publishDiagnostics" => parse(method, n.params).map(ServerEvent::Diagnostics),
         "window/logMessage" => parse::<LogMessageParams>(method, n.params).map(|p| {
-            state.log.push(p.message.clone());
+            state.log.push_at(Some(p.typ), p.message.clone());
             ServerEvent::Log(p)
         }),
         "window/showMessage" => parse(method, n.params).map(ServerEvent::ShowMessage),
@@ -748,9 +811,27 @@ fn on_request(state: &mut RouterState, r: AnyRequest) -> ReplyFuture {
             let folders = serde_json::to_value(&state.folders).unwrap_or(Value::Null);
             futures::future::ready(Ok(folders)).boxed()
         }
-        "window/workDoneProgress/create"
-        | "client/registerCapability"
-        | "client/unregisterCapability" => futures::future::ready(Ok(Value::Null)).boxed(),
+        "client/registerCapability" => {
+            let Some(params) = parse::<lsp_types::RegistrationParams>(&method, r.params) else {
+                return invalid(&method);
+            };
+            lock_registrations(&state.registrations).register(params.registrations);
+            state.send(ServerEvent::RegistrationsChanged);
+            futures::future::ready(Ok(Value::Null)).boxed()
+        }
+        "client/unregisterCapability" => {
+            // The specification spells the field `unregisterations`; some servers do not.
+            let ids: Vec<String> = ["unregisterations", "unregistrations"]
+                .iter()
+                .filter_map(|k| r.params.get(*k)?.as_array())
+                .flatten()
+                .filter_map(|u| Some(u.get("id")?.as_str()?.to_string()))
+                .collect();
+            lock_registrations(&state.registrations).unregister(&ids);
+            state.send(ServerEvent::RegistrationsChanged);
+            futures::future::ready(Ok(Value::Null)).boxed()
+        }
+        "window/workDoneProgress/create" => futures::future::ready(Ok(Value::Null)).boxed(),
         m if m.starts_with("workspace/") && m.ends_with("/refresh") => {
             state.send(ServerEvent::Refresh(method.clone()));
             futures::future::ready(Ok(Value::Null)).boxed()
@@ -821,6 +902,7 @@ pub fn client_capabilities() -> ClientCapabilities {
             "configuration": true,
             "workspaceFolders": true,
             "didChangeConfiguration": {"dynamicRegistration": true},
+            "didChangeWatchedFiles": {"dynamicRegistration": true, "relativePatternSupport": true},
             "symbol": {
                 "dynamicRegistration": false,
                 "symbolKind": {"valueSet": (1..=26).collect::<Vec<u32>>()},
@@ -863,8 +945,8 @@ pub fn client_capabilities() -> ClientCapabilities {
                 }
             },
             "definition": {"dynamicRegistration": false, "linkSupport": true},
-            "declaration": {"dynamicRegistration": false, "linkSupport": true},
-            "typeDefinition": {"dynamicRegistration": false, "linkSupport": true},
+            "declaration": {"dynamicRegistration": true, "linkSupport": true},
+            "typeDefinition": {"dynamicRegistration": true, "linkSupport": true},
             "implementation": {"dynamicRegistration": false, "linkSupport": true},
             "documentSymbol": {
                 "dynamicRegistration": true,

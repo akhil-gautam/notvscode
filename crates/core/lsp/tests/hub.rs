@@ -902,3 +902,132 @@ fn documents_are_keyed_by_the_cleaned_path_so_set_workspace_compares_like_with_l
     assert!(hub.document(&spelled).is_some(), "lookups clean too");
     hub.shutdown();
 }
+
+fn watched_lines(hub: &LspHub, p: &Path) -> Vec<String> {
+    hub.server_for(p)
+        .expect("server runs")
+        .server
+        .log()
+        .into_iter()
+        .filter(|l| l.starts_with("watched "))
+        .collect()
+}
+
+/// Wait until the server has registered its watchers.
+fn watching(hub: &mut LspHub, p: &Path) {
+    ready(hub, p);
+    pump(hub, "the watchers to register", |h, _| {
+        h.server_for(p)
+            .is_some_and(|s| !s.server.registrations().watchers().is_empty())
+    });
+}
+
+fn settle(hub: &mut LspHub, lines: usize, p: &Path) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while watched_lines(hub, p).len() < lines {
+        assert!(Instant::now() < deadline, "no watched line: {:?}", hub);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Anything extra would have arrived by now.
+    std::thread::sleep(Duration::from_millis(150));
+    watched_lines(hub, p)
+}
+
+#[test]
+fn an_external_change_to_a_watched_file_reaches_the_server_once() {
+    use nv_lsp::FileChangeKind;
+    // Two globs match the file; the server still gets one event for it.
+    let mut hub = hub(&[
+        "--register-watch",
+        "**/Cargo.toml",
+        "--register-watch",
+        "**/*.toml",
+    ]);
+    let a = path("a.fake");
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    watching(&mut hub, &a);
+    hub.files_changed(&[
+        (path("Cargo.toml"), FileChangeKind::Changed),
+        (path("notes.txt"), FileChangeKind::Changed),
+    ]);
+    let lines = settle(&mut hub, 1, &a);
+    assert_eq!(lines, vec!["watched 2 file:///ws/Cargo.toml".to_string()]);
+}
+
+#[test]
+fn files_in_dot_git_objects_are_not_sent() {
+    use nv_lsp::FileChangeKind;
+    let mut hub = hub(&["--register-watch", "**"]);
+    let a = path("a.fake");
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    watching(&mut hub, &a);
+    hub.files_changed(&[
+        (path(".git/objects/ab/cdef"), FileChangeKind::Created),
+        (path(".git/HEAD"), FileChangeKind::Changed),
+        (path("src/lib.rs"), FileChangeKind::Created),
+    ]);
+    let lines = settle(&mut hub, 1, &a);
+    assert_eq!(lines, vec!["watched 1 file:///ws/src/lib.rs".to_string()]);
+}
+
+#[test]
+fn a_server_that_registered_no_watcher_hears_nothing() {
+    use nv_lsp::FileChangeKind;
+    let mut hub = hub(&[]);
+    let a = path("a.fake");
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    ready(&mut hub, &a);
+    hub.files_changed(&[(path("Cargo.toml"), FileChangeKind::Changed)]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(watched_lines(&hub, &a).is_empty());
+}
+
+#[test]
+fn a_restarted_server_registers_again() {
+    use nv_lsp::FileChangeKind;
+    let mut hub = hub(&["--register-watch", "**/*.toml"]);
+    let a = path("a.fake");
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    watching(&mut hub, &a);
+    let old = hub.server_for(&a).unwrap().server.id();
+    hub.restart(None);
+    pump(&mut hub, "the new server", |h, _| {
+        h.server_for(&a).is_some_and(|s| {
+            s.server.id() != old && !s.server.registrations().watchers().is_empty()
+        })
+    });
+    hub.files_changed(&[(path("x.toml"), FileChangeKind::Changed)]);
+    assert_eq!(settle(&mut hub, 1, &a).len(), 1);
+}
+
+#[test]
+fn server_logs_are_taken_once_with_their_level() {
+    let mut hub = hub(&["--stderr", "starting up"]);
+    let a = path("a.fake");
+    hub.open(&a, "fake", &Rope::from_str("a"));
+    ready(&mut hub, &a);
+    hub.save(&a);
+    let saved = format!("saved {}", nv_lsp::path_to_uri(&a).as_str());
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !seen.iter().any(|l: &nv_lsp::ServerLog| l.text == saved) {
+        assert!(Instant::now() < deadline, "no log: {seen:?}");
+        seen.extend(hub.take_logs());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(seen.iter().all(|l| l.server == "Fake"));
+    assert!(
+        seen.iter()
+            .any(|l| l.text == "starting up" && l.level.is_none())
+    );
+    assert!(
+        seen.iter()
+            .any(|l| l.text == saved && l.level == Some(lsp::MessageType::LOG))
+    );
+    // Nothing is handed out twice.
+    assert!(hub.take_logs().iter().all(|l| l.text != saved));
+    // A server that goes away leaves its last lines for the owner.
+    hub.shutdown();
+    let _ = hub.take_logs();
+    assert!(hub.take_logs().is_empty());
+}

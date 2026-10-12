@@ -8,14 +8,16 @@ use crate::launch::Launcher;
 use crate::registry::{Registry, SearchPath};
 use crate::sync::content_changes;
 use crate::uri::{path_to_uri, uri_to_path};
+use crate::watch::{FileChangeKind, Watchers, did_change_watched_files};
 use lsp_types::{
     Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, ServerCapabilities, ShowMessageParams,
+    DidSaveTextDocumentParams, MessageType, ServerCapabilities, ShowMessageParams,
     TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncSaveOptions, Uri,
     VersionedTextDocumentIdentifier,
     notification::{
-        DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+        DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
+        DidSaveTextDocument,
     },
 };
 use nv_text::{ChangeSet, Rope};
@@ -123,6 +125,18 @@ struct Instance {
     crashes: Vec<Instant>,
     /// Since when no document uses the server (see [`LspHub::stop_idle`]).
     idle_since: Option<Instant>,
+    /// How much of the server's log the owner has taken (see [`LspHub::take_logs`]).
+    log_cursor: u64,
+    /// The compiled watchers, for the generation of the registrations they came from.
+    watch: Option<(u64, Watchers)>,
+}
+
+/// A line a server logged: its stderr (no level) or a `window/logMessage`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerLog {
+    pub server: String,
+    pub level: Option<MessageType>,
+    pub text: String,
 }
 
 /// What `textDocumentSync` asks for.
@@ -197,6 +211,8 @@ pub struct LspHub {
     /// Documents `set_workspace` dropped, for the owner to forget.
     dropped: Vec<PathBuf>,
     events: Vec<HubEvent>,
+    /// The last log lines of servers that went away, until the owner takes them.
+    left_logs: Vec<ServerLog>,
 }
 
 impl std::fmt::Debug for LspHub {
@@ -227,6 +243,7 @@ impl LspHub {
             root_trust: None,
             dropped: Vec::new(),
             events: Vec::new(),
+            left_logs: Vec::new(),
         }
     }
 
@@ -362,7 +379,8 @@ impl LspHub {
             .collect();
         for id in denied {
             if let Some(ix) = self.servers.iter().position(|i| i.server.id() == id) {
-                let old = self.servers.remove(ix);
+                let mut old = self.servers.remove(ix);
+                retire(&mut old, &mut self.left_logs);
                 old.server.stop();
                 self.events.push(HubEvent::Stopped {
                     server_id: old.server.id(),
@@ -624,7 +642,8 @@ impl LspHub {
                 .iter()
                 .position(|i| (i.spec, &i.root) == (key.0, &key.1))
             {
-                let old = self.servers.remove(ix);
+                let mut old = self.servers.remove(ix);
+                retire(&mut old, &mut self.left_logs);
                 old.server.stop();
                 self.events.push(HubEvent::Stopped {
                     server_id: old.server.id(),
@@ -699,6 +718,7 @@ impl LspHub {
                 return true;
             }
             tracing::info!(server = i.server.name(), "stopping an idle language server");
+            retire(i, &mut self.left_logs);
             i.server.stop();
             self.events.push(HubEvent::Stopped { server_id: id });
             stopped = true;
@@ -711,7 +731,8 @@ impl LspHub {
 
     /// Stop every server (the window closes).
     pub fn shutdown(&mut self) {
-        for instance in self.servers.drain(..) {
+        for mut instance in self.servers.drain(..) {
+            retire(&mut instance, &mut self.left_logs);
             instance.server.stop();
             self.events.push(HubEvent::Stopped {
                 server_id: instance.server.id(),
@@ -720,6 +741,67 @@ impl LspHub {
         for doc in self.documents.values_mut() {
             doc.server = None;
             doc.opened = false;
+        }
+    }
+
+    /// The lines the servers logged since the last call (and the last words of the ones
+    /// that went away), oldest first per server.
+    pub fn take_logs(&mut self) -> Vec<ServerLog> {
+        let mut out = std::mem::take(&mut self.left_logs);
+        for i in &mut self.servers {
+            let (cursor, lines) = i.server.log_since(i.log_cursor);
+            i.log_cursor = cursor;
+            out.extend(lines.into_iter().map(|l| ServerLog {
+                server: i.server.name().to_string(),
+                level: l.level,
+                text: l.text,
+            }));
+        }
+        out
+    }
+
+    /// Whether any running server asked to watch files (the owner need not queue disk
+    /// changes when none did).
+    pub fn watches_files(&self) -> bool {
+        self.servers.iter().any(|i| {
+            matches!(i.state, State::Running(_))
+                && i.server.with_registrations(|r| r.watcher_count() > 0)
+        })
+    }
+
+    /// Files changed on disk: tell each running server whose registered watchers match,
+    /// with one `workspace/didChangeWatchedFiles` per server. A server that registered no
+    /// watcher hears nothing.
+    pub fn files_changed(&mut self, events: &[(PathBuf, FileChangeKind)]) {
+        let events: Vec<(PathBuf, FileChangeKind)> = events
+            .iter()
+            .filter(|(p, _)| !crate::watch::in_dot_git(p))
+            .cloned()
+            .collect();
+        if events.is_empty() {
+            return;
+        }
+        let events = &events[..];
+        for i in &mut self.servers {
+            if !matches!(i.state, State::Running(_)) {
+                continue;
+            }
+            let generation = i.server.with_registrations(|r| r.generation());
+            if i.watch.as_ref().is_none_or(|(g, _)| *g != generation) {
+                let watchers = i
+                    .server
+                    .with_registrations(|r| Watchers::new(&r.watchers(), Some(i.root.as_path())));
+                i.watch = Some((generation, watchers));
+            }
+            let Some((_, watchers)) = &i.watch else {
+                continue;
+            };
+            if watchers.is_empty() {
+                continue;
+            }
+            if let Some(params) = did_change_watched_files(events, watchers) {
+                i.server.notify::<DidChangeWatchedFiles>(params);
+            }
         }
     }
 
@@ -754,7 +836,8 @@ impl LspHub {
                 self.events.push(HubEvent::CapabilitiesChanged);
             }
             ServerEvent::InitializeFailed(message) => {
-                let instance = self.servers.remove(ix);
+                let mut instance = self.servers.remove(ix);
+                retire(&mut instance, &mut self.left_logs);
                 instance.server.kill();
                 self.events.push(HubEvent::Stopped { server_id: id });
                 self.give_up(&instance, format!("{name} failed to start: {message}"));
@@ -788,6 +871,8 @@ impl LspHub {
                 });
             }
             ServerEvent::Progress(_) | ServerEvent::EnvironmentReady => {}
+            // What the documents' servers can do changed (a provider key may turn on).
+            ServerEvent::RegistrationsChanged => self.events.push(HubEvent::CapabilitiesChanged),
             ServerEvent::Refresh(method) => {
                 self.events.push(HubEvent::Refresh {
                     server: name,
@@ -802,6 +887,7 @@ impl LspHub {
             }
             ServerEvent::Exited(info) => {
                 let mut instance = self.servers.remove(ix);
+                retire(&mut instance, &mut self.left_logs);
                 for doc in self.documents.values_mut() {
                     if doc.server == Some(id) {
                         doc.opened = false;
@@ -1048,6 +1134,8 @@ impl LspHub {
                     state: State::Starting,
                     crashes: Vec::new(),
                     idle_since: None,
+                    log_cursor: 0,
+                    watch: None,
                 });
                 Some(id)
             }
@@ -1089,4 +1177,17 @@ fn incremental(
         cs.apply(&mut text).ok()?;
     }
     (text.len_bytes() == after.len_bytes()).then_some(events)
+}
+
+/// A server is going away: keep what it logged that the owner has not taken, and drop what
+/// it registered.
+fn retire(instance: &mut Instance, out: &mut Vec<ServerLog>) {
+    let (cursor, lines) = instance.server.log_since(instance.log_cursor);
+    instance.log_cursor = cursor;
+    out.extend(lines.into_iter().map(|l| ServerLog {
+        server: instance.server.name().to_string(),
+        level: l.level,
+        text: l.text,
+    }));
+    instance.watch = None;
 }

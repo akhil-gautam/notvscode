@@ -703,3 +703,105 @@ fn what_a_server_started_is_killed_with_it() {
         );
     }
 }
+
+fn registered(rx: &common::Events) {
+    wait_for(rx, "a registration", |e| {
+        matches!(e, ServerEvent::RegistrationsChanged)
+    });
+}
+
+#[test]
+fn the_client_answers_register_capability_with_null_and_remembers_it() {
+    let (server, rx) = start(&["--register-watch", "**/*.rs"]);
+    initialized(&rx);
+    registered(&rx);
+    // The fake logs once its request was answered (with a result, not an error).
+    log_has(&server, "registration answered");
+    let watchers = server.registrations().watchers().len();
+    assert_eq!(watchers, 1);
+    let u = uri();
+    server.with_registrations(|r| assert!(!r.has("textDocument/declaration", &u, "fake")));
+}
+
+fn execute(server: &LanguageServer, command: &str, arguments: serde_json::Value) {
+    block_on(
+        server.request::<request::ExecuteCommand>(lsp::ExecuteCommandParams {
+            command: command.into(),
+            arguments: arguments.as_array().cloned().unwrap_or_default(),
+            work_done_progress_params: Default::default(),
+        }),
+    )
+    .expect("the fake runs it");
+}
+
+#[test]
+fn unregister_capability_forgets_it() {
+    let (server, rx) = start(&[]);
+    initialized(&rx);
+    let u = uri();
+    execute(
+        &server,
+        "fake.register",
+        json!(["d1", "textDocument/declaration", {"documentSelector": [{"language": "fake"}]}]),
+    );
+    registered(&rx);
+    assert!(server.has_registration("textDocument/declaration", &u, "fake"));
+    assert!(!server.has_registration("textDocument/declaration", &u, "rust"));
+    execute(
+        &server,
+        "fake.unregister",
+        json!(["d1", "textDocument/declaration"]),
+    );
+    registered(&rx);
+    assert!(!server.has_registration("textDocument/declaration", &u, "fake"));
+    assert!(server.registrations().is_empty());
+}
+
+#[test]
+fn registrations_are_freed_when_the_server_stops() {
+    let (server, rx) = start(&["--register-watch", "**/*.rs"]);
+    initialized(&rx);
+    registered(&rx);
+    assert_eq!(server.registrations().len(), 1);
+    server.stop();
+    assert!(server.registrations().is_empty());
+}
+
+#[test]
+fn capabilities_advertise_didchangewatchedfiles() {
+    let caps = serde_json::to_value(nv_lsp::client::client_capabilities()).unwrap();
+    assert_eq!(
+        caps["workspace"]["didChangeWatchedFiles"],
+        json!({"dynamicRegistration": true, "relativePatternSupport": true})
+    );
+    assert_eq!(
+        caps["textDocument"]["declaration"]["dynamicRegistration"],
+        true
+    );
+    assert_eq!(
+        caps["textDocument"]["typeDefinition"]["dynamicRegistration"],
+        true
+    );
+}
+
+#[test]
+fn log_since_returns_each_line_once_with_its_level() {
+    let (server, rx) = start(&["--stderr", "boot message"]);
+    initialized(&rx);
+    execute(
+        &server,
+        "fake.register",
+        json!(["x", "textDocument/rename", {}]),
+    );
+    log_has(&server, "registration answered");
+    let (cursor, lines) = server.log_since(0);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.text == "boot message" && l.level.is_none())
+    );
+    assert!(lines.iter().any(|l| l.level == Some(lsp::MessageType::LOG)));
+    let (again, none) = server.log_since(cursor);
+    assert_eq!(again, cursor);
+    assert!(none.is_empty());
+}

@@ -54,6 +54,7 @@ mod large_file_notice;
 mod layout;
 mod list_views;
 mod lsp;
+mod lsp_dynamic;
 mod markers;
 mod menu_bar;
 mod menus;

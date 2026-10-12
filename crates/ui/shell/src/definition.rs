@@ -214,7 +214,7 @@ impl Workbench {
         let doc = self.doc(id).filter(|d| !d.loading)?;
         let path = doc.path.clone()?;
         let server = self.server_for(id)?;
-        if !kind.supported(server.capabilities) {
+        if !self.goto_supported(kind, id) {
             return None;
         }
         let editor = view.read(cx).editor();

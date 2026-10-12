@@ -48,6 +48,8 @@ pub mod large_file;
 pub mod layout;
 pub mod lists;
 pub mod lsp;
+mod lsp_files;
+pub mod lsp_providers;
 pub mod markdown_view;
 pub mod marker_widget;
 pub mod menu_table;

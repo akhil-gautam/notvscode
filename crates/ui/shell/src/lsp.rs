@@ -60,15 +60,18 @@ pub struct LspState {
     pub(crate) root_trust: crate::trust::RootTrustState,
     pub diagnostics: DiagnosticStore,
     /// The documents the hub has, and the path it has each under.
-    open: HashMap<DocId, PathBuf>,
+    pub(crate) open: HashMap<DocId, PathBuf>,
     /// The servers whose program is not installed (each covers several languages).
     missing: HashSet<String>,
     /// The document whose Format Document waits for its server to finish starting.
     pub(crate) format_when_ready: Option<DocId>,
     /// Workspace edits from the servers and the editor features, one at a time.
     pub(crate) edits: crate::workspace_edit::EditQueue,
+    /// Disk changes on their way to the servers.
+    pub(crate) watch: crate::lsp_files::WatchState,
     _pump: Task<()>,
     _idle: Task<()>,
+    _logs: Task<()>,
 }
 
 impl Drop for LspState {
@@ -118,6 +121,18 @@ impl LspState {
                 }
             }
         });
+        // What the servers log goes to their Output channels.
+        let logs = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::lsp_files::LOG_POLL)
+                    .await;
+                let live = update_workbench(&this, cx, |wb, _, cx| wb.lsp_pull_logs(cx)).await;
+                if live.is_none() {
+                    break;
+                }
+            }
+        });
         Some(Self {
             hub,
             root_trust,
@@ -126,8 +141,10 @@ impl LspState {
             missing: HashSet::new(),
             format_when_ready: None,
             edits: Default::default(),
+            watch: Default::default(),
             _pump: pump,
             _idle: idle,
+            _logs: logs,
         })
     }
 }
@@ -395,6 +412,7 @@ impl Workbench {
     }
 
     pub(crate) fn lsp_drain(&mut self, cx: &mut Context<Self>) {
+        self.lsp_pull_logs(cx);
         let Some(lsp) = &mut self.lsp else { return };
         let events = lsp.hub.take_events();
         if events.is_empty() {
@@ -662,7 +680,9 @@ impl Workbench {
     /// The focused editor's `editorHas*Provider` keys.
     pub(crate) fn write_lsp_context(&self, id: DocId, keys: &mut ContextKeys) {
         let caps = self.server_for(id).map(|s| s.capabilities);
-        for (key, value) in provider_keys(caps) {
+        let keys_now =
+            crate::lsp_providers::provider_keys_with(caps, |m| self.server_registered(id, m));
+        for (key, value) in keys_now {
             keys.set_bool(key, value);
         }
     }

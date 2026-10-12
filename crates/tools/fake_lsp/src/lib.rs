@@ -93,6 +93,10 @@ pub struct Options {
     /// `--lf-edits`: whole-document formatting is written with `\n` line endings, as gopls
     /// and pyright do whatever the file uses.
     pub lf_edits: bool,
+    /// `--register-watch GLOB`: after `initialized` the server registers a
+    /// `workspace/didChangeWatchedFiles` watcher for that glob (repeatable). Each
+    /// notification it then gets is logged as "watched TYPE URI".
+    pub watch_globs: Vec<String>,
 }
 
 impl Options {
@@ -121,6 +125,7 @@ impl Options {
                     o.shutdown_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
                 "--lf-edits" => o.lf_edits = true,
+                "--register-watch" => o.watch_globs.extend(it.next().map(str::to_string)),
                 "--never-answer" => o.never.extend(it.next().map(str::to_string)),
                 "--log-requests" => o.logged.extend(it.next().map(str::to_string)),
                 "--extra-actions" => {
@@ -249,6 +254,8 @@ enum Flow {
 /// What a request the server sent is for.
 enum Pending {
     Configuration,
+    /// A `client/registerCapability` or `client/unregisterCapability`; its answer is logged.
+    Registration,
     /// Reply to this `workspace/executeCommand` once the client applied the edit.
     ApplyEdit(Value),
 }
@@ -325,6 +332,7 @@ impl<W: Write> Server<W> {
                 let value = result.unwrap_or(Value::Null);
                 self.log(format!("configuration: {value}"))
             }
+            Some(Pending::Registration) => self.log("registration answered".to_string()),
             Some(Pending::ApplyEdit(command_id)) => {
                 let applied = result
                     .as_ref()
@@ -344,6 +352,21 @@ impl<W: Write> Server<W> {
                 return Ok(Flow::Continue);
             }
             "initialized" => {
+                if !self.options.watch_globs.is_empty() {
+                    let watchers: Vec<Value> = self
+                        .options
+                        .watch_globs
+                        .iter()
+                        .map(|g| json!({"globPattern": g}))
+                        .collect();
+                    self.request(
+                        "client/registerCapability",
+                        json!({"registrations": [{"id": "fake-watch",
+                            "method": "workspace/didChangeWatchedFiles",
+                            "registerOptions": {"watchers": watchers}}]}),
+                        Pending::Registration,
+                    )?;
+                }
                 self.request(
                     "workspace/configuration",
                     json!({"items": [{"section": "fake"}]}),
@@ -410,6 +433,16 @@ impl<W: Write> Server<W> {
                         "textDocument/publishDiagnostics",
                         json!({"uri": uri, "diagnostics": []}),
                     )?;
+                }
+            }
+            "workspace/didChangeWatchedFiles" => {
+                let changes = params["changes"].as_array().cloned().unwrap_or_default();
+                for c in changes {
+                    self.log(format!(
+                        "watched {} {}",
+                        c["type"],
+                        c["uri"].as_str().unwrap_or_default()
+                    ))?;
                 }
             }
             "textDocument/didSave" => {
@@ -520,6 +553,27 @@ impl<W: Write> Server<W> {
     }
 
     fn execute_command(&mut self, id: &Value, params: Value) -> io::Result<Flow> {
+        // `fake.register [id, method, options]` and `fake.unregister [id, method]`: the
+        // server registers or unregisters a capability at run time.
+        if params["command"] == "fake.register" || params["command"] == "fake.unregister" {
+            let args = &params["arguments"];
+            if params["command"] == "fake.register" {
+                self.request(
+                    "client/registerCapability",
+                    json!({"registrations": [{"id": args[0], "method": args[1],
+                        "registerOptions": args[2]}]}),
+                    Pending::Registration,
+                )?;
+            } else {
+                self.request(
+                    "client/unregisterCapability",
+                    json!({"unregisterations": [{"id": args[0], "method": args[1]}]}),
+                    Pending::Registration,
+                )?;
+            }
+            self.reply(id, Value::Null)?;
+            return Ok(Flow::Continue);
+        }
         if params["command"] != "fake.applyEdit" {
             self.reply_error(id, -32602, "unknown command")?;
             return Ok(Flow::Continue);
@@ -563,7 +617,7 @@ impl<W: Write> Server<W> {
                 "codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source"],
                 "resolveProvider": true
             },
-            "executeCommandProvider": {"commands": ["fake.applyEdit"]},
+            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister"]},
             "semanticTokensProvider": {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}

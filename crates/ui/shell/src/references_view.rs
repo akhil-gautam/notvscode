@@ -236,8 +236,8 @@ impl Workbench {
             .documents
             .iter()
             .find(|d| !d.loading && d.path.as_deref() == Some(path.as_path()))
+            .filter(|d| self.goto_supported(kind, d.id))
             .and_then(|d| self.server_for(d.id))
-            .filter(|s| kind.supported(s.capabilities))
             .map(|s| {
                 kind.view_request(
                     s.server,
