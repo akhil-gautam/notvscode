@@ -194,11 +194,16 @@ impl Workbench {
             self.quick_diffs.originals.get(&id).cloned()
         };
         let epoch = self.quick_diffs.bump(id);
-        let scope = self.git_log_scope();
+        // Only a read runs git, so only a read needs the log scope (and the settings behind it).
+        let scope = known.is_none().then(|| self.git_log_scope());
         let task = cx.background_executor().spawn(async move {
             let opened = opened.unwrap_or_else(|| path.clone());
             let originals = known.unwrap_or_else(|| {
-                scope.run(|| Originals::read(&repo, &path, &opened, conflicted, staged))
+                let read = || Originals::read(&repo, &path, &opened, conflicted, staged);
+                match &scope {
+                    Some(scope) => scope.run(read),
+                    None => read(),
+                }
             });
             let marks = originals.marks(&text);
             (originals, marks)
