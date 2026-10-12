@@ -47,7 +47,13 @@ fn main() {
             nv_shell::load_user_settings(cx, path);
         }
         if let Some(path) = nv_workspace::Storage::default_path() {
-            nv_shell::load_storage(cx, path);
+            // The parity capture may run beside the user's notvscode: it reads the state and
+            // writes none of it.
+            if std::env::var_os(nv_window::BOUNDS_ENV).is_some() {
+                nv_shell::folder::load_storage_read_only(cx, path);
+            } else {
+                nv_shell::load_storage(cx, path);
+            }
         }
 
         // Which windows open: the command line and the saved session (`window.restoreWindows`).

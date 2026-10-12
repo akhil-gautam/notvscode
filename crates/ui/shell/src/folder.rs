@@ -82,6 +82,17 @@ pub fn load_storage(cx: &mut App, path: PathBuf) {
     });
 }
 
+/// [`load_storage`] for the parity capture (`NOTVSCODE_WINDOW_BOUNDS`), which may run beside
+/// the user's notvscode: the state is read, and every change stays in memory.
+pub fn load_storage_read_only(cx: &mut App, path: PathBuf) {
+    let data = Storage::load(&path);
+    cx.set_global(StorageGlobal {
+        path: None,
+        data,
+        writer: Arc::default(),
+    });
+}
+
 /// The remembered state (empty and in memory until [`load_storage`]).
 pub fn storage(cx: &App) -> Option<&Storage> {
     cx.try_global::<StorageGlobal>().map(|s| &s.data)

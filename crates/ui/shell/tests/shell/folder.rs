@@ -318,6 +318,34 @@ fn storage_is_written_in_the_background_latest_state_last(cx: &mut TestAppContex
     assert_eq!(nv_workspace::Storage::load(&storage).recent_files, vec![a]);
 }
 
+/// The parity capture (`NOTVSCODE_WINDOW_BOUNDS`) reads `storage.json` and never writes it: a
+/// running notvscode beside it keeps its state.
+#[gpui::test]
+fn a_read_only_storage_is_read_and_never_written(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let storage = h.dir.join("state").join("storage.json");
+    let a = h.dir.join("a.md");
+    let mut saved = nv_workspace::Storage::default();
+    saved.add_recent_file(a.clone());
+    saved.save(&storage).unwrap();
+    let before = std::fs::read_to_string(&storage).unwrap();
+    let p = storage.clone();
+    cx.update(|cx| nv_shell::folder::load_storage_read_only(cx, p));
+    let b = h.dir.join("b.md");
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, |s| s.add_recent_file(b.clone()));
+        nv_shell::folder::flush_storage(cx);
+    });
+    cx.run_until_parked();
+    let recent = cx.update(|cx| nv_shell::folder::storage(cx).unwrap().recent_files.clone());
+    assert_eq!(recent, vec![b, a], "read, and changed in memory");
+    assert_eq!(
+        std::fs::read_to_string(&storage).unwrap(),
+        before,
+        "never written"
+    );
+}
+
 #[gpui::test]
 fn broken_workspace_settings_say_so_in_the_status_bar(cx: &mut TestAppContext) {
     let h = setup(cx);
