@@ -10,7 +10,7 @@ use crate::{
     settings_editor::{SettingsEditor, SettingsFocus},
     workbench::Workbench,
 };
-use gpui::{App, Context, Entity, Window};
+use gpui::{App, Context, Entity, Window, WindowHandle};
 use nv_command::Registry;
 use nv_palette::QuickPickItem;
 use nv_settings::editor_model::{Scope, default_settings_text};
@@ -512,7 +512,7 @@ impl Workbench {
             cx.notify();
             return Err(err);
         }
-        if let Some(id) = self.dirty_settings_document(&path, cx) {
+        if let Some((owner, id)) = self.dirty_settings_document(&path, cx) {
             match policy {
                 DirtyPolicy::Refuse => {
                     let err = text(EditError::Dirty);
@@ -520,9 +520,25 @@ impl Workbench {
                     return Err(err);
                 }
                 DirtyPolicy::Save => {
-                    let saved = self.save_document(id, false, window, cx);
+                    let here = owner
+                        .is_none()
+                        .then(|| self.save_document(id, false, window, cx));
                     let change = change.clone();
                     cx.spawn_in(window, async move |this, cx| {
+                        let saved = match (here, owner) {
+                            (Some(saved), _) => saved,
+                            // Saved by the window that has it open.
+                            (None, Some(owner)) => {
+                                let save = owner.update(cx, |wb, window, cx| {
+                                    wb.save_document(id, false, window, cx)
+                                });
+                                match save {
+                                    Ok(saved) => saved,
+                                    Err(_) => return,
+                                }
+                            }
+                            (None, None) => return,
+                        };
                         // A failed save shows its own error.
                         if !saved.await {
                             return;
@@ -574,19 +590,36 @@ impl Workbench {
         self.write_setting(Scope::User, &change, DirtyPolicy::Refuse, window, cx)
     }
 
-    /// The document of the settings file at `path` when it is open with unsaved changes.
+    /// The document of the settings file at `path` when it is open with unsaved changes, in
+    /// this window (`None`) or in another window of the process (FWC-m1: one process holds
+    /// every window, so none writes under another's unsaved text).
     pub(crate) fn dirty_settings_document(
         &self,
         path: &std::path::Path,
         cx: &App,
-    ) -> Option<DocId> {
+    ) -> Option<(Option<WindowHandle<Workbench>>, DocId)> {
         let key = crate::documents::dedupe_key(path);
-        self.documents
-            .iter()
-            .find(|d| {
-                (d.path.as_deref() == Some(path) || d.key.as_ref() == Some(&key)) && d.is_dirty(cx)
+        let dirty_in = |wb: &Workbench| {
+            wb.documents
+                .iter()
+                .find(|d| {
+                    (d.path.as_deref() == Some(path) || d.key.as_ref() == Some(&key))
+                        && d.is_dirty(cx)
+                })
+                .map(|d| d.id)
+        };
+        if let Some(id) = dirty_in(self) {
+            return Some((None, id));
+        }
+        let me = self.window.window_id();
+        cx.windows()
+            .into_iter()
+            .filter(|w| w.window_id() != me)
+            .filter_map(|w| w.downcast::<Workbench>())
+            .find_map(|w| {
+                let id = dirty_in(w.read(cx).ok()?)?;
+                Some((Some(w), id))
             })
-            .map(|d| d.id)
     }
 
     /// Error 9 (`onConfigurationFileDirtyError`, WB 18939000): the message with "Save and

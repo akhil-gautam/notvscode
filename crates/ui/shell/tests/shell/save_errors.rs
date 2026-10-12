@@ -143,6 +143,47 @@ fn toggle_auto_save_with_a_dirty_settings_file_is_refused_with_save_and_retry(
     assert!(!h.edited(cx), "the document holds what was written");
 }
 
+/// FWC-m1: the dirty check covers every window of the process. settings.json with unsaved
+/// changes in window B refuses Toggle Auto Save in window A with error 9.
+#[gpui::test]
+fn toggle_auto_save_is_refused_while_another_window_has_settings_json_dirty(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let path = user_file(&h, cx, "{\n}\n");
+    let b = cx
+        .update(|cx| nv_shell::window::open_new_window(cx, None))
+        .unwrap();
+    cx.run_until_parked();
+    let p = path.clone();
+    b.update(cx, |wb, window, cx| wb.open_path(p, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    b.update(cx, |wb, _, cx| {
+        let view = wb.active_view().unwrap();
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |ed| {
+                ed.apply_edits(&[nv_text::TextEdit {
+                    range: 0..0,
+                    new_text: "// unsaved\n".into(),
+                }])
+                .unwrap()
+            })
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    run(&h, cx, "workbench.action.toggleAutoSave");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n}\n");
+    let shown = toasts(&h, cx);
+    assert!(
+        shown.iter().any(|(_, text, buttons)| text
+            == "Unable to write into user settings because the file has unsaved changes. Please save the user settings file first and then try again."
+            && buttons == &["Save and Retry", "Open Settings"]),
+        "{shown:?}"
+    );
+}
+
 #[gpui::test]
 fn revert_file_discards_edits_and_reloads_disk_text(cx: &mut TestAppContext) {
     let h = setup(cx);

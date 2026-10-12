@@ -182,6 +182,58 @@ fn a_change_with_a_dirty_settings_json_saves_it_then_writes(cx: &mut TestAppCont
     assert_eq!(h.status_message(cx), None);
 }
 
+/// FWC-m1: a settings.json with unsaved changes in another window is saved by that window,
+/// then the Settings editor's change is written.
+#[gpui::test]
+fn a_change_with_settings_json_dirty_in_another_window_saves_it_there_then_writes(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let path = user_settings(cx, &h, FILE);
+    let other = cx
+        .update(|cx| nv_shell::window::open_new_window(cx, None))
+        .unwrap();
+    cx.run_until_parked();
+    let p = path.clone();
+    other
+        .update(cx, |wb, window, cx| wb.open_path(p, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let dirty = |cx: &mut TestAppContext| {
+        other
+            .update(cx, |wb, _, cx| wb.documents.iter().any(|d| d.is_dirty(cx)))
+            .unwrap()
+    };
+    other
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "// unsaved\n".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(dirty(cx));
+    open(&h, cx);
+    query(&h, cx, "@id:editor.insertSpaces");
+    click_for(&h, cx, "setting-checkbox", "editor.insertSpaces");
+    let after = read(&path);
+    assert!(
+        after.starts_with("// unsaved\n") && after.contains("\"editor.insertSpaces\": false"),
+        "{after}"
+    );
+    assert!(
+        !dirty(cx),
+        "the other window's document holds what was written"
+    );
+}
+
 #[gpui::test]
 fn a_dropdown_choice_writes_the_enum_value(cx: &mut TestAppContext) {
     let h = setup(cx);
