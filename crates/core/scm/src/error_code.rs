@@ -41,6 +41,8 @@ pub enum GitErrorCode {
     NoStashFound,
     LocalChangesOverwritten,
     StashConflict,
+    CherryPickEmpty,
+    CherryPickConflict,
 }
 
 /// How a push forces (`Repository.push`: `sn.Force`, `ForceWithLease`, `ForceWithLeaseIfIncludes`).
@@ -60,6 +62,9 @@ pub enum Operation {
     Pull,
     Push { force: ForceMode },
     Stash,
+    Merge,
+    Rebase,
+    CherryPick,
     Other,
 }
 
@@ -119,6 +124,8 @@ patterns! {
     NO_STASH = r"No stash found";
     STASH_OVERWRITTEN = r"error: Your local changes to the following files would be overwritten";
     STASH_CONFLICT = r"(?m)^CONFLICT";
+    MERGE_CONFLICT = r"(?m)^CONFLICT ";
+    CHERRY_PICK_EMPTY = r"The previous cherry-pick is now empty, possibly due to conflict resolution\.";
 }
 
 fn generic(stderr: &str) -> Option<GitErrorCode> {
@@ -205,6 +212,18 @@ pub fn classify(op: Operation, stdout: &str, stderr: &str) -> Option<GitErrorCod
                 )
             })
             .or_else(|| first(&[(&STASH_CONFLICT, StashConflict)], stdout)),
+        // `merge`: a `CONFLICT` line on stdout.
+        Operation::Merge => first(&[(&MERGE_CONFLICT, Conflict)], stdout),
+        // `rebase`: a conflict on stdout, or a rebase onto several branches.
+        Operation::Rebase => first(&[(&PULL_CONFLICT, Conflict)], stdout)
+            .or_else(|| first(&[(&MULTI_REBASE, CantRebaseMultipleBranches)], stderr)),
+        // `cherryPick`: an empty pick, and every other failure is a conflict (the extension's
+        // catch block gives it no other code).
+        Operation::CherryPick => Some(if CHERRY_PICK_EMPTY.is_match(stderr) {
+            CherryPickEmpty
+        } else {
+            CherryPickConflict
+        }),
         Operation::Other => None,
     };
     specific.or_else(|| generic(stderr))
@@ -216,6 +235,9 @@ fn operation(args: &[String]) -> Operation {
         "fetch" => Operation::Fetch,
         "pull" => Operation::Pull,
         "stash" => Operation::Stash,
+        "merge" => Operation::Merge,
+        "rebase" => Operation::Rebase,
+        "cherry-pick" => Operation::CherryPick,
         "push" => {
             let has = |flag: &str| args.iter().any(|a| a == flag);
             let force = if args.iter().any(|a| a.starts_with("--force-with-lease")) {

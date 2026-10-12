@@ -234,6 +234,16 @@ impl Repository {
     /// `git stash push -u` / `pop --index` for `maybeAutoStash`. Git's own cleanup of the
     /// untracked files it stashed uses a pathspec, which `GIT_LITERAL_PATHSPECS` (set for
     /// every call) breaks: the files stay, and the pop then fails on them.
+    /// `git args` with extra environment and a deadline of the caller's choice.
+    pub(crate) fn run_env(
+        &self,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ScmError> {
+        git_logged(&self.root, args, env, None, timeout)
+    }
+
     pub(crate) fn git_stash(&self, args: &[&str]) -> Result<Vec<u8>, ScmError> {
         let env = [("GIT_LITERAL_PATHSPECS", OsStr::new("0"))];
         git_logged(&self.root, args, &env, None, GIT_TIMEOUT)
