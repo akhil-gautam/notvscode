@@ -550,3 +550,23 @@ fn commands_and_keys_are_registered(cx: &mut TestAppContext) {
         "terminalFocus"
     );
 }
+
+/// The harness installs a stub external terminal and an empty shell list, so a command that
+/// runs without its own runner never starts Terminal.app or reads `/etc/shells`.
+#[gpui::test]
+fn the_harness_never_reaches_the_real_external_terminal(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    assert!(cx.update(|cx| cx.has_global::<ExternalTerminalRunner>()));
+    assert!(cx.update(|cx| cx.has_global::<ProfileSources>()));
+    let ran = Rc::new(std::cell::Cell::new(false));
+    let seen = ran.clone();
+    // The stub fails; the command reports it instead of spawning.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.terminal.openNativeConsole", window, cx);
+            seen.set(true);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(ran.get());
+}

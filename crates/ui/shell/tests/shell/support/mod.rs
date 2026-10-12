@@ -19,6 +19,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -90,6 +91,16 @@ fn start(
         let trusted = path.clone();
         nv_shell::folder::update_storage(cx, move |s| {
             s.workspace_trust.set_paths_trust(&[trusted], true)
+        });
+        // Nothing here starts a program outside the app or reads the machine's shell list: the
+        // external terminal fails (a test that wants it records the call with its own
+        // runner) and Select Default Profile finds no shells.
+        cx.set_global(nv_shell::terminal_actions::ExternalTerminalRunner(Rc::new(
+            |_, _, _| Err(std::io::Error::other("no external terminal in tests")),
+        )));
+        cx.set_global(nv_shell::terminal_actions::ProfileSources {
+            shells: Some(String::new()),
+            exists: Arc::new(|_: &Path| false),
         });
         configure(cx);
     });
