@@ -53,6 +53,16 @@ impl Workbench {
     }
 }
 
+/// `explorer.copyPathSeparator` and `explorer.copyRelativePathSeparator`: `/` or `\` replace
+/// the separators of the copied path; `auto` leaves the platform's.
+pub fn with_separator(path: String, separator: &str) -> String {
+    match separator {
+        "/" => path.replace('\\', "/"),
+        "\\" => path.replace('/', "\\"),
+        _ => path,
+    }
+}
+
 fn register(
     reg: &mut Registry<AppHandler>,
     id: &'static str,
@@ -78,10 +88,12 @@ pub fn register_path_commands(reg: &mut Registry<AppHandler>) {
         reg,
         "copyFilePath",
         "Copy Path of Active File",
-        |_, path, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(
+        |wb, path, _, cx| {
+            let sep = wb.settings.settings().explorer.copy_path_separator;
+            cx.write_to_clipboard(ClipboardItem::new_string(with_separator(
                 path.to_string_lossy().into_owned(),
-            ));
+                sep,
+            )));
         },
     );
     register(
@@ -89,7 +101,11 @@ pub fn register_path_commands(reg: &mut Registry<AppHandler>) {
         "copyRelativeFilePath",
         "Copy Relative Path of Active File",
         |wb, path, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(wb.relative_path(&path)));
+            let sep = wb.settings.settings().explorer.copy_relative_path_separator;
+            cx.write_to_clipboard(ClipboardItem::new_string(with_separator(
+                wb.relative_path(&path),
+                sep,
+            )));
         },
     );
     register(

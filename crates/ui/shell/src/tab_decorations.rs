@@ -257,7 +257,7 @@ impl crate::workbench::Workbench {
 
     /// What changes the answer of [`Workbench::tab_decoration`]: the diagnostics, the
     /// repository's status and the settings.
-    fn decoration_stamp(&self) -> (u64, u64, u64) {
+    pub(crate) fn decoration_stamp(&self) -> (u64, u64, u64) {
         (
             self.diagnostics().map_or(0, |d| d.version()),
             self.scm.stamp(),

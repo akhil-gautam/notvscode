@@ -27,6 +27,7 @@ mod encoding_picker;
 mod explorer;
 mod explorer_clipboard;
 mod explorer_ops;
+mod explorer_polish;
 mod find_widget;
 mod focus_parts;
 mod folder;

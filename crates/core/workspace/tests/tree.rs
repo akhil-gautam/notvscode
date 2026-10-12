@@ -21,6 +21,7 @@ fn e(name: &str) -> DirEntryInfo {
         name: name.trim_end_matches('/').to_string(),
         is_dir,
         is_symlink: false,
+        mtime: None,
     }
 }
 
@@ -427,17 +428,20 @@ fn read_dir_entries_lists_a_real_directory() {
             DirEntryInfo {
                 name: "f.txt".into(),
                 is_dir: false,
-                is_symlink: false
+                is_symlink: false,
+                mtime: None,
             },
             DirEntryInfo {
                 name: "link".into(),
                 is_dir: true,
-                is_symlink: true
+                is_symlink: true,
+                mtime: None,
             },
             DirEntryInfo {
                 name: "sub".into(),
                 is_dir: true,
-                is_symlink: false
+                is_symlink: false,
+                mtime: None,
             },
         ]
     );
@@ -579,4 +583,152 @@ fn an_open_folder_knows_whether_it_shows_children_without_building_rows() {
     t.collapse(src);
     assert!(!t.has_visible_children(src));
     assert_eq!(t.row_builds(), builds);
+}
+
+// ---- explorer.compactFolders and explorer.sortOrder (P7D-T16) ----
+
+use nv_workspace::{Lexicographic, SortOptions, SortOrder};
+
+fn p(rel: &str) -> PathBuf {
+    root().join(rel)
+}
+
+/// `a/b/c/` chains of single folders, `d/` with a file and `x/` with two folders.
+fn chains() -> FileTree {
+    let mut t = tree();
+    t.set_children(&root(), entries(&["a/", "d/", "x/"]));
+    t.set_children(&p("a"), entries(&["b/"]));
+    t.set_children(&p("a/b"), entries(&["c/"]));
+    t.set_children(&p("a/b/c"), entries(&["leaf.txt"]));
+    t.set_children(&p("d"), entries(&["only/", "file.txt"]));
+    t.set_children(&p("x"), entries(&["one/", "two/"]));
+    t
+}
+
+#[test]
+fn compact_folders_shows_a_chain_of_single_child_folders_as_one_row() {
+    let mut t = chains();
+    t.set_compact(true);
+    t.expand(&p("a/b/c"));
+    let rows = t.rows();
+    let a = &rows[0];
+    assert_eq!(a.name, "a/b/c");
+    assert_eq!(a.path, p("a/b/c"), "the row is the last folder");
+    assert_eq!(a.compressed, [p("a"), p("a/b"), p("a/b/c")]);
+    assert!(a.expanded);
+    // Its children sit one level in; a folder with a file is not compressed.
+    assert_eq!(rows[1].name, "leaf.txt");
+    assert_eq!(rows[1].depth, 1);
+    let d = rows.iter().find(|r| r.name == "d").unwrap();
+    assert!(d.compressed.is_empty());
+    t.expand(&p("d"));
+    assert!(t.rows().iter().any(|r| r.name == "only"));
+    // Two child folders: not a chain either.
+    let x = t.rows().into_iter().find(|r| r.name == "x").unwrap();
+    assert!(x.compressed.is_empty());
+}
+
+#[test]
+fn compact_false_shows_one_row_per_folder() {
+    let mut t = chains();
+    t.set_compact(false);
+    t.expand(&p("a"));
+    t.expand(&p("a/b"));
+    let names: Vec<String> = t.rows().iter().map(|r| r.name.clone()).collect();
+    assert_eq!(&names[..3], ["a", "b", "c"]);
+    assert!(t.rows().iter().all(|r| r.compressed.is_empty()));
+}
+
+#[test]
+fn a_folder_that_is_not_loaded_is_not_compressed_further() {
+    let mut t = tree();
+    t.set_compact(true);
+    t.set_children(&root(), entries(&["a/"]));
+    t.set_children(&p("a"), entries(&["b/"]));
+    // `b` has not been read: the chain is `a/b` until it is.
+    assert_eq!(t.rows()[0].name, "a/b");
+    t.set_children(&p("a/b"), entries(&["c/"]));
+    assert_eq!(t.rows()[0].name, "a/b/c");
+}
+
+#[test]
+fn selecting_a_part_of_a_chain_selects_that_folder_and_moves_with_the_row() {
+    let mut t = chains();
+    t.set_compact(true);
+    t.select(&p("a/b"));
+    assert_eq!(t.selected(), Some(p("a/b").as_path()));
+    // Down goes to the row after the chain's.
+    t.key_down();
+    assert_eq!(t.selected(), Some(p("d").as_path()));
+    t.select(&p("a/b"));
+    t.key_up();
+    assert_eq!(
+        t.selected(),
+        Some(p("a/b/c").as_path()),
+        "the first row: nothing above"
+    );
+}
+
+#[test]
+fn set_sort_sorts_the_loaded_folders_again_without_reading() {
+    let mut t = tree();
+    let mut old = e("old.txt");
+    old.mtime = Some(1);
+    let mut new = e("new.rs");
+    new.mtime = Some(9);
+    t.set_children(&root(), vec![old, e("dir/"), new, e("B.md"), e("a.md")]);
+    assert_eq!(
+        listing(&t),
+        ["▸ dir", "  a.md", "  B.md", "  new.rs", "  old.txt"]
+    );
+    assert!(t.set_sort(SortOptions {
+        order: SortOrder::Modified,
+        ..SortOptions::default()
+    }));
+    assert_eq!(
+        listing(&t),
+        ["▸ dir", "  new.rs", "  old.txt", "  a.md", "  B.md"]
+    );
+    assert!(!t.set_sort(t.sort_options()), "unchanged: nothing to do");
+    assert!(t.set_sort(SortOptions {
+        order: SortOrder::Mixed,
+        lexicographic: Lexicographic::Upper,
+        reverse: true,
+    }));
+    assert_eq!(
+        listing(&t),
+        ["  old.txt", "  new.rs", "▸ dir", "  a.md", "  B.md"]
+    );
+}
+
+#[test]
+fn a_listing_with_times_reads_them_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("f.txt"), "x").unwrap();
+    let plain = nv_workspace::read_dir_entries(dir.path()).unwrap();
+    assert_eq!(plain[0].mtime, None);
+    let timed = nv_workspace::read_dir_entries_with_times(dir.path()).unwrap();
+    assert!(timed[0].mtime.is_some_and(|t| t > 1_000_000_000_000));
+}
+
+/// RAM bound: a compact, sorted tree's rows are built when the tree changes and shared
+/// after that; a frame clones a reference, it does not walk or sort the tree again.
+#[test]
+fn compact_and_sorted_rows_are_built_once_per_change() {
+    let mut t = chains();
+    t.set_compact(true);
+    t.expand(&p("a/b/c"));
+    let first = t.rows_shared();
+    for _ in 0..10 {
+        assert!(std::rc::Rc::ptr_eq(&first, &t.rows_shared()));
+    }
+    // Setting what is already set builds nothing.
+    t.set_compact(true);
+    assert!(!t.set_sort(t.sort_options()));
+    assert!(std::rc::Rc::ptr_eq(&first, &t.rows_shared()));
+    // A real change builds once.
+    t.set_compact(false);
+    let second = t.rows_shared();
+    assert!(!std::rc::Rc::ptr_eq(&first, &second));
+    assert!(std::rc::Rc::ptr_eq(&second, &t.rows_shared()));
 }

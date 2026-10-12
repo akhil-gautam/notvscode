@@ -3,7 +3,7 @@
 //! list keyboard navigation. Nodes are keyed by absolute path so watcher batches map onto
 //! them directly. The model does no IO except through [`read_dir_entries`], which callers
 //! run off the UI thread and feed back with [`FileTree::set_children`].
-use crate::{ExcludeSet, GitIgnore, compare_file_names_default};
+use crate::{ExcludeSet, GitIgnore, SortKey, SortOptions, compare_entries};
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
@@ -26,10 +26,23 @@ pub struct DirEntryInfo {
     /// True for directories and for symlinks to directories.
     pub is_dir: bool,
     pub is_symlink: bool,
+    /// Modification time in milliseconds since the epoch, when it was read
+    /// ([`read_dir_entries_with_times`]).
+    pub mtime: Option<i64>,
 }
 
 /// List `dir` (not recursive). Entries whose type cannot be read are skipped.
 pub fn read_dir_entries(dir: &Path) -> io::Result<Vec<DirEntryInfo>> {
+    read_dir(dir, false)
+}
+
+/// [`read_dir_entries`] with each entry's modification time (a `stat` per entry): what
+/// `explorer.sortOrder: "modified"` sorts by.
+pub fn read_dir_entries_with_times(dir: &Path) -> io::Result<Vec<DirEntryInfo>> {
+    read_dir(dir, true)
+}
+
+fn read_dir(dir: &Path, times: bool) -> io::Result<Vec<DirEntryInfo>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
@@ -40,10 +53,21 @@ pub fn read_dir_entries(dir: &Path) -> io::Result<Vec<DirEntryInfo>> {
         } else {
             ft.is_dir()
         };
+        // Followed, like the explorer's `stat`: a link shows its target's time.
+        let mtime = if times {
+            std::fs::metadata(entry.path())
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+        } else {
+            None
+        };
         out.push(DirEntryInfo {
             name: entry.file_name().to_string_lossy().into_owned(),
             is_dir,
             is_symlink,
+            mtime,
         });
     }
     Ok(out)
@@ -64,6 +88,7 @@ struct Node {
     excluded: bool,
     /// Matched by .gitignore (drawn dimmed).
     ignored: bool,
+    mtime: Option<i64>,
 }
 
 /// A visible row of the tree.
@@ -79,6 +104,10 @@ pub struct Row {
     pub loading: bool,
     pub ignored: bool,
     pub is_symlink: bool,
+    /// `explorer.compactFolders`: the folders this row shows as `a/b/c`, outermost first;
+    /// `path` is the last (the real folder the row expands and collapses). Empty for a row
+    /// that is one entry.
+    pub compressed: Vec<PathBuf>,
 }
 
 thread_local! {
@@ -123,16 +152,29 @@ pub struct FileTree {
     selected: Option<PathBuf>,
     /// Counts changes of the selection, so a cache keyed on it can tell a re-selection.
     selection_epoch: u64,
+    sort: SortOptions,
+    /// `explorer.compactFolders`.
+    compact: bool,
     /// The visible rows, built on first use after the tree's structure last changed.
     rows_cache: RefCell<Option<Rc<Vec<Row>>>>,
     /// How many times the rows were built.
     row_builds: Cell<usize>,
 }
 
-fn sort_entries(nodes: &BTreeMap<PathBuf, Node>, a: &Path, b: &Path) -> Ordering {
-    let (x, y) = (&nodes[a], &nodes[b]);
-    let dir_first = (y.kind == EntryKind::Dir).cmp(&(x.kind == EntryKind::Dir));
-    dir_first.then_with(|| compare_file_names_default(&x.name, &y.name))
+fn sort_entries(
+    nodes: &BTreeMap<PathBuf, Node>,
+    a: &Path,
+    b: &Path,
+    sort: SortOptions,
+) -> Ordering {
+    fn key(n: &Node) -> SortKey<'_> {
+        SortKey {
+            name: &n.name,
+            is_dir: n.kind == EntryKind::Dir,
+            mtime: n.mtime,
+        }
+    }
+    compare_entries(key(&nodes[a]), key(&nodes[b]), sort)
 }
 
 impl FileTree {
@@ -152,6 +194,7 @@ impl FileTree {
                 expanded: true,
                 excluded: false,
                 ignored: false,
+                mtime: None,
             },
         );
         Self {
@@ -162,6 +205,8 @@ impl FileTree {
             hide_ignored,
             selected: None,
             selection_epoch: 0,
+            sort: SortOptions::default(),
+            compact: false,
             rows_cache: RefCell::new(None),
             row_builds: Cell::new(0),
         }
@@ -223,6 +268,7 @@ impl FileTree {
                     n.excluded = excluded;
                     n.ignored = ignored;
                     n.is_symlink = e.is_symlink;
+                    n.mtime = e.mtime;
                 }
                 _ => {
                     self.remove_subtree(&path);
@@ -237,6 +283,7 @@ impl FileTree {
                             expanded: false,
                             excluded,
                             ignored,
+                            mtime: e.mtime,
                         },
                     );
                 }
@@ -252,7 +299,8 @@ impl FileTree {
         for gone in old.iter().filter(|p| !kept.contains(p)) {
             self.remove_subtree(gone);
         }
-        kids.sort_by(|a, b| sort_entries(&self.nodes, a, b));
+        let sort = self.sort;
+        kids.sort_by(|a, b| sort_entries(&self.nodes, a, b, sort));
         if let Some(n) = self.nodes.get_mut(dir) {
             n.children = Some(kids);
             n.load_failed = false;
@@ -263,6 +311,48 @@ impl FileTree {
             // The root is never selectable: a delete of `selected()` must not reach it.
             self.set_selected((dir != self.root).then(|| dir.to_path_buf()));
         }
+    }
+
+    /// `explorer.sortOrder`, `.sortOrderLexicographicOptions` and `.sortOrderReverse`: every
+    /// loaded folder is sorted again, in place (nothing is read). Whether this changed anything.
+    pub fn set_sort(&mut self, sort: SortOptions) -> bool {
+        if self.sort == sort {
+            return false;
+        }
+        self.sort = sort;
+        self.dirty();
+        let dirs: Vec<PathBuf> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.children.is_some())
+            .map(|(p, _)| p.clone())
+            .collect();
+        for dir in dirs {
+            let Some(mut kids) = self.nodes.get_mut(&dir).and_then(|n| n.children.take()) else {
+                continue;
+            };
+            kids.sort_by(|a, b| sort_entries(&self.nodes, a, b, sort));
+            if let Some(n) = self.nodes.get_mut(&dir) {
+                n.children = Some(kids);
+            }
+        }
+        true
+    }
+
+    pub fn sort_options(&self) -> SortOptions {
+        self.sort
+    }
+
+    /// `explorer.compactFolders`.
+    pub fn set_compact(&mut self, compact: bool) {
+        if self.compact != compact {
+            self.compact = compact;
+            self.dirty();
+        }
+    }
+
+    pub fn is_compact(&self) -> bool {
+        self.compact
     }
 
     /// Listing `dir` failed: show it empty (VS Code returns no children for a folder it
@@ -417,11 +507,48 @@ impl FileTree {
             if n.excluded {
                 continue;
             }
+            if self.compact && n.kind == EntryKind::Dir {
+                let chain = self.chain_from(kid);
+                if chain.len() > 1 {
+                    let last = chain[chain.len() - 1];
+                    let ln = &self.nodes[last];
+                    let mut row = Self::row(last, ln, depth);
+                    row.name = chain
+                        .iter()
+                        .map(|p| self.nodes[*p].name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    row.compressed = chain.iter().map(|p| (*p).clone()).collect();
+                    out.push(row);
+                    if ln.expanded {
+                        self.push_rows(last, depth + 1, out);
+                    }
+                    continue;
+                }
+            }
             out.push(Self::row(kid, n, depth));
             if n.kind == EntryKind::Dir && n.expanded {
                 self.push_rows(kid, depth + 1, out);
             }
         }
+    }
+
+    /// The folders `explorer.compactFolders` shows as one row from folder `first`: it, then
+    /// its only child while that is a folder (and the folder it came from is loaded).
+    fn chain_from<'a>(&'a self, first: &'a PathBuf) -> Vec<&'a PathBuf> {
+        let mut chain = vec![first];
+        let mut at = first;
+        while let Some(kids) = self.nodes.get(at).and_then(|n| n.children.as_ref()) {
+            let mut visible = kids.iter().filter(|k| !self.nodes[*k].excluded);
+            match (visible.next(), visible.next()) {
+                (Some(only), None) if self.nodes[only].kind == EntryKind::Dir => {
+                    chain.push(only);
+                    at = only;
+                }
+                _ => break,
+            }
+        }
+        chain
     }
 
     fn row(path: &Path, n: &Node, depth: usize) -> Row {
@@ -434,7 +561,17 @@ impl FileTree {
             loading: n.kind == EntryKind::Dir && n.expanded && n.children.is_none(),
             ignored: n.ignored,
             is_symlink: n.is_symlink,
+            compressed: Vec::new(),
         }
+    }
+
+    /// The folders whose listing is loaded, in path order.
+    pub fn loaded_dirs(&self) -> Vec<PathBuf> {
+        self.nodes
+            .iter()
+            .filter(|(_, n)| n.children.is_some())
+            .map(|(p, _)| p.clone())
+            .collect()
     }
 
     /// Every loaded row, the children of collapsed folders too, depth first, each with
@@ -532,7 +669,8 @@ impl FileTree {
 
     fn selected_index(&self, rows: &[Row]) -> Option<usize> {
         let sel = self.selected.as_ref()?;
-        rows.iter().position(|r| &r.path == sel)
+        rows.iter()
+            .position(|r| &r.path == sel || r.compressed.contains(sel))
     }
 
     fn select_row(&mut self, rows: &[Row], ix: usize) {

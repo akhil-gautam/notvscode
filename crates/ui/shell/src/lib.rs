@@ -10,6 +10,7 @@ pub mod commands;
 pub mod compare;
 mod completion;
 pub mod context_menus;
+mod decorations;
 pub mod definition;
 pub mod dialog;
 pub mod diff_editor;

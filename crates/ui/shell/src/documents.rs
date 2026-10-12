@@ -2882,6 +2882,7 @@ impl Workbench {
         self.apply_terminal_settings(cx);
         self.semantic_tokens_restyle(cx);
         self.refilter_explorer();
+        self.apply_explorer_view_settings(true, window, cx);
         self.sync_settings_editor(cx);
         cx.notify();
     }

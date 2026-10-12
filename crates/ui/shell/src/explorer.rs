@@ -112,6 +112,8 @@ pub struct Explorer {
     pub edit: Option<crate::explorer_ops::ExplorerEdit>,
     /// `files.exclude` and `explorer.excludeGitIgnore` the tree filters with.
     filter: (Vec<(String, nv_settings::ExcludeValue)>, bool),
+    /// Whether listings carry modification times (`explorer.sortOrder` `modified`).
+    timed: bool,
     _watcher: Option<Watcher>,
 }
 
@@ -141,8 +143,10 @@ impl Workbench {
             pending_reveal: None,
             edit: None,
             filter,
+            timed: false,
             _watcher: watcher,
         });
+        self.apply_explorer_view_settings(false, window, cx);
         self.load_dir(root, window, cx);
         self.revealed_editor = self
             .active_document()
@@ -180,6 +184,39 @@ impl Workbench {
         })
         .detach();
         Some(watcher)
+    }
+
+    /// `explorer.sortOrder` and its options, and `explorer.compactFolders`, onto the tree. A
+    /// switch to `modified` re-reads the loaded folders (the times come with the listing).
+    pub(crate) fn apply_explorer_view_settings(
+        &mut self,
+        reload: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let s = self.settings.settings();
+        let options = nv_workspace::SortOptions {
+            order: nv_workspace::SortOrder::from_setting(s.explorer.sort_order),
+            lexicographic: nv_workspace::Lexicographic::from_setting(
+                s.explorer.sort_order_lexicographic_options,
+            ),
+            reverse: s.explorer.sort_order_reverse,
+        };
+        let compact = s.explorer.compact_folders;
+        let timed = options.order == nv_workspace::SortOrder::Modified;
+        let Some(e) = &mut self.explorer else { return };
+        let changed = e.tree.set_sort(options) | (e.tree.is_compact() != compact);
+        e.tree.set_compact(compact);
+        let reread = timed && !e.timed;
+        e.timed = timed;
+        if reread && reload {
+            for dir in e.tree.loaded_dirs() {
+                self.load_dir(dir, window, cx);
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Settings changed: re-filter the tree if its exclude rules did.
@@ -250,9 +287,14 @@ impl Workbench {
     /// Read `dir` on a background thread and put its entries in the tree.
     pub(crate) fn load_dir(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let read = dir.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { read_dir_entries(&read) });
+        let timed = self.explorer.as_ref().is_some_and(|e| e.timed);
+        let task = cx.background_executor().spawn(async move {
+            if timed {
+                nv_workspace::read_dir_entries_with_times(&read)
+            } else {
+                read_dir_entries(&read)
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
@@ -458,6 +500,25 @@ impl Workbench {
         self.open_path_with(sel, mode, window, cx);
     }
 
+    /// A click on one folder of a compact row (`a/b/c`): that folder is selected, and the
+    /// row's last folder opens or closes.
+    fn click_part(
+        &mut self,
+        part: PathBuf,
+        last: PathBuf,
+        _ev: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.explorer_focus, cx);
+        let Some(e) = &mut self.explorer else { return };
+        e.tree.select(&part);
+        if e.tree.toggle(&last) {
+            self.load_dir(last, window, cx);
+        }
+        cx.notify();
+    }
+
     fn click_row(
         &mut self,
         path: PathBuf,
@@ -496,7 +557,10 @@ impl Workbench {
                 let (at, depth) = if parent == e.tree.root() {
                     (0, 0)
                 } else {
-                    match rows.iter().position(|r| &r.path == parent) {
+                    match rows
+                        .iter()
+                        .position(|r| &r.path == parent || r.compressed.contains(parent))
+                    {
                         Some(i) => (i + 1, rows[i].depth + 1),
                         None => (0, 0),
                     }
@@ -727,7 +791,30 @@ impl Workbench {
             (ViewRow::Entry(r), Some(EditKind::Rename { path })) => &r.path == path,
             _ => false,
         };
-        let is_sel = !editing && path.is_some() && path.as_deref() == selected;
+        // A compact row (`a/b/c`) is selected while any folder of its chain is.
+        let chain: &[PathBuf] = match &row {
+            ViewRow::Entry(r) => &r.compressed,
+            ViewRow::New { .. } => &[],
+        };
+        let is_sel = !editing
+            && path.is_some()
+            && (path.as_deref() == selected
+                || selected.is_some_and(|s| chain.iter().any(|p| p == s)));
+        let settings = self.settings.settings();
+        let (deco_colors, deco_badges) = (
+            settings.explorer.decorations_colors,
+            settings.explorer.decorations_badges,
+        );
+        let deco = path
+            .as_deref()
+            .filter(|_| !editing)
+            .and_then(|p| self.explorer_decoration(p));
+        let deco_color = deco
+            .as_ref()
+            .and_then(|d| d.color)
+            .filter(|_| deco_colors)
+            .map(|key| color(cx.theme(), key));
+        let strike = deco.as_ref().is_some_and(|d| d.strikethrough);
         let cut = path.as_deref().is_some_and(|p| {
             self.explorer_clipboard
                 .as_ref()
@@ -783,15 +870,79 @@ impl Workbench {
                     .child(e.input.clone())
                     .into_any_element()
             }
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(name.clone())
-                .into_any_element(),
+            None => {
+                let base = div()
+                    .debug_selector(move || format!("explorer-label-{ix}"))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .when_some(deco_color, |d, c| d.text_color(c))
+                    .when(strike, |d| d.line_through());
+                if chain.len() > 1 {
+                    // `a/b/c`: each folder of the chain is its own click target.
+                    let last = path.clone().unwrap_or_default();
+                    let mut label = base.flex().whitespace_nowrap();
+                    for (k, (part, dir)) in name.split('/').zip(chain).enumerate() {
+                        if k > 0 {
+                            label = label.child("/");
+                        }
+                        let (dir, last) = (dir.clone(), last.clone());
+                        label = label.child(
+                            div()
+                                .id(("explorer-part", ix * 256 + k))
+                                .debug_selector(move || format!("explorer-part-{ix}-{k}"))
+                                .child(part.to_string())
+                                .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    wb.click_part(dir.clone(), last.clone(), ev, window, cx)
+                                })),
+                        );
+                    }
+                    label.into_any_element()
+                } else {
+                    base.child(name.clone()).into_any_element()
+                }
+            }
         };
+        // The badge: the status letter or problem count, or the dot a folder shows for what
+        // is below it (`.monaco-icon-label::after`).
+        let badge = deco
+            .as_ref()
+            .and_then(|d| d.badge.clone())
+            .filter(|_| deco_badges && !editing)
+            .map(|badge| {
+                let fg = deco_color.unwrap_or(row_fg);
+                match badge {
+                    crate::tab_decorations::Badge::Icon("circle-filled") => div()
+                        .debug_selector(move || format!("explorer-badge-{ix}"))
+                        .flex_none()
+                        .mr(px(14.))
+                        .opacity(0.4)
+                        .child(icon(Icon::CircleFilled, px(14.), fg)),
+                    crate::tab_decorations::Badge::Icon(name) => div()
+                        .debug_selector(move || format!("explorer-badge-{ix}"))
+                        .flex_none()
+                        .mx(px(5.))
+                        .children(
+                            Icon::ALL
+                                .iter()
+                                .find(|i| i.name() == name)
+                                .map(|i| icon(*i, px(14.), fg)),
+                        ),
+                    crate::tab_decorations::Badge::Text(text) => div()
+                        .debug_selector(move || format!("explorer-badge-{ix}"))
+                        .flex_none()
+                        .ml(px(5.))
+                        .mr(px(16.))
+                        .opacity(0.75)
+                        .text_size(px(13. * 0.9))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(text),
+                }
+            });
         let mut el = div()
             .id(("explorer-row", ix))
             .debug_selector(move || format!("explorer-row-{ix}"))
@@ -839,7 +990,8 @@ impl Workbench {
             .when(kind == EntryKind::File, |d| {
                 d.child(file_icon(&icon_path, 13., row_fg, cx))
             })
-            .child(label);
+            .child(label)
+            .children(badge);
         if editing {
             // The inline box is a text field: a right click there is not the tree's.
             el = el.on_mouse_down(

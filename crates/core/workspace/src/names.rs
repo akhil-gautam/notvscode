@@ -171,6 +171,193 @@ pub fn compare_file_names_default(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
+/// `explorer.sortOrder`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortOrder {
+    #[default]
+    Default,
+    Mixed,
+    FilesFirst,
+    Type,
+    Modified,
+    FoldersNestsFiles,
+}
+
+impl SortOrder {
+    /// The setting's value; anything else is `default`.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "mixed" => Self::Mixed,
+            "filesFirst" => Self::FilesFirst,
+            "type" => Self::Type,
+            "modified" => Self::Modified,
+            "foldersNestsFiles" => Self::FoldersNestsFiles,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// `explorer.sortOrderLexicographicOptions`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lexicographic {
+    #[default]
+    Default,
+    Upper,
+    Lower,
+    Unicode,
+}
+
+impl Lexicographic {
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "upper" => Self::Upper,
+            "lower" => Self::Lower,
+            "unicode" => Self::Unicode,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// The explorer's three sort settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SortOptions {
+    pub order: SortOrder,
+    pub lexicographic: Lexicographic,
+    pub reverse: bool,
+}
+
+/// What the explorer's order looks at of an entry.
+#[derive(Clone, Copy, Debug)]
+pub struct SortKey<'a> {
+    pub name: &'a str,
+    pub is_dir: bool,
+    /// Milliseconds since the epoch; `None` when unknown.
+    pub mtime: Option<i64>,
+}
+
+/// `isLowerCase` of the bundle's `uri` / `pri`: the first character has another case.
+fn first_is_lower(s: &str) -> bool {
+    s.chars()
+        .next()
+        .is_some_and(|c| c.to_uppercase().next() != Some(c) || c.to_uppercase().count() > 1)
+}
+
+fn first_is_upper(s: &str) -> bool {
+    s.chars()
+        .next()
+        .is_some_and(|c| c.to_lowercase().next() != Some(c) || c.to_lowercase().count() > 1)
+}
+
+/// `Rrn`: names that start with an uppercase letter first.
+fn upper_first(a: &str, b: &str) -> Ordering {
+    if first_is_upper(a) && first_is_lower(b) {
+        Ordering::Less
+    } else if first_is_lower(a) && first_is_upper(b) {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
+
+/// `Drn`: names that start with a lowercase letter first.
+fn lower_first(a: &str, b: &str) -> Ordering {
+    upper_first(a, b).reverse()
+}
+
+/// `Crn`: UTF-16 code unit order.
+fn unicode_order(a: &str, b: &str) -> Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// `Rue`: the extension a name is sorted by, without the dot; none for `.name` or no dot.
+fn extension(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(0) | None => "",
+        Some(i) => &name[i + 1..],
+    }
+}
+
+/// `compareFileNamesUpper|Lower|Default` for names: the case rule first, then the default
+/// collation.
+fn compare_names(a: &str, b: &str, how: Lexicographic) -> Ordering {
+    match how {
+        Lexicographic::Default => compare_file_names_default(a, b),
+        Lexicographic::Upper => upper_first(a, b).then_with(|| compare_file_names_default(a, b)),
+        Lexicographic::Lower => lower_first(a, b).then_with(|| compare_file_names_default(a, b)),
+        Lexicographic::Unicode => unicode_order(a, b),
+    }
+}
+
+/// `aee` with the accent-sensitive collator the extensions are compared with (case does not
+/// count): the collation, the accents, then the shorter first.
+fn compare_extensions_collated(a: &str, b: &str) -> Ordering {
+    collate(a, b)
+        .then_with(|| accents_and_case(a).0.cmp(&accents_and_case(b).0))
+        .then_with(|| a.encode_utf16().count().cmp(&b.encode_utf16().count()))
+}
+
+/// `compareFileExtensions{Default,Upper,Lower,Unicode}`: by extension, then by name.
+fn compare_by_extension(a: &str, b: &str, how: Lexicographic) -> Ordering {
+    let (x, y) = (extension(a), extension(b));
+    match how {
+        Lexicographic::Unicode => {
+            let (x, y) = (x.to_lowercase(), y.to_lowercase());
+            unicode_order(&x, &y).then_with(|| unicode_order(a, b))
+        }
+        Lexicographic::Default => {
+            compare_extensions_collated(x, y).then_with(|| compare_file_names_default(a, b))
+        }
+        Lexicographic::Upper => compare_extensions_collated(x, y)
+            .then_with(|| upper_first(a, b))
+            .then_with(|| compare_file_names_default(a, b)),
+        Lexicographic::Lower => compare_extensions_collated(x, y)
+            .then_with(|| lower_first(a, b))
+            .then_with(|| compare_file_names_default(a, b)),
+    }
+}
+
+/// The explorer's order of two entries of a folder (the bundle's `V4e.compare`, minus the
+/// roots, which a single-folder window has none of): `reverse` swaps them; the first switch
+/// puts folders and files apart (`type`: folders first, two folders by name; `filesFirst`:
+/// files first; `mixed`: not apart; the others: folders first); the second orders what is
+/// left (`type`: by extension then name; `modified`: newest first, an unknown time last, equal
+/// by name; the others by name).
+pub fn compare_entries(a: SortKey, b: SortKey, options: SortOptions) -> Ordering {
+    let (a, b) = if options.reverse { (b, a) } else { (a, b) };
+    let how = options.lexicographic;
+    match options.order {
+        SortOrder::Type => {
+            if a.is_dir != b.is_dir {
+                return b.is_dir.cmp(&a.is_dir);
+            }
+            if a.is_dir {
+                return compare_names(a.name, b.name, how);
+            }
+        }
+        SortOrder::FilesFirst => {
+            if a.is_dir != b.is_dir {
+                return a.is_dir.cmp(&b.is_dir);
+            }
+        }
+        SortOrder::Mixed => {}
+        SortOrder::Default | SortOrder::Modified | SortOrder::FoldersNestsFiles => {
+            if a.is_dir != b.is_dir {
+                return b.is_dir.cmp(&a.is_dir);
+            }
+        }
+    }
+    match options.order {
+        SortOrder::Type => compare_by_extension(a.name, b.name, how),
+        SortOrder::Modified => match (a.mtime, b.mtime) {
+            (Some(x), Some(y)) if x != y => y.cmp(&x),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            _ => compare_names(a.name, b.name, how),
+        },
+        _ => compare_names(a.name, b.name, how),
+    }
+}
+
 /// VS Code's `tildify` (`W5` in the bundle): `path` with the home directory and the
 /// separator after it written as `~/`. A path that is the home directory itself, with no
 /// trailing separator, stays as it is. macOS compares case-insensitively, like the bundle.

@@ -378,6 +378,24 @@ pub struct SearchSettings {
 pub struct ExplorerSettings {
     pub exclude_git_ignore: bool,
     pub auto_reveal: AutoReveal,
+    /// `explorer.compactFolders`.
+    pub compact_folders: bool,
+    /// `explorer.sortOrder` (`default`, `mixed`, `filesFirst`, `type`, `modified`,
+    /// `foldersNestsFiles`).
+    pub sort_order: &'static str,
+    /// `explorer.sortOrderLexicographicOptions` (`default`, `upper`, `lower`, `unicode`).
+    pub sort_order_lexicographic_options: &'static str,
+    pub sort_order_reverse: bool,
+    pub confirm_delete: bool,
+    pub confirm_drag_and_drop: bool,
+    pub confirm_paste_native: bool,
+    /// `explorer.copyPathSeparator` and `explorer.copyRelativePathSeparator`: `/`, `\` or
+    /// `auto` (the platform's, `/` on macOS).
+    pub copy_path_separator: &'static str,
+    pub copy_relative_path_separator: &'static str,
+    /// `explorer.decorations.colors` and `.badges`.
+    pub decorations_colors: bool,
+    pub decorations_badges: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1020,6 +1038,41 @@ impl Settings {
                 Value::String(s) if s == "focusNoScroll" => Some(AutoReveal::FocusNoScroll),
                 _ => None,
             }),
+            compact_folders: r.bool("explorer.compactFolders"),
+            sort_order: r.one_of(
+                "explorer.sortOrder",
+                &[
+                    ("default", "default"),
+                    ("mixed", "mixed"),
+                    ("filesFirst", "filesFirst"),
+                    ("type", "type"),
+                    ("modified", "modified"),
+                    ("foldersNestsFiles", "foldersNestsFiles"),
+                ],
+            ),
+            sort_order_lexicographic_options: r.one_of(
+                "explorer.sortOrderLexicographicOptions",
+                &[
+                    ("default", "default"),
+                    ("upper", "upper"),
+                    ("lower", "lower"),
+                    ("unicode", "unicode"),
+                ],
+            ),
+            sort_order_reverse: r.bool("explorer.sortOrderReverse"),
+            confirm_delete: r.bool("explorer.confirmDelete"),
+            confirm_drag_and_drop: r.bool("explorer.confirmDragAndDrop"),
+            confirm_paste_native: r.bool("explorer.confirmPasteNative"),
+            copy_path_separator: r.one_of(
+                "explorer.copyPathSeparator",
+                &[("/", "/"), ("\\", "\\"), ("auto", "auto")],
+            ),
+            copy_relative_path_separator: r.one_of(
+                "explorer.copyRelativePathSeparator",
+                &[("/", "/"), ("\\", "\\"), ("auto", "auto")],
+            ),
+            decorations_colors: r.bool("explorer.decorations.colors"),
+            decorations_badges: r.bool("explorer.decorations.badges"),
         };
         let terminal = crate::terminal::read(&mut r);
         let diff_editor = DiffEditorSettings {

@@ -82,6 +82,17 @@ editor.wrappingIndent
 editor.wrappingStrategy
 explorer.autoReveal
 explorer.excludeGitIgnore
+explorer.compactFolders
+explorer.confirmDelete
+explorer.confirmDragAndDrop
+explorer.confirmPasteNative
+explorer.copyPathSeparator
+explorer.copyRelativePathSeparator
+explorer.decorations.badges
+explorer.decorations.colors
+explorer.sortOrder
+explorer.sortOrderLexicographicOptions
+explorer.sortOrderReverse
 files.autoGuessEncoding
 files.autoSave
 files.autoSaveDelay

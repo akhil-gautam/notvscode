@@ -211,6 +211,8 @@ pub struct Workbench {
     pub(crate) open_editors: crate::open_editors::OpenEditors,
     /// Tab decorations by document, recomputed when their inputs change.
     pub(crate) decorations: std::cell::RefCell<crate::tab_decorations::DecorationCache>,
+    /// The Explorer's file decorations, rebuilt when their inputs change.
+    pub(crate) explorer_decorations: std::cell::RefCell<crate::decorations::FileDecorations>,
     /// The editor grid's drawn geometry and the grid revision it was read at.
     pub(crate) grid_geometry:
         std::cell::RefCell<Option<(u64, std::rc::Rc<crate::grid_view::GridGeometry>)>>,
@@ -650,6 +652,7 @@ impl Workbench {
             tabs_cursor: None,
             open_editors,
             decorations: Default::default(),
+            explorer_decorations: Default::default(),
             grid_geometry: Default::default(),
             banner_height: 0.,
             explorer_focused: false,

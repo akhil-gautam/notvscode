@@ -35,7 +35,10 @@ pub use grid::{
     Sizing, leaf_count,
 };
 pub use groups::{Arrange, EditorGroups, Group, GroupId, MIN_GROUP_FRACTION, OpenMode, Tab};
-pub use names::{compare_file_names, compare_file_names_default, compare_paths, tildify};
+pub use names::{
+    Lexicographic, SortKey, SortOptions, SortOrder, compare_entries, compare_file_names,
+    compare_file_names_default, compare_paths, tildify,
+};
 pub use nav_history::{NavStack, NavStacks, Pane, Reason, Sel};
 pub use ops::{
     NameProblem, OpError, Severity, copy_into, create_file, create_folder, delete_permanently,
@@ -43,5 +46,8 @@ pub use ops::{
     move_into_via, move_to_trash, rename, validate_name,
 };
 pub use storage::{MAX_EDITOR_HISTORY, MAX_RECENT, Storage, WorkspaceFlags};
-pub use tree::{DirEntryInfo, EntryKind, FileTree, Row, listing_lookup_count, read_dir_entries};
+pub use tree::{
+    DirEntryInfo, EntryKind, FileTree, Row, listing_lookup_count, read_dir_entries,
+    read_dir_entries_with_times,
+};
 pub use trust::{TrustStore, WorkspaceId};

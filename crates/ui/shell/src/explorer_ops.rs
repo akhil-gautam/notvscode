@@ -624,7 +624,20 @@ impl Workbench {
                 PromptLevel::Warning,
             )
         };
-        let answer = window.prompt(level, &message, Some(detail), &[button, "Cancel"], cx);
+        // `explorer.confirmDelete` off: the Trash takes it without asking (a permanent
+        // delete and unsaved changes always ask).
+        let ask = delete_needs_confirmation(
+            trash,
+            !dirty.is_empty(),
+            self.settings.settings().explorer.confirm_delete,
+        );
+        let answer = if ask {
+            window.prompt(level, &message, Some(detail), &[button, "Cancel"], cx)
+        } else {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            let _ = tx.send(0);
+            rx
+        };
         cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
@@ -701,8 +714,14 @@ impl Workbench {
             crate::folder::folder_name(&from),
             crate::folder::folder_name(&target)
         );
-        let answer = window.prompt(PromptLevel::Info, &message, None, &["Move", "Cancel"], cx);
-        self.move_entry(from, target, Some(answer), false, window, cx);
+        // `explorer.confirmDragAndDrop` off: the move happens at once.
+        let answer = self
+            .settings
+            .settings()
+            .explorer
+            .confirm_drag_and_drop
+            .then(|| window.prompt(PromptLevel::Info, &message, None, &["Move", "Cancel"], cx));
+        self.move_entry(from, target, answer, false, window, cx);
     }
 
     /// Move `from` into folder `target` once `confirmed` (when there is one) is answered
@@ -1008,4 +1027,11 @@ struct MovedFrom<'a> {
     path: &'a Path,
     key: &'a Path,
     before: &'a [(crate::documents::DocId, Option<nv_fs::DiskStamp>)],
+}
+
+/// `explorer.confirmDelete` off: the Trash takes the entry without asking. A permanent
+/// delete and unsaved changes always ask.
+#[doc(hidden)]
+pub fn delete_needs_confirmation(trash: bool, unsaved: bool, confirm_delete: bool) -> bool {
+    !trash || unsaved || confirm_delete
 }
