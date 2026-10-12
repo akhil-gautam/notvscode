@@ -1,0 +1,405 @@
+//! Find in the terminal (P7D-T14): the widget, its keys, the count and the highlights.
+//! Terminals here have no process (the test backend), fed by hand.
+use crate::support;
+
+use gpui::TestAppContext;
+use std::time::Duration;
+use support::{Harness, setup};
+
+fn open_terminal(cx: &mut TestAppContext) -> Harness {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    h
+}
+
+fn feed(h: &Harness, cx: &mut TestAppContext, text: &str) {
+    let text = text.to_string();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |v, cx| {
+                v.update_terminal(cx, |t| t.feed(text.as_bytes()));
+                v.flush_events(cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, command: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(command, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn id(h: &Harness, cx: &mut TestAppContext) -> u32 {
+    h.window
+        .update(cx, |wb, _, _| wb.terminals.active().unwrap().id)
+        .unwrap()
+}
+
+/// The count's text, the matches the widget has and the ones the view paints.
+fn state(h: &Harness, cx: &mut TestAppContext) -> (Option<String>, usize, usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let id = wb.terminals.active().unwrap().id;
+            let painted = wb
+                .terminals
+                .active()
+                .unwrap()
+                .view
+                .read(cx)
+                .find_matches()
+                .0
+                .len();
+            let f = wb.terminal_find(id);
+            (
+                wb.terminal_find_label(id),
+                f.map_or(0, |f| f.match_count()),
+                painted,
+            )
+        })
+        .unwrap()
+}
+
+fn visible(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.terminals
+                .active()
+                .and_then(|t| t.find.as_ref())
+                .is_some_and(|f| f.visible)
+        })
+        .unwrap()
+}
+
+fn terminal_focused(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.terminals
+                .active()
+                .is_some_and(|t| t.view.read(cx).is_focused())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn cmd_f_opens_the_widget_and_typing_highlights_matches_and_counts_them(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "foo one\r\nbar foo two\r\nbaz foo three\r\n");
+    assert!(!visible(&h, cx));
+    assert_eq!(
+        h.resolves(cx, "cmd-f").as_deref(),
+        Some("workbench.action.terminal.focusFind")
+    );
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    assert!(visible(&h, cx));
+    assert!(h.context_true(cx, "terminalFindVisible"));
+    assert!(h.context_true(cx, "terminalFindInputFocused"));
+    assert!(h.context_true(cx, "terminalFindFocused"));
+    assert!(
+        h.context_true(cx, "terminalFocusInAny"),
+        "focus in the widget is focus in the terminal"
+    );
+    assert!(h.bounds(cx, "terminal-find").is_some());
+    assert!(h.bounds(cx, "terminal-find-input").is_some());
+    cx.simulate_input(h.any, "foo");
+    cx.run_until_parked();
+    // The search starts from the end like xterm.js's `findPrevious`: the last match is
+    // current.
+    assert_eq!(state(&h, cx), (Some("3 of 3".into()), 3, 3));
+    assert!(h.bounds(cx, "terminal-find-count").is_some());
+    // The matches the view paints are the widget's list, not a copy.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let t = wb.terminals.active().unwrap();
+            let shared = t.find.as_ref().unwrap().matches().as_ptr();
+            assert_eq!(t.view.read(cx).find_matches().0.as_ptr(), shared);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn enter_in_the_input_goes_to_the_previous_match_and_shift_enter_to_the_next(
+    cx: &mut TestAppContext,
+) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "a hit\r\nb hit\r\nc hit\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("3 of 3"));
+    // The default keymap's rows (the bundle's own): Enter is Find Previous, Shift+Enter Find
+    // Next. (The 1.140 accessibility help text says the reverse; see the report.)
+    assert_eq!(
+        h.resolves(cx, "enter").as_deref(),
+        Some("workbench.action.terminal.findPrevious")
+    );
+    assert_eq!(
+        h.resolves(cx, "shift-enter").as_deref(),
+        Some("workbench.action.terminal.findNext")
+    );
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("2 of 3"));
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("1 of 3"));
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("3 of 3"), "wraps");
+    cx.simulate_keystrokes(h.any, "shift-enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("1 of 3"), "wraps forward");
+    assert!(
+        h.context_true(cx, "terminalFindInputFocused"),
+        "the input keeps the focus"
+    );
+}
+
+#[gpui::test]
+fn f3_and_cmd_g_work_from_the_terminal(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "a hit\r\nb hit\r\nc hit\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    // Back to the terminal: the widget stays.
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_active_terminal(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(terminal_focused(&h, cx));
+    assert!(!h.context_true(cx, "terminalFindInputFocused"));
+    assert!(h.context_true(cx, "terminalFindVisible"));
+    assert_eq!(state(&h, cx).0.as_deref(), Some("3 of 3"));
+    // In the terminal the bundle's later `cmd+g` row (goToRecentDirectory) wins over findNext's.
+    assert_eq!(
+        h.resolves(cx, "cmd-g").as_deref(),
+        Some("workbench.action.terminal.goToRecentDirectory")
+    );
+    for (keys, want) in [
+        ("f3", "1 of 3"),
+        ("f3", "2 of 3"),
+        ("shift-f3", "1 of 3"),
+        ("shift-cmd-g", "3 of 3"),
+    ] {
+        cx.simulate_keystrokes(h.any, keys);
+        cx.run_until_parked();
+        assert_eq!(state(&h, cx).0.as_deref(), Some(want), "{keys}");
+        assert!(terminal_focused(&h, cx), "{keys} leaves the focus");
+    }
+    // From the find input cmd-g is Find Next.
+    cx.simulate_keystrokes(h.any, "cmd-f cmd-g");
+    cx.run_until_parked();
+    assert_eq!(
+        state(&h, cx).0.as_deref(),
+        Some("1 of 3"),
+        "cmd-g in the input"
+    );
+    // Written nothing to the shell.
+    let sent = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |v, cx| v.update_terminal(cx, |t| t.take_written()))
+        })
+        .unwrap();
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[gpui::test]
+fn find_next_opens_the_widget_when_it_is_closed(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "x\r\n");
+    // F3 with no search: the widget shows (empty), nothing is found.
+    cx.simulate_keystrokes(h.any, "f3");
+    cx.run_until_parked();
+    assert!(visible(&h, cx));
+    assert_eq!(state(&h, cx).0.as_deref(), Some("No results"));
+}
+
+#[gpui::test]
+fn escape_closes_and_returns_focus_to_the_terminal(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "hit hit\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).2, 2, "painted");
+    assert_eq!(
+        h.resolves(cx, "escape").as_deref(),
+        Some("workbench.action.terminal.hideFind")
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!visible(&h, cx));
+    assert!(!h.context_true(cx, "terminalFindVisible"));
+    assert!(terminal_focused(&h, cx));
+    assert_eq!(state(&h, cx).2, 0, "the highlights go with the widget");
+    assert!(h.bounds(cx, "terminal-find").is_none());
+    // Opened again, it has its text and searches it.
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("2 of 2"));
+    // Shift+Escape closes too.
+    cx.simulate_keystrokes(h.any, "shift-escape");
+    cx.run_until_parked();
+    assert!(!visible(&h, cx));
+}
+
+#[gpui::test]
+fn the_toggles_re_run_the_search(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "Foo foo FOO foobar a_foo\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "foo");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).1, 5);
+    cx.simulate_keystrokes(h.any, "alt-cmd-c");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).1, 3, "match case: foo, foobar, a_foo");
+    cx.simulate_keystrokes(h.any, "alt-cmd-w");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).1, 1, "whole word too: only foo");
+    cx.simulate_keystrokes(h.any, "alt-cmd-c alt-cmd-w alt-cmd-r");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).1, 5, "regex: `foo` matches the same");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let id = wb.terminals.active().unwrap().id;
+            wb.terminals
+                .get(id)
+                .unwrap()
+                .find
+                .as_ref()
+                .unwrap()
+                .query
+                .regex
+                .then_some(())
+                .expect("regex is on");
+            let _ = cx;
+        })
+        .unwrap();
+    // The buttons draw the toggles and run the same commands.
+    h.click(cx, "terminal-find-regex");
+    h.click(cx, "terminal-find-match-case");
+    assert_eq!(state(&h, cx).1, 3);
+}
+
+#[gpui::test]
+fn no_results_says_so(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "hello\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    // Empty text: nothing to find.
+    assert_eq!(state(&h, cx).0.as_deref(), Some("No results"));
+    cx.simulate_input(h.any, "zzz");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx), (Some("No results".into()), 0, 0));
+    // An invalid regular expression finds nothing either.
+    cx.simulate_keystrokes(h.any, "alt-cmd-r");
+    cx.simulate_input(h.any, "(");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("No results"));
+}
+
+#[gpui::test]
+fn the_find_state_is_per_terminal(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "alpha beta\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "alpha");
+    cx.run_until_parked();
+    let first = id(&h, cx);
+    assert_eq!(state(&h, cx).1, 1);
+    // A second terminal has no widget and no highlights.
+    run(&h, cx, "workbench.action.terminal.new");
+    let second = id(&h, cx);
+    assert_ne!(first, second);
+    assert!(!visible(&h, cx));
+    assert!(!h.context_true(cx, "terminalFindVisible"));
+    feed(&h, cx, "beta beta\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "beta");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).1, 2);
+    // The first still has its own text and match.
+    h.window
+        .update(cx, |wb, _, _| {
+            let f = wb.terminal_find(first).unwrap();
+            assert!(f.visible);
+            assert_eq!(f.text(), "alpha");
+            assert_eq!(f.match_count(), 1);
+            assert_eq!(wb.terminal_find(second).unwrap().text(), "beta");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_match_far_up_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(&format!("line number {i}\r\n"));
+    }
+    feed(&h, cx, &text);
+    let offset = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.terminals
+                    .active()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .terminal()
+                    .with_term(|t| t.grid().display_offset())
+            })
+            .unwrap()
+    };
+    assert_eq!(offset(&h, cx), 0);
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "number 7");
+    cx.run_until_parked();
+    // Matches: 7 and 70-79; the last (line 79) is current and scrolled to.
+    assert_eq!(state(&h, cx).0.as_deref(), Some("11 of 11"));
+    let at_79 = offset(&h, cx);
+    assert!(at_79 > 0, "{at_79}");
+    // Previous x10 reaches line 7, far up in the scrollback: scrolled into view.
+    for _ in 0..10 {
+        cx.simulate_keystrokes(h.any, "enter");
+    }
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("1 of 11"));
+    assert!(offset(&h, cx) > at_79, "{}", offset(&h, cx));
+}
+
+#[gpui::test]
+fn output_searches_again_after_a_pause_not_per_batch(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "hit\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    let searches = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let id = wb.terminals.active().unwrap().id;
+                wb.terminal_find(id).unwrap().searches
+            })
+            .unwrap()
+    };
+    let before = searches(&h, cx);
+    for _ in 0..20 {
+        feed(&h, cx, "hit\r\n");
+    }
+    assert_eq!(searches(&h, cx), before, "not while output keeps coming");
+    assert_eq!(state(&h, cx).1, 1, "still the old list");
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(searches(&h, cx), before + 1, "once, after the pause");
+    assert_eq!(state(&h, cx).1, 21);
+}

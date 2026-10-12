@@ -10,6 +10,7 @@ use nv_terminal::{
     interact::WheelAccumulator,
     links::{LinkTarget, TerminalLink},
     metrics::{CellGeometry, FontMetrics, content_size, grid_size},
+    search::Match,
 };
 use nv_widgets::busy::{self, Unavailable};
 use std::time::{Duration, Instant};
@@ -61,6 +62,10 @@ pub struct TerminalView {
     /// The element's bounds at the last frame.
     pub(crate) bounds: Option<Bounds<Pixels>>,
     pub(crate) hovered_link: Option<TerminalLink>,
+    /// The find matches to paint (sorted, shared with the find widget that made them) and
+    /// which of them is the current one.
+    pub(crate) find_matches: std::rc::Rc<Vec<Match>>,
+    pub(crate) find_current: Option<usize>,
     /// What `hovered_link` was looked up for: the pointer's cell, the scroll position and
     /// the output generation.
     pub(crate) link_key: Option<(usize, usize, usize, u64)>,
@@ -131,6 +136,8 @@ impl TerminalView {
             measured: None,
             bounds: None,
             hovered_link: None,
+            find_matches: Default::default(),
+            find_current: None,
             link_key: None,
             content_epoch: 0,
             link_cwd: None,
@@ -263,6 +270,37 @@ impl TerminalView {
 
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    /// The matches the find widget found, sorted, and the index of the current one: they
+    /// are painted over the text (the current one in its own colour) and as ticks beside the
+    /// scrollbar. The list is shared, not copied.
+    pub fn set_find_matches(
+        &mut self,
+        matches: std::rc::Rc<Vec<Match>>,
+        current: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::rc::Rc::ptr_eq(&matches, &self.find_matches) || self.find_current != current {
+            self.find_matches = matches;
+            self.find_current = current;
+            cx.notify();
+        }
+    }
+
+    /// Bumped by each batch of output: what the find widget re-searches on.
+    pub fn content_epoch(&self) -> u64 {
+        self.content_epoch
+    }
+
+    /// The text selected in the terminal, if any.
+    pub fn selection_text(&self) -> Option<String> {
+        self.terminal.selection_text()
+    }
+
+    /// The matches being painted and the current one.
+    pub fn find_matches(&self) -> (&[Match], Option<usize>) {
+        (&self.find_matches, self.find_current)
     }
 
     /// Give a terminal shown before its process started (a test terminal, which records

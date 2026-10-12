@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 377 implemented, 627 deferred
-# when keys: 135 implemented, 301 deferred
+# commands: 384 implemented, 620 deferred
+# when keys: 138 implemented, 298 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -339,12 +339,16 @@ implemented workbench.action.splitEditorUp
 implemented workbench.action.terminal.clear
 implemented workbench.action.terminal.clearSelection
 implemented workbench.action.terminal.copySelection
+implemented workbench.action.terminal.findNext
+implemented workbench.action.terminal.findPrevious
 implemented workbench.action.terminal.focus
+implemented workbench.action.terminal.focusFind
 implemented workbench.action.terminal.focusNext
 implemented workbench.action.terminal.focusNextPane
 implemented workbench.action.terminal.focusPrevious
 implemented workbench.action.terminal.focusPreviousPane
 implemented workbench.action.terminal.focusTabs
+implemented workbench.action.terminal.hideFind
 implemented workbench.action.terminal.new
 implemented workbench.action.terminal.paste
 implemented workbench.action.terminal.scrollDown
@@ -356,6 +360,9 @@ implemented workbench.action.terminal.scrollUpPage
 implemented workbench.action.terminal.selectAll
 implemented workbench.action.terminal.sendSequence
 implemented workbench.action.terminal.split
+implemented workbench.action.terminal.toggleFindCaseSensitive
+implemented workbench.action.terminal.toggleFindRegex
+implemented workbench.action.terminal.toggleFindWholeWord
 implemented workbench.action.terminal.toggleTerminal
 implemented workbench.action.toggleAuxiliaryBar
 implemented workbench.action.toggleEditorGroupLayout
@@ -952,13 +959,9 @@ deferred workbench.action.terminal.chat.rerunRequest
 deferred workbench.action.terminal.chat.runCommand
 deferred workbench.action.terminal.chat.runFirstCommand
 deferred workbench.action.terminal.chat.start
-deferred workbench.action.terminal.findNext
-deferred workbench.action.terminal.findPrevious
 deferred workbench.action.terminal.focusAccessibleBuffer
-deferred workbench.action.terminal.focusFind
 deferred workbench.action.terminal.focusHover
 deferred workbench.action.terminal.goToRecentDirectory
-deferred workbench.action.terminal.hideFind
 deferred workbench.action.terminal.hideSuggestWidget
 deferred workbench.action.terminal.hideSuggestWidgetAndNavigateHistory
 deferred workbench.action.terminal.killActiveTab
@@ -988,9 +991,6 @@ deferred workbench.action.terminal.sizeToContentWidth
 deferred workbench.action.terminal.splitActiveTab
 deferred workbench.action.terminal.suggestToggleDetails
 deferred workbench.action.terminal.suggestToggleDetailsFocus
-deferred workbench.action.terminal.toggleFindCaseSensitive
-deferred workbench.action.terminal.toggleFindRegex
-deferred workbench.action.terminal.toggleFindWholeWord
 deferred workbench.action.terminal.triggerSuggest
 deferred workbench.action.toggleDevTools
 deferred workbench.banner.focusBanner
@@ -1115,6 +1115,9 @@ when-implemented suggestWidgetVisible
 when-implemented suggestionMakesTextEdit
 when-implemented terminal.active
 when-implemented terminalAltBufferActive
+when-implemented terminalFindFocused
+when-implemented terminalFindInputFocused
+when-implemented terminalFindVisible
 when-implemented terminalFocus
 when-implemented terminalFocusInAny
 when-implemented terminalHasBeenCreated
@@ -1409,9 +1412,6 @@ when-deferred terminalChatResponseContainsCodeBlock
 when-deferred terminalChatResponseContainsMultipleCodeBlocks
 when-deferred terminalChatVisible
 when-deferred terminalEditorFocus
-when-deferred terminalFindFocused
-when-deferred terminalFindInputFocused
-when-deferred terminalFindVisible
 when-deferred terminalShellIntegrationEnabled
 when-deferred terminalShellType
 when-deferred terminalSuggestWidgetVisible

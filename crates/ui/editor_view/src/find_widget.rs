@@ -24,11 +24,11 @@ pub const FIND_WIDGET_TOP: f32 = 4.;
 /// minimap's width) from the right.
 pub const FIND_WIDGET_RIGHT: f32 = 2. * crate::plan::SCROLLBAR_WIDTH;
 /// `.find-widget { padding: 0 4px 0 9px }` and `.find-part { margin: 3px 25px 0 17px }`.
-const PADDING_LEFT: f32 = 9.;
-const PADDING_RIGHT: f32 = 4.;
-const PART_MARGIN_LEFT: f32 = 17.;
-const PART_MARGIN_RIGHT: f32 = 25.;
-const PART_MARGIN_TOP: f32 = 3.;
+pub const PADDING_LEFT: f32 = 9.;
+pub const PADDING_RIGHT: f32 = 4.;
+pub const PART_MARGIN_LEFT: f32 = 17.;
+pub const PART_MARGIN_RIGHT: f32 = 25.;
+pub const PART_MARGIN_TOP: f32 = 3.;
 /// `.monaco-inputbox { min-height: 25px }`.
 pub const FIND_INPUT_HEIGHT: f32 = 25.;
 /// `.monaco-inputbox-message { padding: 0.4em; font-size: 12px; line-height: 17px }`.
@@ -85,20 +85,20 @@ impl FindTier {
     }
 }
 /// `.matchesCount { margin-left: 3px; padding: 2px 0 0 2px }`, `MAX_MATCHES_COUNT_WIDTH`.
-const COUNT_MARGIN: f32 = 3.;
-const COUNT_MIN_WIDTH: f32 = 69.;
+pub const COUNT_MARGIN: f32 = 3.;
+pub const COUNT_MIN_WIDTH: f32 = 69.;
 /// `.button { width: 16px; height: 16px; padding: 3px; margin-left: 3px; border-radius: 5px }`.
 pub const BUTTON_SIZE: f32 = 22.;
-const BUTTON_MARGIN: f32 = 3.;
-const BUTTON_RADIUS: f32 = 5.;
+pub const BUTTON_MARGIN: f32 = 3.;
+pub const BUTTON_RADIUS: f32 = 5.;
 /// `.button.toggle { width: 18px }`.
 pub const TOGGLE_REPLACE_WIDTH: f32 = 18.;
 /// `.monaco-custom-toggle`: 20 × 20, 2px apart, 3px radius.
 pub const OPTION_SIZE: f32 = 20.;
-const OPTION_GAP: f32 = 2.;
-const OPTION_RADIUS: f32 = 3.;
-const CORNER_RADIUS_LARGE: f32 = 8.;
-const CORNER_RADIUS_SMALL: f32 = 4.;
+pub const OPTION_GAP: f32 = 2.;
+pub const OPTION_RADIUS: f32 = 3.;
+pub const CORNER_RADIUS_LARGE: f32 = 8.;
+pub const CORNER_RADIUS_SMALL: f32 = 4.;
 
 pub const FIND_PLACEHOLDER: &str = "Find";
 pub const REPLACE_PLACEHOLDER: &str = "Replace";

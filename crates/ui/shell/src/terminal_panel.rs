@@ -102,6 +102,8 @@ pub struct TerminalInstance {
     /// The wait for that environment; it ends with the terminal.
     _wait: Option<Task<()>>,
     _subscription: Subscription,
+    /// Its find widget, made when it is first opened.
+    pub find: Option<crate::terminal_find::TerminalFind>,
 }
 
 impl TerminalInstance {
@@ -186,7 +188,7 @@ impl Terminals {
         self.groups[g].instances.get(i)
     }
 
-    fn get_mut(&mut self, id: u32) -> Option<&mut TerminalInstance> {
+    pub(crate) fn get_mut(&mut self, id: u32) -> Option<&mut TerminalInstance> {
         let (g, i) = self.position(id)?;
         self.groups[g].instances.get_mut(i)
     }
@@ -364,6 +366,7 @@ impl Workbench {
             waiting: false,
             _wait: None,
             _subscription: subscription,
+            find: None,
         };
         let group = self.terminals.active_group;
         match self.terminals.groups.get_mut(group) {
@@ -666,7 +669,12 @@ impl Workbench {
         );
         let focused = self.terminals.focused(cx);
         ctx.set_bool("terminalFocus", focused.is_some());
-        ctx.set_bool("terminalFocusInAny", focused.is_some());
+        // Focus inside the terminal includes its find widget's input.
+        ctx.set_bool(
+            "terminalFocusInAny",
+            focused.is_some() || self.terminal_find_has_focus(),
+        );
+        self.write_terminal_find_context(ctx);
         let active = self.terminals.active();
         ctx.set_bool(
             "terminalTextSelected",
@@ -708,7 +716,7 @@ impl Workbench {
             .map(|g| {
                 g.instances
                     .iter()
-                    .map(|t| t.view.clone())
+                    .map(|t| (t.view.clone(), self.render_terminal_find(t, cx)))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -718,14 +726,16 @@ impl Workbench {
                 .min_w_0()
                 .h_full()
                 .flex()
-                .children(views.into_iter().enumerate().map(|(i, v)| {
+                .children(views.into_iter().enumerate().map(|(i, (v, find))| {
                     div()
                         .debug_selector(move || format!("terminal-pane-{i}"))
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
                         .when(i > 0, |d| d.border_l_1().border_color(border))
                         .child(v)
+                        .children(find)
                 }));
         div()
             .debug_selector(|| "terminal-body".into())

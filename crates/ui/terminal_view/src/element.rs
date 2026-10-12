@@ -12,6 +12,7 @@ use nv_terminal::{
     frame::{Frame, FrameCell, FrameCursor, FrameCursorShape, Underline},
     links::TerminalLink,
     metrics::{PADDING_LEFT, PADDING_TOP, SCROLLBAR_WIDTH},
+    search::Match,
 };
 use std::sync::Arc;
 
@@ -69,6 +70,65 @@ pub struct Prepaint {
     marked: Option<ShapedLine>,
     /// The scrollbar slider (shown while hovered or after a wheel scroll).
     slider: Option<(Bounds<Pixels>, Hsla)>,
+    /// The find matches on screen: row, columns, whether it is the current match.
+    matches: Vec<(usize, std::ops::RangeInclusive<usize>, bool)>,
+    /// The overview ruler's ticks: the y of each, from the top of the view.
+    ruler: Vec<f32>,
+}
+
+/// Ticks beside the scrollbar for the find matches (the overview ruler's lane).
+const RULER_TICK_WIDTH: f32 = 6.0;
+const RULER_TICK_HEIGHT: f32 = 2.0;
+
+/// The matches on the screen, as `(row, columns, current)` per row they cover. `matches` is
+/// sorted, so the visible ones are found by bisection.
+fn visible_matches(
+    matches: &[Match],
+    current: Option<usize>,
+    frame: &Frame,
+) -> Vec<(usize, std::ops::RangeInclusive<usize>, bool)> {
+    let first = -(frame.display_offset as i32);
+    let last = first + frame.rows as i32 - 1;
+    let from = matches.partition_point(|m| m.end.line < first);
+    let mut out = Vec::new();
+    for (ix, m) in matches.iter().enumerate().skip(from) {
+        if m.start.line > last {
+            break;
+        }
+        for line in m.start.line.max(first)..=m.end.line.min(last) {
+            let c0 = if line == m.start.line {
+                m.start.column
+            } else {
+                0
+            };
+            let c1 = if line == m.end.line {
+                m.end.column
+            } else {
+                frame.cols.saturating_sub(1)
+            };
+            let row = (line - first) as usize;
+            out.push((
+                row,
+                c0..=c1.min(frame.cols.saturating_sub(1)),
+                current == Some(ix),
+            ));
+        }
+    }
+    out
+}
+
+/// One tick per pixel row of the ruler at most: the matches' lines over the whole buffer.
+fn ruler_ticks(matches: &[Match], frame: &Frame, height: f32) -> Vec<f32> {
+    let total = (frame.history_size + frame.rows) as f32;
+    let mut ticks: Vec<f32> = Vec::new();
+    for m in matches {
+        let line = (m.start.line + frame.history_size as i32).max(0) as f32;
+        let y = (line / total * height).floor();
+        if ticks.last() != Some(&y) {
+            ticks.push(y);
+        }
+    }
+    ticks
 }
 
 /// Minimum slider height, VS Code's `ScrollbarState` `MINIMUM_SLIDER_SIZE`.
@@ -226,7 +286,11 @@ impl Element for TerminalElement {
                 .then(|| slider_bounds(bounds, &frame))
                 .flatten()
                 .map(|b| (b, style.slider));
+            let matches = visible_matches(&view.find_matches, view.find_current, &frame);
+            let ruler = ruler_ticks(&view.find_matches, &frame, bounds.size.height.as_f32());
             Prepaint {
+                matches,
+                ruler,
                 marked,
                 slider,
                 cursor,
@@ -284,6 +348,23 @@ impl Element for TerminalElement {
                         col += 1;
                     }
                     window.paint_quad(fill(cell_bounds(row, start, col - start), hsla(bg)));
+                }
+            }
+            // The find matches: the current one in its own colour, a border where the theme
+            // has one.
+            let colors = p.style.find;
+            for (row, cols, current) in &p.matches {
+                let (bg, border) = if *current {
+                    (colors.current, colors.current_border)
+                } else {
+                    (colors.other, colors.other_border)
+                };
+                let rect = cell_bounds(*row, *cols.start(), cols.end() - cols.start() + 1);
+                window.paint_quad(fill(rect, bg));
+                if border.a > 0.0 {
+                    let mut q = gpui::outline(rect, border, gpui::BorderStyle::Solid);
+                    q.border_widths = gpui::Edges::all(px(1.0));
+                    window.paint_quad(q);
                 }
             }
             let cursor = p.cursor;
@@ -454,6 +535,18 @@ impl Element for TerminalElement {
                     tracing::warn!(%err, "failed to paint the composition");
                 }
             }
+            for y in &p.ruler {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(
+                            bounds.right() - px(RULER_TICK_WIDTH),
+                            bounds.origin.y + px(*y),
+                        ),
+                        size(px(RULER_TICK_WIDTH), px(RULER_TICK_HEIGHT)),
+                    ),
+                    colors.ruler,
+                ));
+            }
             if let Some((b, color)) = p.slider {
                 window.paint_quad(fill(b, color));
             }
@@ -500,5 +593,64 @@ mod tests {
                 .tag_value_list()
                 .is_empty()
         );
+    }
+
+    fn frame(rows: usize, cols: usize, display_offset: usize, history_size: usize) -> Frame {
+        Frame {
+            cols,
+            rows,
+            cells: Vec::new(),
+            cursor: None,
+            background: nv_terminal::colors::Rgb8(0, 0, 0),
+            display_offset,
+            history_size,
+            mode: Default::default(),
+        }
+    }
+
+    fn at(line: i32, column: usize) -> nv_terminal::search::GridPoint {
+        nv_terminal::search::GridPoint { line, column }
+    }
+
+    fn found(a: (i32, usize), b: (i32, usize)) -> Match {
+        Match {
+            start: at(a.0, a.1),
+            end: at(b.0, b.1),
+        }
+    }
+
+    #[test]
+    fn only_the_matches_on_screen_are_drawn_each_per_row() {
+        let matches = [
+            found((-30, 0), (-30, 2)),
+            found((-1, 3), (-1, 5)),
+            found((0, 0), (0, 1)),
+            found((2, 8), (3, 1)), // wraps over rows 2 and 3
+            found((9, 0), (9, 1)),
+        ];
+        // Four rows, scrolled 2 lines up: lines -2..=1 show.
+        let f = frame(4, 10, 2, 30);
+        let on_screen = visible_matches(&matches, Some(1), &f);
+        assert_eq!(on_screen, vec![(1, 3..=5, true), (2, 0..=1, false)]);
+        // At the bottom: lines 0..=3; the wrapped match is two row pieces.
+        let f = frame(4, 10, 0, 30);
+        let on_screen = visible_matches(&matches, None, &f);
+        assert_eq!(
+            on_screen,
+            vec![(0, 0..=1, false), (2, 8..=9, false), (3, 0..=1, false)]
+        );
+        assert!(visible_matches(&[], None, &f).is_empty());
+    }
+
+    #[test]
+    fn the_ruler_has_at_most_one_tick_per_pixel_row() {
+        let f = frame(10, 10, 0, 90);
+        // 100 lines over 50 px: two lines per pixel.
+        let many: Vec<Match> = (-90..10).map(|l| found((l, 0), (l, 1))).collect();
+        let ticks = ruler_ticks(&many, &f, 50.0);
+        assert_eq!(ticks.len(), 50);
+        assert_eq!(ticks[0], 0.0);
+        assert!(ticks.windows(2).all(|w| w[0] < w[1]));
+        assert!(ruler_ticks(&[], &f, 50.0).is_empty());
     }
 }

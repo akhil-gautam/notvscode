@@ -8,5 +8,5 @@ pub mod style;
 mod view;
 
 pub use element::TerminalElement;
-pub use style::{TerminalBehavior, TerminalStyle};
+pub use style::{FindColors, TerminalBehavior, TerminalStyle};
 pub use view::{BLINK_INTERVAL, SLIDER_HIDE, TerminalView, TerminalViewEvent};

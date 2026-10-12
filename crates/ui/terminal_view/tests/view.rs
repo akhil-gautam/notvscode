@@ -93,6 +93,35 @@ fn output_repaints(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn find_matches_repaint_the_view_and_are_shared_not_copied(cx: &mut TestAppContext) {
+    use nv_terminal::search::{GridPoint, Match};
+    let (view, cx) = open(cx);
+    let matches = Rc::new(vec![Match {
+        start: GridPoint { line: 0, column: 0 },
+        end: GridPoint { line: 0, column: 1 },
+    }]);
+    let before = view.read_with(cx, |v, _| v.frames_painted());
+    view.update(cx, |v, cx| v.set_find_matches(matches.clone(), Some(0), cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(v.frames_painted() > before, "the matches are painted");
+        let (shown, current) = v.find_matches();
+        assert_eq!(shown, matches.as_slice());
+        assert_eq!(current, Some(0));
+    });
+    // The same list and current match again: nothing to repaint.
+    let before = view.read_with(cx, |v, _| v.frames_painted());
+    view.update(cx, |v, cx| v.set_find_matches(matches.clone(), Some(0), cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.frames_painted()), before);
+    assert_eq!(
+        Rc::strong_count(&matches),
+        2,
+        "the view holds the list, not a copy"
+    );
+}
+
+#[gpui::test]
 fn focus_changes_the_cursor(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
     let shape = |view: &Entity<TerminalView>, cx: &mut VisualTestContext| {

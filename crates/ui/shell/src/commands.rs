@@ -51,6 +51,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::panel::register_panel_commands(reg);
     crate::output_view::register_output_commands(reg);
     crate::problems_filter::register_problems_commands(reg);
+    crate::terminal_find::register_terminal_find_commands(reg);
     crate::terminal_panel::register_terminal_commands(reg);
     crate::scm::register_scm_commands(reg);
     crate::diff_editor::register_diff_commands(reg);

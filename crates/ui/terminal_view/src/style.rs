@@ -28,6 +28,19 @@ pub struct TerminalStyle {
     pub slider_hover: Hsla,
     pub slider_active: Hsla,
     pub behavior: TerminalBehavior,
+    pub find: FindColors,
+}
+
+/// The colours of the find matches: `terminal.findMatchBackground` / `Border` (the current
+/// match), `terminal.findMatchHighlightBackground` / `Border` (the others) and
+/// `terminalOverviewRuler.findMatchForeground` (the ticks beside the scrollbar).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FindColors {
+    pub current: Hsla,
+    pub current_border: Hsla,
+    pub other: Hsla,
+    pub other_border: Hsla,
+    pub ruler: Hsla,
 }
 
 /// Input settings.
@@ -107,6 +120,13 @@ impl TerminalStyle {
             slider_hover: color("scrollbarSlider.hoverBackground"),
             slider_active: color("scrollbarSlider.activeBackground"),
             behavior: TerminalBehavior::from_settings(settings),
+            find: FindColors {
+                current: color("terminal.findMatchBackground"),
+                current_border: color("terminal.findMatchBorder"),
+                other: color("terminal.findMatchHighlightBackground"),
+                other_border: color("terminal.findMatchHighlightBorder"),
+                ruler: color("terminalOverviewRuler.findMatchForeground"),
+            },
         }
     }
 
