@@ -1108,9 +1108,11 @@ fn a_folder_switch_resyncs_the_editor_and_a_write_that_cannot_go_through_is_show
 }
 
 /// The write-time guard on its own: an edit for a folder the window no longer has open is
-/// dropped with a message, and nothing is created in the folder that is open.
+/// dropped, and nothing is created in the folder that is open. Silently, as in VS Code, where
+/// the folder switch reloads the window and the pending edit goes with it (P7C-FWC-C3M3: the
+/// bundle has no message for it).
 #[gpui::test]
-fn a_workspace_write_for_another_folder_is_dropped_with_a_message(cx: &mut TestAppContext) {
+fn a_workspace_write_for_another_folder_is_dropped_silently(cx: &mut TestAppContext) {
     let h = setup(cx);
     user_settings(cx, &h, "{\n}\n");
     let (a, b) = (h.dir.join("a"), h.dir.join("b"));
@@ -1136,8 +1138,5 @@ fn a_workspace_write_for_another_folder_is_dropped_with_a_message(cx: &mut TestA
         .unwrap();
     cx.run_until_parked();
     assert!(!b.join(".vscode").exists());
-    assert_eq!(
-        h.status_message(cx).as_deref(),
-        Some("Unable to write into workspace settings: the folder changed.")
-    );
+    assert_eq!(h.status_message(cx), None);
 }

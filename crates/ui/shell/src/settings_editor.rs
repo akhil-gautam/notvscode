@@ -772,21 +772,22 @@ impl SettingsEditor {
     ) {
         let editor = cx.weak_entity();
         self.act(cx, window, move |wb, window, cx| {
-            if scope == Scope::Workspace && wb.folder != folder {
-                // Never written into another folder, and never silently.
-                wb.show_error(
-                    "Unable to write into workspace settings: the folder changed.".to_string(),
+            let failed = if scope == Scope::Workspace && wb.folder != folder {
+                // Never written into another folder. Dropped without a message, as in VS Code:
+                // there the folder switch reloads the window and the pending edit goes with it.
+                tracing::warn!(
+                    key = change.key(),
+                    "workspace setting not written: the window has another folder open now"
                 );
-                cx.notify();
-                return;
-            }
-            let result = wb.edit_settings(scope, &change, window, cx);
-            let failed = match result {
-                Ok(_) => false,
-                Err(text) => {
-                    wb.show_error(text);
-                    cx.notify();
-                    true
+                true
+            } else {
+                match wb.edit_settings(scope, &change, window, cx) {
+                    Ok(_) => false,
+                    Err(text) => {
+                        wb.show_error(text);
+                        cx.notify();
+                        true
+                    }
                 }
             };
             if let Some(editor) = editor.upgrade() {
