@@ -982,6 +982,14 @@ fn stash_items(op: StashOp, stashes: &[Stash]) -> Vec<PickItem> {
         .collect()
 }
 
+impl Workbench {
+    /// Undo Last Commit without its merge check, for a test.
+    #[doc(hidden)]
+    pub fn undo_last_commit_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.undo_last_commit(window, cx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,13 +1024,5 @@ mod tests {
     fn the_drop_all_question_has_a_singular_and_a_plural() {
         assert!(strings::DROP_ALL_ONE.contains("There is 1 stash"));
         assert!(strings::drop_all_many(3).contains("There are 3 stashes"));
-    }
-}
-
-impl Workbench {
-    /// Undo Last Commit without its merge check, for a test.
-    #[doc(hidden)]
-    pub fn undo_last_commit_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.undo_last_commit(window, cx)
     }
 }
