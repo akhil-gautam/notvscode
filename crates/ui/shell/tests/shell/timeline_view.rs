@@ -504,7 +504,7 @@ fn the_states_use_the_exact_strings(cx: &mut TestAppContext) {
     run(&h2, cx, "timeline.focus");
     assert_eq!(
         message(&h2, cx).as_deref(),
-        Some("Source Control has not been configured.")
+        Some("No timeline information was provided. Source Control has not been configured.")
     );
 }
 

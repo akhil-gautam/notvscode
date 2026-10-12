@@ -60,7 +60,8 @@ impl Message {
             Message::NoEditor => strings::NO_EDITOR.to_string(),
             Message::Loading(name) => strings::loading(name),
             Message::NoInformation => strings::NO_INFORMATION.to_string(),
-            Message::NoSource => strings::NO_SOURCE.to_string(),
+            // `this.message+=" "+d(24737)` when `scm.providerCount` is 0 (WB 18579586).
+            Message::NoSource => format!("{} {}", strings::NO_INFORMATION, strings::NO_SOURCE),
         }
     }
 }
