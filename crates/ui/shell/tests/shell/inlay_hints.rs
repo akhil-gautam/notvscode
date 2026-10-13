@@ -750,6 +750,35 @@ fn refreshes_while_a_request_is_due_do_not_push_it_back(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn an_edit_while_a_request_is_out_always_ends_in_a_request_for_the_new_text(
+    cx: &mut TestAppContext,
+) {
+    // Every reply takes 300 ms of real time, so the wait before the next request (the average
+    // of the last request times) is not short either.
+    let h = setup(cx, &["--delay", "textDocument/inlayHint", "300"]);
+    let p = h.file("a.rs", "let a(1)\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the request", |cx| {
+        server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("delayed textDocument/inlayHint"))
+    });
+    // `let ` goes while that request is out: `a(1)` is a call, its hint is `arg:`. The old
+    // reply is for text that is gone and must not stand in the way of the one the edit asks for.
+    edit(&h, cx, 0..4, "");
+    // The clock moves about as fast as the server's real time (5 ms a turn), so a reply is not
+    // overtaken by the request the edit forces 800 ms after it.
+    let mut waited = 0;
+    until(cx, "the call's hint", |cx| {
+        wait(cx, 5);
+        waited += 5;
+        assert!(waited <= 5_000, "no request for the new text in 5 s");
+        labels(&h, cx).contains(&"arg:".to_string())
+    });
+}
+
+#[gpui::test]
 fn hints_left_of_the_cursor_keep_their_width_for_a_reply_just_after_an_edit(
     cx: &mut TestAppContext,
 ) {
@@ -768,7 +797,11 @@ fn hints_left_of_the_cursor_keep_their_width_for_a_reply_just_after_an_edit(
     // within the window of the edit, so it keeps the 5 the old one had.
     edit(&h, cx, 0..4, "");
     wait(cx, 100);
+    // The wait before the request is the average of the server's real times: under load it is
+    // longer than the 100 ms above, so the clock keeps moving while this waits, about as fast
+    // as the real time the server takes (the reply must still come within the edit's window).
     until(cx, "the call's hint", |cx| {
+        wait(cx, 5);
         labels(&h, cx).contains(&"arg:".to_string())
     });
     let shown = labels(&h, cx);
