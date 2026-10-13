@@ -482,6 +482,11 @@ impl Workbench {
         self.scm.remote_op.as_ref().is_some_and(|op| !op.silent) || self.scm.local_op.is_some()
     }
 
+    /// `operationInProgress`: the repository runs an operation (`!operations.isIdle()`).
+    pub fn git_operation_in_progress(&self) -> bool {
+        self.scm.remote_op.is_some() || self.scm.local_op.is_some()
+    }
+
     /// Whether a network operation is running.
     pub fn remote_running(&self) -> bool {
         self.scm.remote_op.is_some()

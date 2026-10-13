@@ -524,3 +524,86 @@ fn revert_selected_ranges_works_from_the_working_tree_diff_tab_of_a_closed_file(
     });
     assert_eq!(index(&h), HEAD);
 }
+
+fn focus_modified_pane(h: &Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            use gpui::Focusable;
+            let de = wb
+                .active_document()
+                .unwrap()
+                .diff
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            let m = de.read(cx).modified.clone();
+            let handle = m.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn cmd_k_cmd_n_unstages_from_the_modified_pane_of_an_index_tab(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    staged_deletion(&h, cx, "one\nfour\nNEW\n");
+    let text = pane_text(&h, cx);
+    let at = text.find("NEW").unwrap();
+    select_in_pane(&h, cx, at, at);
+    focus_modified_pane(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-n");
+    until(&h, cx, "unstaged", |h, _| index(h) != "one\nfour\nNEW\n");
+    assert_eq!(index(&h), "one\nfour\n");
+}
+
+#[gpui::test]
+fn unstage_in_a_stale_index_tab_is_silent(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    staged_deletion(&h, cx, "one\nfour\nNEW\n");
+    let text = pane_text(&h, cx);
+    let at = text.find("NEW").unwrap();
+    select_in_pane(&h, cx, at, at);
+    // Unstage All elsewhere: the file is no longer in the index group (the tab may go too).
+    git(&h.dir, &["reset", "-q"]);
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_scm(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    run(&h, cx, "git.unstageSelectedRanges");
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(notes(&h, cx).is_empty(), "{:?}", notes(&h, cx));
+}
+
+#[gpui::test]
+fn the_commands_do_nothing_while_a_git_operation_runs(cx: &mut TestAppContext) {
+    use nv_shell::git_remote::RemoteKind;
+    let h = setup(cx);
+    changed(&h, cx);
+    select(&h, cx, &[(1, 1)]);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            assert!(wb.git_operation_in_progress());
+            wb.run_command("git.stageSelectedRanges", window, cx);
+            wb.run_command("git.revertSelectedRanges", window, cx);
+        })
+        .unwrap();
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(index(&h), HEAD);
+    assert_eq!(h.text(cx), "ONE\ntwo\nTHREE\nfour\n");
+}

@@ -13,6 +13,7 @@
 use crate::{diff_editor::Side, documents::DocId, workbench::Workbench};
 use gpui::{Context, Window};
 use nv_scm::{
+    GroupKind,
     diff::{self, DiffOptions},
     hunk_stage::{self, Sel},
 };
@@ -137,6 +138,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.git_operation_in_progress() {
+            return;
+        }
         let Some(s) = self.hunk_subject(cx) else {
             return;
         };
@@ -172,6 +176,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.git_operation_in_progress() {
+            return;
+        }
         let Some(s) = self.hunk_subject(cx) else {
             return;
         };
@@ -241,12 +248,24 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.git_operation_in_progress() {
+            return;
+        }
         let Some(doc) = self.active_document() else {
             return;
         };
         let Some(d) = doc.diff.as_ref() else {
             return;
         };
+        // The bundle returns silently when the file is not in the index group (GE 637982), as in
+        // a stale Index tab after Unstage All.
+        if !self.scm.state().is_some_and(|s| {
+            s.group(GroupKind::Index)
+                .iter()
+                .any(|r| r.path == d.change.file)
+        }) {
+            return;
+        }
         if d.change.modified != Side::Index || d.change.original != Some(Side::Head) {
             return;
         }

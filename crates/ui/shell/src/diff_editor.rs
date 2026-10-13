@@ -940,6 +940,15 @@ impl Workbench {
                 })
         });
         ctx.set_bool("isInDiffEditor", focused);
+        ctx.set_bool("operationInProgress", self.git_operation_in_progress());
+        // The modified (right) editor has the focus; only the left one, or none, leaves it off.
+        let right = self.active_document().is_some_and(|d| {
+            d.diff
+                .as_ref()
+                .filter(|x| x.change.compares())
+                .is_some_and(|x| x.editor.read(cx).modified.read(cx).is_focused())
+        });
+        ctx.set_bool("isInDiffRightEditor", right);
         if let Some(original) = self.visible_diff().map(|d| d.read(cx).original.clone())
             && original.read(cx).is_focused()
         {

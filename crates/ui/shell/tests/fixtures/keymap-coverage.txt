@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
 # commands: 392 implemented, 612 deferred
-# when keys: 140 implemented, 296 deferred
+# when keys: 142 implemented, 294 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -1076,6 +1076,7 @@ when-implemented inSnippetMode
 when-implemented inZenMode
 when-implemented isEditableItem
 when-implemented isInDiffEditor
+when-implemented isInDiffRightEditor
 when-implemented isMacNative
 when-implemented keybindingFocus
 when-implemented keybindingsSearchHasValue
@@ -1089,6 +1090,7 @@ when-implemented notificationCenterVisible
 when-implemented notificationFocus
 when-implemented notificationToastsVisible
 when-implemented openFolderWorkspaceSupport
+when-implemented operationInProgress
 when-implemented outputFilterFocus
 when-implemented parameterHintsMultipleSignatures
 when-implemented parameterHintsVisible
@@ -1328,7 +1330,6 @@ when-deferred isCompositeNotebook
 when-deferred isDevelopment
 when-deferred isEmbeddedDiffEditor
 when-deferred isIOS
-when-deferred isInDiffRightEditor
 when-deferred isInEmbeddedEditor
 when-deferred isLinux
 when-deferred isMergeEditor
@@ -1369,7 +1370,6 @@ when-deferred notebookMissingKernelExtension
 when-deferred notebookMultiSelectCursorState
 when-deferred notebookOutputFocused
 when-deferred notebookOutputInputFocused
-when-deferred operationInProgress
 when-deferred pasteWidgetVisible
 when-deferred quickChatHasFocus
 when-deferred quickDiffDecorationCount

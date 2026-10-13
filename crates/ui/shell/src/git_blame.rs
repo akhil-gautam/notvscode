@@ -685,7 +685,7 @@ mod tests {
         };
         let now = 1_700_000_100;
         let line = Line::Committed(0);
-        let status = status_info(&line, Some(&blame), "${subject}", 7, now, "a.txt".as_ref());
+        let status = status_info(&line, Some(&blame), "${subject}", 7, now, "a".as_ref());
         let (_, hover) = annotation(&line, Some(&blame), "${subject}", 7, now);
         let tip = status.tooltip;
         assert_eq!(hover.as_deref(), Some(tip.as_str()));
