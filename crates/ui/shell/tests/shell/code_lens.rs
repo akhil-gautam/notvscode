@@ -26,6 +26,22 @@ fn wait(cx: &mut TestAppContext, ms: u64) {
     cx.run_until_parked();
 }
 
+/// [`until`] that moves the virtual clock 20 ms each poll, so a wait for a request or a reply
+/// that sits behind the adaptive debounce (which follows real request times, with no upper
+/// limit) is a deadline in virtual time, not a fixed wait that load can outrun.
+fn until_stepping(cx: &mut TestAppContext, what: &str, f: impl Fn(&mut TestAppContext) -> bool) {
+    let mut waited = 0;
+    until(cx, what, |cx| {
+        wait(cx, 20);
+        waited += 20;
+        assert!(
+            waited < 60_000,
+            "no progress in 60 s of virtual time: {what}"
+        );
+        f(cx)
+    });
+}
+
 fn defs(n: usize) -> String {
     (0..n).map(|i| format!("fn f{i}()\n")).collect()
 }
@@ -86,8 +102,7 @@ fn resolved(h: &Harness, cx: &mut TestAppContext) {
     // The scroll's own window (a report that came while it was open is heard when it ends),
     // then the resolve wait.
     wait(cx, 60);
-    wait(cx, 460);
-    until(cx, "a resolve", |cx| !resolves(h, cx).is_empty());
+    until_stepping(cx, "a resolve", |cx| !resolves(h, cx).is_empty());
     until(cx, "the resolved titles", |cx| {
         texts(h, cx).iter().any(|(_, t)| !t.is_empty())
     });
@@ -193,8 +208,7 @@ fn a_reply_for_an_older_version_is_dropped(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(zones(&h, cx), 0);
     // The edit asked again.
-    wait(cx, 700);
-    until(cx, "the second reply", |cx| zones(&h, cx) == 2);
+    until_stepping(cx, "the second reply", |cx| zones(&h, cx) == 2);
 }
 
 #[gpui::test]
@@ -235,8 +249,7 @@ fn the_zones_keep_their_height_while_reloading(cx: &mut TestAppContext) {
         })
         .unwrap();
     cx.run_until_parked();
-    wait(cx, 460);
-    until(cx, "the request, held by the server", |cx| {
+    until_stepping(cx, "the request, held by the server", |cx| {
         held(&h, cx) > base
     });
     // Out and not answered: the zones are as they were, with their text.
@@ -330,11 +343,16 @@ fn a_lens_picked_after_a_reload_is_found_again_by_its_title(cx: &mut TestAppCont
         .unwrap();
     cx.run_until_parked();
     let asked = requests(&h, cx);
+    let resolved_before = resolves(&h, cx).len();
     // The lenses are loaded again while the picker is open.
     insert(&h, cx, 14, "// after\n");
-    wait(cx, 700);
-    until(cx, "the new list", |cx| requests(&h, cx) > asked);
-    resolved(&h, cx);
+    until_stepping(cx, "the new list", |cx| requests(&h, cx) > asked);
+    until_stepping(cx, "the new lenses resolved", |cx| {
+        resolves(&h, cx).len() > resolved_before
+    });
+    until(cx, "the resolved titles", |cx| {
+        texts(&h, cx).iter().any(|(_, t)| !t.is_empty())
+    });
     cx.simulate_keystrokes(h.any, "enter");
     cx.run_until_parked();
     until(cx, "the command", |cx| {
@@ -441,8 +459,7 @@ fn a_refresh_notification_reloads(cx: &mut TestAppContext) {
     wait(cx, 700);
     let base = requests(&h, cx);
     server_runs(&h, cx, "fake.refreshCodeLenses", json!([]));
-    wait(cx, 700);
-    until(cx, "another request", |cx| requests(&h, cx) > base);
+    until_stepping(cx, "another request", |cx| requests(&h, cx) > base);
 }
 
 fn zone_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<u32> {
@@ -660,8 +677,7 @@ fn a_resolve_reply_after_an_edit_does_not_move_a_zone(cx: &mut TestAppContext) {
     until(cx, "the zones", |cx| zones(&h, cx) == 2);
     draw(&h, cx);
     wait(cx, 60);
-    wait(cx, 460);
-    until(cx, "a resolve in flight", |cx| {
+    until_stepping(cx, "a resolve in flight", |cx| {
         !log_with(&h, cx, "delayed codeLens/resolve").is_empty()
     });
     // A line added at the top while the resolves are out: the zones move down with their lines.
