@@ -1,0 +1,10 @@
+# Agent CLIs never start from a test or a `cargo run` in this repository (P7-SAFE-1/1b): with
+# this variable set to exactly "1", `nv_shell_env::agent_fuse` refuses every agent binary
+# outside the temp directory (it is "not found"), so the machine's installed agents are never
+# probed or spawned by accident.
+#
+# Not forced, so one can start the real agents from the app:
+#     NV_TEST_NO_REAL_AGENTS=0 cargo run -p nv_app
+# (`agent_host/tests/live.rs` lifts it for itself under `NV_LIVE_AGENTS=1`.)
+[env]
+NV_TEST_NO_REAL_AGENTS = "1"
