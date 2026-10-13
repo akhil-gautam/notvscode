@@ -103,6 +103,13 @@ fn hints_appear_for_the_visible_range_only(cx: &mut TestAppContext) {
     assert!(line <= end, "{line} > {end}");
 }
 
+/// Let the request the laid-out viewport may cause (heard once, when the layout differs from
+/// the first hearing's) be answered, whether or not there is one.
+fn settle_requests(cx: &mut TestAppContext) {
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn scrolling_requests_the_new_range(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
@@ -112,7 +119,7 @@ fn scrolling_requests_the_new_range(cx: &mut TestAppContext) {
     until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
-    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
+    settle_requests(cx);
     let before = requests(&h, cx).len();
     h.window
         .update(cx, |wb, _, cx| {
@@ -148,12 +155,13 @@ fn a_thirty_frame_scroll_is_heard_twice_at_most(cx: &mut TestAppContext) {
     until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
-    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
+    settle_requests(cx);
     let reports = |h: &Harness, cx: &mut TestAppContext| {
         h.window.update(cx, |wb, _, _| wb.scroll_reports()).unwrap()
     };
     let (events, handled) = reports(&h, cx);
-    // A smooth scroll: 30 frames, each a few lines further down.
+    // A smooth scroll at 60 fps: 30 frames 16 ms apart (480 ms, ten coalescing windows), each
+    // a few lines further down.
     for frame in 1..=30 {
         h.window
             .update(cx, |wb, _, cx| {
@@ -163,16 +171,26 @@ fn a_thirty_frame_scroll_is_heard_twice_at_most(cx: &mut TestAppContext) {
             })
             .unwrap();
         draw(&h, cx);
+        wait(cx, 16);
     }
     let (reported, _) = reports(&h, cx);
     assert!(reported - events >= 25, "every frame reports: {reported}");
-    wait(cx, 700);
+    // Still scrolling: at most the first frame was heard.
+    let (_, during) = reports(&h, cx);
+    assert!(
+        during - handled <= 1,
+        "heard while scrolling: {}",
+        during - handled
+    );
+    wait(cx, 100);
     let (_, heard) = reports(&h, cx);
     assert!(
         heard - handled <= 2,
         "heard at the start and at the end: {}",
         heard - handled
     );
+    // The request follows the end of the scroll by the hints' own wait.
+    wait(cx, 700);
     until(cx, "a request for the last lines", |cx| {
         requests(&h, cx).last().is_some_and(|r| lines_of(r).1 > 180)
     });
@@ -211,6 +229,7 @@ fn typing_waits_before_asking_again(cx: &mut TestAppContext) {
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
+    settle_requests(cx);
     let base = requests(&h, cx).len();
     set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
     cx.run_until_parked();
@@ -332,7 +351,7 @@ fn a_key_that_does_not_change_the_mode_redraws_nothing(cx: &mut TestAppContext) 
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     // The laid-out viewport is heard once after the first request: let that request finish.
     wait(cx, 700);
-    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
+    settle_requests(cx);
     let generation = |h: &Harness, cx: &mut TestAppContext| {
         h.window
             .update(cx, |wb, _, cx| {
@@ -622,7 +641,7 @@ fn resting_on_a_hint_shows_its_tooltips_in_the_bundles_order(cx: &mut TestAppCon
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     // The laid-out viewport is heard once after the first request: let that request finish.
     wait(cx, 700);
-    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
+    settle_requests(cx);
     let at = point_of_part(&h, cx, 15, 17, 1);
     let mut vcx = VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_move(at, None, Modifiers::none());
@@ -723,6 +742,9 @@ fn refreshes_while_a_request_is_due_do_not_push_it_back(cx: &mut TestAppContext)
         wait(cx, 10);
     }
     until(cx, "a request during the storm", |cx| {
+        // A request still out when the refreshes came is answered, then the one they asked for
+        // is due: the clock moves while this waits.
+        wait(cx, 30);
         requests(&h, cx).len() > base
     });
 }

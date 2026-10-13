@@ -56,14 +56,20 @@ impl lsp::request::Request for CodeLensResolveRaw {
 /// The picker's placeholder (`codelens.showLensesInCurrentLine`).
 const PLACEHOLDER: &str = "Select a command";
 
-/// Scroll reports of one document are heard once per this long.
+/// A scroll is heard again once its reports stop for this long.
 const SCROLL_COALESCE: Duration = Duration::from_millis(50);
 
-/// The documents inside a coalescing window (with the lines on screen when they were last
-/// heard), and the counts of reports and of hearings.
+/// A document inside a coalescing window: the lines on screen when it was last heard, and
+/// whether a report came since the window's timer last looked.
+pub(crate) struct ScrollWindow {
+    lines: std::ops::Range<u32>,
+    moved: bool,
+}
+
+/// The documents inside a coalescing window, and the counts of reports and of hearings.
 #[derive(Default)]
 pub(crate) struct ScrollCoalesce {
-    pending: HashMap<DocId, std::ops::Range<u32>>,
+    pending: HashMap<DocId, ScrollWindow>,
     events: u64,
     handled: u64,
 }
@@ -266,6 +272,12 @@ impl Workbench {
     /// The text of document `id` changed: the request in flight is for text that is gone,
     /// and the next is after the wait.
     pub(crate) fn code_lens_changed(&mut self, id: DocId, cx: &mut Context<Self>) {
+        // Lines the edit joined left two zones above one line.
+        if self.code_lens.docs.contains_key(&id)
+            && let Some(doc) = self.doc(id)
+        {
+            doc.for_each_view(cx, |v, cx| v.dispose_collapsed_lens_zones(cx));
+        }
         let Some(state) = self.code_lens.docs.get_mut(&id) else {
             return;
         };
@@ -295,28 +307,49 @@ impl Workbench {
 
     /// The editor of document `id` scrolled or was resized. A smooth scroll reports it every
     /// frame, and each feature re-arms a timer when it hears: the first report is heard at
-    /// once, the rest of one [`SCROLL_COALESCE`] once at its end, and only when the lines on
-    /// screen are not the ones last heard.
-    pub(crate) fn scrolled(&mut self, id: DocId, cx: &mut Context<Self>) {
+    /// once, and the rest are heard once, after [`SCROLL_COALESCE`] without a report, and only
+    /// when the lines on screen are not the ones last heard. One task serves the whole window.
+    pub(crate) fn scrolled(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         self.scroll_coalesce.events += 1;
-        if self.scroll_coalesce.pending.contains_key(&id) {
+        if let Some(window) = self.scroll_coalesce.pending.get_mut(&id) {
+            window.moved = true;
             return;
         }
         let lines = self.scroll_lines(id, cx);
-        self.scroll_coalesce.pending.insert(id, lines);
+        self.scroll_coalesce.pending.insert(
+            id,
+            ScrollWindow {
+                lines,
+                moved: false,
+            },
+        );
         self.scroll_heard(id, cx);
-        cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
-            cx.background_executor().timer(SCROLL_COALESCE).await;
-            let _ = this.update(cx, |wb, cx| {
-                let heard = wb.scroll_coalesce.pending.remove(&id);
-                if heard.is_some_and(|lines| lines != wb.scroll_lines(id, cx)) {
-                    wb.scroll_coalesce
-                        .pending
-                        .insert(id, wb.scroll_lines(id, cx));
-                    wb.scroll_heard(id, cx);
-                    wb.scroll_coalesce.pending.remove(&id);
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SCROLL_COALESCE).await;
+                // The app may be busy when the timer is due: the update waits for it.
+                let Some(done) = crate::documents::update_workbench(&this, cx, move |wb, _, cx| {
+                    let Some(window) = wb.scroll_coalesce.pending.get_mut(&id) else {
+                        return true;
+                    };
+                    // A report since the last look: the scroll goes on, look again later.
+                    if std::mem::take(&mut window.moved) {
+                        return false;
+                    }
+                    let heard = wb.scroll_coalesce.pending.remove(&id).map(|w| w.lines);
+                    if heard.is_some_and(|lines| lines != wb.scroll_lines(id, cx)) {
+                        wb.scroll_heard(id, cx);
+                    }
+                    true
+                })
+                .await
+                else {
+                    return;
+                };
+                if done {
+                    return;
                 }
-            });
+            }
         })
         .detach();
     }

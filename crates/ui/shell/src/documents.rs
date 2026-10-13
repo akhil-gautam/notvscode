@@ -2692,9 +2692,12 @@ impl Workbench {
                 return self.hover_mouse(id, from, offset, window, cx);
             }
             EditorEvent::Scrolled => {
-                return self.scrolled(id, cx);
+                return self.scrolled(id, window, cx);
             }
             EditorEvent::InlineHover { item, offset, .. } => {
+                if self.git_blame_hover(id, from, item, offset, window, cx) {
+                    return;
+                }
                 return self.inlay_hint_hover(id, from, item, offset, window, cx);
             }
             EditorEvent::Blurred => {

@@ -121,6 +121,32 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Edits that joined lines left more than one lens zone above a line: the first stays and
+    /// the rest are disposed (the bundle disposes the lenses whose decorations collapsed onto
+    /// one line, WB 2499306, while the model changes).
+    pub fn dispose_collapsed_lens_zones(&mut self, cx: &mut Context<Self>) {
+        let mut seen = std::collections::HashSet::new();
+        let drop: Vec<ZoneId> = self
+            .lens_zone_lines()
+            .into_iter()
+            .filter(|(_, line)| !seen.insert(*line))
+            .map(|(id, _)| id)
+            .collect();
+        if drop.is_empty() {
+            return;
+        }
+        self.update_editor(cx, |ed| {
+            for id in &drop {
+                ed.remove_zone_unsettled(*id);
+            }
+            ed.settle_zones();
+        });
+        for id in drop {
+            self.lens.cells.remove(&id);
+        }
+        cx.notify();
+    }
+
     /// Remove every lens zone.
     pub fn clear_lens_lines(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<ZoneId> = self.lens.cells.keys().copied().collect();

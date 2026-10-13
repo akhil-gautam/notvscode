@@ -83,6 +83,9 @@ fn errors(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
 /// Resolved: every lens on screen has its text.
 fn resolved(h: &Harness, cx: &mut TestAppContext) {
     draw(h, cx);
+    // The scroll's own window (a report that came while it was open is heard when it ends),
+    // then the resolve wait.
+    wait(cx, 60);
     wait(cx, 460);
     until(cx, "a resolve", |cx| !resolves(h, cx).is_empty());
     until(cx, "the resolved titles", |cx| {
@@ -493,6 +496,35 @@ fn enter_at_the_end_of_the_line_above_a_lens_keeps_the_lens_on_its_line(cx: &mut
 }
 
 #[gpui::test]
+fn deleting_a_lensed_line_leaves_one_zone_above_the_next_line(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a()\nfn b()\nfn c()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 3);
+    resolved(&h, cx);
+    assert_eq!(zone_rows(&h, cx), [0, 1, 2]);
+    // `fn b()` and its newline go before any new reply: its zone and `fn c()`'s would both sit
+    // above `fn c()` (line 1 now); the bundle disposes the second.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: 7..14,
+                        new_text: String::new(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(zone_rows(&h, cx), [0, 1], "one zone for the line");
+    assert_eq!(zones(&h, cx), 2);
+}
+
+#[gpui::test]
 fn a_resolve_reply_after_an_edit_does_not_move_a_zone(cx: &mut TestAppContext) {
     let h = setup(cx, &["--delay", "codeLens/resolve", "500"]);
     let p = h.file("a.rs", "fn a()\nfn b()\n");
@@ -500,6 +532,7 @@ fn a_resolve_reply_after_an_edit_does_not_move_a_zone(cx: &mut TestAppContext) {
     ready(&h, cx);
     until(cx, "the zones", |cx| zones(&h, cx) == 2);
     draw(&h, cx);
+    wait(cx, 60);
     wait(cx, 460);
     until(cx, "a resolve in flight", |cx| {
         !log_with(&h, cx, "delayed codeLens/resolve").is_empty()

@@ -10,6 +10,8 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // A command id in a unit test of the inlay hints (command_uri), not a colour.
+    "x.run",
     // The Outline view (outline_view.rs, panes.rs): its settings and a focus command id.
     "outline.collapseItems",
     "outline.problems.enabled",
