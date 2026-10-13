@@ -2,7 +2,7 @@
 use nv_lsp::debounce::Adaptive;
 use nv_lsp::inlay_hint::{
     Hint, HintKind, MAX_DECORATORS, PieceKind, Tooltip, hints_from_response, layout, layout_info,
-    parse_reply, render_mode, request_ranges, truncate_parts,
+    layout_keeping, parse_reply, render_mode, request_ranges, truncate_parts,
 };
 use nv_lsp::lsp::{self, InlayHint, InlayHintLabel, InlayHintLabelPart, Position};
 use nv_text::Rope;
@@ -462,4 +462,67 @@ fn the_wait_is_a_sliding_average_of_the_last_six_requests_between_the_limits() {
     assert_eq!(Adaptive::links().delay(), Duration::from_millis(1500));
     assert_eq!(Adaptive::code_lens().delay(), Duration::from_millis(375));
     assert_eq!(Adaptive::folding().delay(), Duration::from_millis(300));
+}
+
+fn two_part_hint(character: u32, a: &str, b: &str) -> InlayHint {
+    let mut h = hint(0, character, "");
+    h.label = InlayHintLabel::LabelParts(vec![
+        InlayHintLabelPart {
+            value: a.into(),
+            ..Default::default()
+        },
+        InlayHintLabelPart {
+            value: b.into(),
+            ..Default::default()
+        },
+    ]);
+    h
+}
+
+#[test]
+fn a_hint_that_keeps_its_width_is_cut_or_filled_out() {
+    use std::collections::HashMap;
+    let text = Rope::from_str("let a = 1;\n");
+    let hints = hints_from_response(
+        vec![two_part_hint(5, ": ", "Num"), hint(0, 9, "x")],
+        &text,
+        None,
+    );
+    let texts = |keep: &HashMap<usize, u32>| -> Vec<(usize, String)> {
+        layout_keeping(&hints, 0, keep)
+            .into_iter()
+            .map(|p| (p.hint, p.text))
+            .collect()
+    };
+    // No width kept: as laid out.
+    assert_eq!(
+        texts(&HashMap::new()),
+        [(0, ": ".into()), (0, "Num".into()), (1, "x".into())]
+    );
+    // Shorter than the hint (5 units): the part that reaches it is cut, with an ellipsis.
+    let cut = texts(&HashMap::from([(0, 4)]));
+    assert_eq!(
+        cut,
+        [(0, ": ".into()), (0, "N\u{2026}".into()), (1, "x".into())]
+    );
+    // The width of the first part exactly: it reaches the width, so it ends in an ellipsis
+    // (`slice(0, -1) + "…"`, as the bundle does) and the second part is gone.
+    let first = texts(&HashMap::from([(0, 2)]));
+    assert_eq!(first, [(0, ":\u{2026}".into()), (1, "x".into())]);
+    // Longer than the hint: thin spaces for the difference, after the labels.
+    let filled = texts(&HashMap::from([(0, 8)]));
+    assert_eq!(
+        filled,
+        [
+            (0, ": ".into()),
+            (0, "Num".into()),
+            (0, "\u{200a}\u{200a}\u{200a}".into()),
+            (1, "x".into())
+        ]
+    );
+    // The same width as the hint: nothing changes.
+    // (`k >= width` cuts the last part at the width: the text keeps its length.)
+    let same = texts(&HashMap::from([(0, 5)]));
+    assert_eq!(same[0], (0, ": ".into()));
+    assert_eq!(same[1].1.encode_utf16().count(), 3);
 }

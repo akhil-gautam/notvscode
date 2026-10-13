@@ -608,3 +608,86 @@ fn padding_adds_spacers_for_hints_that_ask_for_them(cx: &mut TestAppContext) {
     until(cx, "the hints", |cx| labels(&h, cx).len() == 4);
     assert_eq!(labels(&h, cx), [":\u{a0}", "Num", "arg:", "\u{2004}"]);
 }
+
+fn edit(h: &Harness, cx: &mut TestAppContext, range: std::ops::Range<usize>, text: &str) {
+    let text = text.to_string();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range,
+                        new_text: text,
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn cursor_to(h: &Harness, cx: &mut TestAppContext, at: usize) {
+    use nv_text::{SelRange, Selections};
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(Selections::from_ranges(vec![SelRange::cursor(at)], 0))
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn refreshes_while_a_request_is_due_do_not_push_it_back(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    let base = requests(&h, cx).len();
+    // A server in the middle of indexing refreshes every 10 ms. The first one is due at the
+    // wait (25 ms); the rest do not move it, so a request goes out within the storm.
+    for _ in 0..10 {
+        server_runs(&h, cx, "fake.refreshInlayHints", json!([]));
+        cx.run_until_parked();
+        wait(cx, 10);
+    }
+    until(cx, "a request during the storm", |cx| {
+        requests(&h, cx).len() > base
+    });
+}
+
+#[gpui::test]
+fn hints_left_of_the_cursor_keep_their_width_for_a_reply_just_after_an_edit(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a(1)\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    // `let a`: the hint `: Num` (5 wide) after `a`.
+    until(cx, "the hints", |cx| {
+        labels(&h, cx).contains(&"Num".to_string())
+    });
+    draw(&h, cx);
+    wait(cx, 700);
+    cursor_to(&h, cx, 8);
+    // Deleting `let ` turns it into a call: the hint becomes `arg:` (4 wide), asked for
+    // within the window of the edit, so it keeps the 5 the old one had.
+    edit(&h, cx, 0..4, "");
+    wait(cx, 100);
+    until(cx, "the call's hint", |cx| {
+        labels(&h, cx).contains(&"arg:".to_string())
+    });
+    let shown = labels(&h, cx);
+    assert!(
+        shown.contains(&"\u{200a}".to_string()),
+        "one thin space fills out to the old width: {shown:?}"
+    );
+}

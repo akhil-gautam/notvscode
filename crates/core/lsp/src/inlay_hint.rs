@@ -5,6 +5,7 @@
 use crate::position::{to_byte_range, to_offset};
 use lsp_types::{self as lsp, InlayHintLabel, InlayHintTooltip};
 use nv_text::Rope;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// `InlayHintsController._MAX_DECORATORS`: decorations kept (each part and spacer counts).
@@ -15,6 +16,8 @@ pub const EXTRA_LINES: u32 = 30;
 pub const ELLIPSIS: &str = "\u{2026}";
 /// A spacer is `fontSize / 3` wide: U+2004, the three-per-em space.
 pub const SPACER: &str = "\u{2004}";
+/// The thin space that fills a hint out to the width it replaces (`"\u200A"`).
+pub const HAIR: &str = "\u{200a}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HintKind {
@@ -328,6 +331,15 @@ pub struct Piece {
 /// The decorations of `hints` (in position order), at most [`MAX_DECORATORS`] plus the
 /// ones of the hint that crossed it. The label lengths are summed per line.
 pub fn layout(hints: &[Hint], max_length: u32) -> Vec<Piece> {
+    layout_keeping(hints, max_length, &HashMap::new())
+}
+
+/// [`layout`] where some hints keep the width (UTF-16 units) the hints they replace had
+/// (`_cursorInfo.notEarlierThan`: text left of the cursor does not shift while the user types
+/// after a hint): a hint whose parts reach its width is cut there and ends with an ellipsis,
+/// one that falls short is followed by thin spaces (U+200A) for the difference. `keep` is
+/// keyed by the hint's index in `hints`.
+pub fn layout_keeping(hints: &[Hint], max_length: u32, keep: &HashMap<usize, u32>) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     let mut line = None;
     let mut total = 0;
@@ -337,10 +349,28 @@ pub fn layout(hints: &[Hint], max_length: u32) -> Vec<Piece> {
             total = 0;
         }
         let labels: Vec<String> = hint.parts.iter().map(|p| p.label.clone()).collect();
-        let shown = truncate_parts(&labels, max_length, &mut total);
+        let mut shown = truncate_parts(&labels, max_length, &mut total);
         if shown.is_empty() {
             continue;
         }
+        let width = keep.get(&ix).copied();
+        let mut k = 0u32;
+        let mut filled = 0usize;
+        for (n, text) in shown.iter_mut().enumerate() {
+            let len = utf16_len(text);
+            k += len;
+            filled = n + 1;
+            if let Some(width) = width
+                && k >= width
+            {
+                // The width is reached: this part is cut so the hint is that wide.
+                let le = k - width;
+                k -= le;
+                *text = utf16_prefix(text, len.saturating_sub(1 + le)) + ELLIPSIS;
+                break;
+            }
+        }
+        shown.truncate(filled);
         if hint.padding_left {
             out.push(spacer(ix));
         }
@@ -355,6 +385,16 @@ pub fn layout(hints: &[Hint], max_length: u32) -> Vec<Piece> {
                     last: part + 1 == n,
                 },
                 text,
+            });
+        }
+        if let Some(width) = width
+            && k < width
+        {
+            out.push(Piece {
+                hint: ix,
+                part: 0,
+                kind: PieceKind::Spacer,
+                text: HAIR.repeat((width - k) as usize),
             });
         }
         if hint.padding_right {

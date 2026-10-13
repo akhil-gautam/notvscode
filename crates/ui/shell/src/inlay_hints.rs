@@ -79,6 +79,19 @@ struct DocHints {
     shown: bool,
     /// The settings the hints were asked and drawn under: a change starts over.
     settings: Option<nv_settings::InlayHintsSettings>,
+    /// A request is scheduled (a wait is running): a refresh does not start another.
+    due: bool,
+    /// Where the cursor was at the last edit, for [`CursorInfo`]'s window.
+    cursor: Option<CursorInfo>,
+}
+
+/// `_cursorInfo`: until `until` the hints on the cursor's line left of the cursor keep the
+/// widths they had, so the text does not shift under the user's typing.
+#[derive(Clone, Copy)]
+struct CursorInfo {
+    offset: usize,
+    line: u32,
+    until: Instant,
 }
 
 impl DocHints {
@@ -94,8 +107,81 @@ impl DocHints {
             pieces: Vec::new(),
             shown: true,
             settings: None,
+            due: false,
+            cursor: None,
         }
     }
+}
+
+/// Whether a reply that covers `covered` at `now` is inside the cursor's window: before its
+/// deadline, and it covers the cursor.
+fn in_window(c: &CursorInfo, now: Instant, covered: &[std::ops::Range<usize>]) -> bool {
+    c.until > now
+        && covered
+            .iter()
+            .any(|r| r.start <= c.offset && c.offset <= r.end)
+}
+
+/// The widths (UTF-16 units) of the hints on the cursor's line that start at or before the
+/// cursor, in position order: what they show now (the labels and the thin-space fillers).
+fn old_widths(state: &DocHints, c: CursorInfo) -> Vec<u32> {
+    let mut by_hint: Vec<(usize, u32)> = Vec::new();
+    for p in &state.pieces {
+        let counts = match p.kind {
+            PieceKind::Label { .. } => true,
+            PieceKind::Spacer => p.text.starts_with(inlay_hint::HAIR),
+        };
+        let Some(h) = state.hints.get(p.hint) else {
+            continue;
+        };
+        if !counts || h.line != c.line || h.offset > c.offset {
+            continue;
+        }
+        let len = p.text.encode_utf16().count() as u32;
+        match by_hint.iter_mut().find(|(hint, _)| *hint == p.hint) {
+            Some((_, w)) => *w += len,
+            None => by_hint.push((p.hint, len)),
+        }
+    }
+    by_hint.sort_by_key(|(hint, _)| state.hints[*hint].offset);
+    by_hint.into_iter().map(|(_, w)| w).collect()
+}
+
+/// Pair the new hints on the cursor's line (at or before the cursor) with `old`, the widths
+/// the replaced ones had: one each; the old widths left over after the last new hint are
+/// added to it; a new hint with no old one gets 0.
+fn kept_widths(hints: &[Hint], c: CursorInfo, old: Vec<u32>) -> HashMap<usize, u32> {
+    let new: Vec<usize> = hints
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.line == c.line && h.offset <= c.offset)
+        .map(|(i, _)| i)
+        .collect();
+    pair_widths(&new, old)
+}
+
+/// [`kept_widths`] for the indices of the new hints.
+fn pair_widths(new: &[usize], old: Vec<u32>) -> HashMap<usize, u32> {
+    let mut keep = HashMap::new();
+    let mut new = new.iter().copied();
+    let mut old = old.into_iter();
+    let mut last: Option<usize> = None;
+    loop {
+        match (new.next(), old.next()) {
+            (None, None) => break,
+            (Some(i), o) => {
+                keep.insert(i, o.unwrap_or(0));
+                last = Some(i);
+            }
+            (None, Some(o)) => {
+                if let (Some(k), true) = (last, o != 0) {
+                    *keep.entry(k).or_insert(0) += o + old.sum::<u32>();
+                }
+                break;
+            }
+        }
+    }
+    keep
 }
 
 fn mode_name(mode: InlayHintsMode) -> &'static str {
@@ -268,6 +354,11 @@ impl Workbench {
     pub(crate) fn inlay_hints_refresh(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<DocId> = self.inlay_hints.docs.keys().copied().collect();
         for id in ids {
+            // `a.isScheduled() || a.schedule()`: a refresh while a request is already due
+            // does not push it back.
+            if self.inlay_hints.docs[&id].due {
+                continue;
+            }
             let delay = self.inlay_hints.docs[&id].debounce.delay();
             self.inlay_hints_schedule(id, delay, cx);
         }
@@ -280,6 +371,7 @@ impl Workbench {
         };
         state.epoch += 1;
         let epoch = state.epoch;
+        state.due = !delay.is_zero();
         if delay.is_zero() {
             self.inlay_hints_request(id, cx);
             return;
@@ -293,6 +385,9 @@ impl Workbench {
                     .get(&id)
                     .is_some_and(|s| s.epoch == epoch)
                 {
+                    if let Some(s) = wb.inlay_hints.docs.get_mut(&id) {
+                        s.due = false;
+                    }
                     wb.inlay_hints_request(id, cx);
                 }
             });
@@ -319,6 +414,20 @@ impl Workbench {
         state.generation += 1;
         state.forced += 1;
         let (forced, wait) = (state.forced, state.debounce.delay());
+        let until = cx.background_executor().now() + wait.max(EDIT_FORCE);
+        let cursor = self.doc(id).map(|d| {
+            let v = d.cursor_view().read(cx);
+            let e = v.editor();
+            let offset = e.selections().primary().head;
+            (offset, e.rope().byte_to_line(offset) as u32)
+        });
+        if let (Some((offset, line)), Some(state)) = (cursor, self.inlay_hints.docs.get_mut(&id)) {
+            state.cursor = Some(CursorInfo {
+                offset,
+                line,
+                until,
+            });
+        }
         self.inlay_hints_schedule(id, wait, cx);
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(wait.max(EDIT_FORCE)).await;
@@ -458,9 +567,17 @@ impl Workbench {
             .iter()
             .map(|r| nv_lsp::to_byte_range(&rope, r))
             .collect();
+        let now = cx.background_executor().now();
         let Some(state) = self.inlay_hints.docs.get_mut(&id) else {
             return;
         };
+        // `_cursorInfo`: a reply within the window of an edit that covers the cursor keeps
+        // the widths of the hints left of the cursor on its line (the window is used once).
+        let cursor = state.cursor.filter(|c| in_window(c, now, &covered));
+        if cursor.is_some() {
+            state.cursor = None;
+        }
+        let old_widths = cursor.map(|c| old_widths(state, c));
         let mut hints: Vec<Hint> = std::mem::take(&mut state.hints)
             .into_iter()
             .filter(|h| {
@@ -473,10 +590,14 @@ impl Workbench {
         hints.sort_by_key(|h| h.offset);
         // No more than can be shown (each hint has a decoration at least).
         hints.truncate(inlay_hint::MAX_DECORATORS + 1);
+        let keep = match (cursor, old_widths) {
+            (Some(c), Some(old)) => kept_widths(&hints, c, old),
+            _ => HashMap::new(),
+        };
         state.resolved = vec![false; hints.len()];
         state.hints = hints;
         state.list += 1;
-        self.inlay_hints_set(id, cx);
+        self.inlay_hints_set_keeping(id, &keep, cx);
     }
 
     /// Bring each hint's offset up to date with the edits since it was set: the editor
@@ -517,6 +638,16 @@ impl Workbench {
     /// Paint document `id`'s hints on every view of it, according to the settings and the
     /// render mode; sets the pieces and their click actions once.
     fn inlay_hints_set(&mut self, id: DocId, cx: &mut Context<Self>) {
+        self.inlay_hints_set_keeping(id, &HashMap::new(), cx)
+    }
+
+    /// [`Self::inlay_hints_set`] where the hints in `keep` (by index) keep the given widths.
+    fn inlay_hints_set_keeping(
+        &mut self,
+        id: DocId,
+        keep: &HashMap<usize, u32>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(settings) = self.inlay_settings(id, cx) else {
             return;
         };
@@ -528,7 +659,7 @@ impl Workbench {
             return;
         };
         let (decorations, pieces) = if state.shown {
-            let pieces = inlay_hint::layout(&state.hints, settings.maximum_length);
+            let pieces = inlay_hint::layout_keeping(&state.hints, settings.maximum_length, keep);
             let list = state.list;
             let decorations: Vec<InlineDecoration> = pieces
                 .iter()
@@ -1024,5 +1155,46 @@ fn decoration(
         },
         tooltip: hoverable.then(|| "hint".into()),
         on_click,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
+mod tests {
+    use super::*;
+
+    fn info(until: Instant) -> CursorInfo {
+        CursorInfo {
+            offset: 10,
+            line: 1,
+            until,
+        }
+    }
+
+    #[test]
+    fn the_window_is_open_until_its_deadline_for_replies_that_cover_the_cursor() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(800);
+        assert!(in_window(&info(later), now, &[0..20]));
+        assert!(in_window(&info(later), now, &[10..10]));
+        // Past the deadline, or a reply that does not reach the cursor.
+        assert!(!in_window(&info(later), later, &[0..20]));
+        assert!(!in_window(&info(later), now, &[0..9]));
+        assert!(!in_window(&info(later), now, &[11..30]));
+    }
+
+    #[test]
+    fn new_hints_take_the_old_widths_in_order_and_the_last_one_the_rest() {
+        // As many as there are: one each.
+        let keep = pair_widths(&[0, 1], vec![5, 3]);
+        assert_eq!((keep[&0], keep[&1]), (5, 3));
+        // More old widths than new hints: the last new hint takes the rest.
+        let keep = pair_widths(&[0, 1], vec![5, 3, 2, 1]);
+        assert_eq!((keep[&0], keep[&1]), (5, 3 + 2 + 1));
+        // More new hints than old widths: the extra ones keep 0.
+        let keep = pair_widths(&[4, 7, 9], vec![5]);
+        assert_eq!((keep[&4], keep[&7], keep[&9]), (5, 0, 0));
+        // Nothing before: nothing kept.
+        assert!(pair_widths(&[], vec![]).is_empty());
     }
 }
