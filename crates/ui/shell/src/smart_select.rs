@@ -178,6 +178,14 @@ impl Workbench {
             (e.rope(), e.options.word_separators.clone())
         };
         let from_server = selection_range::chains(reply, &heads, &rope);
+        // `C5o`: with no selection-range provider registered, the bracket provider takes their place.
+        let brackets: Vec<Vec<Range<usize>>> = if !self.smart_select_supported(id) {
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| heads.iter().map(|h| e.bracket_ranges(*h)).collect())
+            })
+        } else {
+            Vec::new()
+        };
         let walkers: Vec<Walker> = current
             .iter()
             .zip(&heads)
@@ -186,6 +194,7 @@ impl Workbench {
                 let server = from_server
                     .as_ref()
                     .and_then(|c| c.get(i))
+                    .or_else(|| brackets.get(i))
                     .map_or(&[][..], Vec::as_slice);
                 let ranges = chain(&rope, *head, server, &separators, options);
                 Walker::new(selection.clone(), ranges)

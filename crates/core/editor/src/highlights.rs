@@ -12,6 +12,9 @@ use std::{
 
 /// `_recomputeBrackets`: more cursors than this highlight nothing.
 pub const MAX_BRACKET_CURSORS: usize = 100;
+
+/// The most pairs `bracket_ranges` walks out through.
+const MAX_BRACKET_RANGES: usize = 256;
 /// `$3n`: the most occurrences of the selected text that are highlighted.
 pub const SELECTION_HIGHLIGHT_LIMIT: usize = 999;
 /// `_updateBracketsSoon`, ms. The editor caches the lookup, so the view needs no timer.
@@ -116,6 +119,67 @@ impl Editor {
         let list: Rc<[BracketHighlight]> = self.compute_bracket_highlights(mode).into();
         self.highlight_cache.brackets = Some((key, list.clone()));
         list
+    }
+
+    /// `TBe`, the bracket selection-range provider: for each pair around `pos`, innermost
+    /// first, the range inside it and the range with it, the latter followed by
+    /// `_addBracketLeading`'s variants that take in the line the bracket opens on.
+    pub fn bracket_ranges(&mut self, pos: usize) -> Vec<Range<usize>> {
+        let rope = self.rope();
+        let config = self.language.brackets;
+        let mut out: Vec<Range<usize>> = Vec::new();
+        let mut at = pos;
+        // Each step starts at the opener, so a pair is never found twice.
+        for _ in 0..MAX_BRACKET_RANGES {
+            let Some((open, close)) = crate::brackets::enclosing_pair(
+                &mut self.brackets,
+                &rope,
+                self.syntax.borrow_mut().as_mut(),
+                config,
+                at,
+            ) else {
+                break;
+            };
+            out.push(open.end..close.start);
+            let outer = open.start..close.end;
+            out.push(outer.clone());
+            let (first, last) = (rope.byte_to_line(outer.start), rope.byte_to_line(outer.end));
+            if first != last {
+                let col = |row: usize, byte: usize| {
+                    rope.line_text(row)[..byte - rope.line_range(row).start]
+                        .chars()
+                        .count()
+                };
+                let indent = |row: usize| {
+                    let t = rope.line_text(row);
+                    (!t.trim().is_empty()).then(|| t.len() - t.trim_start().len())
+                };
+                let start = rope.line_range(first).start;
+                if let Some(n) = indent(first)
+                    && start + n != outer.start
+                {
+                    out.push(start + n..outer.end);
+                    out.push(start..outer.end);
+                }
+                if let Some(prev) = first.checked_sub(1)
+                    && let Some(n) = indent(prev)
+                {
+                    let t = rope.line_text(prev);
+                    let line = rope.line_range(prev).start;
+                    let a = col(prev, line + n);
+                    let last_ws = t.trim_end().chars().count();
+                    if a == col(first, outer.start) && a != last_ws {
+                        out.push(line + n..outer.end);
+                        out.push(line..outer.end);
+                    }
+                }
+            }
+            if open.start == 0 {
+                break;
+            }
+            at = open.start;
+        }
+        out
     }
 
     fn compute_bracket_highlights(&mut self, mode: MatchBrackets) -> Vec<BracketHighlight> {

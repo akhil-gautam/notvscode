@@ -101,3 +101,39 @@ fn ranges_not_holding_the_whole_selection_are_dropped() {
     w.step(true);
     assert_eq!(w.current(), 0..14);
 }
+
+#[test]
+fn brackets_come_between_the_word_and_the_line() {
+    use nv_editor::testing::editor_with;
+    // `f(a, |b)`: the word, inside the parentheses, the parentheses, the line.
+    let mut ed = editor_with(
+        "f(a, |b)",
+        Some("rust"),
+        nv_editor::EditorOptions::default(),
+    );
+    let pos = ed.selections().primary().head;
+    let rope = ed.rope();
+    let brackets = ed.bracket_ranges(pos);
+    assert_eq!(brackets, vec![2..6, 1..7]);
+    assert_eq!(
+        chain(&rope, pos, &brackets, SEPS, Options::default()),
+        vec![5..6, 2..6, 1..7, 0..7]
+    );
+}
+
+#[test]
+fn nested_brackets_go_outwards_and_a_multi_line_pair_adds_its_leading_lines() {
+    use nv_editor::testing::editor_with;
+    let mut ed = editor_with(
+        "fn f() {\n    g(|x);\n}\n",
+        Some("rust"),
+        nv_editor::EditorOptions::default(),
+    );
+    let pos = ed.selections().primary().head;
+    let b = ed.bracket_ranges(pos);
+    assert_eq!(
+        b,
+        vec![15..16, 14..17, 8..19, 7..20, 0..20, 0..20],
+        "g(x) inside and out, the block inside and out, then the block with its first line"
+    );
+}

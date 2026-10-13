@@ -128,3 +128,16 @@ fn without_a_server_the_editors_own_ranges_are_used(cx: &mut TestAppContext) {
     assert_eq!(selected(&h, cx), vec![0..TEXT.len()]);
     assert!(requests(&h, cx).is_empty());
 }
+
+#[gpui::test]
+fn without_a_server_the_brackets_come_between_the_word_and_the_line(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.json", "[a, b]\n");
+    h.open(cx, &p);
+    cursors(&h, cx, &[4]);
+    for want in [4..5, 1..5, 0..6, 0..7] {
+        run(&h, cx, EXPAND);
+        assert_eq!(selected(&h, cx), vec![want]);
+    }
+    assert!(requests(&h, cx).is_empty());
+}
