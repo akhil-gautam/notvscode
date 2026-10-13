@@ -22,6 +22,10 @@ pub(crate) struct Zone {
     /// decoration on that line: a line break typed at the end of the line before it leaves
     /// the zone with its line). It follows the row before it, or is above the first row.
     above: bool,
+    /// For a zone above a line: where the text of that line ended when it was added, moved
+    /// with edits (VS Code's lens decoration range, which never grows at its edges). The
+    /// lens is invalid once an edit has deleted all of that text. `None` for an empty line.
+    span_end: Option<usize>,
 }
 
 /// The zones in layout order with the zone rows before each, built once per change of what
@@ -68,6 +72,7 @@ impl Editor {
             rows: rows.max(0.0),
             arrow: None,
             above: false,
+            span_end: None,
         });
         id
     }
@@ -79,10 +84,12 @@ impl Editor {
         let id = self.add_zone(offset, rows);
         let rope = self.rope();
         let row = rope.byte_to_line(offset.min(rope.len_bytes()));
-        let start = rope.line_range(row).start;
+        let range = rope.line_range(row);
+        let (start, end) = (range.start, range.end);
         if let Some(z) = self.zones.iter_mut().find(|z| z.id == id) {
             z.anchor = start;
             z.above = true;
+            z.span_end = (start < end).then_some(end);
         }
         id
     }
@@ -151,6 +158,15 @@ impl Editor {
         if let Some(z) = self.zones.iter_mut().find(|z| z.id == id) {
             z.arrow = offset;
         }
+    }
+
+    /// The zone above a line has lost all of that line's text to edits (VS Code's `isValid()`
+    /// of a lens decoration whose range collapsed).
+    pub fn zone_collapsed(&self, id: ZoneId) -> bool {
+        self.zones
+            .iter()
+            .find(|z| z.id == id)
+            .is_some_and(|z| z.span_end.is_some_and(|e| e <= z.anchor))
     }
 
     /// `false` when there is no such zone.
@@ -345,6 +361,7 @@ impl Editor {
         self.zone_rev += 1;
         for z in &mut self.zones {
             z.anchor = changes.map(z.anchor, if z.above { Assoc::After } else { Assoc::Before });
+            z.span_end = z.span_end.map(|e| changes.map(e, Assoc::Before));
             z.arrow = z.arrow.map(|a| changes.map(a, Assoc::Before));
         }
     }

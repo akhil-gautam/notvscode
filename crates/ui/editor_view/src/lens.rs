@@ -121,17 +121,19 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Edits that joined lines left more than one lens zone above a line: the first stays and
-    /// the rest are disposed (the bundle disposes the lenses whose decorations collapsed onto
-    /// one line, WB 2499306, while the model changes).
+    /// Edits left lens zones that VS Code disposes while the model changes (WB 2499306): in
+    /// order, a zone whose line lost all its text, and one above the same line as the zone
+    /// kept before it. So when lines are joined the zone of the line that survives stays.
     pub fn dispose_collapsed_lens_zones(&mut self, cx: &mut Context<Self>) {
-        let mut seen = std::collections::HashSet::new();
-        let drop: Vec<ZoneId> = self
-            .lens_zone_lines()
-            .into_iter()
-            .filter(|(_, line)| !seen.insert(*line))
-            .map(|(id, _)| id)
-            .collect();
+        let mut prev: Option<u32> = None;
+        let mut drop: Vec<ZoneId> = Vec::new();
+        for (id, line) in self.lens_zone_lines() {
+            if self.editor.zone_collapsed(id) || prev == Some(line) {
+                drop.push(id);
+            } else {
+                prev = Some(line);
+            }
+        }
         if drop.is_empty() {
             return;
         }

@@ -495,6 +495,34 @@ fn enter_at_the_end_of_the_line_above_a_lens_keeps_the_lens_on_its_line(cx: &mut
     assert_eq!(texts(&h, cx).len(), 2);
 }
 
+/// The lens zones top to bottom, by id.
+fn zone_ids(h: &Harness, cx: &mut TestAppContext) -> Vec<nv_editor::ZoneId> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let mut z = wb.active_view().unwrap().read(cx).lens_zone_lines();
+            z.sort_by_key(|&(_, row)| row);
+            z.into_iter().map(|(id, _)| id).collect()
+        })
+        .unwrap()
+}
+
+fn delete_bytes(h: &Harness, cx: &mut TestAppContext, range: std::ops::Range<usize>) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range,
+                        new_text: String::new(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn deleting_a_lensed_line_leaves_one_zone_above_the_next_line(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
@@ -504,24 +532,45 @@ fn deleting_a_lensed_line_leaves_one_zone_above_the_next_line(cx: &mut TestAppCo
     until(cx, "the zones", |cx| zones(&h, cx) == 3);
     resolved(&h, cx);
     assert_eq!(zone_rows(&h, cx), [0, 1, 2]);
+    let ids = zone_ids(&h, cx);
     // `fn b()` and its newline go before any new reply: its zone and `fn c()`'s would both sit
-    // above `fn c()` (line 1 now); the bundle disposes the second.
-    h.window
-        .update(cx, |wb, _, cx| {
-            wb.active_view().unwrap().update(cx, |v, cx| {
-                v.update_editor(cx, |e| {
-                    e.apply_edits(&[nv_text::TextEdit {
-                        range: 7..14,
-                        new_text: String::new(),
-                    }])
-                    .unwrap()
-                })
-            });
-        })
-        .unwrap();
-    cx.run_until_parked();
+    // above `fn c()` (line 1 now); the bundle disposes b's, whose range collapsed, and keeps c's.
+    delete_bytes(&h, cx, 7..14);
     assert_eq!(zone_rows(&h, cx), [0, 1], "one zone for the line");
     assert_eq!(zones(&h, cx), 2);
+    assert_eq!(zone_ids(&h, cx), [ids[0], ids[2]], "c's zone stays, not b's");
+}
+
+#[gpui::test]
+fn a_lens_whose_line_lost_its_text_is_disposed_even_with_no_other_zone_on_its_line(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a()\nfn b()\nfn c()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 3);
+    resolved(&h, cx);
+    let ids = zone_ids(&h, cx);
+    // The text of `fn c()` goes and its newline stays: no other zone is above that line.
+    delete_bytes(&h, cx, 14..20);
+    assert_eq!(zone_rows(&h, cx), [0, 1]);
+    assert_eq!(zone_ids(&h, cx), [ids[0], ids[1]]);
+}
+
+#[gpui::test]
+fn joined_lines_keep_the_first_lens_zone_above_the_joined_line(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a()\nfn b()\nfn c()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 3);
+    resolved(&h, cx);
+    let ids = zone_ids(&h, cx);
+    // a's newline goes: a's and b's lenses are valid and above one line; the first stays.
+    delete_bytes(&h, cx, 6..7);
+    assert_eq!(zone_rows(&h, cx), [0, 1]);
+    assert_eq!(zone_ids(&h, cx), [ids[0], ids[2]]);
 }
 
 #[gpui::test]
