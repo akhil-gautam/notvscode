@@ -3186,21 +3186,33 @@ pub(crate) async fn update_workbench<R>(
 /// gone (`None`).
 pub(crate) async fn update_workbench_app<R>(
     this: &WeakEntity<Workbench>,
+    window: gpui::AnyWindowHandle,
     cx: &mut gpui::AsyncApp,
     update: impl FnOnce(&mut Workbench, &mut Context<Workbench>) -> R,
 ) -> Option<R> {
-    let mut update = Some(update);
-    loop {
-        let entity = this.upgrade()?;
-        let ran = cx.with_window(entity.entity_id(), |_, app| {
-            let update = update.take().expect("an update runs once");
-            entity.update(app, |wb, cx| update(wb, cx))
-        });
-        if let Some(result) = ran {
-            return Some(result);
-        }
-        tracing::debug!("the app is busy; updating the workbench in 16ms");
-        cx.background_executor().timer(BUSY_RETRY).await;
+    nv_widgets::busy::update_when_free(window, this, cx, update).await
+}
+
+impl Workbench {
+    /// Starts a task that waits for [`update_workbench_app`] to run an empty update, and
+    /// returns what it ended with (`Some(true)` ran, `Some(false)` gave up) and this
+    /// workbench, so a test can keep it alive after its window is gone.
+    #[doc(hidden)]
+    pub fn busy_update_probe_for_test(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (
+        std::rc::Rc<std::cell::Cell<Option<bool>>>,
+        Entity<Workbench>,
+    ) {
+        let ended = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (window, out) = (self.window, ended.clone());
+        cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
+            let ran = update_workbench_app(&this, window, cx, |_, _| ()).await;
+            out.set(Some(ran.is_some()));
+        })
+        .detach();
+        (ended, cx.entity())
     }
 }
 

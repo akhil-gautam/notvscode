@@ -179,9 +179,10 @@ impl Workbench {
             self.document_links_request(id, cx);
             return;
         }
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
                     .document_links
                     .docs
@@ -223,10 +224,11 @@ impl Workbench {
         state.generation += 1;
         let generation = state.generation;
         let started = Instant::now();
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
             let took = started.elapsed();
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.document_links_reply(id, generation, version, reply, took, cx)
             })
             .await;
@@ -453,13 +455,17 @@ impl Workbench {
                             work_done_progress_params: Default::default(),
                         },
                     );
+                    let window = self.window;
                     cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
                         if let Err(err) = request.await
                             && !err.is_cancelled()
                         {
-                            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
-                                wb.notify_error(err.to_string(), cx)
-                            })
+                            crate::documents::update_workbench_app(
+                                &this,
+                                window,
+                                cx,
+                                move |wb, cx| wb.notify_error(err.to_string(), cx),
+                            )
                             .await;
                         }
                     })

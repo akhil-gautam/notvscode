@@ -151,9 +151,10 @@ impl Workbench {
             self.folding_provider_request(id, cx);
             return;
         }
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
                     .folding_provider
                     .docs
@@ -195,10 +196,11 @@ impl Workbench {
         state.generation += 1;
         let generation = state.generation;
         let started = Instant::now();
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
             let took = started.elapsed();
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.folding_provider_reply(id, generation, version, reply, took, cx)
             })
             .await;

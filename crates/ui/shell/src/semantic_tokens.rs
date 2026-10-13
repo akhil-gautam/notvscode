@@ -180,9 +180,10 @@ impl Workbench {
             state.again = false;
         }
         let version = view.read(cx).editor().version();
+        let window = self.window;
         cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
             let reply = reply.await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 let reply = match reply {
                     Ok(r) => r,
                     Err(err) => {
@@ -307,9 +308,10 @@ impl Workbench {
         };
         state.epoch += 1;
         let epoch = state.epoch;
+        let window = self.window;
         cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(EDIT_DELAY).await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
                     .semantic_tokens
                     .docs

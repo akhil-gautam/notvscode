@@ -578,6 +578,80 @@ fn joined_lines_keep_the_first_lens_zone_above_the_joined_line(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_busy_retry_ends_when_its_window_is_gone_though_the_workbench_lives(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let mut probe = None;
+    // The update finds the app busy and waits for a timer.
+    h.window
+        .update(cx, |wb, _, cx| {
+            probe = Some(wb.busy_update_probe_for_test(cx));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    let (ended, _workbench) = probe.unwrap();
+    assert_eq!(ended.get(), None, "the update is waiting");
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    // A retry that polls a window that is gone never ends: the clock moves a frame at a time
+    // for a bounded number of frames, and each frame runs a bounded number of tasks.
+    for _ in 0..50 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        for _ in 0..500 {
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        if ended.get().is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        ended.get(),
+        Some(false),
+        "the retry did not end after 50 frames with its window gone"
+    );
+}
+
+#[gpui::test]
+fn a_lens_reply_that_lands_while_the_app_is_busy_is_applied_once_it_is_free(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &["--delay", "textDocument/codeLens", "400"]);
+    let p = h.file("a.rs", "fn a()\nfn b()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    let delayed = |cx: &mut TestAppContext| log_with(&h, cx, "delayed textDocument/codeLens").len();
+    let before = delayed(cx);
+    insert(&h, cx, 14, "fn c()\n");
+    // The clock moves in steps until the request for the new text is at the server, which
+    // holds its reply for 400 ms of real time.
+    let mut waited = 0;
+    until(cx, "the request for the new text", |cx| {
+        wait(cx, 20);
+        waited += 20;
+        assert!(waited < 60_000, "no request");
+        delayed(cx) > before
+    });
+    // The reply comes in while the app is borrowed: it must wait, not panic or be lost.
+    h.window
+        .update(cx, |_, _, cx| {
+            std::thread::sleep(Duration::from_millis(800));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    assert_eq!(zones(&h, cx), 2, "nothing was applied while busy");
+    let mut waited = 0;
+    until(cx, "the zones after the busy reply", |cx| {
+        wait(cx, 20);
+        waited += 20;
+        assert!(waited < 60_000, "no new lens");
+        zones(&h, cx) == 3
+    });
+}
+
+#[gpui::test]
 fn a_resolve_reply_after_an_edit_does_not_move_a_zone(cx: &mut TestAppContext) {
     let h = setup(cx, &["--delay", "codeLens/resolve", "500"]);
     let p = h.file("a.rs", "fn a()\nfn b()\n");

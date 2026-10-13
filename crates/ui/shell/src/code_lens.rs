@@ -258,9 +258,10 @@ impl Workbench {
             self.code_lens_request(id, cx);
             return;
         }
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb.code_lens.docs.get(&id).is_some_and(|s| s.epoch == epoch) {
                     wb.code_lens_request(id, cx);
                 }
@@ -413,10 +414,11 @@ impl Workbench {
         state.generation += 1;
         let generation = state.generation;
         let started = Instant::now();
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
             let took = started.elapsed();
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.code_lens_reply(id, generation, version, line_count, reply, took, cx)
             })
             .await;
@@ -486,9 +488,10 @@ impl Workbench {
         };
         state.resolve_epoch += 1;
         let epoch = state.resolve_epoch;
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
                     .code_lens
                     .docs
@@ -557,11 +560,12 @@ impl Workbench {
             .map(|(ix, raw)| (ix, server.server.request::<CodeLensResolveRaw>(raw)))
             .collect();
         let started = Instant::now();
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let (ixs, replies): (Vec<_>, Vec<_>) = requests.into_iter().unzip();
             let replies = futures::future::join_all(replies).await;
             let took = started.elapsed();
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.code_lens_resolved(id, list, version, ixs, replies, took, cx)
             })
             .await;

@@ -472,9 +472,10 @@ impl Workbench {
         };
         let request = server.server.request::<ResolveCompletionItem>(item);
         self.suggest_resolving.insert((epoch, index), None);
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let reply = request.await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 let late = wb.suggest_resolving.remove(&(epoch, index)).flatten();
                 // An accept came while it was out: its edits go in now.
                 if let Some(late) = late {

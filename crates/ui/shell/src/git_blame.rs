@@ -493,9 +493,10 @@ impl Workbench {
                 head: None,
             })
         });
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let changes = task.await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 // The tab moved on (another layout, another tab, blame off): this is stale.
                 if wb.git_blame.diff_pending != Some((id, generation)) {
                     return;
@@ -593,9 +594,10 @@ impl Workbench {
                 scope.run(|| repo.blame(&path, Some(&commit), ignore_whitespace))
             })
         };
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let result = task.await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb.git_blame.loading.get(&doc) != Some(&key) {
                     return;
                 }

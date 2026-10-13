@@ -885,6 +885,50 @@ fn a_command_part_shows_the_execute_command_row_and_no_target_hover(cx: &mut Tes
 }
 
 #[gpui::test]
+fn an_inlay_reply_that_lands_while_the_app_is_busy_is_applied_once_it_is_free(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &["--delay", "textDocument/inlayHint", "400"]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    settle_requests(&h, cx);
+    let delayed = |cx: &mut TestAppContext| {
+        server_log(&h, cx)
+            .iter()
+            .filter(|l| l.starts_with("delayed textDocument/inlayHint"))
+            .count()
+    };
+    let before = delayed(cx);
+    set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
+    let mut waited = 0;
+    until(cx, "the request for the new text", |cx| {
+        wait(cx, 20);
+        waited += 20;
+        assert!(waited < 60_000, "no request");
+        delayed(cx) > before
+    });
+    // The reply comes in while the app is borrowed: it must wait, not panic or be lost.
+    h.window
+        .update(cx, |_, _, cx| {
+            std::thread::sleep(Duration::from_millis(800));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    assert_eq!(labels(&h, cx).len(), 2, "nothing was applied while busy");
+    let mut waited = 0;
+    until(cx, "the hints of both lines", |cx| {
+        wait(cx, 20);
+        waited += 20;
+        assert!(waited < 60_000, "no new hints");
+        labels(&h, cx).len() == 4
+    });
+}
+
+#[gpui::test]
 fn the_timers_and_replies_that_find_the_app_busy_still_show_the_hints(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "let a = 1;\n");

@@ -286,6 +286,7 @@ impl Workbench {
     fn workspace_symbols_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.workspace_symbols.epoch += 1;
         let epoch = self.workspace_symbols.epoch;
+        let window = self.window;
         self.workspace_symbols.task =
             Some(cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
                 cx.background_executor().timer(TYPING_DELAY).await;
@@ -307,7 +308,7 @@ impl Workbench {
                         }
                     }
                 }
-                crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+                crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                     wb.workspace_symbols_show(epoch, found, &query, cx)
                 })
                 .await;

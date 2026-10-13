@@ -115,9 +115,10 @@ impl Workbench {
             self.smart_select_start(id, forward, current, heads, None, cx);
             return;
         };
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb.smart_select.epoch != epoch {
                     return;
                 }

@@ -441,9 +441,10 @@ impl Workbench {
             self.inlay_hints_request(id, cx);
             return;
         }
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
                     .inlay_hints
                     .docs
@@ -541,9 +542,10 @@ impl Workbench {
             });
         }
         self.inlay_hints_schedule(id, wait, cx);
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(wait.max(EDIT_FORCE)).await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
                     .inlay_hints
                     .docs
@@ -623,10 +625,11 @@ impl Workbench {
         state.in_flight += 1;
         let generation = state.generation;
         let started = Instant::now();
+        let window = self.window;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let replies = futures::future::join_all(requests).await;
             let took = started.elapsed();
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.inlay_hints_reply(id, generation, version, ranges, replies, took, cx)
             })
             .await;
@@ -987,12 +990,13 @@ impl Workbench {
                             })
                     });
                     let Some(request) = request else { return };
+                    let window = wb.window;
                     cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
                         let target = match request.await {
                             Ok(Some(hover)) => hover_rows(hover.contents),
                             _ => Vec::new(),
                         };
-                        crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+                        crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                             if !wb.hover_wait_is_current(epoch) {
                                 return;
                             }
@@ -1232,11 +1236,12 @@ impl Workbench {
                         work_done_progress_params: Default::default(),
                     });
             // A failure is shown (`notificationService.error`), not only logged.
+            let window = self.window;
             cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
                 if let Err(err) = request.await
                     && !err.is_cancelled()
                 {
-                    crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+                    crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                         wb.notify_error(err.to_string(), cx)
                     })
                     .await;

@@ -308,9 +308,10 @@ impl Workbench {
         );
         self.outline.inflight.insert(id, version);
         self.outline.requests.set(self.outline.requests.get() + 1);
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             let reply = request.await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.outline_reply(id, version, reply, cx)
             })
             .await;
@@ -324,9 +325,10 @@ impl Workbench {
             return;
         }
         let timer = cx.background_executor().timer(LOADING_DELAY);
+        let window = self.window;
         self.outline.loading_task = Some(cx.spawn(async move |this, cx| {
             timer.await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.outline.loading_task = None;
                 wb.outline.show_loading = true;
                 wb.outline_sync(false, cx);

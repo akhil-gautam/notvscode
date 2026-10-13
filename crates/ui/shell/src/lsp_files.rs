@@ -89,6 +89,7 @@ impl Workbench {
         if lsp.watch.queue.is_empty() || lsp.watch.flush.is_some() {
             return;
         }
+        let window = self.window;
         lsp.watch.flush = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WATCH_DEBOUNCE).await;
             let Ok(events) = this.update(cx, |wb, _| wb.lsp_take_batch()) else {
@@ -107,7 +108,7 @@ impl Workbench {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 wb.lsp_send_batch(&probed, cx)
             })
             .await;
