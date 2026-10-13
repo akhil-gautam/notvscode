@@ -123,11 +123,15 @@ pub enum PickAction {
     History(crate::git_history::HistoryChoice),
     /// A row of Select Default Profile.
     TerminalProfile(nv_terminal::profiles::AvailableProfile),
-    /// A row of Show CodeLens Commands for Current Line: lens `lens` of list `tag`.
+    /// A row of Show CodeLens Commands for Current Line: lens `lens` of list `tag`, which was
+    /// on line `line` with the command title `title` (a reload in between finds it again by
+    /// them).
     Lens {
         doc: DocId,
         tag: u64,
         lens: usize,
+        line: u32,
+        title: String,
     },
 }
 
@@ -822,8 +826,14 @@ impl Workbench {
                 self.set_default_terminal_profile(&profile, window, cx);
                 return;
             }
-            PickAction::Lens { doc, tag, lens } => {
-                self.code_lens_picked(doc, tag, lens, window, cx);
+            PickAction::Lens {
+                doc,
+                tag,
+                lens,
+                line,
+                title,
+            } => {
+                self.code_lens_picked(doc, tag, lens, (line, &title), window, cx);
                 return;
             }
             _ => {}

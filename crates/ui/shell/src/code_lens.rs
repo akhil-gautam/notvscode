@@ -722,6 +722,8 @@ impl Workbench {
                         doc: id,
                         tag: state.list,
                         lens: i,
+                        line,
+                        title: c.title.trim().to_string(),
                     },
                 ))
             })
@@ -733,16 +735,36 @@ impl Workbench {
         self.show_quick(PLACEHOLDER, QuickKind::Items(pick), window, cx);
     }
 
-    /// A picked row of the lens picker.
+    /// A picked row of the lens picker. When the lenses were loaded again while it was open,
+    /// the lens is found again by its line and title, as the bundle runs the command it
+    /// captured.
     pub(crate) fn code_lens_picked(
         &mut self,
         id: DocId,
         tag: u64,
         lens: usize,
+        (line, title): (u32, &str),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.code_lens_click(id, tag, lens, window, cx);
+        let Some(state) = self.code_lens.docs.get(&id) else {
+            return;
+        };
+        let lens = if state.list == tag {
+            lens
+        } else {
+            let Some(found) = state.lenses.iter().position(|l| {
+                l.line == line
+                    && l.command
+                        .as_ref()
+                        .is_some_and(|c| !c.command.is_empty() && c.title.trim() == title)
+            }) else {
+                return;
+            };
+            found
+        };
+        let list = state.list;
+        self.code_lens_click(id, list, lens, window, cx);
     }
 }
 

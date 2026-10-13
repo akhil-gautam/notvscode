@@ -313,6 +313,33 @@ fn show_lenses_in_current_line_lists_the_cursor_lines_titles(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_lens_picked_after_a_reload_is_found_again_by_its_title(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn go()\ngo(1)\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zone", |cx| zones(&h, cx) == 1);
+    resolved(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("codelens.showLensesInCurrentLine", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let asked = requests(&h, cx);
+    // The lenses are loaded again while the picker is open.
+    insert(&h, cx, 14, "// after\n");
+    wait(cx, 700);
+    until(cx, "the new list", |cx| requests(&h, cx) > asked);
+    resolved(&h, cx);
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    until(cx, "the command", |cx| {
+        !log_with(&h, cx, "executeCommand fake.applyEdit").is_empty()
+    });
+}
+
+#[gpui::test]
 fn show_lenses_in_current_line_opens_nothing_on_a_line_without_lenses(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "fn go()\ngo(1)\n");
