@@ -406,7 +406,32 @@ impl Workbench {
 
     /// The text of document `id` changed (`onDidChangeModelContent`): the next request is
     /// after the wait, and another is forced `max(wait, 800ms)` after the last edit.
-    pub(crate) fn inlay_hints_changed(&mut self, id: DocId, cx: &mut Context<Self>) {
+    pub(crate) fn inlay_hints_changed(
+        &mut self,
+        id: DocId,
+        changes: &[nv_text::ChangeSet],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.inlay_hints.docs.get_mut(&id) else {
+            return;
+        };
+        // Hidden hints have no injections to carry their offsets: map them here, so showing
+        // them again paints them in the right place until the reply.
+        if !state.shown && !state.hints.is_empty() {
+            let rope = self
+                .doc(id)
+                .map(|d| d.primary_view().read(cx).editor().rope());
+            if let (Some(rope), Some(state)) = (rope, self.inlay_hints.docs.get_mut(&id)) {
+                for h in &mut state.hints {
+                    for cs in changes {
+                        h.offset = cs.map(h.offset, nv_text::Assoc::Before);
+                    }
+                    h.offset = h.offset.min(rope.len_bytes());
+                    h.line = rope.byte_to_line(h.offset) as u32;
+                }
+                state.hints.sort_by_key(|h| h.offset);
+            }
+        }
         let Some(state) = self.inlay_hints.docs.get_mut(&id) else {
             return;
         };

@@ -706,3 +706,34 @@ fn hints_left_of_the_cursor_keep_their_width_for_a_reply_just_after_an_edit(
         "one thin space fills out to the old width: {shown:?}"
     );
 }
+
+#[gpui::test]
+fn hints_hidden_by_ctrl_alt_still_follow_edits(cx: &mut TestAppContext) {
+    // The reply to the edit comes late: what shows when the keys are let go is the stored
+    // hints, at their moved offsets.
+    let h = setup(cx, &["--delay", "textDocument/inlayHint", "1200"]);
+    user_settings(
+        &h,
+        cx,
+        r#"{"editor.inlayHints.enabled": "onUnlessPressed"}"#,
+    );
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    let before = hints(&h, cx);
+    let held = Modifiers {
+        control: true,
+        alt: true,
+        ..Modifiers::default()
+    };
+    press(&h, cx, held);
+    assert!(hints(&h, cx).is_empty());
+    edit(&h, cx, 0..0, "// c\n");
+    press(&h, cx, Modifiers::default());
+    let after = hints(&h, cx);
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    for ((o, t), (n, u)) in before.iter().zip(&after) {
+        assert_eq!((o + 5, t), (*n, u), "{before:?} {after:?}");
+    }
+}
