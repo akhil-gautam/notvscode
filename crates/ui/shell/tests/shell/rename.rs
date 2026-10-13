@@ -5,7 +5,7 @@ use crate::support;
 
 use gpui::TestAppContext;
 use support::Harness;
-use support::fake::{marked, ready, setup, until};
+use support::fake::{marked, ready, server_log, server_runs, setup, until};
 
 fn keys(h: &Harness, cx: &mut TestAppContext, keys: &str) {
     cx.simulate_keystrokes(h.any, keys);
@@ -141,7 +141,9 @@ fn rename_with_slow_server(
     cx: &mut TestAppContext,
     interfere: impl FnOnce(&Harness, &mut TestAppContext),
 ) -> String {
-    let h = setup(cx, &["--delay", "textDocument/rename", "300"]);
+    // The server holds the reply for 1 s of real time: the test interferes as soon as the
+    // server has the request, long before the reply, however loaded the machine is.
+    let h = setup(cx, &["--delay", "textDocument/rename", "1000"]);
     let p = h.file("a.rs", "fn apple() {}\napple();\n");
     h.open(cx, &p);
     ready(&h, cx);
@@ -150,12 +152,18 @@ fn rename_with_slow_server(
     cx.simulate_input(h.any, "pear");
     cx.run_until_parked();
     keys(&h, cx, "enter");
+    until(cx, "the server has the rename request", |cx| {
+        server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("delayed textDocument/rename"))
+    });
     interfere(&h, cx);
-    // Past the server's delay.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(900);
-    while std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    // The server answers its requests in order: when this one is answered, the rename's
+    // reply was delivered before it (this blocks for the rest of the 1 s hold).
+    server_runs(&h, cx, "fake.args", serde_json::json!([]));
+    for _ in 0..5 {
         cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     h.text(cx)
 }
