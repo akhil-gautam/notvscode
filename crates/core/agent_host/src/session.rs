@@ -239,6 +239,16 @@ impl AgentSession {
         thread: Thread,
         store: Option<ThreadStore>,
     ) -> std::io::Result<(AgentSession, async_channel::Receiver<Input>)> {
+        // The test fuse (P7-SAFE-1): no installed agent starts from a test.
+        if nv_agents::refuses_real_agent(binary) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "{} is outside the temp dirs (NV_TEST_NO_REAL_AGENTS)",
+                    binary.display()
+                ),
+            ));
+        }
         let launch = || {
             Arc::new(ProcessLaunch {
                 binary: binary.to_path_buf(),

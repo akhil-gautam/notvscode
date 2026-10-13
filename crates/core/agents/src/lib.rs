@@ -7,6 +7,9 @@ mod registry;
 mod search;
 
 pub use nv_shell_env::search::fallback_dirs;
-pub use process::{output_with_timeout, parse_version, probe_version};
+pub use process::{
+    NO_REAL_AGENTS_VAR, allow_real_agents_for_live_tests, output_with_timeout, parse_version,
+    probe_version, refuses_real_agent,
+};
 pub use registry::{AgentSpec, Detected, Protocol, Registry, agents_config_path, builtin_agents};
 pub use search::{SearchPath, login_capture_pending, login_shell_path, wait_for_login_capture};

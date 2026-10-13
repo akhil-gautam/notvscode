@@ -6,8 +6,14 @@ use nv_agents::{Registry, SearchPath};
 use nv_threads::{Entry, Part, Stop, Thread};
 use std::time::{Duration, Instant};
 
+/// The user asked for the real agents: the test fuse (`NV_TEST_NO_REAL_AGENTS`, forced for
+/// every test by `.cargo/config.toml`) is lifted for this process.
 fn enabled() -> bool {
-    std::env::var_os("NV_LIVE_AGENTS").is_some_and(|v| v == "1")
+    let on = std::env::var_os("NV_LIVE_AGENTS").is_some_and(|v| v == "1");
+    if on {
+        nv_agents::allow_real_agents_for_live_tests();
+    }
+    on
 }
 
 #[test]
