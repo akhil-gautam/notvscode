@@ -927,9 +927,10 @@ fn a_working_tree_tabs_text_is_diffed_once_per_layout_and_not_while_blame_is_off
     let bounded = |cx: &mut TestAppContext| {
         for _ in 0..500 {
             if !cx.executor().tick() {
-                break;
+                return;
             }
         }
+        panic!("the executor was still running after 500 ticks");
     };
     let path = h.dir.join("user").join("settings.json");
     std::fs::write(&path, r#"{"git.blame.statusBarItem.enabled": true}"#).unwrap();
@@ -950,15 +951,14 @@ fn a_working_tree_tabs_text_is_diffed_once_per_layout_and_not_while_blame_is_off
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     // The count from here: the layout was diffed (once or more, as a re-layout may add one),
-    // and the moves that follow add at most one more.
+    // and the moves that follow add none.
     let first = diffs(&h, cx);
     assert!(first >= 1, "the layout was diffed");
     for at in [6, 7, 5, 6] {
         pane_cursor_unparked(&h, cx, at);
         bounded(cx);
     }
-    let extra = diffs(&h, cx) - first;
-    assert!(extra <= 1, "no diff per cursor move: {extra} more");
+    assert_eq!(diffs(&h, cx), first, "no diff per cursor move");
 }
 
 #[gpui::test]
