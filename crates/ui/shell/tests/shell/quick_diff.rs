@@ -143,3 +143,15 @@ fn a_view_split_off_after_the_marks_arrived_shows_them_too(cx: &mut TestAppConte
         .unwrap();
     assert_eq!(per_view, [1, 1]);
 }
+
+#[gpui::test]
+fn an_unchanged_committed_file_with_a_bom_has_no_change_on_line_1(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    std::fs::write(h.dir.join("a.txt"), b"\xef\xbb\xbfone\ntwo\n").unwrap();
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    pause(cx);
+    assert_eq!(marks(&h, cx), [], "the BOM is not text");
+}

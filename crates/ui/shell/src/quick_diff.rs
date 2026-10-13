@@ -182,8 +182,15 @@ impl Originals {
         if link || path.components().any(|c| c.as_os_str() == ".git") {
             return Originals::default();
         }
+        // A UTF-8 BOM is the file's encoding, not its text: the document has none, so the
+        // original must not either (else line 1 differs, and staging doubles the BOM).
         let text = |rev| match repo.show(rev, path) {
-            Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()),
+            Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()).map(|mut t| {
+                if t.starts_with('\u{feff}') {
+                    t.remove(0);
+                }
+                t
+            }),
             Err(err) => {
                 tracing::debug!(%err, "no quick diff original");
                 None

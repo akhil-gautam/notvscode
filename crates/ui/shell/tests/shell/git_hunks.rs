@@ -867,3 +867,23 @@ fn staging_from_a_document_with_a_utf_8_bom_keeps_the_bom(cx: &mut TestAppContex
     until(&h, cx, "staged", |h, _| index_bytes(h) != b"one\ntwo\n");
     assert_eq!(index_bytes(&h), b"\xef\xbb\xbfone\ntwo\nTHREE\n");
 }
+
+#[gpui::test]
+fn staging_from_a_committed_bom_file_keeps_exactly_one_bom(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    std::fs::write(h.dir.join("a.txt"), b"\xef\xbb\xbfone\ntwo\nthree\n").unwrap();
+    commit_all(&h.dir, "first");
+    std::fs::write(h.dir.join("a.txt"), b"\xef\xbb\xbfone\ntwo\nTHREE\n").unwrap();
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    select(&h, cx, &[(9, 9)]);
+    run(&h, cx, "git.stageSelectedRanges");
+    until(&h, cx, "staged", |h, _| {
+        index_bytes(h) != b"\xef\xbb\xbfone\ntwo\nthree\n"
+    });
+    assert_eq!(index_bytes(&h), b"\xef\xbb\xbfone\ntwo\nTHREE\n");
+}
