@@ -665,6 +665,7 @@ pub fn register_git_blame_commands(reg: &mut nv_command::Registry<crate::globals
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
