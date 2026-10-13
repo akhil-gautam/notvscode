@@ -243,3 +243,29 @@ fn the_palette_lists_each_command_by_the_editor_it_is_for(cx: &mut TestAppContex
     assert!(!lists(&h, cx, "git.stageSelectedRanges"));
     assert!(lists(&h, cx, "git.unstageSelectedRanges"));
 }
+
+#[gpui::test]
+fn staging_right_after_an_edit_diffs_the_new_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed(&h, cx);
+    // An edit the quick diff has not seen yet: its changes are not for this text.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    let len = e.rope().len_bytes();
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: len..len,
+                        new_text: "five\n".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    let end = h.text(cx).len() - 2;
+    select(&h, cx, &[(end, end)]);
+    run(&h, cx, "git.stageSelectedRanges");
+    until(&h, cx, "staged", |h, _| index(h) != HEAD);
+    assert_eq!(index(&h), "one\ntwo\nthree\nfour\nfive\n");
+}

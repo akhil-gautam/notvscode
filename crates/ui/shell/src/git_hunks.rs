@@ -45,6 +45,9 @@ struct Subject {
     text: String,
     version: u64,
     sels: Vec<Sel>,
+    /// The quick diff's changes against the index when they are for this very text: the
+    /// commands reuse them instead of diffing the file again.
+    cached: Option<Vec<hunk_stage::LineChange>>,
     view: gpui::Entity<nv_editor_view::EditorView>,
 }
 
@@ -57,7 +60,12 @@ impl Workbench {
         let path = doc.path.clone()?;
         let view = doc.cursor_view().clone();
         let v = view.read(cx);
+        let cached = self
+            .quick_diffs
+            .changes_for(doc.id, v.editor().version())
+            .and_then(|c| Some(hunk_stage::from_diff(c.index.as_ref()?.changes())));
         Some(Subject {
+            cached,
             doc: doc.id,
             path,
             text: v.editor().text(),
@@ -81,7 +89,10 @@ impl Workbench {
         self.run_git_result(
             None,
             move |repo| {
-                let all = changes_of(&index, &s.text);
+                let all = s
+                    .cached
+                    .clone()
+                    .unwrap_or_else(|| changes_of(&index, &s.text));
                 let picked = hunk_stage::selected_changes(&s.text, &all, &s.sels);
                 if picked.is_empty() {
                     return Ok(false);
@@ -119,12 +130,13 @@ impl Workbench {
             version,
             sels,
             view,
+            cached,
             ..
         } = s;
         let task = cx.background_executor().spawn({
             let text = text.clone();
             async move {
-                let all = changes_of(&index, &text);
+                let all = cached.unwrap_or_else(|| changes_of(&index, &text));
                 let keep = hunk_stage::unselected_changes(&text, &all, &sels)?;
                 let new = hunk_stage::apply_line_changes(&index, &text, &keep);
                 let edits: Vec<TextEdit> = diff::line_edits(&text, &new)

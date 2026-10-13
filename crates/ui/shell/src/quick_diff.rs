@@ -57,6 +57,11 @@ impl LineMap {
         LineMap { changes, delta }
     }
 
+    /// The changes the map was made from.
+    pub(crate) fn changes(&self) -> &[diff::LineChange] {
+        &self.changes
+    }
+
     pub(crate) fn locate(&self, row: u32) -> Locate {
         // The first change that ends after `row`; every earlier one is above it.
         let i = self.changes.partition_point(|c| c.modified.end <= row);

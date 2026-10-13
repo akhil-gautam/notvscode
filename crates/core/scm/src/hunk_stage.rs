@@ -220,7 +220,10 @@ pub fn selected_part(text: &str, c: &LineChange, sel: Sel) -> Option<LineChange>
         return Some(*c);
     }
     let (start, end) = (overlap.0.0 + 1, overlap.1.0 + 1);
-    if c.original_end - c.original_start == c.modified_end - c.modified_start {
+    // Signed, as the bundle's numbers are: an empty original side is `end` 0 after a start, a
+    // negative length.
+    let size = |end: u32, start: u32| i64::from(end) - i64::from(start);
+    if size(c.original_end, c.original_start) == size(c.modified_end, c.modified_start) {
         let skip = start - c.modified_start;
         let len = end - start;
         Some(LineChange {

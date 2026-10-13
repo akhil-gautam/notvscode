@@ -84,6 +84,18 @@ proptest! {
         let back: Vec<LineChange> = changes.iter().copied().map(invert).collect();
         prop_assert_eq!(apply_line_changes(&m, &o, &back), o);
     }
+
+    /// Selecting any line never panics, and selecting every line stages the whole text.
+    #[test]
+    fn any_selection_of_lines_is_handled(o in text(), m in text(), row in 0u32..12) {
+        let changes = line_changes(&o, &m);
+        let one = selected_changes(&m, &changes, &[((row, 0), (row, 1))]);
+        let _ = apply_line_changes(&o, &m, &one);
+        let last = m.split('\n').count() as u32;
+        let all = selected_changes(&m, &changes, &[((0, 0), (last, 0))]);
+        prop_assert_eq!(apply_line_changes(&o, &m, &all), m.clone());
+        let _ = unselected_changes(&m, &changes, &[((row, 0), (row, 1))]);
+    }
 }
 
 fn line(l: u32) -> Sel {
@@ -109,6 +121,18 @@ fn selected_changes_cut_a_change_down_to_the_selected_lines() {
     assert_eq!(
         selected_changes(m, &changes, &[line(2)]),
         vec![c(2, 2, 3, 3)]
+    );
+}
+
+#[test]
+fn a_pure_insertion_after_other_lines_can_be_selected() {
+    // Line 5 was added after line 4: the original side is empty (end 0) after a start of 4,
+    // a negative length that must not overflow.
+    let m = "a\nb\nc\nd\ne\n";
+    let changes = [c(4, 0, 5, 5)];
+    assert_eq!(
+        selected_changes(m, &changes, &[line(4)]),
+        vec![c(4, 0, 5, 5)]
     );
 }
 
