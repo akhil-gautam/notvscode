@@ -144,6 +144,10 @@ pub struct Laid {
     /// the working side never reads the blob again; a git state change reads it afresh. This is
     /// the one persistent extra copy a compare tab holds beyond its panes.
     pub base: Option<Arc<String>>,
+    /// The index text when the modified side is the index, as read (line endings and all):
+    /// the panes show it with padding rows and their own line endings, so the commands that
+    /// write the index work from this.
+    pub modified_source: Option<Arc<String>>,
 }
 
 pub struct DiffEditor {
@@ -362,7 +366,10 @@ fn lay_out(
     };
     let changes = diff::diff(&original, &modified, options);
     let (left, right) = layout::side_by_side(&original, &modified, &changes);
+    let modified_source =
+        (change.modified == Side::Index).then(|| Arc::new(modified.clone().into_owned()));
     Laid {
+        modified_source,
         original: left,
         modified: right,
         inline: layout::inline(&original, &modified, &changes),

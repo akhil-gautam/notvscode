@@ -4,9 +4,12 @@
 //! index's text, or from the index to HEAD. The arithmetic is [`nv_scm::hunk_stage`]'s; this
 //! reads the selections and the texts, and runs the diff and the git calls off the UI thread.
 //!
-//! Deviations: the previous visible range is not revealed after a revert; the staged diff is
-//! read from the diff tab's modified pane, so a tab showing it inline unstages from the same
-//! pane.
+//! Stage and revert work from one snapshot of the index text and the quick diff's changes
+//! against it, and do nothing while there is none (untracked, conflicted, a diff pending).
+//! Unstage works from the diff tab's real index text, with the pane's selections mapped to its
+//! lines.
+//!
+//! Deviation: the previous visible range is not revealed after a revert.
 use crate::{diff_editor::Side, documents::DocId, workbench::Workbench};
 use gpui::{Context, Window};
 use nv_scm::{
@@ -45,9 +48,10 @@ struct Subject {
     text: String,
     version: u64,
     sels: Vec<Sel>,
-    /// The quick diff's changes against the index when they are for this very text: the
-    /// commands reuse them instead of diffing the file again.
-    cached: Option<Vec<hunk_stage::LineChange>>,
+    /// The index text and the quick diff's changes against it, from one diff of this very
+    /// text (`GE 634024`, `636601`: the commands do nothing while there is none).
+    index: std::sync::Arc<str>,
+    all: Vec<hunk_stage::LineChange>,
     view: gpui::Entity<nv_editor_view::EditorView>,
 }
 
@@ -60,12 +64,12 @@ impl Workbench {
         let path = doc.path.clone()?;
         let view = doc.cursor_view().clone();
         let v = view.read(cx);
-        let cached = self
+        let (index, changes) = self
             .quick_diffs
-            .changes_for(doc.id, v.editor().version())
-            .and_then(|c| Some(hunk_stage::from_diff(c.index.as_ref()?.changes())));
+            .index_snapshot(doc.id, v.editor().version())?;
         Some(Subject {
-            cached,
+            index,
+            all: hunk_stage::from_diff(&changes),
             doc: doc.id,
             path,
             text: v.editor().text(),
@@ -84,20 +88,16 @@ impl Workbench {
         let Some(s) = self.hunk_subject(cx) else {
             return;
         };
-        let index = self.quick_diffs.index_text(s.doc).unwrap_or_default();
         let path = s.path.clone();
         self.run_git_result(
             None,
             move |repo| {
-                let all = s
-                    .cached
-                    .clone()
-                    .unwrap_or_else(|| changes_of(&index, &s.text));
-                let picked = hunk_stage::selected_changes(&s.text, &all, &s.sels);
+                let (index, all) = (&s.index, &s.all);
+                let picked = hunk_stage::selected_changes(&s.text, all, &s.sels);
                 if picked.is_empty() {
                     return Ok(false);
                 }
-                let content = hunk_stage::apply_line_changes(&index, &s.text, &picked);
+                let content = hunk_stage::apply_line_changes(index, &s.text, &picked);
                 repo.stage_content(&path, content.as_bytes())?;
                 Ok(true)
             },
@@ -123,20 +123,19 @@ impl Workbench {
         let Some(s) = self.hunk_subject(cx) else {
             return;
         };
-        let index = self.quick_diffs.index_text(s.doc).unwrap_or_default();
         let Subject {
             doc,
             text,
             version,
             sels,
             view,
-            cached,
+            index,
+            all,
             ..
         } = s;
         let task = cx.background_executor().spawn({
             let text = text.clone();
             async move {
-                let all = cached.unwrap_or_else(|| changes_of(&index, &text));
                 let keep = hunk_stage::unselected_changes(&text, &all, &sels)?;
                 let new = hunk_stage::apply_line_changes(&index, &text, &keep);
                 let edits: Vec<TextEdit> = diff::line_edits(&text, &new)
@@ -175,8 +174,9 @@ impl Workbench {
         .detach();
     }
 
-    /// `git.unstageSelectedRanges`: from the staged diff's modified pane (the index text), the
-    /// touched lines go back to HEAD's in the index.
+    /// `git.unstageSelectedRanges`: from the staged diff's modified side (the real index
+    /// text), the touched lines go back to HEAD's in the index. The selections are the
+    /// pane's rows, mapped to lines of the index: padding and removed rows are not in it.
     pub(crate) fn git_unstage_selected_ranges(
         &mut self,
         window: &mut Window,
@@ -193,11 +193,16 @@ impl Workbench {
         }
         let path = d.change.file.clone();
         let de = d.editor.read(cx);
-        let Some(head) = de.laid.base.clone() else {
+        let (Some(head), Some(index)) = (de.laid.base.clone(), de.laid.modified_source.clone())
+        else {
             return;
         };
-        let view = de.modified.read(cx);
-        let (index, sels) = (view.editor().text(), sels(view));
+        let pane = if de.inline {
+            &de.laid.inline
+        } else {
+            &de.laid.modified
+        };
+        let sels = index_sels(pane, &sels(de.modified.read(cx)));
         self.run_git_result(
             None,
             move |repo| {
@@ -221,5 +226,81 @@ impl Workbench {
             window,
             cx,
         );
+    }
+}
+
+/// A diff pane's selections (rows of the pane) as selections of the index text: a row that
+/// is padding or a removed line is not a line of it, so a selection's start moves down to the
+/// next real row and its end up to the end of the previous one; a selection of none is gone.
+pub(crate) fn index_sels(pane: &nv_scm::layout::DiffPane, sels: &[Sel]) -> Vec<Sel> {
+    use nv_scm::layout::RowKind;
+    let line = |row: u32| {
+        let r = pane.rows.get(row as usize)?;
+        match (r.kind, r.number) {
+            (RowKind::Unchanged | RowKind::Inserted, Some(n)) => Some(n - 1),
+            _ => None,
+        }
+    };
+    let length = |row: u32| pane.text.split('\n').nth(row as usize).map_or(0, str::len) as u32;
+    sels.iter()
+        .filter_map(|&(a, b)| {
+            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            let from = match line(start.0) {
+                Some(n) => (n, start.1),
+                None => {
+                    let row = (start.0 + 1..=end.0).find(|&r| line(r).is_some())?;
+                    (line(row)?, 0)
+                }
+            };
+            let to = match line(end.0) {
+                Some(n) => (n, end.1),
+                None => {
+                    let row = (start.0..end.0).rev().find(|&r| line(r).is_some())?;
+                    (line(row)?, length(row))
+                }
+            };
+            Some((from, to))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nv_scm::layout::{DiffPane, Row, RowKind};
+
+    fn pane(rows: &[(RowKind, Option<u32>, &str)]) -> DiffPane {
+        DiffPane {
+            text: rows.iter().map(|r| r.2).collect::<Vec<_>>().join("\n"),
+            rows: rows
+                .iter()
+                .map(|(kind, number, _)| Row {
+                    kind: *kind,
+                    number: *number,
+                    modified_line: 0,
+                })
+                .collect(),
+            ..DiffPane::default()
+        }
+    }
+
+    #[test]
+    fn pane_rows_map_to_index_lines_without_padding_and_removed_rows() {
+        use RowKind::*;
+        let p = pane(&[
+            (Unchanged, Some(1), "one"),
+            (Padding, None, ""),
+            (Removed, Some(2), "two"),
+            (Inserted, Some(2), "NEW"),
+        ]);
+        // On a real row: the line and column carry over.
+        assert_eq!(index_sels(&p, &[((3, 1), (3, 2))]), [((1, 1), (1, 2))]);
+        // From padding to the end: the start moves to the next real row.
+        assert_eq!(index_sels(&p, &[((1, 0), (3, 3))]), [((1, 0), (1, 3))]);
+        // From the first line into the padding: the end goes back to the end of line 1.
+        assert_eq!(index_sels(&p, &[((0, 1), (2, 0))]), [((0, 1), (0, 3))]);
+        // Only padding and removed rows: no selection left; reversed selections work.
+        assert!(index_sels(&p, &[((1, 0), (2, 3))]).is_empty());
+        assert_eq!(index_sels(&p, &[((3, 3), (0, 0))]), [((0, 0), (1, 3))]);
     }
 }

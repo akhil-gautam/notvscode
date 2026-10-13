@@ -245,10 +245,11 @@ fn the_palette_lists_each_command_by_the_editor_it_is_for(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn staging_right_after_an_edit_diffs_the_new_text(cx: &mut TestAppContext) {
+fn staging_right_after_an_edit_waits_for_the_diff_of_the_new_text(cx: &mut TestAppContext) {
     let h = setup(cx);
     changed(&h, cx);
-    // An edit the quick diff has not seen yet: its changes are not for this text.
+    // An edit the quick diff has not seen yet: its changes are not for this text, so the
+    // command does nothing (GE 634024) until they are.
     h.window
         .update(cx, |wb, _, cx| {
             wb.active_view().unwrap().update(cx, |v, cx| {
@@ -266,6 +267,196 @@ fn staging_right_after_an_edit_diffs_the_new_text(cx: &mut TestAppContext) {
     let end = h.text(cx).len() - 2;
     select(&h, cx, &[(end, end)]);
     run(&h, cx, "git.stageSelectedRanges");
-    until(&h, cx, "staged", |h, _| index(h) != HEAD);
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(index(&h), HEAD);
+    assert!(notes(&h, cx).is_empty());
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    until(&h, cx, "the diff", |h, cx| {
+        select(h, cx, &[(end, end)]);
+        run(h, cx, "git.stageSelectedRanges");
+        index(h) != HEAD
+    });
     assert_eq!(index(&h), "one\ntwo\nthree\nfour\nfive\n");
+}
+
+/// `a.txt` committed and `new.txt` left untracked and opened, with every line selected.
+fn untracked(h: &Harness, cx: &mut TestAppContext) {
+    init_repo(&h.dir);
+    h.file("a.txt", HEAD);
+    commit_all(&h.dir, "first");
+    h.file("new.txt", "alpha\nbeta\n");
+    open_folder(h, cx, &h.dir);
+    h.open(cx, &h.dir.join("new.txt"));
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    select(h, cx, &[(0, 11)]);
+}
+
+#[gpui::test]
+fn revert_on_an_untracked_file_leaves_it_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    untracked(&h, cx);
+    run(&h, cx, "git.revertSelectedRanges");
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(h.text(cx), "alpha\nbeta\n");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("new.txt")).unwrap(),
+        "alpha\nbeta\n"
+    );
+    assert!(!h.edited(cx));
+}
+
+#[gpui::test]
+fn stage_on_an_untracked_file_stages_nothing(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    untracked(&h, cx);
+    run(&h, cx, "git.stageSelectedRanges");
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(git(&h.dir, &["status", "--porcelain"]).trim(), "?? new.txt");
+}
+
+#[gpui::test]
+fn stage_on_a_conflicted_file_leaves_the_index_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", HEAD);
+    commit_all(&h.dir, "first");
+    git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    h.file("a.txt", "one\ntwo\nTOPIC\nfour\n");
+    commit_all(&h.dir, "topic");
+    git(&h.dir, &["checkout", "-q", "-"]);
+    h.file("a.txt", "one\ntwo\nMAIN\nfour\n");
+    commit_all(&h.dir, "main");
+    // Exits 1: the merge conflicts.
+    let _ = std::process::Command::new("git")
+        .args(["merge", "topic"])
+        .current_dir(&h.dir)
+        .output();
+    let before = git(&h.dir, &["ls-files", "-s"]);
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    select(&h, cx, &[(0, 20)]);
+    run(&h, cx, "git.stageSelectedRanges");
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(git(&h.dir, &["ls-files", "-s"]), before);
+}
+
+/// HEAD `one two three four`; the index drops `two` and `three` and adds `NEW`; the Index tab
+/// opened.
+fn staged_deletion(h: &Harness, cx: &mut TestAppContext, content: &str) {
+    init_repo(&h.dir);
+    h.file(
+        "a.txt",
+        &HEAD.replace('\n', if content.contains('\r') { "\r\n" } else { "\n" }),
+    );
+    git(&h.dir, &["config", "core.autocrlf", "false"]);
+    commit_all(&h.dir, "first");
+    h.file("a.txt", content);
+    git(&h.dir, &["add", "a.txt"]);
+    open_folder(h, cx, &h.dir);
+    open_staged(h, cx);
+}
+
+fn select_in_pane(h: &Harness, cx: &mut TestAppContext, from: usize, to: usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let de = wb
+                .active_document()
+                .unwrap()
+                .diff
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            let m = de.read(cx).modified.clone();
+            m.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(Selections::from_ranges(
+                        vec![SelRange {
+                            anchor: from,
+                            head: to,
+                            ..SelRange::cursor(to)
+                        }],
+                        0,
+                    ))
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn pane_text(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let de = wb
+                .active_document()
+                .unwrap()
+                .diff
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            de.read(cx).modified.read(cx).editor().text()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn unstage_side_by_side_keeps_a_staged_deletion_out_of_the_blank_padding(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    staged_deletion(&h, cx, "one\nfour\nNEW\n");
+    // Two padding rows stand for the deleted lines.
+    let text = pane_text(&h, cx);
+    assert_eq!(text, "one\n\n\nfour\nNEW\n");
+    let at = text.find("NEW").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.unstageSelectedRanges");
+    until(&h, cx, "unstaged", |h, _| index(h) != "one\nfour\nNEW\n");
+    assert_eq!(index(&h), "one\nfour\n");
+}
+
+#[gpui::test]
+fn unstage_inline_does_not_stage_the_removed_lines_as_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    staged_deletion(&h, cx, "one\nfour\nNEW\n");
+    run(&h, cx, "toggle.diff.renderSideBySide");
+    let text = pane_text(&h, cx);
+    let at = text.rfind("NEW").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.unstageSelectedRanges");
+    until(&h, cx, "unstaged", |h, _| index(h) != "one\nfour\nNEW\n");
+    assert_eq!(index(&h), "one\nfour\n");
+}
+
+#[gpui::test]
+fn unstage_keeps_the_line_endings_of_a_crlf_file(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    staged_deletion(&h, cx, "one\r\nfour\r\nNEW\r\n");
+    let text = pane_text(&h, cx);
+    let at = text.find("NEW").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.unstageSelectedRanges");
+    until(&h, cx, "unstaged", |h, _| {
+        index(h) != "one\r\nfour\r\nNEW\r\n"
+    });
+    assert_eq!(index(&h), "one\r\nfour\r\n");
 }

@@ -83,6 +83,9 @@ impl LineMap {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DocChanges {
     pub(crate) version: u64,
+    /// The index text `index` was diffed against: the selected-range commands pair it with
+    /// the changes, never with another read of the index.
+    pub(crate) index_text: Option<std::sync::Arc<str>>,
     pub(crate) index: Option<LineMap>,
     pub(crate) head: Option<LineMap>,
 }
@@ -103,6 +106,18 @@ impl QuickDiffs {
     /// `editor.formatOnSaveMode: modifications`; `None` where the file has none.
     pub(crate) fn index_text(&self, id: DocId) -> Option<String> {
         self.originals.get(&id)?.index.clone()
+    }
+
+    /// The index text of `id`'s file and its changes against the text of `version`, from one
+    /// diff; `None` when the file has no index text (untracked, conflicted, new) or the diff
+    /// is pending, stale or being read again.
+    pub(crate) fn index_snapshot(
+        &self,
+        id: DocId,
+        version: u64,
+    ) -> Option<(std::sync::Arc<str>, Vec<diff::LineChange>)> {
+        let c = self.changes_for(id, version)?;
+        Some((c.index_text.clone()?, c.index.as_ref()?.changes().to_vec()))
     }
 
     /// `id`'s changes, when they are for text of `version`.
@@ -216,7 +231,12 @@ impl Workbench {
         let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
         self.quick_diffs.originals.retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
-        self.quick_diffs.changes.retain(|id, _| ids.contains(id));
+        // The changes of a read that is to be repeated pair with an index that may be gone.
+        let had = self.quick_diffs.changes.len();
+        self.quick_diffs.changes.clear();
+        if had > 0 {
+            self.quick_diffs.changes_epoch += 1;
+        }
         for id in ids {
             self.update_quick_diff(id, true, window, cx);
         }
@@ -305,10 +325,11 @@ impl Workbench {
                 }
             });
             let (marks, index, head) = originals.analyse(&text);
-            (originals, marks, index, head)
+            let index_text = originals.index.as_deref().map(std::sync::Arc::<str>::from);
+            (originals, marks, index, head, index_text)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (originals, marks, index, head) = task.await;
+            let (originals, marks, index, head, index_text) = task.await;
             update_workbench(&this, cx, |wb, _, cx| {
                 if wb.quick_diffs.epochs.get(&id) != Some(&epoch) {
                     return;
@@ -318,6 +339,7 @@ impl Workbench {
                     id,
                     std::sync::Arc::new(DocChanges {
                         version,
+                        index_text,
                         index,
                         head,
                     }),
@@ -372,5 +394,49 @@ mod line_map_tests {
     fn no_changes_is_the_identity() {
         let map = LineMap::new(Vec::new());
         assert_eq!(map.locate(7), Locate::Same(7));
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    fn quick_diffs(index_text: Option<&str>, with_changes: bool) -> QuickDiffs {
+        let mut q = QuickDiffs::default();
+        q.changes.insert(
+            1,
+            std::sync::Arc::new(DocChanges {
+                version: 7,
+                index_text: index_text.map(std::sync::Arc::from),
+                index: with_changes.then(|| LineMap::new(Vec::new())),
+                head: None,
+            }),
+        );
+        q
+    }
+
+    #[test]
+    fn the_index_text_and_changes_come_from_one_diff_of_this_version() {
+        let q = quick_diffs(Some("a\n"), true);
+        let (text, changes) = q.index_snapshot(1, 7).unwrap();
+        assert_eq!((&*text, changes.len()), ("a\n", 0));
+        // Another text version: the diff is stale.
+        assert!(q.index_snapshot(1, 8).is_none());
+        // No index text (untracked, conflicted) or no changes against it.
+        assert!(
+            quick_diffs(None, true)
+                .index_snapshot(1, 7)
+                .is_none()
+        );
+        assert!(
+            quick_diffs(Some("a\n"), false)
+                .index_snapshot(1, 7)
+                .is_none()
+        );
+        // Another document, or one whose diff is being read again.
+        assert!(q.index_snapshot(2, 7).is_none());
+        let mut q = q;
+        q.changes.clear();
+        assert!(q.index_snapshot(1, 7).is_none());
     }
 }
