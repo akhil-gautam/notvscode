@@ -423,11 +423,7 @@ mod snapshot_tests {
         // Another text version: the diff is stale.
         assert!(q.index_snapshot(1, 8).is_none());
         // No index text (untracked, conflicted) or no changes against it.
-        assert!(
-            quick_diffs(None, true)
-                .index_snapshot(1, 7)
-                .is_none()
-        );
+        assert!(quick_diffs(None, true).index_snapshot(1, 7).is_none());
         assert!(
             quick_diffs(Some("a\n"), false)
                 .index_snapshot(1, 7)

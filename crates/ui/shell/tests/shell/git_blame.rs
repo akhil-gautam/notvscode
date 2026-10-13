@@ -219,8 +219,9 @@ fn the_editor_decoration_is_off_by_default_and_follows_the_cursor_lines(cx: &mut
     cursor_at(&h, cx, 1);
     until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
     assert_eq!(annotations(&h, cx), []);
-    settings(&h, cx, r#"{"git.blame.editorDecoration.enabled": true}"#);
     cursor_at(&h, cx, 5);
+    // The setting alone shows it: no cursor move after it.
+    settings(&h, cx, r#"{"git.blame.editorDecoration.enabled": true}"#);
     until(&h, cx, "annotation", |h, cx| !annotations(h, cx).is_empty());
     let a = annotations(&h, cx);
     assert_eq!(a.len(), 1);
@@ -253,7 +254,6 @@ fn the_editor_decoration_is_off_by_default_and_follows_the_cursor_lines(cx: &mut
     until(&h, cx, "two lines", |h, cx| annotations(h, cx).len() == 2);
     // Off again: gone.
     settings(&h, cx, "{}");
-    cursor_at(&h, cx, 2);
     until(&h, cx, "gone", |h, cx| annotations(h, cx).is_empty());
 }
 
@@ -275,14 +275,15 @@ fn toggle_commands_flip_the_settings(cx: &mut TestAppContext) {
         user_settings(&h)
     );
     // The status bar item is on by default: toggling writes false, and again removes it.
+    cursor_at(&h, cx, 1);
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
     run(&h, cx, "git.blame.toggleStatusBarItem");
     assert!(
         user_settings(&h).contains(r#""git.blame.statusBarItem.enabled": false"#),
         "{}",
         user_settings(&h)
     );
-    cursor_at(&h, cx, 0);
-    cx.run_until_parked();
+    // Gone at once, not at the next cursor move.
     assert_eq!(blame_text(&h, cx), None);
     run(&h, cx, "git.blame.toggleStatusBarItem");
     assert!(
@@ -290,6 +291,7 @@ fn toggle_commands_flip_the_settings(cx: &mut TestAppContext) {
         "{}",
         user_settings(&h)
     );
+    until(&h, cx, "item back", |h, cx| blame_text(h, cx).is_some());
 }
 
 #[gpui::test]
@@ -331,5 +333,149 @@ fn a_new_head_reads_the_blame_again(cx: &mut TestAppContext) {
     until(&h, cx, "blame", |h, cx| {
         tooltip(h, cx).is_some_and(|t| t.contains("second commit"))
     });
+    assert_eq!(reads(&h, cx), 2);
+}
+
+fn insert_at(h: &Harness, cx: &mut TestAppContext, at: usize, text: &str) {
+    let text = text.to_string();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: at..at,
+                        new_text: text,
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn annotations_of(h: &Harness, cx: &mut TestAppContext, file: &str) -> usize {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.documents
+                .iter()
+                .filter(|d| d.path.as_ref().is_some_and(|p| p.ends_with(file)))
+                .map(|d| {
+                    d.primary_view()
+                        .read(cx)
+                        .editor()
+                        .injections()
+                        .filter(|(o, _)| *o == InjectOwner::GIT_BLAME)
+                        .count()
+                })
+                .sum()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_annotation_leaves_a_document_that_is_not_the_active_one(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    h.file("b.txt", "bee\nsea\n");
+    commit_all(&h.dir, "third commit");
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_scm(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    settings(&h, cx, r#"{"git.blame.editorDecoration.enabled": true}"#);
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "annotation", |h, cx| {
+        annotations_of(h, cx, "a.txt") == 1
+    });
+    let b = h.dir.join("b.txt");
+    h.open(cx, &b);
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "b's annotation", |h, cx| {
+        annotations_of(h, cx, "b.txt") == 1
+    });
+    assert_eq!(annotations_of(&h, cx, "a.txt"), 0);
+    // Back to a: b, no longer active, loses its annotation (no load in between to clear it).
+    h.open(cx, &h.dir.join("a.txt"));
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "a's annotation", |h, cx| {
+        annotations_of(h, cx, "a.txt") == 1
+    });
+    assert_eq!(annotations_of(&h, cx, "b.txt"), 0);
+    // `a.txt` is still open (not a preview that b replaced).
+    let open = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.documents
+                .iter()
+                .any(|d| d.path.as_ref().is_some_and(|p| p.ends_with("a.txt")))
+        })
+        .unwrap();
+    assert!(open);
+}
+
+#[gpui::test]
+fn an_edit_hides_the_blame_until_its_diff_lands(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+    insert_at(&h, cx, 0, "x");
+    // The old line's commit is not shown for the new text while its diff is pending.
+    assert_eq!(blame_text(&h, cx), None);
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    until(&h, cx, "item again", |h, cx| blame_text(h, cx).is_some());
+}
+
+#[gpui::test]
+fn a_selection_that_is_not_empty_at_the_start_does_not_hide_the_blame(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+    // Head at 0 with the anchor elsewhere: not the empty selection at 1:1.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(Selections::from_ranges(
+                        vec![SelRange {
+                            anchor: 3,
+                            head: 0,
+                            ..SelRange::cursor(0)
+                        }],
+                        0,
+                    ))
+                })
+            });
+        })
+        .unwrap();
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+}
+
+#[gpui::test]
+fn each_whitespace_mode_keeps_its_own_blame(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+    assert_eq!(reads(&h, cx), 1);
+    settings(&h, cx, r#"{"git.blame.ignoreWhitespace": true}"#);
+    until(&h, cx, "the other mode", |h, cx| reads(h, cx) == 2);
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+    // Back: the first mode's blame is still there.
+    settings(&h, cx, "{}");
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(reads(&h, cx), 2);
 }

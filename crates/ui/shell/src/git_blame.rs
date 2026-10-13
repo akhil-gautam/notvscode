@@ -39,8 +39,8 @@ struct Blame {
     index: BlameIndex,
 }
 
-/// A file's blame as of one commit.
-type Key = (PathBuf, String);
+/// A file's blame as of one commit, computed with or without `git.blame.ignoreWhitespace`.
+type Key = (PathBuf, String, bool);
 
 /// What the item and the decoration say about one line.
 enum Line {
@@ -132,10 +132,9 @@ impl Workbench {
     pub(crate) fn git_blame_sync(&mut self, cx: &mut Context<Self>) {
         let settings = self.blame_settings();
         if settings.ignore_whitespace != self.git_blame.ignore_whitespace {
-            // The cache holds blame computed the other way.
+            // The keys tell the two modes apart, so blame computed the other way is never
+            // used; it only waits to be evicted.
             self.git_blame.ignore_whitespace = settings.ignore_whitespace;
-            self.git_blame.cache.clear();
-            self.git_blame.loading.clear();
             self.git_blame.blames += 1;
         }
         let Some(target) = self.blame_target(&settings, cx) else {
@@ -160,23 +159,30 @@ impl Workbench {
             l.doc == key.doc && l.version == key.version && l.selections != key.selections
         });
         self.git_blame.last = Some(key);
-        let blame_key = (target.path.clone(), target.head.clone());
+        let blame_key = (
+            target.path.clone(),
+            target.head.clone(),
+            settings.ignore_whitespace,
+        );
         let blame = match self.git_blame.get(&blame_key) {
             Some(b) => Some(b),
             None => {
-                self.git_blame_load(target.doc, blame_key, settings.ignore_whitespace, cx);
+                self.git_blame_load(target.doc, blame_key, cx);
                 None
             }
         };
         let Some(changes) = self.quick_diffs.changes_for(target.doc, target.version) else {
-            // The diff for this text is still to come, and tells us again.
+            // The diff for this text is still to come, and tells us again; until then the bundle
+            // has nothing to say (GE 746396).
+            self.git_blame_hide(cx);
             return;
         };
         let staged = self.quick_diffs.has_staged(target.doc);
         let now = now_seconds();
         let line_of = |row: u32| line_at(row, &changes, staged, blame.as_deref(), from_selection);
         let first = target.rows.first().copied().unwrap_or(0);
-        let hide = !from_selection && target.selections.len() == 1 && target.selections[0].1 == 0;
+        let hide =
+            !from_selection && target.selections.len() == 1 && target.selections[0] == (0, 0);
         self.git_blame.status = (settings.status_bar_enabled && !hide)
             .then(|| {
                 let line = line_of(first)?;
@@ -220,25 +226,65 @@ impl Workbench {
         } else {
             Vec::new()
         };
-        if let Some(doc) = self.doc(target.doc)
-            && (!decorations.is_empty() || self.git_blame.decorated == Some(target.doc))
-        {
-            doc.for_each_view(cx, |v, cx| {
-                v.set_inline_decorations(OWNER, decorations.clone(), cx)
+        self.git_blame_decorate(target.doc, decorations, cx);
+    }
+
+    /// Show `decorations` in the cursor view of `doc` (the active editor) and nowhere else:
+    /// the other views of it, and the document that had them, are cleared (GE 748992).
+    fn git_blame_decorate(
+        &mut self,
+        doc: DocId,
+        decorations: Vec<InlineDecoration>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = self.git_blame.decorated.filter(|d| *d != doc) {
+            self.git_blame_undecorate(old, cx);
+        }
+        let Some(d) = self.doc(doc) else { return };
+        let cursor = d.cursor_view().clone();
+        let views: Vec<_> = d.views().map(|(_, v)| v.clone()).collect();
+        let had = self.git_blame.decorated == Some(doc);
+        if decorations.is_empty() && !had {
+            return;
+        }
+        for view in views {
+            let ours = view == cursor;
+            view.update(cx, |v, cx| {
+                v.set_inline_decorations(
+                    OWNER,
+                    if ours {
+                        decorations.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    cx,
+                )
             });
         }
-        self.git_blame.decorated = (!decorations.is_empty()).then_some(target.doc);
+        self.git_blame.decorated = (!decorations.is_empty()).then_some(doc);
+    }
+
+    fn git_blame_undecorate(&mut self, id: DocId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.doc(id) {
+            doc.for_each_view(cx, |v, cx| v.set_inline_decorations(OWNER, Vec::new(), cx));
+        }
+        if self.git_blame.decorated == Some(id) {
+            self.git_blame.decorated = None;
+        }
+    }
+
+    /// Nothing to say about the active editor for now: no item, no annotation.
+    fn git_blame_hide(&mut self, cx: &mut Context<Self>) {
+        self.git_blame.status = None;
+        if let Some(id) = self.git_blame.decorated {
+            self.git_blame_undecorate(id, cx);
+        }
     }
 
     /// No file to blame: nothing shows.
     fn git_blame_clear(&mut self, cx: &mut Context<Self>) {
         self.git_blame.last = None;
-        self.git_blame.status = None;
-        if let Some(id) = self.git_blame.decorated.take()
-            && let Some(doc) = self.doc(id)
-        {
-            doc.for_each_view(cx, |v, cx| v.set_inline_decorations(OWNER, Vec::new(), cx));
-        }
+        self.git_blame_hide(cx);
     }
 
     pub(crate) fn git_blame_closed(&mut self, id: DocId) {
@@ -298,13 +344,7 @@ impl Workbench {
     }
 
     /// Read the blame of `key` in the background.
-    fn git_blame_load(
-        &mut self,
-        doc: DocId,
-        key: Key,
-        ignore_whitespace: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn git_blame_load(&mut self, doc: DocId, key: Key, cx: &mut Context<Self>) {
         if self.git_blame.loading.get(&doc) == Some(&key) {
             return;
         }
@@ -315,7 +355,7 @@ impl Workbench {
         self.git_blame.reads += 1;
         let scope = self.git_log_scope();
         let task = {
-            let (path, commit) = key.clone();
+            let (path, commit, ignore_whitespace) = key.clone();
             cx.background_executor().spawn(async move {
                 scope.run(|| repo.blame(&path, Some(&commit), ignore_whitespace))
             })
