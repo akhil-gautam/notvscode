@@ -141,13 +141,20 @@ pub struct Laid {
     pub modified: DiffPane,
     pub inline: DiffPane,
     /// The git text of the original side (HEAD or the index), kept so that following an edit of
-    /// the working side never reads the blob again; a git state change reads it afresh. This is
-    /// the one persistent extra copy a compare tab holds beyond its panes.
+    /// the working side never reads the blob again; a git state change reads it afresh. With
+    /// `modified_source`, these are the two persistent extra copies a compare tab holds beyond
+    /// its panes.
     pub base: Option<Arc<String>>,
     /// The text of the modified side when it is the index or the working tree, as read (line endings and all):
     /// the panes show it with padding rows and their own line endings, so the commands that
     /// write the index work from this.
+    ///
+    /// `None` when the side was not valid UTF-8 or could not be read: the commands that write
+    /// the index or the file never work from text that is not the bytes' own.
     pub modified_source: Option<Arc<String>>,
+    /// `base` is the original side's own text, not one with undecodable bytes replaced or a
+    /// read that failed (a layout that did not read it has none, and `base` is `None`).
+    pub base_exact: bool,
 }
 
 pub struct DiffEditor {
@@ -279,46 +286,48 @@ pub struct Live {
 /// The text of each open editor taken during one refresh, shared by every tab that reads it.
 type Snapshots = HashMap<crate::documents::DocId, Arc<String>>;
 
-/// A side's text: undecodable bytes are replaced, a missing version is empty. A live editor's
-/// text and a clipboard text are borrowed, not copied.
+/// A side's text and whether it is exact: undecodable bytes are replaced for display and a
+/// side that could not be read is empty, and neither is exact. A missing version is empty and
+/// exact. A live editor's text and a clipboard text are borrowed, not copied.
 fn read_side<'a>(
     repo: Option<&Repository>,
     side: &'a Side,
     change: &Change,
     live: &'a Live,
-) -> Cow<'a, str> {
-    let lossy = |b: Vec<u8>| Cow::Owned(String::from_utf8_lossy(&b).into_owned());
-    let show = |rev, path: &Path| match repo.map(|r| r.show(rev, path)) {
-        Some(Ok(bytes)) => bytes.map(lossy).unwrap_or_default(),
+) -> (Cow<'a, str>, bool) {
+    let decode = |b: Vec<u8>| match String::from_utf8(b) {
+        Ok(text) => (Cow::Owned(text), true),
+        Err(e) => (
+            Cow::Owned(String::from_utf8_lossy(e.as_bytes()).into_owned()),
+            false,
+        ),
+    };
+    let git = |read: Option<Result<Option<Vec<u8>>, nv_scm::ScmError>>| match read {
+        Some(Ok(bytes)) => bytes.map_or((Cow::Borrowed(""), true), decode),
         Some(Err(err)) => {
             tracing::warn!(%err, "cannot read a diff side");
-            Cow::Borrowed("")
+            (Cow::Borrowed(""), false)
         }
-        None => Cow::Borrowed(""),
+        None => (Cow::Borrowed(""), false),
     };
-    let held = |t: Option<&'a Arc<String>>| t.map(|t| Cow::Borrowed(t.as_str()));
+    // A file that is not there is empty; one that cannot be read is not exact.
+    let file = |path: &Path| match std::fs::read(path) {
+        Ok(bytes) => decode(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Cow::Borrowed(""), true),
+        Err(_) => (Cow::Borrowed(""), false),
+    };
+    let held = |t: Option<&'a Arc<String>>| t.map(|t| (Cow::Borrowed(t.as_str()), true));
     match side {
-        Side::Head => show(Rev::Head, &change.head_path),
-        Side::Index => show(Rev::Index, &change.file),
-        Side::Commit(rev) => match repo.map(|r| r.show_at(rev, &change.file)) {
-            Some(Ok(bytes)) => bytes.map(lossy).unwrap_or_default(),
-            Some(Err(err)) => {
-                tracing::warn!(%err, "cannot read a diff side");
-                Cow::Borrowed("")
-            }
-            None => Cow::Borrowed(""),
-        },
-        Side::WorkingTree => held(live.working.as_ref())
-            .or_else(|| std::fs::read(&change.file).ok().map(lossy))
-            .unwrap_or_default(),
-        Side::Disk => std::fs::read(&change.file).map(lossy).unwrap_or_default(),
+        Side::Head => git(repo.map(|r| r.show(Rev::Head, &change.head_path))),
+        Side::Index => git(repo.map(|r| r.show(Rev::Index, &change.file))),
+        Side::Commit(rev) => git(repo.map(|r| r.show_at(rev, &change.file))),
+        Side::WorkingTree => held(live.working.as_ref()).unwrap_or_else(|| file(&change.file)),
+        Side::Disk => file(&change.file),
         Side::File(path) => held(live.files.iter().find(|(p, _)| p == path).map(|(_, t)| t))
-            .or_else(|| std::fs::read(path).ok().map(lossy))
-            .unwrap_or_default(),
-        Side::Text(text) => Cow::Borrowed(text),
-        Side::Doc(id) => {
-            held(live.docs.iter().find(|(d, _)| d == id).map(|(_, t)| t)).unwrap_or_default()
-        }
+            .unwrap_or_else(|| file(path)),
+        Side::Text(text) => (Cow::Borrowed(text), true),
+        Side::Doc(id) => held(live.docs.iter().find(|(d, _)| d == id).map(|(_, t)| t))
+            .unwrap_or((Cow::Borrowed(""), true)),
     }
 }
 
@@ -332,7 +341,7 @@ fn lay_out(
     ignore_trim: bool,
     base: Option<Arc<String>>,
 ) -> Laid {
-    let modified = read_side(repo, &change.modified, change, live);
+    let (modified, modified_exact) = read_side(repo, &change.modified, change, live);
     let Some(original) = &change.original else {
         let text = if modified.contains('\r') {
             modified.replace("\r\n", "\n")
@@ -349,16 +358,19 @@ fn lay_out(
             ..Laid::default()
         };
     };
+    let mut base_exact = true;
     let base = match base {
         Some(b) => Some(b),
-        None if matches!(original, Side::Head | Side::Index | Side::Commit(_)) => Some(Arc::new(
-            read_side(repo, original, change, live).into_owned(),
-        )),
+        None if matches!(original, Side::Head | Side::Index | Side::Commit(_)) => {
+            let (text, exact) = read_side(repo, original, change, live);
+            base_exact = exact;
+            Some(Arc::new(text.into_owned()))
+        }
         None => None,
     };
     let original = match &base {
         Some(b) => Cow::Borrowed(b.as_str()),
-        None => read_side(repo, original, change, live),
+        None => read_side(repo, original, change, live).0,
     };
     let options = DiffOptions {
         ignore_trim_whitespace: ignore_trim,
@@ -366,9 +378,11 @@ fn lay_out(
     };
     let changes = diff::diff(&original, &modified, options);
     let (left, right) = layout::side_by_side(&original, &modified, &changes);
-    let modified_source = matches!(change.modified, Side::Index | Side::WorkingTree)
-        .then(|| Arc::new(modified.clone().into_owned()));
+    let modified_source = (modified_exact
+        && matches!(change.modified, Side::Index | Side::WorkingTree))
+    .then(|| Arc::new(modified.clone().into_owned()));
     Laid {
+        base_exact,
         modified_source,
         original: left,
         modified: right,
@@ -814,7 +828,9 @@ impl Workbench {
             let read = change.clone();
             let (generation, base) = editor.update(cx, |d, _| {
                 d.generation += 1;
-                let base = keep_git_sides.then(|| d.laid.base.clone()).flatten();
+                let base = keep_git_sides
+                    .then(|| d.laid.base.clone().filter(|_| d.laid.base_exact))
+                    .flatten();
                 (d.generation, base)
             });
             let scope = self.git_log_scope();

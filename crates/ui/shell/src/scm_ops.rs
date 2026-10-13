@@ -111,12 +111,43 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let then = |wb: &mut Workbench,
+                    result: Result<(), ScmError>,
+                    window: &mut Window,
+                    cx: &mut Context<Workbench>| match result {
+            Ok(()) => done(wb, window, cx),
+            Err(err) => wb.show_error(err.to_string()),
+        };
+        if local.is_none() {
+            // Stage, unstage, discard and the like: they write the index.
+            self.run_git_write(op, then, window, cx)
+        } else {
+            self.run_git_result(local, op, then, window, cx)
+        }
+    }
+
+    /// [`run_git_result`](Self::run_git_result) for an operation that writes the repository's
+    /// index: `operationInProgress` holds while it runs, so the selected-range commands wait
+    /// (the bundle's operation queue covers every operation that is not read only).
+    pub(crate) fn run_git_write<T: Send + 'static>(
+        &mut self,
+        op: impl FnOnce(&Repository) -> Result<T, ScmError> + Send + 'static,
+        then: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // `run_git_result` does nothing in these cases, and the count would never come down.
+        if !self.git_allowed() || self.scm.repository().is_none() {
+            return;
+        }
+        self.scm.writes += 1;
         self.run_git_result(
-            local,
+            None,
             op,
-            |wb, result, window, cx| match result {
-                Ok(()) => done(wb, window, cx),
-                Err(err) => wb.show_error(err.to_string()),
+            move |wb, result, window, cx| {
+                wb.scm.writes = wb.scm.writes.saturating_sub(1);
+                then(wb, result, window, cx)
             },
             window,
             cx,
@@ -174,6 +205,37 @@ impl Workbench {
                     next(wb, window, cx);
                 }
                 cx.notify();
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// A git read that changes nothing: `op` runs off the UI thread and `then` gets the
+    /// result. No status refresh follows (nothing in the repository changed), and the
+    /// operation is not queued behind the local ones.
+    pub(crate) fn run_git_read<T: Send + 'static>(
+        &mut self,
+        op: impl FnOnce(&Repository) -> Result<T, ScmError> + Send + 'static,
+        then: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.git_allowed() {
+            return;
+        }
+        let Some(repo) = self.scm.repository().cloned() else {
+            return;
+        };
+        let scope = self.git_log_scope();
+        let task = cx
+            .background_executor()
+            .spawn(async move { scope.run(|| op(&repo)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            update_workbench(&this, cx, move |wb, window, cx| {
+                then(wb, result, window, cx);
             })
             .await;
         })

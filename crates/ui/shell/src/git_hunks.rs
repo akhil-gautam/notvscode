@@ -49,6 +49,9 @@ struct Subject {
     doc: Option<DocId>,
     path: PathBuf,
     text: String,
+    /// The encoding the text is staged in: the document's, so the index blob holds the bytes
+    /// a save would write (`utf8` for a file that is not open: its text is its exact bytes).
+    encoding: &'static str,
     version: u64,
     sels: Vec<Sel>,
     /// The index text and the quick diff's changes against it, from one diff of this very
@@ -79,6 +82,7 @@ impl Workbench {
             doc: Some(doc.id),
             path,
             text: v.editor().text(),
+            encoding: doc.meta.encoding,
             version: v.editor().version(),
             sels: sels(v),
             view: Some(view),
@@ -113,10 +117,16 @@ impl Workbench {
                 doc: Some(open.id),
                 path,
                 text: v.editor().text(),
+                encoding: open.meta.encoding,
                 version: v.editor().version(),
                 sels,
                 view: Some(view),
             });
+        }
+        // Both sides as their bytes read (valid UTF-8, no failed read): the texts are written
+        // back to the index or the file, so a replaced byte would be a corrupted one.
+        if !de.laid.base_exact {
+            return None;
         }
         let index: std::sync::Arc<str> = de.laid.base.as_ref()?.as_str().into();
         let text = de.laid.modified_source.as_ref()?.to_string();
@@ -126,6 +136,7 @@ impl Workbench {
             doc: None,
             path,
             text,
+            encoding: "utf8",
             version: 0,
             sels,
             view: None,
@@ -145,8 +156,7 @@ impl Workbench {
             return;
         };
         let path = s.path.clone();
-        self.run_git_result(
-            None,
+        self.run_git_write(
             move |repo| {
                 let (index, all) = (&s.index, &s.all);
                 let picked = hunk_stage::selected_changes(&s.text, all, &s.sels);
@@ -154,7 +164,8 @@ impl Workbench {
                     return Ok(false);
                 }
                 let content = hunk_stage::apply_line_changes(index, &s.text, &picked);
-                repo.stage_content(&path, content.as_bytes())?;
+                let bytes = nv_fs::encode_for_save(&content, s.encoding)?;
+                repo.stage_content(&path, &bytes)?;
                 Ok(true)
             },
             |wb, result, _window, cx| match result {
@@ -208,10 +219,9 @@ impl Workbench {
                     return;
                 };
                 let (Some(view), Some(doc)) = (view, doc) else {
-                    // A diff tab of a file that is not open: the file itself is written.
-                    if let Err(err) = std::fs::write(&path, new) {
-                        wb.show_error(err.to_string());
-                    }
+                    // A diff tab of a file that is not open: the model is the file loaded as a
+                    // document (GE 637303 edits the text model and saves it).
+                    wb.revert_closed_file(path, text, new, window, cx);
                     return;
                 };
                 // The text moved on while the diff ran: the edits no longer fit.
@@ -238,6 +248,68 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// Revert in a diff tab of a file that is not open: load it as a document (the normal
+    /// load, with its encoding and line endings), put the edits in it as one undo step and
+    /// save it through the save pipeline, as the bundle does with its text model. The tab
+    /// stays open, as after a workspace edit. When the file is not the text the tab showed
+    /// (it changed, or it did not load) nothing is changed.
+    fn revert_closed_file(
+        &mut self,
+        path: PathBuf,
+        shown: String,
+        new: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.open_background(path, window, cx);
+        self.pending_reverts.push((id, shown, new));
+        if self.doc(id).is_some_and(|d| !d.loading) {
+            self.apply_pending_reverts(id, window, cx);
+        }
+    }
+
+    /// Document `id` has its text: the reverts that waited for it go in.
+    pub(crate) fn apply_pending_reverts(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_reverts)
+            .into_iter()
+            .partition(|(d, ..)| *d == id);
+        // A document that failed to load is gone: its reverts go with it.
+        self.pending_reverts = rest
+            .into_iter()
+            .filter(|(d, ..)| self.doc(*d).is_some())
+            .collect();
+        let Some(view) = self.doc(id).map(|d| d.cursor_view().clone()) else {
+            return;
+        };
+        for (_, shown, new) in mine {
+            if view.read(cx).editor().text() != shown {
+                continue;
+            }
+            let edits: Vec<TextEdit> = diff::line_edits(&shown, &new)
+                .into_iter()
+                .map(|(old, now)| TextEdit {
+                    range: old,
+                    new_text: new[now].to_string(),
+                })
+                .collect();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.push_undo_stop();
+                    if let Err(err) = e.apply_edits(&edits) {
+                        tracing::warn!(%err, "revert edits not applied");
+                    }
+                    e.push_undo_stop();
+                })
+            });
+            self.save_document(id, false, window, cx).detach();
+        }
     }
 
     /// `git.unstageSelectedRanges`: from the staged diff's modified side (the real index
@@ -271,8 +343,10 @@ impl Workbench {
         }
         let path = d.change.file.clone();
         let de = d.editor.read(cx);
-        let (Some(head), Some(index)) = (de.laid.base.clone(), de.laid.modified_source.clone())
-        else {
+        let (Some(head), Some(index)) = (
+            de.laid.base.clone().filter(|_| de.laid.base_exact),
+            de.laid.modified_source.clone(),
+        ) else {
             return;
         };
         let pane = if de.inline {
@@ -281,8 +355,7 @@ impl Workbench {
             &de.laid.modified
         };
         let sels = index_sels(pane, &sels(de.modified.read(cx)));
-        self.run_git_result(
-            None,
+        self.run_git_write(
             move |repo| {
                 let all = changes_of(&head, &index);
                 let picked = hunk_stage::selected_changes(&index, &all, &sels);

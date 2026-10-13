@@ -75,6 +75,11 @@ pub struct Scm {
     pub remotes: Vec<Remote>,
     /// A checkout or commit the window started and is waiting for.
     pub(crate) local_op: Option<crate::scm_sync::LocalOp>,
+    /// Index-writing operations the window runs (stage, unstage, discard, the selected-range
+    /// commands): they make `operationInProgress` true while they run.
+    pub(crate) writes: u32,
+    /// How many status refreshes started (a repository was open).
+    pub(crate) refreshes: u64,
     /// Local operations waiting for the one in `local_op` (the extension's operation queue).
     pub(crate) queued_ops: std::collections::VecDeque<QueuedOp>,
     /// The autofetch loop, while `git.autofetch` is on.
@@ -365,6 +370,12 @@ impl Workbench {
         }
     }
 
+    /// How many status refreshes started, for tests.
+    #[doc(hidden)]
+    pub fn scm_refreshes(&self) -> u64 {
+        self.scm.refreshes
+    }
+
     /// `git.refresh`, and after file changes, window focus and each git operation: read the
     /// open repository's status again. A refresh asked for while one runs runs after it.
     /// Without an open repository, look for one again (it may have been made since).
@@ -378,6 +389,7 @@ impl Workbench {
             }
             return;
         };
+        self.scm.refreshes += 1;
         if self.scm.refreshing {
             self.scm.refresh_again = true;
             return;

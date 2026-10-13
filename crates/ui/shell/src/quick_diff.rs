@@ -225,17 +225,29 @@ impl Originals {
 }
 
 impl Workbench {
+    /// [`refresh_quick_diffs`](Self::refresh_quick_diffs), for tests that need what happens
+    /// before the re-read lands.
+    #[doc(hidden)]
+    pub fn refresh_quick_diffs_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_quick_diffs(window, cx);
+    }
+
     /// A status refresh, a new repository or none: every open file's originals are read
     /// again and diffed.
     pub(crate) fn refresh_quick_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
         self.quick_diffs.originals.retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
-        // The changes of a read that is to be repeated pair with an index that may be gone.
-        let had = self.quick_diffs.changes.len();
-        self.quick_diffs.changes.clear();
-        if had > 0 {
-            self.quick_diffs.changes_epoch += 1;
+        // The index text of a read that is to be repeated may be gone: the commands that pair
+        // it with the changes wait for the new read. The changes stay for what only needs the
+        // lines (blame): they are still the text's against the original they were made from.
+        for c in self.quick_diffs.changes.values_mut() {
+            if c.index_text.is_some() {
+                *c = std::sync::Arc::new(DocChanges {
+                    index_text: None,
+                    ..(**c).clone()
+                });
+            }
         }
         for id in ids {
             self.update_quick_diff(id, true, window, cx);

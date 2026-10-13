@@ -763,6 +763,7 @@ impl Workbench {
             let (key, result) = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
                 wb.finish_open(id, key, result, create_missing, window, cx);
+                wb.apply_pending_reverts(id, window, cx);
                 // A workspace edit may be waiting for this text.
                 if let Some(lsp) = &mut wb.lsp {
                     lsp.edits.loaded();

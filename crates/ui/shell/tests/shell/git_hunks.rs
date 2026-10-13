@@ -558,6 +558,8 @@ fn cmd_k_cmd_n_unstages_from_the_modified_pane_of_an_index_tab(cx: &mut TestAppC
     assert_eq!(index(&h), "one\nfour\n");
 }
 
+// A regression guard only: the stale tab closes with the status refresh, so the check that the
+// file is in the index group is not reached by this test (it asserts silence, nothing more).
 #[gpui::test]
 fn unstage_in_a_stale_index_tab_is_silent(cx: &mut TestAppContext) {
     let h = setup(cx);
@@ -606,4 +608,262 @@ fn the_commands_do_nothing_while_a_git_operation_runs(cx: &mut TestAppContext) {
     }
     assert_eq!(index(&h), HEAD);
     assert_eq!(h.text(cx), "ONE\ntwo\nTHREE\nfour\n");
+}
+
+// ---- text that is not valid UTF-8, and a side that could not be read --------------------
+
+/// Let background work finish: these tests assert that nothing happened.
+fn settle(cx: &mut TestAppContext) {
+    for _ in 0..30 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn index_bytes(h: &Harness) -> Vec<u8> {
+    let out = std::process::Command::new("git")
+        .args(["cat-file", "blob", ":a.txt"])
+        .current_dir(&h.dir)
+        .output()
+        .expect("git runs");
+    assert!(out.status.success());
+    out.stdout
+}
+
+const LATIN1_HEAD: &[u8] = b"one\ncaf\xe9\nthree\n";
+const LATIN1_WORK: &[u8] = b"ONE\ncaf\xe9\nTHREE\n";
+
+/// `a.txt` committed as Latin-1 with an invalid UTF-8 byte, then lines 1 and 3 changed (and
+/// staged when `stage`); no editor opened.
+fn latin1(h: &Harness, cx: &mut TestAppContext, stage: bool) {
+    init_repo(&h.dir);
+    std::fs::write(h.dir.join("a.txt"), LATIN1_HEAD).unwrap();
+    commit_all(&h.dir, "first");
+    std::fs::write(h.dir.join("a.txt"), LATIN1_WORK).unwrap();
+    if stage {
+        git(&h.dir, &["add", "a.txt"]);
+    }
+    open_folder(h, cx, &h.dir);
+}
+
+fn open_working_diff_laid(h: &Harness, cx: &mut TestAppContext) {
+    let file = h.dir.join("a.txt");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_change(
+                Change {
+                    file: file.clone(),
+                    head_path: file,
+                    original: Some(Side::Index),
+                    modified: Side::WorkingTree,
+                    title: "a.txt (Working Tree)".into(),
+                },
+                nv_workspace::OpenMode::Preview,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(h, cx, "diff laid out", |h, cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_document()
+                    .and_then(|d| d.diff.as_ref())
+                    .is_some_and(|d| d.editor.read(cx).laid.base.is_some())
+            })
+            .unwrap()
+    });
+}
+
+#[gpui::test]
+fn unstage_on_a_non_utf8_index_blob_leaves_the_index_byte_identical(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    latin1(&h, cx, true);
+    open_staged(&h, cx);
+    let before = index_bytes(&h);
+    assert_eq!(before, LATIN1_WORK);
+    let text = pane_text(&h, cx);
+    let at = text.find("THREE").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.unstageSelectedRanges");
+    settle(cx);
+    assert_eq!(index_bytes(&h), before);
+}
+
+#[gpui::test]
+fn stage_from_the_tab_of_a_closed_non_utf8_file_leaves_the_index_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    latin1(&h, cx, false);
+    open_working_diff_laid(&h, cx);
+    let text = pane_text(&h, cx);
+    let at = text.find("THREE").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.stageSelectedRanges");
+    settle(cx);
+    assert_eq!(index_bytes(&h), LATIN1_HEAD);
+}
+
+#[gpui::test]
+fn revert_on_the_tab_of_a_closed_non_utf8_file_leaves_the_file_byte_identical(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    latin1(&h, cx, false);
+    open_working_diff_laid(&h, cx);
+    let text = pane_text(&h, cx);
+    let at = text.find("THREE").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.revertSelectedRanges");
+    settle(cx);
+    assert_eq!(std::fs::read(h.dir.join("a.txt")).unwrap(), LATIN1_WORK);
+}
+
+#[gpui::test]
+fn an_index_that_cannot_be_read_makes_every_command_silent(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", HEAD);
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "ONE\ntwo\nTHREE\nfour\n");
+    open_folder(&h, cx, &h.dir);
+    // The index is damaged after the status was read: `git show :a.txt` fails.
+    std::fs::write(h.dir.join(".git").join("index"), b"not an index").unwrap();
+    open_working_diff_laid(&h, cx);
+    let exact = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_document()
+                .unwrap()
+                .diff
+                .as_ref()
+                .unwrap()
+                .editor
+                .read(cx)
+                .laid
+                .base_exact
+        })
+        .unwrap();
+    assert!(!exact, "a failed read is not an empty index");
+    let text = pane_text(&h, cx);
+    let at = text.find("ONE").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.revertSelectedRanges");
+    settle(cx);
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "ONE\ntwo\nTHREE\nfour\n"
+    );
+}
+
+#[gpui::test]
+fn stage_right_after_a_refresh_does_nothing_until_the_new_read_lands(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed(&h, cx);
+    select(&h, cx, &[(1, 1)]);
+    // The refresh drops the index text the changes were made against and starts the re-read;
+    // the read cannot land before the command, which therefore has no pair to work from.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx);
+            wb.run_command("git.stageSelectedRanges", window, cx);
+        })
+        .unwrap();
+    settle(cx);
+    assert_eq!(index(&h), HEAD);
+    assert!(notes(&h, cx).is_empty(), "{:?}", notes(&h, cx));
+}
+
+#[gpui::test]
+fn a_second_selected_range_stage_while_the_first_runs_is_silent(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed(&h, cx);
+    let at = |h: &Harness, cx: &mut TestAppContext, at: usize| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.active_view().unwrap().update(cx, |v, cx| {
+                    v.update_editor(cx, |e| {
+                        e.set_selections(Selections::from_ranges(vec![SelRange::cursor(at)], 0))
+                    })
+                });
+                wb.run_command("git.stageSelectedRanges", window, cx);
+            })
+            .unwrap();
+    };
+    // A stage is an operation while it runs (nothing parks the app, so its git call has not
+    // finished).
+    at(&h, cx, 1);
+    let running = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.git_operation_in_progress())
+            .unwrap()
+    };
+    assert!(running(&h, cx), "a stage is an operation");
+    until(&h, cx, "the first stage", |h, _| index(h) != HEAD);
+    settle(cx);
+    assert_eq!(index(&h), "ONE\ntwo\nthree\nfour\n");
+    assert!(!running(&h, cx));
+    // With a write held open, the second command is silent: the index does not change.
+    h.window
+        .update(cx, |wb, _, _| wb.hold_git_write_for_test(true))
+        .unwrap();
+    assert!(running(&h, cx), "a held write is an operation");
+    at(&h, cx, 9);
+    settle(cx);
+    assert_eq!(
+        index(&h),
+        "ONE\ntwo\nthree\nfour\n",
+        "silent while one runs"
+    );
+    // Released, the same command works.
+    h.window
+        .update(cx, |wb, _, _| wb.hold_git_write_for_test(false))
+        .unwrap();
+    assert!(!running(&h, cx));
+    at(&h, cx, 9);
+    until(&h, cx, "the second stage", |h, _| {
+        index(h) == "ONE\ntwo\nTHREE\nfour\n"
+    });
+}
+
+/// A repository whose HEAD is the ASCII `one\ntwo\n` and whose working file is `bytes`, opened
+/// with `files.encoding` set to `encoding`.
+fn encoded(h: &Harness, cx: &mut TestAppContext, encoding: &str, bytes: &[u8]) {
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "first");
+    std::fs::write(h.dir.join("a.txt"), bytes).unwrap();
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, format!(r#"{{"files.encoding": "{encoding}"}}"#)).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    cx.run_until_parked();
+    open_folder(h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn staging_from_a_latin_1_document_writes_its_bytes_not_utf_8(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    encoded(&h, cx, "windows1252", b"one\ncaf\xe9\n");
+    select(&h, cx, &[(6, 6)]);
+    run(&h, cx, "git.stageSelectedRanges");
+    until(&h, cx, "staged", |h, _| index_bytes(h) != b"one\ntwo\n");
+    assert_eq!(index_bytes(&h), b"one\ncaf\xe9\n");
+    assert_eq!(
+        std::fs::read(h.dir.join("a.txt")).unwrap(),
+        b"one\ncaf\xe9\n"
+    );
+}
+
+#[gpui::test]
+fn staging_from_a_document_with_a_utf_8_bom_keeps_the_bom(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    encoded(&h, cx, "utf8", b"\xef\xbb\xbfone\ntwo\nTHREE\n");
+    select(&h, cx, &[(9, 9)]);
+    run(&h, cx, "git.stageSelectedRanges");
+    until(&h, cx, "staged", |h, _| index_bytes(h) != b"one\ntwo\n");
+    assert_eq!(index_bytes(&h), b"\xef\xbb\xbfone\ntwo\nTHREE\n");
 }

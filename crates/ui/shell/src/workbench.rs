@@ -313,6 +313,9 @@ pub struct Workbench {
     )>,
     /// The peek (Peek Definition, Go to References), if it is open.
     pub(crate) peek: Option<crate::peek::PeekSession>,
+    /// Reverts of diff-tab files that were not open: (document, the text the tab showed, the
+    /// reverted text), applied when the document's text arrives.
+    pub(crate) pending_reverts: Vec<(crate::documents::DocId, String, String)>,
     /// F4 opened another file: the peek opens there with these locations.
     pub(crate) pending_peek: Option<(PathBuf, nv_lsp::ReferencesModel, &'static str)>,
     /// The References view (Find All References), once used.
@@ -736,6 +739,7 @@ impl Workbench {
             link_task: None,
             link_word: None,
             peek: None,
+            pending_reverts: Vec::new(),
             pending_peek: None,
             references: None,
             suggest: None,

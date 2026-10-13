@@ -484,7 +484,18 @@ impl Workbench {
 
     /// `operationInProgress`: the repository runs an operation (`!operations.isIdle()`).
     pub fn git_operation_in_progress(&self) -> bool {
-        self.scm.remote_op.is_some() || self.scm.local_op.is_some()
+        self.scm.remote_op.is_some() || self.scm.local_op.is_some() || self.scm.writes > 0
+    }
+
+    /// Hold (or release) an index write open without a git call behind it, for a test that
+    /// asks a command while one runs.
+    #[doc(hidden)]
+    pub fn hold_git_write_for_test(&mut self, held: bool) {
+        if held {
+            self.scm.writes += 1;
+        } else {
+            self.scm.writes = self.scm.writes.saturating_sub(1);
+        }
     }
 
     /// Whether a network operation is running.
