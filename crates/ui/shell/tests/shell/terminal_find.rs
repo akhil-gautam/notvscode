@@ -485,3 +485,63 @@ fn a_full_scrollback_keeps_the_current_match_and_stepping_continues(cx: &mut Tes
         Some(format!("{} of {total}", at + 1).as_str())
     );
 }
+
+/// The text of the current match's row, through the widget and the terminal.
+fn current_text(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let t = wb.terminals.active().unwrap();
+            let m = wb.terminal_find(t.id)?.current()?;
+            t.view.read(cx).terminal().buffer_row_text(m.start.line)
+        })
+        .unwrap()
+}
+
+/// Every line matches at the same column and length (`hit {i}`): with the scrollback full, a
+/// refresh keeps the current match on its text, "k of n" moves up by the rows dropped above
+/// it, and Find Next goes to the next line's text (P7D-C4-F3-I-1).
+#[gpui::test]
+fn a_dense_buffer_keeps_the_current_match_on_its_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(r#"{"terminal.integrated.scrollback": 30}"#))
+                .unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    let line = |i: usize| format!("hit {i}\r\n");
+    feed(&h, cx, &(0..100).map(line).collect::<String>());
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    for _ in 0..10 {
+        cx.simulate_keystrokes(h.any, "enter");
+    }
+    cx.run_until_parked();
+    let text = current_text(&h, cx).expect("a current match");
+    let n: usize = text.strip_prefix("hit ").unwrap().parse().unwrap();
+    let before = state(&h, cx).0.unwrap();
+    let at: usize = before.split(' ').next().unwrap().parse().unwrap();
+    // Three more lines scroll three rows out; every one of them matches too.
+    feed(&h, cx, &(100..103).map(line).collect::<String>());
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(
+        current_text(&h, cx).as_deref(),
+        Some(text.as_str()),
+        "same text"
+    );
+    let after = state(&h, cx).0.unwrap();
+    let now: usize = after.split(' ').next().unwrap().parse().unwrap();
+    assert_eq!(now, at - 3, "{before} -> {after}");
+    cx.simulate_keystrokes(h.any, "shift-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        current_text(&h, cx).as_deref(),
+        Some(format!("hit {}", n + 1).as_str())
+    );
+}

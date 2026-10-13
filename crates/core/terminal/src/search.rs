@@ -76,44 +76,75 @@ impl Match {
     }
 }
 
+/// The most rows of equal text [`reanchor`] looks at before it settles for the best of them.
+const REANCHOR_CANDIDATES: usize = 32;
+
 /// Where `current` (a match of `old`) is in `new`, a search made after more output arrived.
 /// Once the scrollback is full every new line drops the oldest and moves every row up, and
 /// `alacritty_terminal` parses on its own thread without a count of the lines scrolled, so the
-/// shift is found from the matches: the candidates are the matches of `new` at the same column
-/// and length on a row at or above the old one; each shift `k` is scored by how many of the
-/// current match's neighbours in `old` are found `k` rows up in `new`, and the best score wins,
-/// the smallest shift on a tie (the nearest row at or above the old one).
-pub fn reanchor(old: &[Match], current: Match, new: &[Match]) -> Option<Match> {
+/// match is found again by what is on its row: `fingerprint` is the text of the row it was on
+/// and `rows` reads a row of the buffer now. The candidates are the matches of `new` at the
+/// same column and length on a row at or above the old one, tried nearest first until the
+/// shift passes `max_shift` (the buffer's length: no row moves further); the first whose row
+/// reads as `fingerprint` and whose neighbours in `old` are all found the same distance up is
+/// the one. Rows of equal text are an acceptable ambiguity, and then the most neighbours
+/// found wins, the nearest on a tie, among at most [`REANCHOR_CANDIDATES`] of them. `None`
+/// when no such row is left: the match scrolled out of the buffer, and no other one is taken
+/// for it (matches at the same place on every row, as a timestamp or a prompt gives, differ
+/// by their text).
+pub fn reanchor(
+    rows: impl Fn(i32) -> Option<String>,
+    fingerprint: &str,
+    old: &[Match],
+    current: Match,
+    new: &[Match],
+    max_shift: i32,
+) -> Option<Match> {
     let span = |m: &Match| (m.end.line - m.start.line, m.end.column);
     let at = old.binary_search_by(|m| m.start.cmp(&current.start)).ok();
+    let neighbours: Vec<GridPoint> = at.map_or_else(Vec::new, |i| {
+        (i.saturating_sub(2)..(i + 3).min(old.len()))
+            .filter(|&j| j != i)
+            .map(|j| old[j].start)
+            .collect()
+    });
     let has = |start: GridPoint| new.binary_search_by(|m| m.start.cmp(&start)).is_ok();
-    let mut best: Option<(usize, i32, Match)> = None;
-    for c in new {
-        if c.start.column != current.start.column
-            || span(c) != span(&current)
-            || c.start.line > current.start.line
-        {
+    let end = new.partition_point(|m| m.start <= current.start);
+    let mut best: Option<(usize, Match)> = None;
+    let mut seen = 0;
+    for c in new[..end].iter().rev() {
+        let shift = current.start.line - c.start.line;
+        if shift > max_shift {
+            break;
+        }
+        if c.start.column != current.start.column || span(c) != span(&current) {
             continue;
         }
-        let shift = current.start.line - c.start.line;
-        let score = at.map_or(0, |i| {
-            (i.saturating_sub(2)..(i + 3).min(old.len()))
-                .filter(|&j| j != i)
-                .filter(|&j| {
-                    let start = old[j].start;
-                    start.line >= shift
-                        && has(GridPoint {
-                            line: start.line - shift,
-                            column: start.column,
-                        })
-                })
-                .count()
-        });
-        if best.is_none_or(|(s, k, _)| score > s || score == s && shift < k) {
-            best = Some((score, shift, *c));
+        if rows(c.start.line).as_deref() != Some(fingerprint) {
+            continue;
+        }
+        let score = neighbours
+            .iter()
+            .filter(|n| {
+                n.line >= shift
+                    && has(GridPoint {
+                        line: n.line - shift,
+                        column: n.column,
+                    })
+            })
+            .count();
+        if score == neighbours.len() {
+            return Some(*c);
+        }
+        if best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, *c));
+        }
+        seen += 1;
+        if seen == REANCHOR_CANDIDATES {
+            break;
         }
     }
-    best.map(|(_, _, m)| m)
+    best.map(|(_, m)| m)
 }
 
 /// The regular expression for `q`, `None` for no text or a pattern that is not one. Plain
@@ -160,6 +191,33 @@ impl Terminal {
                 .map(|m| Match::of(&m, term.history_size()))
                 .collect()
         })
+    }
+
+    /// The text of buffer row `line` (see [`GridPoint`]) without its trailing blanks; `None`
+    /// past the buffer.
+    pub fn buffer_row_text(&self, line: i32) -> Option<String> {
+        self.with_term(|term| {
+            let at = line - term.history_size() as i32;
+            if at < term.topmost_line().0 || at > term.bottommost_line().0 {
+                return None;
+            }
+            let row = &term.grid()[alacritty_terminal::index::Line(at)];
+            let text: String = (0..term.columns())
+                .map(|c| &row[Column(c)])
+                .filter(|cell| {
+                    !cell
+                        .flags
+                        .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                })
+                .map(|cell| cell.c)
+                .collect();
+            Some(text.trim_end().to_string())
+        })
+    }
+
+    /// How many rows the buffer holds: the scrollback and the screen.
+    pub fn buffer_rows(&self) -> usize {
+        self.with_term(|term| term.history_size() + term.screen_lines())
     }
 
     /// The match after `from` (the first one when there is none), wrapping round the buffer.

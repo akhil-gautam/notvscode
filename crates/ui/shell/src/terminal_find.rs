@@ -69,6 +69,9 @@ pub struct TerminalFind {
     matches: Rc<Vec<Match>>,
     /// The match navigation goes on from (xterm.js's selection).
     current: Option<Match>,
+    /// The text of the current match's row when it became current: what finds it again after
+    /// output moved the rows.
+    current_row: Option<String>,
     /// The input has the focus.
     pub(crate) input_focused: bool,
     /// Which output the matches were searched in, and how often the search ran.
@@ -175,6 +178,7 @@ impl Workbench {
                 query: SearchQuery::default(),
                 matches: Rc::default(),
                 current: None,
+                current_row: None,
                 input_focused: false,
                 searched_epoch: None,
                 searches: 0,
@@ -259,6 +263,7 @@ impl Workbench {
         f.visible = false;
         f.matches = Rc::default();
         f.current = None;
+        f.current_row = None;
         f.searched_epoch = None;
         if let Some(view) = self.terminals.get(id).map(|t| t.view.clone()) {
             view.update(cx, |v, cx| v.set_find_matches(Rc::default(), None, cx));
@@ -356,7 +361,7 @@ impl Workbench {
         let query = f.query.clone();
         // The matches are searched again unless this is a step in output already searched.
         let stale = f.searched_epoch != Some(epoch) || mode != Mode::Next && mode != Mode::Previous;
-        let (matches, current) = view.update(cx, |v, cx| {
+        let (matches, current, row) = view.update(cx, |v, cx| {
             let terminal = v.terminal();
             let matches = if stale {
                 Some(Rc::new(terminal.find_all(&query)))
@@ -369,7 +374,16 @@ impl Workbench {
             let held = f
                 .current
                 .filter(|_| stale)
-                .and_then(|m| nv_terminal::search::reanchor(&f.matches, m, &list))
+                .and_then(|m| {
+                    nv_terminal::search::reanchor(
+                        |line| terminal.buffer_row_text(line),
+                        f.current_row.as_deref()?,
+                        &f.matches,
+                        m,
+                        &list,
+                        terminal.buffer_rows() as i32,
+                    )
+                })
                 .or(f.current.filter(|_| !stale));
             let current = match mode {
                 Mode::Next => terminal.find_next(&query, held),
@@ -384,10 +398,11 @@ impl Workbench {
                         .or_else(|| terminal.find_previous(&query, Some(prev))),
                 },
             };
+            let row = current.and_then(|m| terminal.buffer_row_text(m.start.line));
             if let (Some(m), true) = (current, mode != Mode::Refresh) {
                 v.update_terminal(cx, |t| t.scroll_to(m));
             }
-            (matches, current)
+            (matches, current, row)
         });
         let f = self
             .terminals
@@ -400,6 +415,7 @@ impl Workbench {
         }
         f.searched_epoch = Some(epoch);
         f.current = current;
+        f.current_row = row;
         let index = f.current_index();
         let list = f.matches.clone();
         view.update(cx, |v, cx| v.set_find_matches(list, index, cx));

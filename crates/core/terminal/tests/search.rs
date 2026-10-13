@@ -359,6 +359,8 @@ fn a_current_match_is_found_again_after_output_pushes_rows_out_of_a_full_scrollb
     assert_eq!(history(&t), 20, "the scrollback is full");
     let old = t.find_all(&q("hit"));
     let current = old[old.len() / 2];
+    let print_of_first = t.buffer_row_text(old[0].start.line).unwrap();
+    let print_of_current = t.buffer_row_text(current.start.line).unwrap();
     // Three more lines: every stored row is three too low.
     feed(&mut t, 38, 41);
     let new = t.find_all(&q("hit"));
@@ -367,13 +369,145 @@ fn a_current_match_is_found_again_after_output_pushes_rows_out_of_a_full_scrollb
             || new.iter().any(|m| m.start.line == current.start.line),
         "rows moved"
     );
-    let found = reanchor(&old, current, &new).expect("the match is still in the buffer");
+    let print = print_of_current;
+    let max = |t: &Terminal| t.buffer_rows() as i32;
+    let found = reanchor(
+        |l| t.buffer_row_text(l),
+        &print,
+        &old,
+        current,
+        &new,
+        max(&t),
+    )
+    .expect("the match is still in the buffer");
     assert_eq!(found.start.line, current.start.line - 3);
     // Nothing moved: it stays where it is.
-    assert_eq!(reanchor(&new, found, &new), Some(found));
+    let print = t.buffer_row_text(found.start.line).unwrap();
+    assert_eq!(
+        reanchor(|l| t.buffer_row_text(l), &print, &new, found, &new, max(&t)),
+        Some(found)
+    );
     // A match that fell out of the buffer is not invented.
     let first = old[0];
+    let print = print_of_first;
     feed(&mut t, 41, 70);
     let later = t.find_all(&q("hit"));
-    assert!(reanchor(&old, first, &later).is_none_or(|m| m.start.line < first.start.line));
+    assert_eq!(
+        reanchor(
+            |l| t.buffer_row_text(l),
+            &print,
+            &old,
+            first,
+            &later,
+            max(&t)
+        ),
+        None
+    );
+}
+
+/// Every line is `hit {i}`: the same column and length on every row, so only the text tells
+/// the rows apart.
+#[test]
+fn periodic_matches_keep_the_current_match_on_its_text() {
+    use nv_terminal::search::reanchor;
+    let mut t = term(20, 5, 20);
+    for i in 0..60 {
+        t.feed(format!("hit {i}\r\n").as_bytes());
+    }
+    assert_eq!(history(&t), 20, "the scrollback is full");
+    let old = t.find_all(&q("hit"));
+    let current = old[old.len() / 2];
+    let text = t.buffer_row_text(current.start.line).unwrap();
+    for i in 60..64 {
+        t.feed(format!("hit {i}\r\n").as_bytes());
+    }
+    let new = t.find_all(&q("hit"));
+    let found = reanchor(
+        |l| t.buffer_row_text(l),
+        &text,
+        &old,
+        current,
+        &new,
+        t.buffer_rows() as i32,
+    )
+    .expect("the text is still in the buffer");
+    assert_eq!(found.start.line, current.start.line - 4);
+    assert_eq!(
+        t.buffer_row_text(found.start.line).unwrap(),
+        text,
+        "on the same text"
+    );
+}
+
+/// The row the match was on is gone: nothing else is taken for it.
+#[test]
+fn an_evicted_current_match_is_none() {
+    use nv_terminal::search::reanchor;
+    let mut t = term(20, 5, 20);
+    for i in 0..40 {
+        t.feed(format!("hit {i}\r\n").as_bytes());
+    }
+    let old = t.find_all(&q("hit"));
+    let current = old[0];
+    let text = t.buffer_row_text(current.start.line).unwrap();
+    for i in 40..80 {
+        t.feed(format!("hit {i}\r\n").as_bytes());
+    }
+    let new = t.find_all(&q("hit"));
+    assert_eq!(
+        reanchor(
+            |l| t.buffer_row_text(l),
+            &text,
+            &old,
+            current,
+            &new,
+            t.buffer_rows() as i32
+        ),
+        None
+    );
+}
+
+/// Walking nearest first stops at the shift bound, whatever the number of matches.
+#[test]
+fn the_walk_is_bounded_by_the_shift() {
+    use nv_terminal::search::reanchor;
+    let mut t = term(20, 5, 20);
+    for i in 0..60 {
+        t.feed(format!("hit {i}\r\n").as_bytes());
+    }
+    let old = t.find_all(&q("hit"));
+    let current = *old.last().unwrap();
+    let text = t.buffer_row_text(current.start.line).unwrap();
+    let new = t.find_all(&q("hit"));
+    let reads = std::cell::Cell::new(0);
+    let found = reanchor(
+        |l| {
+            reads.set(reads.get() + 1);
+            t.buffer_row_text(l)
+        },
+        &text,
+        &old,
+        current,
+        &new,
+        3,
+    );
+    assert_eq!(found, Some(current), "unmoved: the first row read is it");
+    assert_eq!(reads.get(), 1);
+    // Changed text with a bound of 3: at most four rows are read.
+    reads.set(0);
+    assert_eq!(
+        reanchor(
+            |l| {
+                reads.set(reads.get() + 1);
+                t.buffer_row_text(l)
+            },
+            "other text",
+            &old,
+            current,
+            &new,
+            3
+        ),
+        None
+    );
+    assert!(reads.get() <= 4, "{} rows read", reads.get());
 }
