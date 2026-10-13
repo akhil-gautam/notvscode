@@ -511,3 +511,27 @@ fn the_walk_is_bounded_by_the_shift() {
     );
     assert!(reads.get() <= 4, "{} rows read", reads.get());
 }
+
+#[test]
+fn find_all_with_reads_the_matches_and_the_rows_in_one_go() {
+    let mut t = term(20, 10, 1000);
+    for i in 0..50 {
+        t.feed(format!("line {i}\r\n").as_bytes());
+    }
+    let (found, seen) = t.find_all_with(&q("line 7"), |list, rows, length| {
+        (list.len(), rows(list[0].start.line), rows(-1), length)
+    });
+    assert_eq!(found, t.find_all(&q("line 7")));
+    assert_eq!(seen.0, found.len());
+    assert_eq!(seen.1.as_deref(), Some("line 7"));
+    assert_eq!(seen.2, None, "past the buffer");
+    assert_eq!(seen.3, t.buffer_rows());
+    // An invalid query finds nothing and `with` still runs.
+    let bad = SearchQuery {
+        text: "(".into(),
+        regex: true,
+        ..SearchQuery::default()
+    };
+    let (none, ran) = t.find_all_with(&bad, |list, _, _| list.is_empty());
+    assert!(none.is_empty() && ran);
+}

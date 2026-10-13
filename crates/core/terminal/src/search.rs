@@ -176,6 +176,24 @@ fn compile(q: &SearchQuery) -> Option<RegexSearch> {
     RegexSearch::new(&pattern(q)?).ok()
 }
 
+fn row_text(term: &alacritty_terminal::Term<crate::terminal::Listener>, line: i32) -> Option<String> {
+    let at = line - term.history_size() as i32;
+    if at < term.topmost_line().0 || at > term.bottommost_line().0 {
+        return None;
+    }
+    let row = &term.grid()[alacritty_terminal::index::Line(at)];
+    let text: String = (0..term.columns())
+        .map(|c| &row[Column(c)])
+        .filter(|cell| {
+            !cell
+                .flags
+                .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+        })
+        .map(|cell| cell.c)
+        .collect();
+    Some(text.trim_end().to_string())
+}
+
 impl Terminal {
     /// Every match in the whole buffer in order, at most [`MAX_MATCHES`]; none for a query
     /// that is empty or an invalid regular expression.
@@ -196,22 +214,36 @@ impl Terminal {
     /// The text of buffer row `line` (see [`GridPoint`]) without its trailing blanks; `None`
     /// past the buffer.
     pub fn buffer_row_text(&self, line: i32) -> Option<String> {
+        self.with_term(|term| row_text(term, line))
+    }
+
+    /// [`Terminal::find_all`], and `with` run on its matches, a reader of the buffer's rows and
+    /// the buffer's length, all under one lock: output parsed meanwhile cannot shift the rows
+    /// `with` reads against the line numbers of the matches.
+    pub fn find_all_with<R>(
+        &self,
+        q: &SearchQuery,
+        with: impl FnOnce(&[Match], &dyn Fn(i32) -> Option<String>, usize) -> R,
+    ) -> (Vec<Match>, R) {
+        let mut regex = compile(q);
         self.with_term(|term| {
-            let at = line - term.history_size() as i32;
-            if at < term.topmost_line().0 || at > term.bottommost_line().0 {
-                return None;
-            }
-            let row = &term.grid()[alacritty_terminal::index::Line(at)];
-            let text: String = (0..term.columns())
-                .map(|c| &row[Column(c)])
-                .filter(|cell| {
-                    !cell
-                        .flags
-                        .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
-                })
-                .map(|cell| cell.c)
-                .collect();
-            Some(text.trim_end().to_string())
+            let matches: Vec<Match> = match regex.as_mut() {
+                Some(regex) => {
+                    let start = Point::new(term.topmost_line(), Column(0));
+                    let end = Point::new(term.bottommost_line(), term.last_column());
+                    RegexIter::new(start, end, Direction::Right, term, regex)
+                        .take(MAX_MATCHES)
+                        .map(|m| Match::of(&m, term.history_size()))
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            let result = with(
+                &matches,
+                &|line| row_text(term, line),
+                term.history_size() + term.screen_lines(),
+            );
+            (matches, result)
         })
     }
 

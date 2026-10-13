@@ -363,28 +363,29 @@ impl Workbench {
         let stale = f.searched_epoch != Some(epoch) || mode != Mode::Next && mode != Mode::Previous;
         let (matches, current, row) = view.update(cx, |v, cx| {
             let terminal = v.terminal();
-            let matches = if stale {
-                Some(Rc::new(terminal.find_all(&query)))
+            // The matches and the reanchoring read the buffer under one lock: output parsed
+            // in between would shift the rows against the matches' line numbers.
+            let (matches, reanchored) = if stale {
+                let (found, held) = terminal.find_all_with(&query, |list, rows, length| {
+                    // New output may have pushed rows out of a full scrollback: the current
+                    // match moved up with its text.
+                    f.current.and_then(|m| {
+                        nv_terminal::search::reanchor(
+                            rows,
+                            f.current_row.as_deref()?,
+                            &f.matches,
+                            m,
+                            list,
+                            length as i32,
+                        )
+                    })
+                });
+                (Some(Rc::new(found)), held)
             } else {
-                None
+                (None, None)
             };
             let list = matches.clone().unwrap_or_else(|| f.matches.clone());
-            // New output may have pushed rows out of a full scrollback: the current match
-            // moved up with its text.
-            let held = f
-                .current
-                .filter(|_| stale)
-                .and_then(|m| {
-                    nv_terminal::search::reanchor(
-                        |line| terminal.buffer_row_text(line),
-                        f.current_row.as_deref()?,
-                        &f.matches,
-                        m,
-                        &list,
-                        terminal.buffer_rows() as i32,
-                    )
-                })
-                .or(f.current.filter(|_| !stale));
+            let held = reanchored.or(f.current.filter(|_| !stale));
             let current = match mode {
                 Mode::Next => terminal.find_next(&query, held),
                 Mode::Previous => terminal.find_previous(&query, held),
