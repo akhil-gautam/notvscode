@@ -87,11 +87,23 @@ pub fn builtin(rope: &Rope, pos: usize, separators: &str, subwords: bool) -> Vec
         }
         out.push(word);
     }
-    if !text.is_empty() && text.trim().is_empty() {
+    if !text.is_empty() && first_non_blank(&text).is_none() {
         out.push(line.clone());
     }
     out.push(0..rope.len_bytes());
     out
+}
+
+/// The byte of the first character that is not a space or a tab (`getLineFirstNonWhitespaceColumn`
+/// does not count other Unicode whitespace as blank); `None` for a blank line.
+fn first_non_blank(text: &str) -> Option<usize> {
+    text.find(|c| c != ' ' && c != '\t')
+}
+
+/// The byte after the last character that is not a space or a tab; `None` for a blank line.
+fn last_non_blank(text: &str) -> Option<usize> {
+    text.rfind(|c| c != ' ' && c != '\t')
+        .map(|i| i + text[i..].chars().next().map_or(1, char::len_utf8))
 }
 
 fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
@@ -127,29 +139,36 @@ pub fn chain(
         return l;
     }
     let mut p = vec![l[0].clone()];
+    // A position as the bundle's (line, column) with column 0 for a blank line's first and last
+    // non-blank column: a range that starts there starts before the line.
+    let pos = |at: usize| {
+        let row = rope.byte_to_line(at);
+        (row, at - rope.line_range(row).start + 1)
+    };
+    let within = |outer: &((usize, usize), (usize, usize)),
+                  inner: &((usize, usize), (usize, usize))| {
+        outer.0 <= inner.0 && inner.1 <= outer.1
+    };
+    let tuple = |r: &Range<usize>| (pos(r.start), pos(r.end));
     for i in 1..l.len() {
         let (g, f) = (&l[i - 1], &l[i]);
         let (g_start, g_end) = (rope.byte_to_line(g.start), rope.byte_to_line(g.end));
         if g_start != rope.byte_to_line(f.start) || g_end != rope.byte_to_line(f.end) {
             let first = rope.line_text(g_start);
             let last = rope.line_text(g_end);
-            let first_non_ws = first.len() - first.trim_start().len();
-            let last_non_ws = last.trim_end().len();
-            let v = (!last.trim().is_empty() && !first.trim().is_empty()).then(|| {
-                rope.line_range(g_start).start + first_non_ws
-                    ..rope.line_range(g_end).start + last_non_ws
-            });
-            if let Some(v) = &v
-                && contains(v, g)
-                && v != g
-                && contains(f, v)
-                && v != f
-            {
-                p.push(v.clone());
+            // 1-based columns, 0 when the line is blank.
+            let first_col = first_non_blank(&first).map_or(0, |c| c + 1);
+            let last_col = last_non_blank(&last).map_or(0, |c| c + 1);
+            let v = ((g_start, first_col), (g_end, last_col));
+            let (gt, ft) = (tuple(g), tuple(f));
+            let to_offset =
+                |(row, col): (usize, usize)| rope.line_range(row).start + col.saturating_sub(1);
+            if within(&v, &gt) && v != gt && within(&ft, &v) && v != ft {
+                p.push(to_offset(v.0)..to_offset(v.1));
             }
-            let b = rope.line_range(g_start).start..rope.line_range(g_end).end;
-            if contains(&b, g) && Some(&b) != v.as_ref() && contains(f, &b) && b != *f {
-                p.push(b);
+            let b = ((g_start, 1), (g_end, rope.line_text(g_end).len() + 1));
+            if within(&b, &gt) && b != v && within(&ft, &b) && b != ft {
+                p.push(to_offset(b.0)..to_offset(b.1));
             }
         }
         p.push(f.clone());

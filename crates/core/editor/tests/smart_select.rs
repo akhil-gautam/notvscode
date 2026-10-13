@@ -137,3 +137,39 @@ fn nested_brackets_go_outwards_and_a_multi_line_pair_adds_its_leading_lines() {
         "g(x) inside and out, the block inside and out, then the block with its first line"
     );
 }
+
+#[test]
+fn only_spaces_and_tabs_make_a_line_blank() {
+    use nv_editor::smart_select::builtin;
+    // A line of ideographic spaces is text: only its word range, not also a blank line's.
+    let rope = Rope::from_str("x\n\u{3000}\u{3000}\ny\n");
+    let own = builtin(&rope, 5, SEPS, false);
+    assert_eq!(own.iter().filter(|r| **r == (2..8)).count(), 1, "{own:?}");
+    // A line of spaces and a tab is blank: its own range.
+    let rope = Rope::from_str("x\n \t \ny\n");
+    let own = builtin(&rope, 3, SEPS, true);
+    assert!(own.contains(&(2..5)), "{own:?}");
+}
+
+#[test]
+fn every_range_holds_the_position_and_nests_with_blank_lines_about() {
+    let text = "a b\n\n  c d  \n\t\n e\n";
+    let rope = Rope::from_str(text);
+    // A server's chain over several lines, with a blank first and last line.
+    let extra = [0..text.len(), 4..13, 5..11];
+    for pos in 0..=text.len() {
+        if !text.is_char_boundary(pos) {
+            continue;
+        }
+        let c = chain(&rope, pos, &extra, SEPS, Options::default());
+        for r in &c {
+            assert!(r.start <= pos && pos <= r.end, "{pos}: {c:?}");
+        }
+        for w in c.windows(2) {
+            assert!(
+                w[1].start <= w[0].start && w[0].end <= w[1].end,
+                "{pos}: {c:?}"
+            );
+        }
+    }
+}
