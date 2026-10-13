@@ -172,6 +172,8 @@ impl Editor {
     /// The zones, top to bottom (zones after one row in the order they were added).
     pub fn zones(&self) -> Vec<ZoneLayout> {
         self.zone_layouts.set(self.zone_layouts.get() + 1);
+        self.zones_laid
+            .set(self.zones_laid.get() + self.zones.len() as u64);
         self.with_zone_index(|idx| {
             idx.order
                 .iter()
@@ -189,6 +191,51 @@ impl Editor {
                 })
                 .collect()
         })
+    }
+
+    /// The zones that show in layout rows `top..bottom`, top to bottom: found by bisection on
+    /// the index, so a frame costs the zones it shows, not every zone of the document.
+    pub fn zones_between(&self, top: f32, bottom: f32) -> Vec<ZoneLayout> {
+        self.with_zone_index(|idx| {
+            let top_of = |i: usize| idx.order[i].0 as f32 + 1.0 + idx.before[i];
+            let rows_of = |i: usize| self.zones[idx.order[i].1].rows;
+            // Zone `i` ends where zone `i + 1` or the next row may start, so the end is
+            // increasing in `i`.
+            let (mut lo, mut hi) = (0, idx.order.len());
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if top_of(mid) + rows_of(mid) <= top {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let first = lo;
+            let mut out = Vec::new();
+            for i in first..idx.order.len() {
+                if top_of(i) >= bottom {
+                    break;
+                }
+                let (after, ix) = idx.order[i];
+                let z = &self.zones[ix];
+                out.push(ZoneLayout {
+                    id: z.id,
+                    after_row: after.max(0) as u32,
+                    top: top_of(i),
+                    rows: z.rows,
+                    arrow: z.arrow,
+                    above_first: z.above_first,
+                });
+            }
+            self.zones_laid
+                .set(self.zones_laid.get() + out.len() as u64);
+            out
+        })
+    }
+
+    /// How many `ZoneLayout`s were made so far: a frame that shows few zones makes few.
+    pub fn zones_laid_out(&self) -> u64 {
+        self.zones_laid.get()
     }
 
     /// How many times the zone index was built: lookups reuse it until a zone, the text or

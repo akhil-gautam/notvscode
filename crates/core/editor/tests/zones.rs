@@ -189,3 +189,32 @@ fn many_zones_cost_one_index_per_change_not_a_walk_per_lookup() {
     let _ = ed.layout_row(101);
     assert_eq!(ed.zone_indexes_built(), 3);
 }
+
+#[test]
+fn a_range_of_zones_costs_the_zones_it_shows() {
+    let text: String = (0..2000).map(|i| format!("l{i}\n")).collect();
+    let mut ed = editor(&format!("|{text}"));
+    for i in 0..2000 {
+        let at = ed.rope().line_to_byte(i);
+        ed.add_zone_above(at, 1.0);
+    }
+    let all = ed.zones();
+    let made = ed.zones_laid_out();
+    // A 40-row screen from layout row 1000: the same zones as the whole list gives there.
+    let shown = ed.zones_between(1000.0, 1040.0);
+    assert_eq!(ed.zones_laid_out() - made, shown.len() as u64);
+    assert!(shown.len() <= 21, "{} zones for 40 rows", shown.len());
+    let want: Vec<_> = all
+        .iter()
+        .filter(|z| z.top < 1040.0 && z.top + z.rows > 1000.0)
+        .copied()
+        .collect();
+    assert_eq!(shown, want);
+    // Past the end and before the start.
+    assert!(ed.zones_between(9000.0, 9040.0).is_empty());
+    assert_eq!(ed.zones_between(0.0, 3.0), all[..2].to_vec());
+    // A zone that starts above the range but reaches into it is shown.
+    let z = all[600];
+    let inside = ed.zones_between(z.top + 0.5, z.top + 0.6);
+    assert_eq!(inside.first().map(|z| z.id), Some(z.id));
+}

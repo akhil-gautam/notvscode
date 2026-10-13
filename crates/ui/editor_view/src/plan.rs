@@ -2879,7 +2879,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             _ => (Rc::from([]), Rc::from([])),
         };
     let zones = editor
-        .zones()
+        .zones_between(scroll, scroll + m.height / m.line_height)
         .into_iter()
         .map(|z| ZoneRect {
             id: z.id,

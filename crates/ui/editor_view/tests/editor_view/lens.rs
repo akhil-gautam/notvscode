@@ -209,3 +209,38 @@ fn four_hundred_lens_zones_draw_without_walking_every_zone_per_row(cx: &mut Test
     cx.run_until_parked();
     assert!(built(cx) - before <= 2, "{} builds", built(cx) - before);
 }
+
+#[gpui::test]
+fn a_frame_lays_out_only_the_lens_zones_it_shows(cx: &mut TestAppContext) {
+    let text: String = (0..400).map(|i| format!("fn f{i}()\n")).collect();
+    let (view, cx) = open(cx, &format!("|{text}"));
+    let lines: Vec<LensLine> = (0..400).map(|i| line(i, 1, &["x"])).collect();
+    view.update(cx, |v, cx| {
+        v.set_lens_lines(lines.clone(), style(), None, cx)
+    });
+    cx.run_until_parked();
+    let laid =
+        |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.editor().zones_laid_out());
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let before = laid(cx);
+    for _ in 0..4 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    let per_frame = (laid(cx) - before) / 4;
+    assert!(per_frame > 0, "the lenses on screen are drawn");
+    assert!(
+        per_frame < 100,
+        "{per_frame} zones laid out per frame of 400"
+    );
+    // Scrolled far down: still the same few.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |e| e.set_scroll_row(500.0));
+    });
+    cx.run_until_parked();
+    let before = laid(cx);
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(laid(cx) - before < 100);
+}

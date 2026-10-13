@@ -180,7 +180,8 @@ impl EditorView {
         let height = l.metrics.height;
         let rope = self.editor.rope();
         let mut out = Vec::new();
-        for z in self.editor.zones() {
+        // Only the zones the frame shows: found by bisection, not by walking every lens.
+        for z in self.editor.zones_between(scroll, scroll + height / lh) {
             let Some((tag, cells)) = self.lens.cells.get(&z.id) else {
                 continue;
             };

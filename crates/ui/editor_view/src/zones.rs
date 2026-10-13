@@ -77,7 +77,7 @@ impl EditorView {
             None => return Vec::new(),
         };
         self.editor
-            .zones()
+            .zones_between(scroll, scroll + height / lh)
             .into_iter()
             .filter_map(|z| {
                 let (_, view) = self.zone_views.iter().find(|(id, _)| *id == z.id)?;
