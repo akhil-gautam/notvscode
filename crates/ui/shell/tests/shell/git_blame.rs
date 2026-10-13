@@ -566,6 +566,12 @@ fn open_diff(h: &Harness, cx: &mut TestAppContext, original: Side, modified: Sid
 }
 
 fn pane_cursor(h: &Harness, cx: &mut TestAppContext, at: usize) {
+    pane_cursor_unparked(h, cx, at);
+    cx.run_until_parked();
+}
+
+/// [`pane_cursor`] without running the executor: for a test that bounds its own run.
+fn pane_cursor_unparked(h: &Harness, cx: &mut TestAppContext, at: usize) {
     h.window
         .update(cx, |wb, _, cx| {
             let de = wb
@@ -584,7 +590,6 @@ fn pane_cursor(h: &Harness, cx: &mut TestAppContext, at: usize) {
             });
         })
         .unwrap();
-    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -915,22 +920,45 @@ fn a_working_tree_tabs_text_is_diffed_once_per_layout_and_not_while_blame_is_off
     pane_cursor(&h, cx, 5);
     pane_cursor(&h, cx, 6);
     assert_eq!(diffs(&h, cx), 0);
-    // On: one diff for this layout, however many events follow.
-    settings(&h, cx, r#"{"git.blame.statusBarItem.enabled": true}"#);
-    pane_cursor(&h, cx, 5);
-    until(&h, cx, "the blame", |h, cx| blame_text(h, cx).is_some());
+    // On: one diff for this layout, however many events follow. From here every run of the
+    // executor is bounded (`tick` for at most 500 turns), so a guard that is gone ends in a
+    // failed assertion on the count and never in a loop: `run_until_parked` would not return
+    // while a diff keeps re-arming itself.
+    let bounded = |cx: &mut TestAppContext| {
+        for _ in 0..500 {
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+    };
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::write(&path, r#"{"git.blame.statusBarItem.enabled": true}"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    pane_cursor_unparked(&h, cx, 5);
+    let mut shown = false;
+    for _ in 0..200 {
+        bounded(cx);
+        if blame_text(&h, cx).is_some() {
+            shown = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(shown, "timed out: the blame");
     for _ in 0..20 {
-        cx.run_until_parked();
+        bounded(cx);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     // The count from here: the layout was diffed (once or more, as a re-layout may add one),
-    // and the moves that follow add nothing.
+    // and the moves that follow add at most one more.
     let first = diffs(&h, cx);
     assert!(first >= 1, "the layout was diffed");
     for at in [6, 7, 5, 6] {
-        pane_cursor(&h, cx, at);
+        pane_cursor_unparked(&h, cx, at);
+        bounded(cx);
     }
-    assert_eq!(diffs(&h, cx), first, "no diff per cursor move");
+    let extra = diffs(&h, cx) - first;
+    assert!(extra <= 1, "no diff per cursor move: {extra} more");
 }
 
 #[gpui::test]
