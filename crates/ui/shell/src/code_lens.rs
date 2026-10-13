@@ -90,6 +90,13 @@ struct DocLenses {
     rendered: BTreeMap<u32, Vec<String>>,
     /// The settings the lenses were asked and drawn under.
     settings: Option<CodeLensSettings>,
+    /// The editor version the lens lines are for. The zones follow edits on their own; the
+    /// lines here do not, so nothing is drawn from them (and no resolve asked) once the
+    /// text has moved on, until the next reply.
+    version: u64,
+    /// How many lenses `codeLens/resolve` was not asked for yet: a scroll that finds none
+    /// does not look.
+    unasked: usize,
 }
 
 impl DocLenses {
@@ -106,6 +113,8 @@ impl DocLenses {
             asked: Vec::new(),
             rendered: BTreeMap::new(),
             settings: None,
+            version: 0,
+            unasked: 0,
         }
     }
 }
@@ -164,8 +173,13 @@ impl Workbench {
                 .position(|c| c.path == path && c.line_count == lines)?;
             Some(self.code_lens.cache[pos].lines.clone())
         });
+        let version = self
+            .doc(id)
+            .map_or(0, |d| d.primary_view().read(cx).editor().version());
         let state = self.code_lens.docs.entry(id).or_insert_with(DocLenses::new);
         state.settings = settings;
+        state.version = version;
+        state.unasked = 0;
         state.lenses.clear();
         state.resolved.clear();
         state.asked.clear();
@@ -244,6 +258,9 @@ impl Workbench {
             return;
         };
         state.generation += 1;
+        // A resolve that is waiting is for lines that moved (WB 2499306 cancels it too);
+        // one in flight is dropped when it lands, by its version.
+        state.resolve_epoch += 1;
         let delay = state.reload.delay();
         self.code_lens_schedule(id, delay, cx);
     }
@@ -269,7 +286,7 @@ impl Workbench {
         let Some(state) = self.code_lens.docs.get(&id) else {
             return;
         };
-        if state.asked.iter().all(|a| *a) {
+        if state.unasked == 0 {
             return;
         }
         let delay = state.resolve.delay();
@@ -362,6 +379,8 @@ impl Workbench {
             .map(|l| l.command.is_some() || !can_resolve)
             .collect();
         state.asked = state.resolved.clone();
+        state.unasked = state.asked.iter().filter(|a| !**a).count();
+        state.version = version;
         state.lenses = lenses;
         state.list += 1;
         let delay = state.resolve.delay();
@@ -412,9 +431,16 @@ impl Workbench {
     /// Ask `codeLens/resolve` for the lenses on screen that are not resolved.
     fn code_lens_resolve_visible(&mut self, id: DocId, cx: &mut Context<Self>) {
         let visible = self.code_lens_visible(id, cx);
+        let current = self
+            .doc(id)
+            .map_or(0, |d| d.primary_view().read(cx).editor().version());
         let Some(state) = self.code_lens.docs.get_mut(&id) else {
             return;
         };
+        // The lines are for older text: the reply that follows the edit asks again.
+        if state.version != current {
+            return;
+        }
         let mut todo = Vec::new();
         for (ix, lens) in state.lenses.iter().enumerate() {
             if !state.asked[ix] && visible.iter().any(|r| r.contains(&lens.line)) {
@@ -424,7 +450,9 @@ impl Workbench {
         for (ix, _) in &todo {
             state.asked[*ix] = true;
         }
+        state.unasked -= todo.len();
         let list = state.list;
+        let version = state.version;
         if todo.is_empty() {
             return;
         }
@@ -441,26 +469,33 @@ impl Workbench {
             let replies = futures::future::join_all(replies).await;
             let took = started.elapsed();
             let _ = this.update(cx, |wb, cx| {
-                wb.code_lens_resolved(id, list, ixs, replies, took, cx)
+                wb.code_lens_resolved(id, list, version, ixs, replies, took, cx)
             });
         })
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn code_lens_resolved(
         &mut self,
         id: DocId,
         list: u64,
+        version: u64,
         ixs: Vec<usize>,
         replies: Vec<Result<serde_json::Value, nv_lsp::RequestError>>,
         took: Duration,
         cx: &mut Context<Self>,
     ) {
+        let current = self
+            .doc(id)
+            .map_or(0, |d| d.primary_view().read(cx).editor().version());
         let Some(state) = self.code_lens.docs.get_mut(&id) else {
             return;
         };
         state.resolve.record(took);
-        if state.list != list {
+        // A reply for a list that was replaced, or for text that has changed since: dropped,
+        // so no zone is drawn at a line that moved.
+        if state.list != list || state.version != version || current != version {
             return;
         }
         for (ix, reply) in ixs.into_iter().zip(replies) {
@@ -490,9 +525,17 @@ impl Workbench {
     /// Draw document `id`'s lens zones on every view of it.
     fn code_lens_render(&mut self, id: DocId, cx: &mut Context<Self>) {
         let enabled = self.code_lens_settings(id, cx);
+        let current = self
+            .doc(id)
+            .map_or(0, |d| d.primary_view().read(cx).editor().version());
         let Some(state) = self.code_lens.docs.get_mut(&id) else {
             return;
         };
+        // The lines are for older text and the zones have moved with the edit: drawing from
+        // them would put the zones back where the lines were. The next reply draws.
+        if state.version != current {
+            return;
+        }
         let Some(settings) = enabled.filter(|s| s.enabled) else {
             self.code_lens_clear(id, cx);
             return;

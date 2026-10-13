@@ -400,3 +400,79 @@ fn a_refresh_notification_reloads(cx: &mut TestAppContext) {
     wait(cx, 700);
     until(cx, "another request", |cx| requests(&h, cx) > base);
 }
+
+fn zone_rows(h: &Harness, cx: &mut TestAppContext) -> Vec<u32> {
+    let mut rows: Vec<u32> = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .lens_zone_lines()
+                .into_iter()
+                .map(|(_, r)| r)
+                .collect()
+        })
+        .unwrap();
+    rows.sort();
+    rows
+}
+
+fn insert(h: &Harness, cx: &mut TestAppContext, at: usize, text: &str) {
+    let text = text.to_string();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: at..at,
+                        new_text: text,
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn enter_at_the_end_of_the_line_above_a_lens_keeps_the_lens_on_its_line(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a()\nfn b()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    resolved(&h, cx);
+    assert_eq!(zone_rows(&h, cx), [0, 1]);
+    // Enter at the end of `fn a()`: `fn b()` is line 2 now, before any new reply.
+    insert(&h, cx, 6, "\n");
+    assert_eq!(zone_rows(&h, cx), [0, 2], "the lens went with its line");
+    assert_eq!(texts(&h, cx).len(), 2);
+}
+
+#[gpui::test]
+fn a_resolve_reply_after_an_edit_does_not_move_a_zone(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "codeLens/resolve", "500"]);
+    let p = h.file("a.rs", "fn a()\nfn b()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    draw(&h, cx);
+    wait(cx, 400);
+    until(cx, "a resolve in flight", |cx| {
+        !log_with(&h, cx, "delayed codeLens/resolve").is_empty()
+    });
+    // A line added at the top while the resolves are out: the zones move down with their lines.
+    insert(&h, cx, 0, "\n");
+    assert_eq!(zone_rows(&h, cx), [1, 2]);
+    until(cx, "the server answered", |cx| !resolves(&h, cx).is_empty());
+    std::thread::sleep(Duration::from_millis(900));
+    cx.run_until_parked();
+    assert_eq!(
+        zone_rows(&h, cx),
+        [1, 2],
+        "the late reply did not redraw at the old lines"
+    );
+    assert_eq!(zones(&h, cx), 2);
+}

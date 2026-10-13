@@ -218,3 +218,35 @@ fn a_range_of_zones_costs_the_zones_it_shows() {
     let inside = ed.zones_between(z.top + 0.5, z.top + 0.6);
     assert_eq!(inside.first().map(|z| z.id), Some(z.id));
 }
+
+#[test]
+fn a_zone_above_a_line_stays_with_it_when_a_line_break_is_typed_before_it() {
+    // The cursor is at the end of "a", the line above "b" (which has the zone above it).
+    let mut ed = editor("a|\nb\nc");
+    let b = ed.rope().line_to_byte(1);
+    ed.add_zone_above(b, 1.0);
+    assert_eq!(ed.zones()[0].after_row, 0);
+    type_into(&mut ed, "\n");
+    // "a", "", "b", "c": the zone follows the empty line, still above "b".
+    let z = ed.zones()[0];
+    assert_eq!((z.after_row, z.above_first), (1, false));
+    assert_eq!(ed.layout_row(2), 3.0, "b is pushed down by the zone");
+    // Text typed at the start of its own line leaves the zone above that line.
+    let mut ed = editor("a\n|b\nc");
+    let b = ed.rope().line_to_byte(1);
+    ed.add_zone_above(b, 1.0);
+    type_into(&mut ed, "x");
+    assert_eq!(ed.zones()[0].after_row, 0);
+    // The first line: a line typed at its start keeps the zone above the text, not above the
+    // new line (the zone stays on top).
+    let mut ed = editor("|a\nb");
+    ed.add_zone_above(0, 1.0);
+    assert!(ed.zones()[0].above_first);
+    type_into(&mut ed, "\n");
+    assert_eq!(
+        ed.zones()[0].after_row,
+        0,
+        "the zone follows `a` below the new line"
+    );
+    assert!(!ed.zones()[0].above_first);
+}

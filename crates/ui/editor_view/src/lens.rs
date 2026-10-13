@@ -76,18 +76,22 @@ impl EditorView {
         let rows = style.height / lh;
         let existing: Vec<(ZoneId, u32)> = self.lens_zone_lines();
         let mut next: HashMap<ZoneId, (u64, Vec<LensCell>)> = HashMap::new();
-        let mut free = existing.clone();
+        // The zones above each line (more than one when edits joined lines): a line takes
+        // one of them, the rest are dropped. A map, so a reply costs O(lines), not O(L^2).
+        let mut free: HashMap<u32, Vec<ZoneId>> = HashMap::new();
+        for (id, line) in existing {
+            free.entry(line).or_default().push(id);
+        }
         let mut add: Vec<LensLine> = Vec::new();
         for l in lines {
-            match free.iter().position(|(_, line)| *line == l.line) {
-                Some(i) => {
-                    let (id, _) = free.swap_remove(i);
+            match free.get_mut(&l.line).and_then(Vec::pop) {
+                Some(id) => {
                     next.insert(id, (l.tag, l.cells));
                 }
                 None => add.push(l),
             }
         }
-        let drop: Vec<ZoneId> = free.into_iter().map(|(id, _)| id).collect();
+        let drop: Vec<ZoneId> = free.into_values().flatten().collect();
         let keep: Vec<ZoneId> = next.keys().copied().collect();
         // One pass over the editor: each change on its own would settle the scroll position
         // against every zone again.
@@ -179,6 +183,14 @@ impl EditorView {
         let scroll = self.editor.scroll_row();
         let height = l.metrics.height;
         let rope = self.editor.rope();
+        // The laid-out row of each buffer row's first segment, built once per frame.
+        let rows: HashMap<u32, usize> = l
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, (d, _))| d.wrap_index == 0)
+            .filter_map(|(i, (d, _))| Some((d.buffer_row?, i)))
+            .collect();
         let mut out = Vec::new();
         // Only the zones the frame shows: found by bisection, not by walking every lens.
         for z in self.editor.zones_between(scroll, scroll + height / lh) {
@@ -191,7 +203,7 @@ impl EditorView {
                 continue;
             }
             let row = if z.above_first { 0 } else { z.after_row + 1 };
-            let x = l.text_x - self.scroll_x + self.first_text_x(row as usize, &rope);
+            let x = l.text_x - self.scroll_x + self.first_text_x(row as usize, &rope, &rows);
             let color = style.color;
             let on_click = self.lens.on_click.clone();
             let tag = *tag;
@@ -245,19 +257,18 @@ impl EditorView {
     /// The x, from the text origin, of the first non-whitespace character of buffer row
     /// `row` (`getLineFirstNonWhitespaceColumn`): measured on the shaped row when it is
     /// laid out, else by the digit advance.
-    fn first_text_x(&self, row: usize, rope: &nv_text::Rope) -> f32 {
+    fn first_text_x(&self, row: usize, rope: &nv_text::Rope, rows: &HashMap<u32, usize>) -> f32 {
         let Some(l) = &self.layout else { return 0.0 };
-        let line = rope.line_text(row.min(rope.len_lines().saturating_sub(1)));
-        let skip = line.len() - line.trim_start_matches([' ', '\t']).len();
-        if let Some((d, s)) = l
-            .rows
-            .iter()
-            .find(|(d, _)| d.buffer_row == Some(row as u32) && d.wrap_index == 0)
-        {
+        let range = rope.line_range(row.min(rope.len_lines().saturating_sub(1)));
+        // The indent is at the start of the line: a bounded prefix is enough to measure it.
+        let end = rope.clip(range.end.min(range.start + 512), nv_text::Bias::Left);
+        let prefix = rope.slice(range.start..end);
+        let skip = prefix.len() - prefix.trim_start_matches([' ', '\t']).len();
+        if let Some((d, s)) = rows.get(&(row as u32)).map(|&i| &l.rows[i]) {
             return s.x_for_index(d.text_index(skip)).as_f32();
         }
         let tab = self.editor.options.tab_size.max(1) as f32;
-        let cols = line[..skip].chars().fold(0.0, |c, ch| {
+        let cols = prefix[..skip].chars().fold(0.0, |c, ch| {
             if ch == '\t' {
                 (c / tab).floor() * tab + tab
             } else {

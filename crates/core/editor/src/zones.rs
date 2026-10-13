@@ -12,13 +12,16 @@ pub struct ZoneId(pub u64);
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Zone {
     id: ZoneId,
-    /// The end of the line the zone follows; it moves with edits.
+    /// The end of the line the zone follows, or for a zone above a line (`above`) the start
+    /// of that line; it moves with edits.
     anchor: usize,
     rows: f32,
     /// Where the zone's arrow points, if it has one; it moves with edits.
     arrow: Option<usize>,
-    /// The zone is above the first row (there is no line above it to follow).
-    above_first: bool,
+    /// The zone is above the line `anchor` starts (VS Code's code lens zones follow the
+    /// decoration on that line: a line break typed at the end of the line before it leaves
+    /// the zone with its line). It follows the row before it, or is above the first row.
+    above: bool,
 }
 
 /// The zones in layout order with the zone rows before each, built once per change of what
@@ -64,23 +67,22 @@ impl Editor {
             anchor,
             rows: rows.max(0.0),
             arrow: None,
-            above_first: false,
+            above: false,
         });
         id
     }
 
     /// Add a zone `rows` tall above the line of `offset` (VS Code's code lens zones): below
-    /// the line before it, or above the first row for the first line.
+    /// the line before it, or above the first row for the first line. It stays with the line
+    /// when text is inserted before it.
     pub fn add_zone_above(&mut self, offset: usize, rows: f32) -> ZoneId {
+        let id = self.add_zone(offset, rows);
         let rope = self.rope();
         let row = rope.byte_to_line(offset.min(rope.len_bytes()));
-        if row > 0 {
-            let prev = rope.line_range(row - 1).start;
-            return self.add_zone(prev, rows);
-        }
-        let id = self.add_zone(0, rows);
+        let start = rope.line_range(row).start;
         if let Some(z) = self.zones.iter_mut().find(|z| z.id == id) {
-            z.above_first = true;
+            z.anchor = start;
+            z.above = true;
         }
         id
     }
@@ -119,11 +121,8 @@ impl Editor {
 
     /// Where `z` follows: a display row, or -1 above the first row.
     fn zone_after(&self, z: &Zone) -> i64 {
-        if z.above_first {
-            -1
-        } else {
-            i64::from(self.display_point(z.anchor).row)
-        }
+        let row = i64::from(self.display_point(z.anchor).row);
+        if z.above { row - 1 } else { row }
     }
 
     pub fn set_zone_rows(&mut self, id: ZoneId, rows: f32) {
@@ -186,7 +185,7 @@ impl Editor {
                         top: after as f32 + 1.0 + idx.before[i],
                         rows: z.rows,
                         arrow: z.arrow,
-                        above_first: z.above_first,
+                        above_first: after < 0,
                     }
                 })
                 .collect()
@@ -224,7 +223,7 @@ impl Editor {
                     top: top_of(i),
                     rows: z.rows,
                     arrow: z.arrow,
-                    above_first: z.above_first,
+                    above_first: after < 0,
                 });
             }
             self.zones_laid
@@ -345,7 +344,7 @@ impl Editor {
     pub(crate) fn map_zones(&mut self, changes: &ChangeSet) {
         self.zone_rev += 1;
         for z in &mut self.zones {
-            z.anchor = changes.map(z.anchor, Assoc::Before);
+            z.anchor = changes.map(z.anchor, if z.above { Assoc::After } else { Assoc::Before });
             z.arrow = z.arrow.map(|a| changes.map(a, Assoc::Before));
         }
     }
