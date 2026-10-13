@@ -107,7 +107,10 @@ impl Workbench {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            let _ = this.update(cx, |wb, cx| wb.lsp_send_batch(&probed, cx));
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+                wb.lsp_send_batch(&probed, cx)
+            })
+            .await;
         }));
     }
 

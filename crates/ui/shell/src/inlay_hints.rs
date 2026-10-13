@@ -440,7 +440,7 @@ impl Workbench {
         }
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb
                     .inlay_hints
                     .docs
@@ -452,7 +452,8 @@ impl Workbench {
                     }
                     wb.inlay_hints_request(id, cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -518,7 +519,7 @@ impl Workbench {
         self.inlay_hints_schedule(id, wait, cx);
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(wait.max(EDIT_FORCE)).await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb
                     .inlay_hints
                     .docs
@@ -527,7 +528,8 @@ impl Workbench {
                 {
                     wb.inlay_hints_schedule(id, Duration::ZERO, cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -599,9 +601,10 @@ impl Workbench {
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let replies = futures::future::join_all(requests).await;
             let took = started.elapsed();
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 wb.inlay_hints_reply(id, generation, version, ranges, replies, took, cx)
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -963,7 +966,7 @@ impl Workbench {
                             Ok(Some(hover)) => hover_rows(hover.contents),
                             _ => Vec::new(),
                         };
-                        let _ = this.update(cx, |wb, cx| {
+                        crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                             if !wb.hover_wait_is_current(epoch) {
                                 return;
                             }
@@ -977,7 +980,8 @@ impl Workbench {
                             };
                             let rows = tooltip_rows(hint, part_ix, target);
                             wb.inlay_hint_show(id, view, offset, rows, cx);
-                        });
+                        })
+                        .await;
                     })
                     .detach();
                 });
@@ -1206,7 +1210,10 @@ impl Workbench {
                 if let Err(err) = request.await
                     && !err.is_cancelled()
                 {
-                    let _ = this.update(cx, |wb, cx| wb.notify_error(err.to_string(), cx));
+                    crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+                        wb.notify_error(err.to_string(), cx)
+                    })
+                    .await;
                 }
             })
             .detach();

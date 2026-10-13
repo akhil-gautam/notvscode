@@ -260,11 +260,12 @@ impl Workbench {
         }
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb.code_lens.docs.get(&id).is_some_and(|s| s.epoch == epoch) {
                     wb.code_lens_request(id, cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -415,9 +416,10 @@ impl Workbench {
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
             let took = started.elapsed();
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 wb.code_lens_reply(id, generation, version, line_count, reply, took, cx)
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -486,7 +488,7 @@ impl Workbench {
         let epoch = state.resolve_epoch;
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb
                     .code_lens
                     .docs
@@ -495,7 +497,8 @@ impl Workbench {
                 {
                     wb.code_lens_resolve_visible(id, cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -558,9 +561,10 @@ impl Workbench {
             let (ixs, replies): (Vec<_>, Vec<_>) = requests.into_iter().unzip();
             let replies = futures::future::join_all(replies).await;
             let took = started.elapsed();
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 wb.code_lens_resolved(id, list, version, ixs, replies, took, cx)
-            });
+            })
+            .await;
         })
         .detach();
     }

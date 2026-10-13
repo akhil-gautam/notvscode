@@ -114,7 +114,7 @@ impl Workbench {
         });
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await.map(Option::unwrap_or_default);
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 let current = wb
                     .format_on_type
                     .pending
@@ -130,7 +130,8 @@ impl Workbench {
                     head: None,
                 };
                 wb.apply_format(origin, reply, false, cx);
-            });
+            })
+            .await;
         })
         .detach();
     }

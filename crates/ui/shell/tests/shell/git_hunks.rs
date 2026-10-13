@@ -887,3 +887,33 @@ fn staging_from_a_committed_bom_file_keeps_exactly_one_bom(cx: &mut TestAppConte
     });
     assert_eq!(index_bytes(&h), b"\xef\xbb\xbfone\ntwo\nTHREE\n");
 }
+
+#[gpui::test]
+fn a_revert_whose_diff_finishes_while_the_app_is_busy_still_happens(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed(&h, cx);
+    select(&h, cx, &[(1, 1)]);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("git.revertSelectedRanges", window, cx)
+        })
+        .unwrap();
+    // The work behind the command finishes inside an update of the window.
+    h.window
+        .update(cx, |_, _, cx| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    // A frame later, when the app is free: the revert that was put off lands.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    until(&h, cx, "the revert", |h, cx| {
+        h.text(cx) == "one\ntwo\nTHREE\nfour\n"
+    });
+    // It is saved too.
+    until(&h, cx, "the save", |h, _| {
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap() == "one\ntwo\nTHREE\nfour\n"
+    });
+}

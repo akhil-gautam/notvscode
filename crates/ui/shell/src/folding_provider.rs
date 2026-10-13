@@ -153,7 +153,7 @@ impl Workbench {
         }
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb
                     .folding_provider
                     .docs
@@ -162,7 +162,8 @@ impl Workbench {
                 {
                     wb.folding_provider_request(id, cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -197,9 +198,10 @@ impl Workbench {
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
             let took = started.elapsed();
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 wb.folding_provider_reply(id, generation, version, reply, took, cx)
-            });
+            })
+            .await;
         })
         .detach();
     }

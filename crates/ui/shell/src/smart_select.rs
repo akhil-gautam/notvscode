@@ -117,7 +117,7 @@ impl Workbench {
         };
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb.smart_select.epoch != epoch {
                     return;
                 }
@@ -149,7 +149,8 @@ impl Workbench {
                     }
                 };
                 wb.smart_select_start(id, forward, current, heads, reply, cx);
-            });
+            })
+            .await;
         })
         .detach();
     }

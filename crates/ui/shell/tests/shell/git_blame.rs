@@ -1101,3 +1101,59 @@ fn a_hover_on_another_commit_while_a_log_is_held_gets_its_details_when_it_ends(
     });
     assert!(!hover_rows(&h, cx).unwrap().contains("second commit"));
 }
+
+/// Everything that is due, run inside an update of the window: the app is busy while the
+/// background work finishes and its continuations run (AppKit's nested run loops).
+fn park_while_busy(h: &Harness, cx: &mut TestAppContext) {
+    h.window
+        .update(cx, |_, _, cx| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    // A frame later, when the app is free: what was put off runs.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_blame_that_lands_while_the_app_is_busy_still_shows(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    settings(
+        &h,
+        cx,
+        r#"{"git.blame.statusBarItem.enabled": false, "git.blame.editorDecoration.enabled": false}"#,
+    );
+    two_commits(&h, cx);
+    cursor_at(&h, cx, 1);
+    assert_eq!(blame_text(&h, cx), None, "blame is off");
+    // Blame on: the read starts, and its result lands with the app busy.
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::write(&path, r#"{"git.blame.statusBarItem.enabled": true}"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    park_while_busy(&h, cx);
+    until(&h, cx, "the blame", |h, cx| blame_text(h, cx).is_some());
+}
+
+#[gpui::test]
+fn the_diff_of_a_working_tree_tab_that_lands_while_the_app_is_busy_still_blames(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    settings(
+        &h,
+        cx,
+        r#"{"git.blame.statusBarItem.enabled": false, "git.blame.editorDecoration.enabled": false}"#,
+    );
+    open_diff(&h, cx, Side::Index, Side::WorkingTree);
+    pane_cursor(&h, cx, 5);
+    // Blame on: the diff for this layout starts, and its result lands with the app busy.
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::write(&path, r#"{"git.blame.statusBarItem.enabled": true}"#).unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, path));
+    park_while_busy(&h, cx);
+    pane_cursor(&h, cx, 5);
+    until(&h, cx, "the blame", |h, cx| blame_text(h, cx).is_some());
+}

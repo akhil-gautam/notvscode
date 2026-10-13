@@ -3179,6 +3179,31 @@ pub(crate) async fn update_workbench<R>(
     }
 }
 
+/// [`update_workbench`] for a task that has no window of its own (a timer or a reply
+/// started where only the app context was at hand). `WeakEntity::update` on an `AsyncApp`
+/// panics while the app is borrowed; this goes through the workbench's window, which fails
+/// instead, and tries again every [`BUSY_RETRY`] until the update runs or the workbench is
+/// gone (`None`).
+pub(crate) async fn update_workbench_app<R>(
+    this: &WeakEntity<Workbench>,
+    cx: &mut gpui::AsyncApp,
+    update: impl FnOnce(&mut Workbench, &mut Context<Workbench>) -> R,
+) -> Option<R> {
+    let mut update = Some(update);
+    loop {
+        let entity = this.upgrade()?;
+        let ran = cx.with_window(entity.entity_id(), |_, app| {
+            let update = update.take().expect("an update runs once");
+            entity.update(app, |wb, cx| update(wb, cx))
+        });
+        if let Some(result) = ran {
+            return Some(result);
+        }
+        tracing::debug!("the app is busy; updating the workbench in 16ms");
+        cx.background_executor().timer(BUSY_RETRY).await;
+    }
+}
+
 /// An absolute path with its `.` and `..` components resolved lexically: a document is named by
 /// the folder it is in, so `/ws/../u/x.rs` is `/u/x.rs` (the trust of the language servers is
 /// decided by it).

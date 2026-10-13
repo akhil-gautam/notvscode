@@ -495,7 +495,7 @@ impl Workbench {
         });
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let changes = task.await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 // The tab moved on (another layout, another tab, blame off): this is stale.
                 if wb.git_blame.diff_pending != Some((id, generation)) {
                     return;
@@ -504,7 +504,8 @@ impl Workbench {
                 wb.git_blame.diff_changes = Some((id, generation, changes));
                 wb.git_blame.blames += 1;
                 wb.git_blame_sync(cx);
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -594,7 +595,7 @@ impl Workbench {
         };
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let result = task.await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb.git_blame.loading.get(&doc) != Some(&key) {
                     return;
                 }
@@ -614,7 +615,8 @@ impl Workbench {
                 wb.git_blame.blames += 1;
                 wb.git_blame_sync(cx);
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
     }

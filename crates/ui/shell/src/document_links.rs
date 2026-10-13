@@ -181,7 +181,7 @@ impl Workbench {
         }
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb
                     .document_links
                     .docs
@@ -190,7 +190,8 @@ impl Workbench {
                 {
                     wb.document_links_request(id, cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -225,9 +226,10 @@ impl Workbench {
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             let reply = request.await;
             let took = started.elapsed();
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 wb.document_links_reply(id, generation, version, reply, took, cx)
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -455,7 +457,10 @@ impl Workbench {
                         if let Err(err) = request.await
                             && !err.is_cancelled()
                         {
-                            let _ = this.update(cx, |wb, cx| wb.notify_error(err.to_string(), cx));
+                            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
+                                wb.notify_error(err.to_string(), cx)
+                            })
+                            .await;
                         }
                     })
                     .detach();

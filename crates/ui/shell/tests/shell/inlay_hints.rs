@@ -864,3 +864,33 @@ fn a_command_part_shows_the_execute_command_row_and_no_target_hover(cx: &mut Tes
     );
     assert!(!rows.iter().any(|r| r.contains("Defined in")), "{rows:?}");
 }
+
+#[gpui::test]
+fn the_timers_and_replies_that_find_the_app_busy_still_show_the_hints(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "let a = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    settle_requests(cx);
+    // An edit: the request after the wait, and its reply, come due while the app is busy.
+    set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
+    h.window
+        .update(cx, |_, _, cx| {
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(2_000));
+            std::thread::sleep(Duration::from_millis(300));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    wait(cx, 100);
+    let mut waited = 0;
+    until(cx, "the hints of both lines", |cx| {
+        wait(cx, 20);
+        waited += 20;
+        assert!(waited < 10_000, "no new hints");
+        labels(&h, cx).len() == 4
+    });
+}

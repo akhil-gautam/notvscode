@@ -182,7 +182,7 @@ impl Workbench {
         let version = view.read(cx).editor().version();
         cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
             let reply = reply.await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 let reply = match reply {
                     Ok(r) => r,
                     Err(err) => {
@@ -193,7 +193,8 @@ impl Workbench {
                     }
                 };
                 wb.semantic_tokens_reply(id, version, reply, cx);
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -308,7 +309,7 @@ impl Workbench {
         let epoch = state.epoch;
         cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(EDIT_DELAY).await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 if wb
                     .semantic_tokens
                     .docs
@@ -317,7 +318,8 @@ impl Workbench {
                 {
                     wb.semantic_tokens_request(id, cx);
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }

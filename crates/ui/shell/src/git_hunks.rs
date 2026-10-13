@@ -213,7 +213,7 @@ impl Workbench {
         });
         cx.spawn_in(window, async move |this, cx| {
             let new = task.await;
-            let _ = this.update_in(cx, |wb, window, cx| {
+            crate::documents::update_workbench(&this, cx, move |wb, window, cx| {
                 let Some(new) = new else {
                     wb.notify_info(NO_CHANGES, cx);
                     return;
@@ -245,7 +245,8 @@ impl Workbench {
                     })
                 });
                 wb.save_document(doc, false, window, cx).detach();
-            });
+            })
+            .await;
         })
         .detach();
     }

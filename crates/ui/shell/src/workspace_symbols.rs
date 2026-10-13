@@ -307,9 +307,10 @@ impl Workbench {
                         }
                     }
                 }
-                let _ = this.update(cx, |wb, cx| {
+                crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                     wb.workspace_symbols_show(epoch, found, &query, cx)
-                });
+                })
+                .await;
             }));
     }
 

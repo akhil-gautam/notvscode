@@ -550,3 +550,37 @@ fn a_resolve_reply_after_an_edit_does_not_move_a_zone(cx: &mut TestAppContext) {
     );
     assert_eq!(zones(&h, cx), 2);
 }
+
+/// Let `ms` of virtual time pass, and the server's replies come in, inside an update of the
+/// window: the app is busy while the timers and replies are due (AppKit's nested run loops).
+fn busy(h: &Harness, cx: &mut TestAppContext, ms: u64) {
+    h.window
+        .update(cx, |_, _, cx| {
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(ms));
+            std::thread::sleep(Duration::from_millis(300));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_timers_and_replies_that_find_the_app_busy_still_show_the_lenses(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn a()\nfn b()\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 2);
+    resolved(&h, cx);
+    // An edit: the reload and its reply come due while the app is busy.
+    insert(&h, cx, 14, "fn c()\n");
+    busy(&h, cx, 2_000);
+    wait(cx, 100);
+    let mut waited = 0;
+    until(cx, "the zones after the busy edit", |cx| {
+        wait(cx, 20);
+        waited += 20;
+        assert!(waited < 10_000, "no new lens");
+        zones(&h, cx) == 3
+    });
+}

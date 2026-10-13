@@ -474,7 +474,7 @@ impl Workbench {
         self.suggest_resolving.insert((epoch, index), None);
         cx.spawn(async move |this, cx| {
             let reply = request.await;
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, cx, move |wb, cx| {
                 let late = wb.suggest_resolving.remove(&(epoch, index)).flatten();
                 // An accept came while it was out: its edits go in now.
                 if let Some(late) = late {
@@ -496,7 +496,8 @@ impl Workbench {
                 });
                 // Its documentation is what the details panel shows.
                 wb.suggest_update_details(cx);
-            });
+            })
+            .await;
         })
         .detach();
     }
