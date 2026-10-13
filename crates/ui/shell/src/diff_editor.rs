@@ -144,7 +144,7 @@ pub struct Laid {
     /// the working side never reads the blob again; a git state change reads it afresh. This is
     /// the one persistent extra copy a compare tab holds beyond its panes.
     pub base: Option<Arc<String>>,
-    /// The index text when the modified side is the index, as read (line endings and all):
+    /// The text of the modified side when it is the index or the working tree, as read (line endings and all):
     /// the panes show it with padding rows and their own line endings, so the commands that
     /// write the index work from this.
     pub modified_source: Option<Arc<String>>,
@@ -366,8 +366,8 @@ fn lay_out(
     };
     let changes = diff::diff(&original, &modified, options);
     let (left, right) = layout::side_by_side(&original, &modified, &changes);
-    let modified_source =
-        (change.modified == Side::Index).then(|| Arc::new(modified.clone().into_owned()));
+    let modified_source = matches!(change.modified, Side::Index | Side::WorkingTree)
+        .then(|| Arc::new(modified.clone().into_owned()));
     Laid {
         modified_source,
         original: left,
@@ -651,7 +651,7 @@ impl Workbench {
     }
 
     /// The document open for `file`, if it has one (a diff tab is not one).
-    fn open_doc(&self, file: &Path) -> Option<crate::documents::DocId> {
+    pub(crate) fn open_doc(&self, file: &Path) -> Option<crate::documents::DocId> {
         self.documents
             .iter()
             .find(|d| {

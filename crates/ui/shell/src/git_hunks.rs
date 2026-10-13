@@ -43,7 +43,9 @@ fn changes_of(original: &str, modified: &str) -> Vec<hunk_stage::LineChange> {
 
 /// What the active editor is: a file with its text, or the modified pane of a staged diff.
 struct Subject {
-    doc: DocId,
+    /// The open document the changes are for; none for a working-tree diff tab whose file is
+    /// not open (revert then writes the file).
+    doc: Option<DocId>,
     path: PathBuf,
     text: String,
     version: u64,
@@ -52,13 +54,16 @@ struct Subject {
     /// text (`GE 634024`, `636601`: the commands do nothing while there is none).
     index: std::sync::Arc<str>,
     all: Vec<hunk_stage::LineChange>,
-    view: gpui::Entity<nv_editor_view::EditorView>,
+    view: Option<gpui::Entity<nv_editor_view::EditorView>>,
 }
 
 impl Workbench {
     fn hunk_subject(&self, cx: &Context<Self>) -> Option<Subject> {
         let doc = self.active_document()?;
-        if doc.diff.is_some() || doc.pane.is_some() || doc.virtual_name.is_some() {
+        if let Some(d) = doc.diff.as_ref() {
+            return self.diff_subject(d, cx);
+        }
+        if doc.pane.is_some() || doc.virtual_name.is_some() {
             return None;
         }
         let path = doc.path.clone()?;
@@ -70,12 +75,59 @@ impl Workbench {
         Some(Subject {
             index,
             all: hunk_stage::from_diff(&changes),
-            doc: doc.id,
+            doc: Some(doc.id),
             path,
             text: v.editor().text(),
             version: v.editor().version(),
             sels: sels(v),
-            view,
+            view: Some(view),
+        })
+    }
+
+    /// The modified side of an Index to working tree diff tab: a `file:` editor with diff
+    /// information in the bundle, so both commands work there. The selections are the pane's
+    /// rows mapped to the file's lines. When the file is open its document and quick diff are
+    /// used; else the diff's own texts.
+    fn diff_subject(&self, d: &crate::diff_editor::DiffDoc, cx: &Context<Self>) -> Option<Subject> {
+        if d.change.modified != Side::WorkingTree || d.change.original != Some(Side::Index) {
+            return None;
+        }
+        let path = d.change.file.clone();
+        let de = d.editor.read(cx);
+        let pane = if de.inline {
+            &de.laid.inline
+        } else {
+            &de.laid.modified
+        };
+        let sels = index_sels(pane, &sels(de.modified.read(cx)));
+        if let Some(open) = self.open_doc(&path).and_then(|id| self.doc(id)) {
+            let view = open.cursor_view().clone();
+            let v = view.read(cx);
+            let (index, changes) = self
+                .quick_diffs
+                .index_snapshot(open.id, v.editor().version())?;
+            return Some(Subject {
+                index,
+                all: hunk_stage::from_diff(&changes),
+                doc: Some(open.id),
+                path,
+                text: v.editor().text(),
+                version: v.editor().version(),
+                sels,
+                view: Some(view),
+            });
+        }
+        let index: std::sync::Arc<str> = de.laid.base.as_ref()?.as_str().into();
+        let text = de.laid.modified_source.as_ref()?.to_string();
+        Some(Subject {
+            all: changes_of(&index, &text),
+            index,
+            doc: None,
+            path,
+            text,
+            version: 0,
+            sels,
+            view: None,
         })
     }
 
@@ -131,13 +183,34 @@ impl Workbench {
             view,
             index,
             all,
+            path,
             ..
         } = s;
         let task = cx.background_executor().spawn({
             let text = text.clone();
             async move {
                 let keep = hunk_stage::unselected_changes(&text, &all, &sels)?;
-                let new = hunk_stage::apply_line_changes(&index, &text, &keep);
+                Some(hunk_stage::apply_line_changes(&index, &text, &keep))
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let new = task.await;
+            let _ = this.update_in(cx, |wb, window, cx| {
+                let Some(new) = new else {
+                    wb.notify_info(NO_CHANGES, cx);
+                    return;
+                };
+                let (Some(view), Some(doc)) = (view, doc) else {
+                    // A diff tab of a file that is not open: the file itself is written.
+                    if let Err(err) = std::fs::write(&path, new) {
+                        wb.show_error(err.to_string());
+                    }
+                    return;
+                };
+                // The text moved on while the diff ran: the edits no longer fit.
+                if view.read(cx).editor().version() != version {
+                    return;
+                }
                 let edits: Vec<TextEdit> = diff::line_edits(&text, &new)
                     .into_iter()
                     .map(|(old, now)| TextEdit {
@@ -145,20 +218,6 @@ impl Workbench {
                         new_text: new[now].to_string(),
                     })
                     .collect();
-                Some(edits)
-            }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let edits = task.await;
-            let _ = this.update_in(cx, |wb, window, cx| {
-                let Some(edits) = edits else {
-                    wb.notify_info(NO_CHANGES, cx);
-                    return;
-                };
-                // The text moved on while the diff ran: the edits no longer fit.
-                if view.read(cx).editor().version() != version {
-                    return;
-                }
                 view.update(cx, |v, cx| {
                     v.update_editor(cx, |e| {
                         e.push_undo_stop();

@@ -460,3 +460,67 @@ fn unstage_keeps_the_line_endings_of_a_crlf_file(cx: &mut TestAppContext) {
     });
     assert_eq!(index(&h), "one\r\nfour\r\n");
 }
+
+fn open_working_diff(h: &Harness, cx: &mut TestAppContext) {
+    let file = h.dir.join("a.txt");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_change(
+                Change {
+                    file: file.clone(),
+                    head_path: file,
+                    original: Some(Side::Index),
+                    modified: Side::WorkingTree,
+                    title: "a.txt (Working Tree)".into(),
+                },
+                nv_workspace::OpenMode::Preview,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(h, cx, "diff laid out", |h, cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_document()
+                    .and_then(|d| d.diff.as_ref())
+                    .is_some_and(|d| d.editor.read(cx).laid.modified_source.is_some())
+            })
+            .unwrap()
+    });
+}
+
+#[gpui::test]
+fn stage_selected_ranges_works_from_the_working_tree_diff_tab(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    // The file is open too: its document and quick diff are used.
+    changed(&h, cx);
+    open_working_diff(&h, cx);
+    let text = pane_text(&h, cx);
+    let at = text.find("THREE").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.stageSelectedRanges");
+    until(&h, cx, "staged", |h, _| index(h) != HEAD);
+    assert_eq!(index(&h), "one\ntwo\nTHREE\nfour\n");
+}
+
+#[gpui::test]
+fn revert_selected_ranges_works_from_the_working_tree_diff_tab_of_a_closed_file(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", HEAD);
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "ONE\ntwo\nTHREE\nfour\n");
+    open_folder(&h, cx, &h.dir);
+    open_working_diff(&h, cx);
+    let text = pane_text(&h, cx);
+    let at = text.find("ONE").unwrap();
+    select_in_pane(&h, cx, at, at);
+    run(&h, cx, "git.revertSelectedRanges");
+    until(&h, cx, "reverted", |h, _| {
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap() == "one\ntwo\nTHREE\nfour\n"
+    });
+    assert_eq!(index(&h), HEAD);
+}
