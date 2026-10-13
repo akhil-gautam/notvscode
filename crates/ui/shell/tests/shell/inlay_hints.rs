@@ -112,6 +112,7 @@ fn scrolling_requests_the_new_range(cx: &mut TestAppContext) {
     until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
+    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
     let before = requests(&h, cx).len();
     h.window
         .update(cx, |wb, _, cx| {
@@ -136,6 +137,45 @@ fn scrolling_requests_the_new_range(cx: &mut TestAppContext) {
     });
     // The hints of the first screen are still there: the reply replaced only its own range.
     assert!(hints(&h, cx).iter().any(|(o, _)| *o < 13 * 20));
+}
+
+#[gpui::test]
+fn a_thirty_frame_scroll_is_heard_twice_at_most(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", &lets(600));
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
+    let reports = |h: &Harness, cx: &mut TestAppContext| {
+        h.window.update(cx, |wb, _, _| wb.scroll_reports()).unwrap()
+    };
+    let (events, handled) = reports(&h, cx);
+    // A smooth scroll: 30 frames, each a few lines further down.
+    for frame in 1..=30 {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().update(cx, |v, cx| {
+                    v.set_scroll_position((frame as f32 * 6.0, 0.0), cx);
+                });
+            })
+            .unwrap();
+        draw(&h, cx);
+    }
+    let (reported, _) = reports(&h, cx);
+    assert!(reported - events >= 25, "every frame reports: {reported}");
+    wait(cx, 700);
+    let (_, heard) = reports(&h, cx);
+    assert!(
+        heard - handled <= 2,
+        "heard at the start and at the end: {}",
+        heard - handled
+    );
+    until(cx, "a request for the last lines", |cx| {
+        requests(&h, cx).last().is_some_and(|r| lines_of(r).1 > 180)
+    });
 }
 
 #[gpui::test]
@@ -290,6 +330,9 @@ fn a_key_that_does_not_change_the_mode_redraws_nothing(cx: &mut TestAppContext) 
     h.open(cx, &p);
     ready(&h, cx);
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    // The laid-out viewport is heard once after the first request: let that request finish.
+    wait(cx, 700);
+    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
     let generation = |h: &Harness, cx: &mut TestAppContext| {
         h.window
             .update(cx, |wb, _, cx| {
@@ -577,6 +620,9 @@ fn resting_on_a_hint_shows_its_tooltips_in_the_bundles_order(cx: &mut TestAppCon
     h.open(cx, &p);
     ready(&h, cx);
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    // The laid-out viewport is heard once after the first request: let that request finish.
+    wait(cx, 700);
+    until(cx, "the second request", |cx| requests(&h, cx).len() > 1);
     let at = point_of_part(&h, cx, 15, 17, 1);
     let mut vcx = VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_move(at, None, Modifiers::none());

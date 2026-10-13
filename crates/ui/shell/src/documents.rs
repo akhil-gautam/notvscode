@@ -2692,8 +2692,7 @@ impl Workbench {
                 return self.hover_mouse(id, from, offset, window, cx);
             }
             EditorEvent::Scrolled => {
-                self.code_lens_scrolled(id, cx);
-                return self.inlay_hints_scrolled(id, cx);
+                return self.scrolled(id, cx);
             }
             EditorEvent::InlineHover { item, offset, .. } => {
                 return self.inlay_hint_hover(id, from, item, offset, window, cx);

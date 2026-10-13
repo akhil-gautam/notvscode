@@ -56,6 +56,18 @@ impl lsp::request::Request for CodeLensResolveRaw {
 /// The picker's placeholder (`codelens.showLensesInCurrentLine`).
 const PLACEHOLDER: &str = "Select a command";
 
+/// Scroll reports of one document are heard once per this long.
+const SCROLL_COALESCE: Duration = Duration::from_millis(50);
+
+/// The documents inside a coalescing window (with the lines on screen when they were last
+/// heard), and the counts of reports and of hearings.
+#[derive(Default)]
+pub(crate) struct ScrollCoalesce {
+    pending: HashMap<DocId, std::ops::Range<u32>>,
+    events: u64,
+    handled: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct CodeLensState {
     docs: HashMap<DocId, DocLenses>,
@@ -279,6 +291,51 @@ impl Workbench {
         if let Some(state) = self.code_lens.docs.get_mut(&id) {
             state.epoch += 1;
         }
+    }
+
+    /// The editor of document `id` scrolled or was resized. A smooth scroll reports it every
+    /// frame, and each feature re-arms a timer when it hears: the first report is heard at
+    /// once, the rest of one [`SCROLL_COALESCE`] once at its end, and only when the lines on
+    /// screen are not the ones last heard.
+    pub(crate) fn scrolled(&mut self, id: DocId, cx: &mut Context<Self>) {
+        self.scroll_coalesce.events += 1;
+        if self.scroll_coalesce.pending.contains_key(&id) {
+            return;
+        }
+        let lines = self.scroll_lines(id, cx);
+        self.scroll_coalesce.pending.insert(id, lines);
+        self.scroll_heard(id, cx);
+        cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+            cx.background_executor().timer(SCROLL_COALESCE).await;
+            let _ = this.update(cx, |wb, cx| {
+                let heard = wb.scroll_coalesce.pending.remove(&id);
+                if heard.is_some_and(|lines| lines != wb.scroll_lines(id, cx)) {
+                    wb.scroll_coalesce
+                        .pending
+                        .insert(id, wb.scroll_lines(id, cx));
+                    wb.scroll_heard(id, cx);
+                    wb.scroll_coalesce.pending.remove(&id);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn scroll_lines(&self, id: DocId, cx: &Context<Self>) -> std::ops::Range<u32> {
+        self.doc(id)
+            .map(|d| d.primary_view().read(cx).visible_lines())
+            .unwrap_or(0..0)
+    }
+
+    fn scroll_heard(&mut self, id: DocId, cx: &mut Context<Self>) {
+        self.scroll_coalesce.handled += 1;
+        self.code_lens_scrolled(id, cx);
+        self.inlay_hints_scrolled(id, cx);
+    }
+
+    /// How many scroll reports the editors made, and how many times they were heard.
+    pub fn scroll_reports(&self) -> (u64, u64) {
+        (self.scroll_coalesce.events, self.scroll_coalesce.handled)
     }
 
     /// The editor scrolled or was resized: resolve what came on screen after the wait.

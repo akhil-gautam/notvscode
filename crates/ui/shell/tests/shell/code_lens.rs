@@ -83,7 +83,7 @@ fn errors(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
 /// Resolved: every lens on screen has its text.
 fn resolved(h: &Harness, cx: &mut TestAppContext) {
     draw(h, cx);
-    wait(cx, 400);
+    wait(cx, 460);
     until(cx, "a resolve", |cx| !resolves(h, cx).is_empty());
     until(cx, "the resolved titles", |cx| {
         texts(h, cx).iter().any(|(_, t)| !t.is_empty())
@@ -232,7 +232,7 @@ fn the_zones_keep_their_height_while_reloading(cx: &mut TestAppContext) {
         })
         .unwrap();
     cx.run_until_parked();
-    wait(cx, 400);
+    wait(cx, 460);
     until(cx, "the request, held by the server", |cx| {
         held(&h, cx) > base
     });
@@ -500,7 +500,7 @@ fn a_resolve_reply_after_an_edit_does_not_move_a_zone(cx: &mut TestAppContext) {
     ready(&h, cx);
     until(cx, "the zones", |cx| zones(&h, cx) == 2);
     draw(&h, cx);
-    wait(cx, 400);
+    wait(cx, 460);
     until(cx, "a resolve in flight", |cx| {
         !log_with(&h, cx, "delayed codeLens/resolve").is_empty()
     });
