@@ -63,14 +63,23 @@ pub fn log_file_args(path: &Path, o: &LogFileOptions) -> Vec<OsString> {
     args
 }
 
-/// The arguments of `getCommit`: one commit read by its hash alone, with its line totals. No
-/// pathspec: the totals are the whole commit's, and a commit from before a rename resolves.
+/// The arguments of `getCommit` (`git show -s --decorate=full --shortstat`, as the extension
+/// runs it): one commit read by its hash alone, with its line totals. No pathspec: the totals
+/// are the whole commit's, and a commit from before a rename resolves. `show` (not `log -n1`)
+/// prints the totals of a merge commit too.
 pub fn commit_args(hash: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["-c", "i18n.logOutputEncoding=UTF-8", "log", FORMAT, "-z"]
-        .map(Into::into)
-        .into();
-    args.push("-n1".into());
-    args.push("--shortstat".into());
+    let mut args: Vec<OsString> = [
+        "-c",
+        "i18n.logOutputEncoding=UTF-8",
+        "show",
+        "-s",
+        "--decorate=full",
+        "--shortstat",
+        FORMAT,
+        "-z",
+    ]
+    .map(Into::into)
+    .into();
     args.push(hash.into());
     // Whatever the hash says, it is a revision here and never a path.
     args.push("--".into());

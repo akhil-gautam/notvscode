@@ -258,5 +258,28 @@ fn the_commit_arguments_end_with_a_separator_after_the_hash() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     assert_eq!(&args[args.len() - 2..], ["abc", "--"]);
-    assert!(args.contains(&"-n1".to_string()) && args.contains(&"--shortstat".to_string()));
+    // The extension's `getCommit`: `show -s --decorate=full --shortstat`.
+    for want in ["show", "-s", "--decorate=full", "--shortstat"] {
+        assert!(args.contains(&want.to_string()), "{want}: {args:?}");
+    }
+    assert!(!args.contains(&"log".to_string()));
+}
+
+#[test]
+fn a_merge_commit_has_its_line_totals() {
+    let (t, repo) = repo_with(&[("f", "a\nb\nc\n", "base")]);
+    t.git(&["checkout", "-q", "-b", "side"]);
+    t.write("f", "a\nb\nc\nside\n");
+    t.commit_all("side");
+    t.git(&["checkout", "-q", "main"]);
+    t.write("f", "main\na\nb\nc\n");
+    t.commit_all("main change");
+    t.git(&["merge", "-q", "side", "-m", "the merge"]);
+    let hash = t.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let entry = repo.commit_by_hash(&hash).unwrap().expect("the merge");
+    assert_eq!(entry.message, "the merge");
+    assert_eq!(entry.parents.len(), 2);
+    // `log -n1 --shortstat` prints no totals for a merge; `show` does.
+    let stat = entry.short_stat.expect("a merge has totals");
+    assert_eq!((stat.files, stat.insertions), (1, 1));
 }
