@@ -1055,12 +1055,7 @@ impl Workbench {
             .0
             .get(&command.command)
             .is_some();
-        let theirs = self.server_for(id).is_some_and(|s| {
-            s.capabilities
-                .execute_command_provider
-                .as_ref()
-                .is_some_and(|p| p.commands.contains(&command.command))
-        });
+        let theirs = self.server_executes(id, &command.command);
         if ours || command.command == "editor.action.triggerSuggest" {
             self.suggest_run_command(id, command, window, cx);
         } else if theirs {

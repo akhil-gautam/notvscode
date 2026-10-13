@@ -161,6 +161,20 @@ fn clicking_a_title_runs_the_servers_command(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_title_runs_a_command_the_server_registered(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--dynamic-commands"]);
+    let p = h.file("a.rs", "fn go()\ngo(1)\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zone", |cx| zones(&h, cx) == 1);
+    resolved(&h, cx);
+    h.click(cx, "lens-cell-0-0");
+    until(cx, "the server's edit", |cx| {
+        h.text(cx).starts_with("// applied\n")
+    });
+}
+
+#[gpui::test]
 fn a_reply_for_an_older_version_is_dropped(cx: &mut TestAppContext) {
     let h = setup(cx, &["--delay", "textDocument/codeLens", "400"]);
     let p = h.file("a.rs", "fn a()\n");

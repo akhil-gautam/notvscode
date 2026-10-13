@@ -621,6 +621,25 @@ impl Workbench {
         lsp.hub.server_for(lsp.open.get(&id)?)
     }
 
+    /// Whether document `id`'s server runs `command` for `workspace/executeCommand`, from its
+    /// static capabilities or a registration.
+    pub(crate) fn server_executes(&self, id: DocId, command: &str) -> bool {
+        let (Some(server), Some((uri, language))) = (self.server_for(id), self.lsp_identity(id))
+        else {
+            return false;
+        };
+        server
+            .capabilities
+            .execute_command_provider
+            .as_ref()
+            .is_some_and(|p| p.commands.iter().any(|c| c == command))
+            || server.server.with_registrations(|r| {
+                r.options("workspace/executeCommand", &uri, &language)
+                    .and_then(|o| o["commands"].as_array())
+                    .is_some_and(|c| c.iter().any(|c| c == command))
+            })
+    }
+
     /// The LSP version the hub has for a document (what the server last heard).
     pub fn document_version(&self, id: DocId) -> Option<i32> {
         let lsp = self.lsp.as_ref()?;

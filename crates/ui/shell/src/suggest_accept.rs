@@ -387,14 +387,10 @@ impl Workbench {
             });
             return;
         }
+        let executes = self.server_executes(id, &command.command);
         let Some(server) = self.server_for(id) else {
             return;
         };
-        let executes = server
-            .capabilities
-            .execute_command_provider
-            .as_ref()
-            .is_some_and(|p| p.commands.contains(&command.command));
         if executes {
             let request =
                 server

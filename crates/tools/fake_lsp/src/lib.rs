@@ -78,6 +78,15 @@ pub const SEMANTIC_TOKEN_TYPES: [&str; 5] =
     ["keyword", "function", "variable", "type", "parameter"];
 pub const SEMANTIC_TOKEN_MODIFIERS: [&str; 2] = ["declaration", "readonly"];
 const KEYWORDS: [&str; 5] = ["fn", "let", "type", "struct", "impl"];
+const EXECUTE_COMMANDS: [&str; 7] = [
+    "fake.applyEdit",
+    "fake.register",
+    "fake.unregister",
+    "fake.refreshInlayHints",
+    "fake.refreshCodeLenses",
+    "fake.refreshFoldingRanges",
+    "fake.fail",
+];
 const DEFINERS: [&str; 4] = ["fn", "let", "type", "struct"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,6 +102,9 @@ pub struct Options {
     /// `--no-code-lens-provider` and `--no-document-link-provider`: left out of the
     /// capabilities.
     pub no_code_lens_provider: bool,
+    /// `--dynamic-commands`: `executeCommandProvider` is left out of the capabilities and
+    /// registered (with the same commands) after `initialized`.
+    pub dynamic_commands: bool,
     pub no_document_link_provider: bool,
     /// `--no-folding-provider` and `--no-on-type-formatting`: left out of the capabilities.
     pub no_folding_provider: bool,
@@ -150,6 +162,7 @@ impl Options {
                 "--no-document-symbol-provider" => o.no_document_symbol_provider = true,
                 "--no-inlay-hint-provider" => o.no_inlay_hint_provider = true,
                 "--no-code-lens-provider" => o.no_code_lens_provider = true,
+                "--dynamic-commands" => o.dynamic_commands = true,
                 "--no-document-link-provider" => o.no_document_link_provider = true,
                 "--no-folding-provider" => o.no_folding_provider = true,
                 "--no-on-type-formatting" => o.no_on_type_formatting = true,
@@ -408,6 +421,15 @@ impl<W: Write> Server<W> {
                         json!({"registrations": [{"id": "fake-watch",
                             "method": "workspace/didChangeWatchedFiles",
                             "registerOptions": {"watchers": watchers}}]}),
+                        Pending::Registration,
+                    )?;
+                }
+                if self.options.dynamic_commands {
+                    self.request(
+                        "client/registerCapability",
+                        json!({"registrations": [{"id": "fake-commands",
+                            "method": "workspace/executeCommand",
+                            "registerOptions": {"commands": EXECUTE_COMMANDS}}]}),
                         Pending::Registration,
                     )?;
                 }
@@ -717,7 +739,11 @@ impl<W: Write> Server<W> {
                 "codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite", "source"],
                 "resolveProvider": true
             },
-            "executeCommandProvider": {"commands": ["fake.applyEdit", "fake.register", "fake.unregister", "fake.refreshInlayHints", "fake.refreshCodeLenses", "fake.refreshFoldingRanges", "fake.fail"]},
+            "executeCommandProvider": if self.options.dynamic_commands {
+                Value::Null
+            } else {
+                json!({"commands": EXECUTE_COMMANDS})
+            },
             "semanticTokensProvider": {
                 "legend": {"tokenTypes": SEMANTIC_TOKEN_TYPES, "tokenModifiers": SEMANTIC_TOKEN_MODIFIERS},
                 "full": {"delta": true}

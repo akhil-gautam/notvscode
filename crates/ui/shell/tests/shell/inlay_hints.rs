@@ -511,6 +511,21 @@ fn cmd_click_on_a_command_part_runs_the_servers_command(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_command_the_server_registered_runs_too(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--dynamic-commands"]);
+    let p = h.file("a.rs", "let x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    let at = point_of_part(&h, cx, 4, 6, 1);
+    click(&h, cx, at, CMD, 1);
+    until(cx, "the server's edit", |cx| {
+        h.text(cx).starts_with("// applied\n")
+    });
+}
+
+#[gpui::test]
 fn a_command_nobody_has_shows_an_error(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);
     let p = h.file("a.rs", "let bad = 1;\n");
