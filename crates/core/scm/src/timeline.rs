@@ -170,6 +170,15 @@ impl Repository {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
+    /// What `commit` is compared with: its first parent, or the empty tree for a root commit
+    /// (`getEmptyTree`, as the bundle's `git.viewCommit` does).
+    pub fn first_parent_or_empty(&self, commit: &str) -> Result<String, ScmError> {
+        match self.git(&["rev-parse", "--verify", "--quiet", &format!("{commit}^")]) {
+            Ok(out) if !out.is_empty() => Ok(String::from_utf8_lossy(&out).trim().to_string()),
+            _ => self.empty_tree(),
+        }
+    }
+
     /// `git show --textconv <rev>:<path>`: the file in a commit or tree; `None` when it is not
     /// there (a file the commit added, or deleted).
     pub fn show_at(&self, rev: &str, path: &Path) -> Result<Option<Vec<u8>>, ScmError> {

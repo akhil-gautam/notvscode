@@ -52,8 +52,8 @@ enum Line {
 struct StatusInfo {
     text: String,
     tooltip: String,
-    /// Where a click goes: the file and the commit that last changed the line.
-    open: Option<(PathBuf, String)>,
+    /// Where a click goes: the file, the commit that last changed the line and its subject.
+    open: Option<(PathBuf, String, String)>,
 }
 
 #[derive(PartialEq)]
@@ -414,25 +414,38 @@ impl Workbench {
     }
 
     /// `git.viewCommit` (the item's click): the file as the commit that last changed the line
-    /// left it, against the commit before.
+    /// left it, against the commit's first parent (the empty tree for a root commit), titled
+    /// `{hash} - {subject}`. The bundle opens the multi-diff of the whole commit; that waits
+    /// for the multi-diff carry.
     pub(crate) fn git_blame_open_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::diff_editor::{Change, Side};
-        let Some((file, hash)) = self.git_blame.status.as_ref().and_then(|s| s.open.clone()) else {
+        let Some((file, hash, subject)) =
+            self.git_blame.status.as_ref().and_then(|s| s.open.clone())
+        else {
             return;
         };
-        let name = file
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let short: String = hash.chars().take(8).collect();
-        let change = Change {
-            title: format!("{name} ({short})"),
-            head_path: file.clone(),
-            file,
-            original: Some(Side::Commit(format!("{hash}^"))),
-            modified: Side::Commit(hash),
-        };
-        self.open_change(change, nv_workspace::OpenMode::Preview, window, cx);
+        let short: String = hash
+            .chars()
+            .take(self.blame_settings().short_hash_length)
+            .collect();
+        let commit = hash.clone();
+        self.run_git_result(
+            None,
+            move |repo| repo.first_parent_or_empty(&commit),
+            move |wb, parent, window, cx| {
+                let Ok(parent) = parent else { return };
+                let change = Change {
+                    title: format!("{short} - {subject}"),
+                    head_path: file.clone(),
+                    file,
+                    original: Some(Side::Commit(parent)),
+                    modified: Side::Commit(hash),
+                };
+                wb.open_change(change, nv_workspace::OpenMode::Preview, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 }
 
@@ -498,18 +511,26 @@ fn status_info(
             let h = &blame.expect("a committed line has a blame").hunks[*i];
             StatusInfo {
                 text: format_template(template, h, short, now),
-                tooltip: format!(
-                    "{} <{}>, {}\n\n{}\n\n{}",
-                    h.author_name,
-                    h.author_email,
-                    format_template("${authorDateAgo}", h, short, now),
-                    h.summary,
-                    format_template("${hashShort}", h, short, now)
-                ),
-                open: Some((path.to_path_buf(), h.hash.clone())),
+                tooltip: hover_text(h, short, now),
+                open: Some((path.to_path_buf(), h.hash.clone(), h.summary.clone())),
             }
         }
     }
+}
+
+/// `getBlameInformationHover`, as far as plain text goes: the author, the relative and the
+/// long date, the full message and the short hash. The status bar tooltip and the
+/// annotation's hover are this one text.
+fn hover_text(h: &BlameHunk, short: usize, now: i64) -> String {
+    format!(
+        "{} <{}>, {} ({})\n\n{}\n\n{}",
+        h.author_name,
+        h.author_email,
+        format_template("${authorDateAgo}", h, short, now),
+        format_template("${authorDate}", h, short, now),
+        h.summary,
+        format_template("${hashShort}", h, short, now)
+    )
 }
 
 /// The annotation's text and hover for a line.
@@ -527,14 +548,7 @@ fn annotation(
             let h = &blame.expect("a committed line has a blame").hunks[*i];
             (
                 format_template(template, h, short, now),
-                Some(format!(
-                    "{}\n{} <{}>, {}\n\n{}",
-                    format_template("${hashShort}", h, short, now),
-                    h.author_name,
-                    h.author_email,
-                    format_template("${authorDateAgo}", h, short, now),
-                    h.summary
-                )),
+                Some(hover_text(h, short, now)),
             )
         }
     }
@@ -648,4 +662,40 @@ pub fn register_git_blame_commands(reg: &mut nv_command::Registry<crate::globals
         Some("Git"),
         |wb, w, cx| wb.git_blame_open_commit(w, cx),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tooltip_and_the_annotation_hover_are_one_text() {
+        let hunk = BlameHunk {
+            hash: "abcdef0123456789abcdef0123456789abcdef01".into(),
+            author_name: "Ann".into(),
+            author_email: "ann@example.com".into(),
+            author_time: 1_700_000_000,
+            summary: "Fix the thing".into(),
+            ranges: vec![0..1],
+        };
+        let blame = Blame {
+            index: BlameIndex::new(std::slice::from_ref(&hunk)),
+            hunks: vec![hunk],
+        };
+        let now = 1_700_000_100;
+        let line = Line::Committed(0);
+        let status = status_info(&line, Some(&blame), "${subject}", 7, now, "a.txt".as_ref());
+        let (_, hover) = annotation(&line, Some(&blame), "${subject}", 7, now);
+        let tip = status.tooltip;
+        assert_eq!(hover.as_deref(), Some(tip.as_str()));
+        assert!(tip.starts_with("Ann <ann@example.com>, "), "{tip}");
+        assert!(
+            tip.contains("Fix the thing") && tip.ends_with("abcdef0"),
+            "{tip}"
+        );
+        // The relative and the long date.
+        assert!(tip.contains("now") || tip.contains("ago"), "{tip}");
+        assert!(tip.contains("M)"), "{tip}");
+        assert_eq!(status.open.unwrap().2, "Fix the thing");
+    }
 }

@@ -479,3 +479,53 @@ fn each_whitespace_mode_keeps_its_own_blame(cx: &mut TestAppContext) {
     }
     assert_eq!(reads(&h, cx), 2);
 }
+
+fn tab_title(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.active_document()
+                .and_then(|d| d.diff.as_ref())
+                .map(|d| d.change.title.clone())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn opening_a_root_commit_compares_it_with_the_empty_tree(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "the first commit");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    cx.executor()
+        .advance_clock(nv_shell::quick_diff::QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+    let hash = git(&h.dir, &["rev-parse", "--short=7", "HEAD"]);
+    run(&h, cx, "git.viewCommit");
+    until(&h, cx, "the commit tab", |h, cx| tab_title(h, cx).is_some());
+    assert_eq!(
+        tab_title(&h, cx).unwrap(),
+        format!("{} - the first commit", hash.trim())
+    );
+    // Everything in it was added: the original side is empty.
+    until(&h, cx, "laid out", |h, cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_document()
+                    .and_then(|d| d.diff.as_ref())
+                    .is_some_and(|d| d.editor.read(cx).laid.base.is_some())
+            })
+            .unwrap()
+    });
+    let base = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            d.editor.read(cx).laid.base.clone().unwrap()
+        })
+        .unwrap();
+    assert_eq!(base.as_str(), "");
+}
