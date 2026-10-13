@@ -176,7 +176,10 @@ fn compile(q: &SearchQuery) -> Option<RegexSearch> {
     RegexSearch::new(&pattern(q)?).ok()
 }
 
-fn row_text(term: &alacritty_terminal::Term<crate::terminal::Listener>, line: i32) -> Option<String> {
+fn row_text(
+    term: &alacritty_terminal::Term<crate::terminal::Listener>,
+    line: i32,
+) -> Option<String> {
     let at = line - term.history_size() as i32;
     if at < term.topmost_line().0 || at > term.bottommost_line().0 {
         return None;
