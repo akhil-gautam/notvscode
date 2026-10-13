@@ -104,10 +104,23 @@ fn hints_appear_for_the_visible_range_only(cx: &mut TestAppContext) {
 }
 
 /// Let the request the laid-out viewport may cause (heard once, when the layout differs from
-/// the first hearing's) be answered, whether or not there is one.
-fn settle_requests(cx: &mut TestAppContext) {
-    std::thread::sleep(Duration::from_millis(200));
-    cx.run_until_parked();
+/// the first hearing's) go out and be answered, whether or not there is one: the clock moves
+/// until no request is out and no wait is running. Panics at the deadline.
+fn settle_requests(h: &Harness, cx: &mut TestAppContext) {
+    let mut idle = 0;
+    let mut steps = 0;
+    until(cx, "no request out", |cx| {
+        wait(cx, 5);
+        steps += 1;
+        assert!(steps < 2_000, "requests never settled");
+        let now = h
+            .window
+            .update(cx, |wb, _, _| wb.inlay_hints_idle())
+            .unwrap();
+        // Idle for a few polls in a row: nothing is about to be scheduled either.
+        idle = if now { idle + 1 } else { 0 };
+        idle >= 5
+    });
 }
 
 #[gpui::test]
@@ -119,7 +132,7 @@ fn scrolling_requests_the_new_range(cx: &mut TestAppContext) {
     until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
-    settle_requests(cx);
+    settle_requests(&h, cx);
     let before = requests(&h, cx).len();
     h.window
         .update(cx, |wb, _, cx| {
@@ -155,7 +168,7 @@ fn a_thirty_frame_scroll_is_heard_twice_at_most(cx: &mut TestAppContext) {
     until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
-    settle_requests(cx);
+    settle_requests(&h, cx);
     let reports = |h: &Harness, cx: &mut TestAppContext| {
         h.window.update(cx, |wb, _, _| wb.scroll_reports()).unwrap()
     };
@@ -229,7 +242,7 @@ fn typing_waits_before_asking_again(cx: &mut TestAppContext) {
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
-    settle_requests(cx);
+    settle_requests(&h, cx);
     let base = requests(&h, cx).len();
     set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
     cx.run_until_parked();
@@ -351,7 +364,7 @@ fn a_key_that_does_not_change_the_mode_redraws_nothing(cx: &mut TestAppContext) 
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     // The laid-out viewport is heard once after the first request: let that request finish.
     wait(cx, 700);
-    settle_requests(cx);
+    settle_requests(&h, cx);
     let generation = |h: &Harness, cx: &mut TestAppContext| {
         h.window
             .update(cx, |wb, _, cx| {
@@ -641,7 +654,7 @@ fn resting_on_a_hint_shows_its_tooltips_in_the_bundles_order(cx: &mut TestAppCon
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     // The laid-out viewport is heard once after the first request: let that request finish.
     wait(cx, 700);
-    settle_requests(cx);
+    settle_requests(&h, cx);
     let at = point_of_part(&h, cx, 15, 17, 1);
     let mut vcx = VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_move(at, None, Modifiers::none());
@@ -733,18 +746,24 @@ fn refreshes_while_a_request_is_due_do_not_push_it_back(cx: &mut TestAppContext)
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
+    // No request out and none due: what the layout caused is over.
+    settle_requests(&h, cx);
     let base = requests(&h, cx).len();
-    // A server in the middle of indexing refreshes every 10 ms. The first one is due at the
-    // wait (25 ms); the rest do not move it, so a request goes out within the storm.
-    for _ in 0..10 {
+    // A server in the middle of indexing refreshes every 10 ms, for three times the wait. The
+    // first refresh makes a request due after the wait; the rest must not move it.
+    let wait_ms = h
+        .window
+        .update(cx, |wb, _, _| wb.inlay_hints_wait())
+        .unwrap()
+        .as_millis() as u64;
+    for _ in 0..(3 * wait_ms / 10).max(10) {
         server_runs(&h, cx, "fake.refreshInlayHints", json!([]));
         cx.run_until_parked();
         wait(cx, 10);
     }
+    // The clock does not move now: the request went out inside the storm. A refresh that
+    // pushed it back would have it due only after the last refresh plus the wait.
     until(cx, "a request during the storm", |cx| {
-        // A request still out when the refreshes came is answered, then the one they asked for
-        // is due: the clock moves while this waits.
-        wait(cx, 30);
         requests(&h, cx).len() > base
     });
 }
@@ -874,7 +893,7 @@ fn the_timers_and_replies_that_find_the_app_busy_still_show_the_hints(cx: &mut T
     until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
     draw(&h, cx);
     wait(cx, 700);
-    settle_requests(cx);
+    settle_requests(&h, cx);
     // An edit: the request after the wait, and its reply, come due while the app is busy.
     set_text(&h, cx, "let a = 1;\nlet b = 2;\n");
     h.window

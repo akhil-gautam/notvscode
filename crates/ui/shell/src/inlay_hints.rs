@@ -83,6 +83,8 @@ struct DocHints {
     settings: Option<nv_settings::InlayHintsSettings>,
     /// A request is scheduled (a wait is running): a refresh does not start another.
     due: bool,
+    /// Requests sent whose replies have not come back.
+    in_flight: usize,
     /// Where the cursor was at the last edit, for [`CursorInfo`]'s window.
     cursor: Option<CursorInfo>,
 }
@@ -110,6 +112,7 @@ impl DocHints {
             shown: true,
             settings: None,
             due: false,
+            in_flight: 0,
             cursor: None,
         }
     }
@@ -458,6 +461,27 @@ impl Workbench {
         .detach();
     }
 
+    /// Whether no document has a request out or a wait running, for tests that settle before
+    /// they count.
+    #[doc(hidden)]
+    pub fn inlay_hints_idle(&self) -> bool {
+        self.inlay_hints
+            .docs
+            .values()
+            .all(|s| s.in_flight == 0 && !s.due)
+    }
+
+    /// The wait before the next request of the first document (the adaptive debounce), for
+    /// tests that run a storm of refreshes longer than it.
+    #[doc(hidden)]
+    pub fn inlay_hints_wait(&self) -> Duration {
+        self.inlay_hints
+            .docs
+            .values()
+            .next()
+            .map_or(Duration::ZERO, |s| s.debounce.delay())
+    }
+
     /// The editor scrolled or was resized: ask again after the wait.
     pub(crate) fn inlay_hints_scrolled(&mut self, id: DocId, cx: &mut Context<Self>) {
         let Some(state) = self.inlay_hints.docs.get(&id) else {
@@ -596,6 +620,7 @@ impl Workbench {
             return;
         };
         state.generation += 1;
+        state.in_flight += 1;
         let generation = state.generation;
         let started = Instant::now();
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
@@ -623,6 +648,7 @@ impl Workbench {
         let Some(state) = self.inlay_hints.docs.get_mut(&id) else {
             return;
         };
+        state.in_flight = state.in_flight.saturating_sub(1);
         // The wait follows how long the server takes, even for a reply that is dropped.
         state.debounce.record(took);
         if state.generation != generation {
