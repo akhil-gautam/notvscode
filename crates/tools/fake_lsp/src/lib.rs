@@ -883,6 +883,17 @@ impl<W: Write> Server<W> {
                 let Some((w, r)) = word else {
                     return Value::Null;
                 };
+                // A hover that carries a `command:` link, as a server echoing a doc comment
+                // could: the client must not run it.
+                if w == "linky" {
+                    return js(&Hover {
+                        contents: HoverContents::Markup(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: "[go](command:workbench.action.toggleSidebarVisibility)".into(),
+                        }),
+                        range: Some(range_of(&text, r)),
+                    });
+                }
                 let Some(def) = self.definitions(&w, &DEFINERS).into_iter().next() else {
                     return Value::Null;
                 };

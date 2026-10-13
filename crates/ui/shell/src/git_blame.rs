@@ -14,21 +14,27 @@ use crate::{
     quick_diff::{DocChanges, Locate},
     workbench::Workbench,
 };
-use gpui::{Context, Window};
+use gpui::{Context, EntityId, Window};
+use nv_command::{CommandId, CommandMeta};
 use nv_editor_view::{DecorationOwner, InjectSide, InjectStyle, InlineDecoration};
 use nv_scm::{
     BlameSettings,
     blame::{BlameHunk, BlameIndex, format_template},
+    timeline::LogEntry,
 };
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 const OWNER: DecorationOwner = DecorationOwner::GIT_BLAME;
 /// Files whose blame is kept (the extension keeps 100 per repository).
 const CACHE_FILES: usize = 100;
+/// Commits kept for hovers before the cache starts over.
+const COMMIT_CACHE: usize = 200;
 const NOT_COMMITTED: &str = "Not Committed Yet";
 const NOT_COMMITTED_STAGED: &str = "Not Committed Yet (Staged)";
 /// `margin: 0 0 0 50px` of the annotation, as the spaces that fill it.
@@ -49,6 +55,30 @@ enum Line {
     Staged,
 }
 
+/// The commands the hover's links run (`isTrusted.enabledCommands` of the bundle's hover).
+const HOVER_COMMANDS: [&str; 3] = [
+    "git.viewCommit",
+    "git.copyContentToClipboard",
+    "workbench.action.openSettings",
+];
+
+/// A rest on an annotation, waiting for the commit's log.
+struct HoverReq {
+    id: DocId,
+    view: gpui::Entity<nv_editor_view::EditorView>,
+    offset: usize,
+    epoch: u64,
+    short: usize,
+    hover: Hover,
+}
+
+/// The commit behind one annotation and the file it was read for.
+#[derive(Clone)]
+struct Hover {
+    hunk: BlameHunk,
+    file: PathBuf,
+}
+
 struct StatusInfo {
     text: String,
     tooltip: String,
@@ -59,6 +89,9 @@ struct StatusInfo {
 #[derive(PartialEq)]
 struct SyncKey {
     doc: DocId,
+    /// Focus moving between two views of one document with equal selections moves the
+    /// annotation.
+    view: EntityId,
     version: u64,
     selections: Vec<(usize, usize)>,
     changes_epoch: u64,
@@ -81,11 +114,25 @@ pub(crate) struct BlameState {
     status: Option<StatusInfo>,
     /// The document the annotation is on.
     decorated: Option<DocId>,
+    /// What each annotation says when hovered, in the order of the decorations.
+    hovers: Vec<Option<Hover>>,
+    /// Commits as the log read them for a hover (`None`: the log had none), by hash.
+    commits: HashMap<String, Option<LogEntry>>,
+    /// A hover's log is running.
+    log_inflight: bool,
+    /// The latest rest that came while a log ran: it goes when that one lands.
+    log_queued: Option<HoverReq>,
+    /// How many hover logs were started.
+    logs: u64,
     /// How many times `git blame` was started (it is never started for an edit).
     reads: u64,
     /// The changes of a working-tree diff tab's text against its index side, by tab and
     /// layout generation.
     diff_changes: Option<(DocId, u64, Arc<DocChanges>)>,
+    /// The tab and layout generation whose changes are being computed.
+    diff_pending: Option<(DocId, u64)>,
+    /// How many of those diffs were started.
+    diffs: u64,
 }
 
 impl BlameState {
@@ -108,6 +155,37 @@ impl Workbench {
     /// How many times `git blame` was started.
     pub fn git_blame_reads(&self) -> u64 {
         self.git_blame.reads
+    }
+
+    /// Bring the item and the annotation up to date as if nothing had been synced, for tests.
+    #[doc(hidden)]
+    pub fn git_blame_resync_for_test(&mut self, cx: &mut Context<Self>) {
+        self.git_blame.last = None;
+        self.git_blame_sync(cx);
+    }
+
+    /// How many `git log` reads annotation hovers started.
+    pub fn git_blame_logs(&self) -> u64 {
+        self.git_blame.logs
+    }
+
+    /// Hold the one hover log read open with no git call behind it (a rest meanwhile waits),
+    /// or release it: the rest that waited is served, as when the real read finishes. For tests.
+    #[doc(hidden)]
+    pub fn hold_blame_log_for_test(
+        &mut self,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if held {
+            self.git_blame.log_inflight = true;
+            return;
+        }
+        self.git_blame.log_inflight = false;
+        if let Some(next) = self.git_blame.log_queued.take() {
+            self.git_blame_hover_ready(next, window, cx);
+        }
     }
 
     fn blame_settings(&self) -> BlameSettings {
@@ -140,13 +218,14 @@ impl Workbench {
             self.git_blame.ignore_whitespace = settings.ignore_whitespace;
             self.git_blame.blames += 1;
         }
-        self.git_blame_diff_changes(cx);
+        self.git_blame_diff_changes(&settings, cx);
         let Some(target) = self.blame_target(&settings, cx) else {
             self.git_blame_clear(cx);
             return;
         };
         let key = SyncKey {
             doc: target.doc,
+            view: target.view,
             version: target.version,
             selections: target.selections.clone(),
             changes_epoch: self.quick_diffs.changes_epoch(),
@@ -204,36 +283,48 @@ impl Workbench {
                 ))
             })
             .flatten();
-        let decorations: Vec<InlineDecoration> = if settings.decoration_enabled && !hide {
-            let margin = "\u{a0}".repeat((MARGIN_PX / (target.font_size * 0.6)).ceil() as usize);
-            target
-                .rows
-                .iter()
-                .zip(&target.line_ends)
-                .filter_map(|(row, end)| {
-                    let line = line_of(*row)?;
-                    let (text, tooltip) = annotation(
-                        &line,
-                        blame.as_deref(),
-                        &settings.decoration_template,
-                        settings.short_hash_length,
-                        now,
-                    );
-                    Some(InlineDecoration {
-                        offset: *end,
-                        side: InjectSide::After,
-                        text: format!("{margin}{text}").into(),
-                        style: InjectStyle::Annotation,
-                        tooltip: tooltip
+        let (decorations, hovers): (Vec<InlineDecoration>, Vec<Option<Hover>>) =
+            if settings.decoration_enabled && !hide {
+                let margin =
+                    "\u{a0}".repeat((MARGIN_PX / (target.font_size * 0.6)).ceil() as usize);
+                target
+                    .rows
+                    .iter()
+                    .zip(&target.line_ends)
+                    .filter_map(|(row, end)| {
+                        let line = line_of(*row)?;
+                        let (text, hunk) = annotation(
+                            &line,
+                            blame.as_deref(),
+                            &settings.decoration_template,
+                            settings.short_hash_length,
+                            now,
+                        );
+                        let hover = hunk
                             .filter(|_| !settings.decoration_disable_hover)
-                            .map(Into::into),
-                        on_click: None,
+                            .map(|h| Hover {
+                                hunk: h.clone(),
+                                file: target.path.clone(),
+                            });
+                        Some((
+                            InlineDecoration {
+                                offset: *end,
+                                side: InjectSide::After,
+                                text: format!("{margin}{text}").into(),
+                                style: InjectStyle::Annotation,
+                                // A marker: the hover is built when the pointer rests (the shell
+                                // asks the commit's message and stat then).
+                                tooltip: hover.as_ref().map(|_| "blame".into()),
+                                on_click: None,
+                            },
+                            hover,
+                        ))
                     })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                    .unzip()
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        self.git_blame.hovers = hovers;
         self.git_blame_decorate(target.doc, decorations, cx);
     }
 
@@ -278,6 +369,7 @@ impl Workbench {
         }
         if self.git_blame.decorated == Some(id) {
             self.git_blame.decorated = None;
+            self.git_blame.hovers.clear();
         }
     }
 
@@ -339,6 +431,7 @@ impl Workbench {
         let language = editor.language().id;
         Some(Target {
             doc: doc.id,
+            view: doc.cursor_view().entity_id(),
             path,
             head,
             version: editor.version(),
@@ -356,13 +449,17 @@ impl Workbench {
     }
 
     /// Fill `diff_changes` for the active tab when it is an Index to working tree diff: the
-    /// changes of its text against the index side, from the layout (the tab has no quick diff).
-    fn git_blame_diff_changes(&mut self, cx: &Context<Self>) {
+    /// changes of its text against the index side (the tab has no quick diff). The diff runs
+    /// in the background, once per layout of the tab, and not at all while both blame
+    /// settings are off; until it lands the tab has no blame (the changes are never stale).
+    fn git_blame_diff_changes(&mut self, settings: &BlameSettings, cx: &mut Context<Self>) {
         let Some(d) = self
             .active_document()
             .filter(|d| d.diff.as_ref().is_some_and(is_working_diff))
+            .filter(|_| settings.status_bar_enabled || settings.decoration_enabled)
         else {
             self.git_blame.diff_changes = None;
+            self.git_blame.diff_pending = None;
             return;
         };
         let (id, de) = (d.id, d.diff.as_ref().expect("checked").editor.read(cx));
@@ -372,23 +469,49 @@ impl Workbench {
             .diff_changes
             .as_ref()
             .is_some_and(|(i, g, _)| *i == id && *g == generation)
+            || self.git_blame.diff_pending == Some((id, generation))
         {
             return;
         }
-        let changes = match (&de.laid.base, &de.laid.modified_source) {
-            (Some(base), Some(working)) => Some(Arc::new(DocChanges {
+        self.git_blame.diff_changes = None;
+        let (Some(base), Some(working)) = (de.laid.base.clone(), de.laid.modified_source.clone())
+        else {
+            self.git_blame.diff_pending = None;
+            return;
+        };
+        self.git_blame.diff_pending = Some((id, generation));
+        self.git_blame.diffs += 1;
+        let task = cx.background_executor().spawn(async move {
+            Arc::new(DocChanges {
                 version: generation,
                 index_text: None,
                 index: Some(crate::quick_diff::LineMap::new(nv_scm::diff::diff(
-                    base,
-                    working,
+                    &base,
+                    &working,
                     nv_scm::diff::DiffOptions::default(),
                 ))),
                 head: None,
-            })),
-            _ => None,
-        };
-        self.git_blame.diff_changes = changes.map(|c| (id, generation, c));
+            })
+        });
+        cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+            let changes = task.await;
+            let _ = this.update(cx, |wb, cx| {
+                // The tab moved on (another layout, another tab, blame off): this is stale.
+                if wb.git_blame.diff_pending != Some((id, generation)) {
+                    return;
+                }
+                wb.git_blame.diff_pending = None;
+                wb.git_blame.diff_changes = Some((id, generation, changes));
+                wb.git_blame.blames += 1;
+                wb.git_blame_sync(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// How many diffs of a working-tree tab's text blame started.
+    pub fn git_blame_diffs(&self) -> u64 {
+        self.git_blame.diffs
     }
 
     /// The modified side of an Index to working tree diff tab is the file as it is: blame
@@ -435,6 +558,7 @@ impl Workbench {
         let language = editor.language().id;
         Some(Target {
             doc: doc.id,
+            view: de.modified.entity_id(),
             path: d.change.file.clone(),
             head,
             version: generation,
@@ -521,14 +645,146 @@ impl Workbench {
         let _ = self.write_setting(Scope::User, &change, DirtyPolicy::Refuse, window, cx);
     }
 
+    /// The pointer rests on an annotation: its hover is the commit's markdown (the log gives
+    /// the whole message and the line totals), shown after `editor.hover.delay`. `false` when
+    /// the item is not an annotation.
+    pub(crate) fn git_blame_hover(
+        &mut self,
+        id: DocId,
+        from: EntityId,
+        item: Option<(DecorationOwner, usize)>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((owner, index)) = item else {
+            return false;
+        };
+        if owner != OWNER {
+            return false;
+        }
+        let Some(hover) = self.git_blame.hovers.get(index).cloned().flatten() else {
+            self.hover_new_wait();
+            return true;
+        };
+        let Some(view) = self.doc(id).and_then(|d| d.view_by_id(from)).cloned() else {
+            return true;
+        };
+        let language = view.read(cx).editor().language().id;
+        let delay = Duration::from_millis(self.settings.for_language(language).editor.hover.delay);
+        let short = self.blame_settings().short_hash_length;
+        let epoch = self.hover_new_wait();
+        let req = HoverReq {
+            id,
+            view,
+            offset,
+            epoch,
+            short,
+            hover,
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            crate::documents::update_workbench(&this, cx, move |wb, window, cx| {
+                wb.git_blame_hover_ready(req, window, cx)
+            })
+            .await;
+        })
+        .detach();
+        true
+    }
+
+    /// The pointer has rested: show the commit's hover. The log (message and line totals) runs
+    /// in the background without a status refresh, one at a time and kept per commit; a rest
+    /// on another commit while one runs waits its turn (only the latest waits), and until the
+    /// log is there the blame's subject stands for the message.
+    fn git_blame_hover_ready(
+        &mut self,
+        req: HoverReq,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.hover_wait_is_current(req.epoch) {
+            return;
+        }
+        let hash = req.hover.hunk.hash.clone();
+        if let Some(entry) = self.git_blame.commits.get(&hash).cloned() {
+            return self.git_blame_hover_show(req, entry.as_ref(), cx);
+        }
+        if !self.git_allowed() || self.scm.repository().is_none() {
+            return self.git_blame_hover_show(req, None, cx);
+        }
+        if self.git_blame.log_inflight {
+            self.git_blame.log_queued = Some(req);
+            return;
+        }
+        self.git_blame.log_inflight = true;
+        self.git_blame.logs += 1;
+        let want = hash.clone();
+        self.run_git_read(
+            move |repo| repo.commit_by_hash(&want),
+            move |wb, log, window, cx| {
+                wb.git_blame.log_inflight = false;
+                let entry = log.ok().flatten();
+                if wb.git_blame.commits.len() >= COMMIT_CACHE {
+                    wb.git_blame.commits.clear();
+                }
+                wb.git_blame.commits.insert(hash, entry.clone());
+                // The pointer may have moved on meanwhile: the entry is kept, not shown.
+                if wb.hover_wait_is_current(req.epoch) {
+                    wb.git_blame_hover_show(req, entry.as_ref(), cx);
+                }
+                if let Some(next) = wb.git_blame.log_queued.take() {
+                    wb.git_blame_hover_ready(next, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn git_blame_hover_show(
+        &mut self,
+        req: HoverReq,
+        entry: Option<&LogEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        let md = hover_markdown(&req.hover.hunk, entry, req.short, now_seconds());
+        // Trusted for these three commands and no other; what the commit message says is
+        // escaped as well, so it can never make a link.
+        let row = crate::hover::HoverRow {
+            text: md,
+            markdown: true,
+            trust: crate::markdown_view::LinkTrust::commands(&HOVER_COMMANDS),
+        };
+        self.hover_show_text(req.id, req.view, req.offset, vec![row], cx);
+    }
+
     /// `git.viewCommit` (the item's click): the file as the commit that last changed the line
     /// left it, against the commit's first parent (the empty tree for a root commit), titled
     /// `{hash} - {subject}`. The bundle opens the multi-diff of the whole commit; that waits
     /// for the multi-diff carry.
-    pub(crate) fn git_blame_open_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn git_blame_open_commit(
+        &mut self,
+        hash: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::diff_editor::{Change, Side};
+        // A hover's link names its commit; the item's click is the first cursor's line.
+        let named = hash.as_ref().and_then(|hash| {
+            self.git_blame
+                .hovers
+                .iter()
+                .flatten()
+                .find(|h| h.hunk.hash == *hash)
+                .map(|h| (h.file.clone(), hash.clone(), h.hunk.summary.clone()))
+        });
+        // A hash that no annotation of the editor has is not a commit of ours: nothing opens.
+        if hash.is_some() && named.is_none() {
+            return;
+        }
         let Some((file, hash, subject)) =
-            self.git_blame.status.as_ref().and_then(|s| s.open.clone())
+            named.or_else(|| self.git_blame.status.as_ref().and_then(|s| s.open.clone()))
         else {
             return;
         };
@@ -537,8 +793,7 @@ impl Workbench {
             .take(self.blame_settings().short_hash_length)
             .collect();
         let commit = hash.clone();
-        self.run_git_result(
-            None,
+        self.run_git_read(
             move |repo| repo.first_parent_or_empty(&commit),
             move |wb, parent, window, cx| {
                 let Ok(parent) = parent else { return };
@@ -564,6 +819,8 @@ fn is_working_diff(d: &crate::diff_editor::DiffDoc) -> bool {
 
 struct Target {
     doc: DocId,
+    /// The view the selections and the annotation are of (the cursor view of a file).
+    view: EntityId,
     path: PathBuf,
     head: String,
     version: u64,
@@ -634,9 +891,9 @@ fn status_info(
     }
 }
 
-/// `getBlameInformationHover`, as far as plain text goes: the author, the relative and the
-/// long date, the full message and the short hash. The status bar tooltip and the
-/// annotation's hover are this one text.
+/// The status bar item's tooltip as plain text (the bundle's is the same markdown as the
+/// annotation's hover; the status bar shows plain text only): the author, the relative and
+/// the long date, the subject and the short hash.
 fn hover_text(h: &BlameHunk, short: usize, now: i64) -> String {
     format!(
         "{} <{}>, {} ({})\n\n{}\n\n{}",
@@ -649,25 +906,152 @@ fn hover_text(h: &BlameHunk, short: usize, now: i64) -> String {
     )
 }
 
-/// The annotation's text and hover for a line.
-fn annotation(
+/// The annotation's text and the commit it hovers for a line.
+fn annotation<'a>(
     line: &Line,
-    blame: Option<&Blame>,
+    blame: Option<&'a Blame>,
     template: &str,
     short: usize,
     now: i64,
-) -> (String, Option<String>) {
+) -> (String, Option<&'a BlameHunk>) {
     match line {
         Line::NotCommitted => (NOT_COMMITTED.to_string(), None),
         Line::Staged => (NOT_COMMITTED_STAGED.to_string(), None),
         Line::Committed(i) => {
             let h = &blame.expect("a committed line has a blame").hunks[*i];
-            (
-                format_template(template, h, short, now),
-                Some(hover_text(h, short, now)),
-            )
+            (format_template(template, h, short, now), Some(h))
         }
     }
+}
+
+/// `encodeURIComponent`.
+fn encode_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `appendText`: the characters markdown would take as syntax, escaped.
+fn escape_markdown(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if "\\`*_{}[]()#+-!~<>&|".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The `Co-authored-by:` trailers of a message, as (name, email): any line, any case
+/// (the bundle's `/^Co-authored-by:\s*(.+?)\s*<(.+?)>/gim`).
+fn co_authors(message: &str) -> Vec<(String, String)> {
+    const KEY: &str = "co-authored-by:";
+    message
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let head = l.get(..KEY.len())?;
+            if !head.eq_ignore_ascii_case(KEY) {
+                return None;
+            }
+            let (name, email) = l[KEY.len()..].trim().rsplit_once('<')?;
+            let email = email.trim_end().strip_suffix('>')?;
+            Some((name.trim().to_string(), email.to_string()))
+        })
+        .collect()
+}
+
+/// `mailto:` for a link: the characters that would end or break the markdown destination are
+/// percent-encoded (an address is data, never markup).
+fn mailto(email: &str) -> String {
+    let mut out = String::from("mailto:");
+    for b in email.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'@+".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `getBlameInformationHover` (GE 742450) as markdown: the author, the relative and the long
+/// date, the co-authors, the whole message, the commit's line totals and the Open Commit,
+/// Copy Commit Hash and Open Settings links. `entry` is the commit as the log reads it (its
+/// message and stat); without it the blame's subject stands for the message. Not built: the
+/// avatar, and the codicons before the author, the date and the links (the markdown view has
+/// no icon syntax), so the links are words.
+fn hover_markdown(h: &BlameHunk, entry: Option<&LogEntry>, short: usize, now: i64) -> String {
+    let mut md = format!(
+        "[**{}**]({}), {} ({})\n\n",
+        escape_markdown(&h.author_name),
+        mailto(&h.author_email),
+        escape_markdown(&format_template("${authorDateAgo}", h, short, now)),
+        escape_markdown(&format_template("${authorDate}", h, short, now)),
+    );
+    let message = entry.map_or(h.summary.as_str(), |e| e.message.as_str());
+    for (name, email) in co_authors(message) {
+        md.push_str(&format!(
+            "[**{}**]({}) _(Co-author)_\n\n",
+            escape_markdown(&name),
+            mailto(&email)
+        ));
+    }
+    // The message is text, never markup: each line escaped, a line break a paragraph break.
+    md.push_str(
+        &message
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .split('\n')
+            .map(escape_markdown)
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    );
+    md.push_str("\n\n---\n\n");
+    if let Some(stat) = entry.and_then(|e| e.short_stat) {
+        let plural = |n: u32, one: &str, many: &str| {
+            if n == 1 {
+                one.to_string()
+            } else {
+                many.to_string()
+            }
+        };
+        let mut parts = vec![format!(
+            "{} {}",
+            stat.files,
+            plural(stat.files, "file changed", "files changed")
+        )];
+        if stat.insertions > 0 {
+            parts.push(format!(
+                "{} {}(+)",
+                stat.insertions,
+                plural(stat.insertions, "insertion", "insertions")
+            ));
+        }
+        if stat.deletions > 0 {
+            parts.push(format!(
+                "{} {}(-)",
+                stat.deletions,
+                plural(stat.deletions, "deletion", "deletions")
+            ));
+        }
+        md.push_str(&parts.join(", "));
+        md.push_str("\n\n---\n\n");
+    }
+    let hash = encode_component(&format!("[\"{}\"]", h.hash));
+    let shown: String = h.hash.chars().take(short).collect();
+    md.push_str(&format!(
+        "[{shown}](command:git.viewCommit?{hash} \"Open Commit\") [Copy](command:git.copyContentToClipboard?{hash} \"Copy Commit Hash\") | [Settings](command:workbench.action.openSettings?{} \"Open Settings\")",
+        encode_component("[\"git.blame\"]")
+    ));
+    md
 }
 
 /// `COMMANDS`' palette gates: the git extension's `commandPalette` conditions.
@@ -701,6 +1085,11 @@ pub const COMMANDS: &[(&str, &str, Option<&str>)] = &[
         None,
     ),
     ("git.viewCommit", "Open Commit", Some("false")),
+    (
+        "git.copyContentToClipboard",
+        "Copy Commit Hash",
+        Some("false"),
+    ),
 ];
 
 /// The condition of a gate; the toggles have no `commandPalette` entry and are always listed.
@@ -771,13 +1160,33 @@ pub fn register_git_blame_commands(reg: &mut nv_command::Registry<crate::globals
         Some("Git"),
         |wb, w, cx| wb.git_blame_toggle("git.blame.editorDecoration.enabled", w, cx),
     );
-    register(
-        reg,
-        "git.viewCommit",
-        "Open Commit",
-        Some("Git"),
-        |wb, w, cx| wb.git_blame_open_commit(w, cx),
-    );
+    // The hover's links carry the commit: `["<hash>"]` (the bundle's arguments are the
+    // repository, the hash and the repository again, and only the first one reaches a handler).
+    reg.register(
+        CommandMeta {
+            id: CommandId("git.viewCommit"),
+            title: "Open Commit",
+            category: Some("Git"),
+        },
+        Rc::new(|args, _window, cx| {
+            let hash = args.0.as_str().map(str::to_string);
+            Workbench::update_active(cx, move |wb, w, cx| wb.git_blame_open_commit(hash, w, cx));
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        CommandMeta {
+            id: CommandId("git.copyContentToClipboard"),
+            title: "Copy Commit Hash",
+            category: Some("Git"),
+        },
+        Rc::new(|args, _window, cx| {
+            if let Some(text) = args.0.as_str() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+            }
+        }),
+    )
+    .expect("unique");
 }
 
 #[cfg(test)]
@@ -785,16 +1194,20 @@ pub fn register_git_blame_commands(reg: &mut nv_command::Registry<crate::globals
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_tooltip_and_the_annotation_hover_are_one_text() {
-        let hunk = BlameHunk {
+    fn hunk() -> BlameHunk {
+        BlameHunk {
             hash: "abcdef0123456789abcdef0123456789abcdef01".into(),
-            author_name: "Ann".into(),
+            author_name: "Ann *B*".into(),
             author_email: "ann@example.com".into(),
             author_time: 1_700_000_000,
             summary: "Fix the thing".into(),
             ranges: vec![0..1],
-        };
+        }
+    }
+
+    #[test]
+    fn the_status_tooltip_is_plain_text_and_the_open_target_is_the_commit() {
+        let hunk = hunk();
         let blame = Blame {
             index: BlameIndex::new(std::slice::from_ref(&hunk)),
             hunks: vec![hunk],
@@ -802,17 +1215,103 @@ mod tests {
         let now = 1_700_000_100;
         let line = Line::Committed(0);
         let status = status_info(&line, Some(&blame), "${subject}", 7, now, "a".as_ref());
-        let (_, hover) = annotation(&line, Some(&blame), "${subject}", 7, now);
         let tip = status.tooltip;
-        assert_eq!(hover.as_deref(), Some(tip.as_str()));
-        assert!(tip.starts_with("Ann <ann@example.com>, "), "{tip}");
+        assert!(tip.starts_with("Ann *B* <ann@example.com>, "), "{tip}");
         assert!(
             tip.contains("Fix the thing") && tip.ends_with("abcdef0"),
             "{tip}"
         );
-        // The relative and the long date.
-        assert!(tip.contains("now") || tip.contains("ago"), "{tip}");
-        assert!(tip.contains("M)"), "{tip}");
         assert_eq!(status.open.unwrap().2, "Fix the thing");
+        let (_, hunk) = annotation(&line, Some(&blame), "${subject}", 7, now);
+        assert_eq!(hunk.unwrap().summary, "Fix the thing");
+    }
+
+    #[test]
+    fn the_hover_is_markdown_with_the_commands_links() {
+        let h = hunk();
+        let entry = LogEntry {
+            hash: h.hash.clone(),
+            author_name: h.author_name.clone(),
+            author_email: h.author_email.clone(),
+            author_date: h.author_time,
+            commit_date: h.author_time,
+            parents: Vec::new(),
+            refs: String::new(),
+            message: "Fix the thing\n\nBody ![x](y)\n\nCo-authored-by: Bob <bob@example.com>"
+                .into(),
+            short_stat: Some(nv_scm::timeline::ShortStat {
+                files: 2,
+                insertions: 1,
+                deletions: 3,
+            }),
+        };
+        let md = hover_markdown(&h, Some(&entry), 7, 1_700_000_100);
+        assert!(
+            md.starts_with("[**Ann \\*B\\***](mailto:ann@example.com), "),
+            "{md}"
+        );
+        assert!(
+            md.contains("[**Bob**](mailto:bob@example.com) _(Co-author)_"),
+            "{md}"
+        );
+        // Blank lines of the message are paragraph breaks: its lines stay apart, escaped.
+        assert!(md.contains("Fix the thing\n"), "{md}");
+        assert!(md.contains("Body \\!\\[x\\]\\(y\\)"), "{md}");
+        assert!(
+            md.contains("2 files changed, 1 insertion(+), 3 deletions(-)"),
+            "{md}"
+        );
+        let hash = "%5B%22abcdef0123456789abcdef0123456789abcdef01%22%5D";
+        assert!(
+            md.contains(&format!(
+                "[abcdef0](command:git.viewCommit?{hash} \"Open Commit\")"
+            )),
+            "{md}"
+        );
+        assert!(
+            md.contains(&format!(
+                "(command:git.copyContentToClipboard?{hash} \"Copy Commit Hash\")"
+            )),
+            "{md}"
+        );
+        assert!(
+            md.ends_with(
+                "(command:workbench.action.openSettings?%5B%22git.blame%22%5D \"Open Settings\")"
+            ),
+            "{md}"
+        );
+        // Without the log: the subject stands for the message and there is no stat.
+        let md = hover_markdown(&h, None, 7, 1_700_000_100);
+        assert!(md.contains("Fix the thing\n\n---\n\n[abcdef0]"), "{md}");
+    }
+
+    #[test]
+    fn a_commit_message_cannot_make_a_link_or_a_co_author_of_another_case() {
+        let mut h = hunk();
+        h.author_email = "a)b@example.com".into();
+        let entry = LogEntry {
+            hash: h.hash.clone(),
+            author_name: h.author_name.clone(),
+            author_email: "a)b@example.com".into(),
+            author_date: h.author_time,
+            commit_date: h.author_time,
+            parents: Vec::new(),
+            refs: String::new(),
+            message: "[x](command:workbench.action.terminal.sendSequence?%7B%7D) \
+                      <command:workbench.action.reloadWindow>\nCO-AUTHORED-BY: Eve <eve@example.com>"
+                .into(),
+            short_stat: None,
+        };
+        let md = hover_markdown(&h, Some(&entry), 7, 1_700_000_100);
+        // Only the three links of ours are command links.
+        assert_eq!(md.matches("](command:").count(), 3, "{md}");
+        assert!(!md.replace("\\<", "").contains("<command:"), "{md}");
+        // The address cannot end its own link.
+        assert!(md.contains("(mailto:a%29b@example.com)"), "{md}");
+        // `CO-AUTHORED-BY:` on a line of its own is a co-author too.
+        assert!(
+            md.contains("[**Eve**](mailto:eve@example.com) _(Co-author)_"),
+            "{md}"
+        );
     }
 }

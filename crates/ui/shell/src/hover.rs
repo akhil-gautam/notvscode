@@ -25,6 +25,14 @@ use nv_lsp::lsp::{
 };
 use std::{ops::Range, time::Duration};
 
+/// One row of a text hover: its text, whether it is markdown, and what its `command:` links
+/// may run.
+pub(crate) struct HoverRow {
+    pub(crate) text: String,
+    pub(crate) markdown: bool,
+    pub(crate) trust: markdown_view::LinkTrust,
+}
+
 /// The hover's content widget id.
 pub(crate) const HOVER_WIDGET: &str = "editor.contrib.resizableContentHoverWidget";
 /// `cornerRadius.large`.
@@ -58,6 +66,17 @@ pub struct HoverWidget {
 impl HoverWidget {
     pub fn parts(&self) -> &[HoverPart] {
         &self.parts
+    }
+
+    /// Every link of the markdown rows with its row's trust (for tests).
+    pub fn links(&self) -> Vec<(String, markdown_view::LinkTrust)> {
+        self.parts
+            .iter()
+            .flat_map(|p| match p {
+                HoverPart::Markdown(nodes) => markdown_view::links(nodes),
+                HoverPart::Marker { .. } => Vec::new(),
+            })
+            .collect()
     }
 
     /// The text of every row, a line each (for tests).
@@ -407,13 +426,15 @@ impl Workbench {
         self.hover.epoch == epoch
     }
 
-    /// Show text rows (markdown or plain text) at `offset`: an inlay hint's tooltips.
+    /// Show text rows (markdown or plain text) at `offset`: an inlay hint's tooltips, the git
+    /// blame. Each row carries its own trust: its `command:` links work as
+    /// `MarkdownString.isTrusted` says.
     pub(crate) fn hover_show_text(
         &mut self,
         id: DocId,
         view: Entity<EditorView>,
         offset: usize,
-        rows: Vec<(String, bool)>,
+        rows: Vec<HoverRow>,
         cx: &mut Context<Self>,
     ) {
         let editor_style = view.read(cx).zoomed_style(cx);
@@ -429,20 +450,21 @@ impl Workbench {
             tokens: editor_style.tokens.clone(),
         };
         let mut parts = Vec::new();
-        for (text, markdown) in rows {
+        for row in rows {
             let content = HoverContents::Markup(MarkupContent {
-                kind: if markdown {
+                kind: if row.markdown {
                     MarkupKind::Markdown
                 } else {
                     MarkupKind::PlainText
                 },
-                value: text,
+                value: row.text,
             });
             for blocks in nv_lsp::markdown::hover_contents(&content) {
-                parts.push(HoverPart::Markdown(markdown_view::build(
+                parts.push(HoverPart::Markdown(markdown_view::build_trusted(
                     &blocks,
                     &style,
                     &self.languages,
+                    row.trust.clone(),
                 )));
             }
         }

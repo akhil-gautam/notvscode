@@ -383,6 +383,18 @@ impl Workbench {
         .detach();
     }
 
+    /// [`run_command_link`](Self::run_command_link), as a hover's link runs it once the text
+    /// let it through (the markdown layer decides which links are live), for tests.
+    #[doc(hidden)]
+    pub fn run_command_link_for_test(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_command_link(target, window, cx);
+    }
+
     /// A `command:` link of a hover or tooltip: opened for the active document.
     pub(crate) fn run_command_link(
         &mut self,

@@ -268,6 +268,93 @@ fn fenced_code_is_highlighted_by_its_language() {
     );
 }
 
+#[test]
+fn command_links_follow_the_trust_of_the_text() {
+    use nv_lsp::markdown::parse;
+    use nv_shell::markdown_view::{LinkTrust, MarkdownStyle, Node, build, build_trusted};
+    let style = MarkdownStyle {
+        ui_font: "UI".into(),
+        code_font: "Mono".into(),
+        font_size: 12.0,
+        line_height: 18.0,
+        foreground: gpui::Hsla::white(),
+        link: gpui::Hsla::blue(),
+        code_background: gpui::Hsla::black(),
+        tokens: Vec::new(),
+    };
+    let languages = nv_syntax::LanguageRegistry::builtin();
+    let md = "[a](command:workbench.action.terminal.sendSequence?%7B%22text%22%3A%22x%22%7D) \
+              [b](command:git.viewCommit?%5B%22abc%22%5D) [c](https://example.com)";
+    let targets = |nodes: &[Node]| {
+        nv_shell::markdown_view::links(nodes)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect::<Vec<_>>()
+    };
+    // Untrusted text (an LSP hover, a documentation popup): only the web link is a link, and
+    // no command target survives.
+    let nodes = build(&parse(md), &style, &languages);
+    assert_eq!(targets(&nodes), ["https://example.com"]);
+    // The text of a link that is not live is still shown, as text.
+    match &nodes[0] {
+        Node::Text { text, .. } => assert!(text.starts_with("a b c"), "{text}"),
+        other => panic!("not text: {other:?}"),
+    }
+    // A list of commands keeps the links; the click is what checks the id.
+    let nodes = build_trusted(
+        &parse(md),
+        &style,
+        &languages,
+        LinkTrust::commands(&["git.viewCommit"]),
+    );
+    assert_eq!(targets(&nodes).len(), 3);
+    // Full trust keeps them all.
+    let nodes = build_trusted(&parse(md), &style, &languages, LinkTrust::All);
+    assert_eq!(targets(&nodes).len(), 3);
+}
+
+#[gpui::test]
+fn a_command_link_in_a_servers_hover_is_text_and_does_nothing(cx: &mut TestAppContext) {
+    use nv_shell::markdown_view::LinkTrust;
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn linky() {}\nlinky();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    hover_at(&h, cx, 16);
+    wait(cx, 300);
+    shown(&h, cx);
+    let rows = text(&h, cx).unwrap();
+    assert_eq!(rows, vec!["go".to_string()], "the label is plain text");
+    let links = h
+        .window
+        .update(cx, |wb, _, cx| wb.hover_widget().unwrap().read(cx).links())
+        .unwrap();
+    assert!(links.is_empty(), "no link to click: {links:?}");
+    // Whatever reached the click handler under the hover's trust does nothing.
+    let spy = "command:workbench.action.toggleSidebarVisibility";
+    let visible = |h: &Harness, cx: &mut TestAppContext| {
+        h.window.update(cx, |wb, _, _| wb.sidebar_visible).unwrap()
+    };
+    let click = |h: &Harness, cx: &mut TestAppContext, trust: &LinkTrust| {
+        let mut vcx = VisualTestContext::from_window(h.any, cx);
+        vcx.update(|window, cx| {
+            nv_shell::markdown_view::click_link_for_test(spy, trust, window, cx)
+        });
+        vcx.run_until_parked();
+    };
+    let before = visible(&h, cx);
+    click(&h, cx, &LinkTrust::None);
+    assert_eq!(visible(&h, cx), before, "an untrusted command ran");
+    assert!(
+        !server_log(&h, cx)
+            .iter()
+            .any(|l| l.starts_with("workspace/executeCommand"))
+    );
+    // Control: the spy is a real command, and full trust runs it.
+    click(&h, cx, &LinkTrust::All);
+    assert_ne!(visible(&h, cx), before);
+}
+
 #[gpui::test]
 fn the_empty_space_right_of_a_line_has_no_hover(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);

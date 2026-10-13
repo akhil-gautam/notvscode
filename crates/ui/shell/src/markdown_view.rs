@@ -37,6 +37,8 @@ pub enum Node {
         links: Vec<(Range<usize>, String)>,
         /// A heading's level.
         heading: Option<u8>,
+        /// What a `command:` link of this text may run.
+        trust: LinkTrust,
     },
     Code {
         text: SharedString,
@@ -50,13 +52,46 @@ pub enum Node {
     Rule,
 }
 
-/// Lay out `blocks`; fenced code is highlighted by `languages`.
+/// What the `command:` links of a text may run (VS Code's `MarkdownString.isTrusted`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkTrust {
+    /// Untrusted (`isTrusted: false`, the default for a server's text): a `command:` link is
+    /// not a link, its label is plain text.
+    None,
+    /// `isTrusted: { enabledCommands }`: the link is shown, and a click on a command not in
+    /// the list does nothing.
+    Commands(std::sync::Arc<Vec<String>>),
+    /// `isTrusted: true`: any command.
+    All,
+}
+
+impl LinkTrust {
+    /// Trust for exactly the commands `ids`.
+    pub fn commands(ids: &[&str]) -> LinkTrust {
+        LinkTrust::Commands(std::sync::Arc::new(
+            ids.iter().map(|s| s.to_string()).collect(),
+        ))
+    }
+}
+
+/// Lay out `blocks` as untrusted text (`isTrusted: false`, the default): a `command:` link is
+/// plain text. Fenced code is highlighted by `languages`.
 pub fn build(blocks: &[Block], style: &MarkdownStyle, languages: &LanguageRegistry) -> Vec<Node> {
+    build_trusted(blocks, style, languages, LinkTrust::None)
+}
+
+/// [`build`] for text whose `command:` links work as `trust` says.
+pub fn build_trusted(
+    blocks: &[Block],
+    style: &MarkdownStyle,
+    languages: &LanguageRegistry,
+    trust: LinkTrust,
+) -> Vec<Node> {
     blocks
         .iter()
         .map(|b| match b {
-            Block::Paragraph(inlines) => text_node(inlines, None, style),
-            Block::Heading(level, inlines) => text_node(inlines, Some(*level), style),
+            Block::Paragraph(inlines) => text_node(inlines, None, style, &trust),
+            Block::Heading(level, inlines) => text_node(inlines, Some(*level), style, &trust),
             Block::Code { language, text } => {
                 code_node(language.as_deref(), text, style, languages)
             }
@@ -64,10 +99,12 @@ pub fn build(blocks: &[Block], style: &MarkdownStyle, languages: &LanguageRegist
                 start: *start,
                 items: items
                     .iter()
-                    .map(|item| build(item, style, languages))
+                    .map(|item| build_trusted(item, style, languages, trust.clone()))
                     .collect(),
             },
-            Block::Quote(blocks) => Node::Quote(build(blocks, style, languages)),
+            Block::Quote(blocks) => {
+                Node::Quote(build_trusted(blocks, style, languages, trust.clone()))
+            }
             Block::Rule => Node::Rule,
         })
         .collect()
@@ -81,7 +118,12 @@ struct Emphasis {
     link: bool,
 }
 
-fn text_node(inlines: &[Inline], heading: Option<u8>, style: &MarkdownStyle) -> Node {
+fn text_node(
+    inlines: &[Inline],
+    heading: Option<u8>,
+    style: &MarkdownStyle,
+    trust: &LinkTrust,
+) -> Node {
     let mut text = String::new();
     let mut runs = Vec::new();
     let mut links = Vec::new();
@@ -89,12 +131,15 @@ fn text_node(inlines: &[Inline], heading: Option<u8>, style: &MarkdownStyle) -> 
         strong: heading.is_some(),
         ..Emphasis::default()
     };
-    push_inlines(inlines, base, style, &mut text, &mut runs, &mut links);
+    push_inlines(
+        inlines, base, style, trust, &mut text, &mut runs, &mut links,
+    );
     Node::Text {
         text: text.into(),
         runs,
         links,
         heading,
+        trust: trust.clone(),
     }
 }
 
@@ -102,6 +147,7 @@ fn push_inlines(
     inlines: &[Inline],
     em: Emphasis,
     style: &MarkdownStyle,
+    trust: &LinkTrust,
     text: &mut String,
     runs: &mut Vec<TextRun>,
     links: &mut Vec<(Range<usize>, String)>,
@@ -133,6 +179,7 @@ fn push_inlines(
                 inner,
                 Emphasis { strong: true, ..em },
                 style,
+                trust,
                 text,
                 runs,
                 links,
@@ -141,6 +188,7 @@ fn push_inlines(
                 inner,
                 Emphasis { italic: true, ..em },
                 style,
+                trust,
                 text,
                 runs,
                 links,
@@ -149,19 +197,42 @@ fn push_inlines(
                 text: inner,
                 target,
             } => {
+                // A command link of untrusted text is plain text: there is nothing to click.
+                let live = !(is_command(target) && *trust == LinkTrust::None);
                 let start = text.len();
                 push_inlines(
                     inner,
-                    Emphasis { link: true, ..em },
+                    Emphasis { link: live, ..em },
                     style,
+                    trust,
                     text,
                     runs,
                     links,
                 );
-                if text.len() > start {
+                if live && text.len() > start {
                     links.push((start..text.len(), target.clone()));
                 }
             }
+        }
+    }
+}
+
+fn is_command(target: &str) -> bool {
+    target.starts_with("command:")
+}
+
+/// Whether a click on `target` may run it under `trust`: any other link, or a command the
+/// trust lists (`CommandOpener` swallows an unlisted one).
+pub(crate) fn command_allowed(target: &str, trust: &LinkTrust) -> bool {
+    let Some(rest) = target.strip_prefix("command:") else {
+        return true;
+    };
+    match trust {
+        LinkTrust::None => false,
+        LinkTrust::All => true,
+        LinkTrust::Commands(list) => {
+            let id = rest.split('?').next().unwrap_or(rest);
+            list.iter().any(|a| a == id)
         }
     }
 }
@@ -256,6 +327,7 @@ fn render_node(node: &Node, style: &MarkdownStyle, id: &str) -> AnyElement {
             runs,
             links,
             heading,
+            trust,
         } => {
             // Browser heading sizes; `line-height: 1.1`.
             let (size, line_height) = match heading {
@@ -278,10 +350,11 @@ fn render_node(node: &Node, style: &MarkdownStyle, id: &str) -> AnyElement {
             } else {
                 let ranges = links.iter().map(|(r, _)| r.clone()).collect();
                 let targets: Vec<String> = links.iter().map(|(_, t)| t.clone()).collect();
+                let trust = trust.clone();
                 InteractiveText::new(SharedString::from(id.to_string()), styled)
                     .on_click(ranges, move |ix, window: &mut Window, cx: &mut App| {
                         if let Some(t) = targets.get(ix) {
-                            open_link(t, window, cx);
+                            open_link(t, &trust, window, cx);
                         }
                     })
                     .into_any_element()
@@ -337,9 +410,36 @@ fn render_node(node: &Node, style: &MarkdownStyle, id: &str) -> AnyElement {
     }
 }
 
-/// A `command:` link runs a command of the active document's workbench (a server's too);
-/// only web and mail links leave the app (the same rule as the chat's links).
-fn open_link(target: &str, window: &mut Window, cx: &mut App) {
+/// Every link of `nodes` with the trust of the text that holds it.
+pub fn links(nodes: &[Node]) -> Vec<(String, LinkTrust)> {
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Text { links, trust, .. } => {
+                out.extend(links.iter().map(|(_, t)| (t.clone(), trust.clone())))
+            }
+            Node::List { items, .. } => items.iter().for_each(|i| out.extend(links(i))),
+            Node::Quote(inner) => out.extend(links(inner)),
+            Node::Code { .. } | Node::Rule => {}
+        }
+    }
+    out
+}
+
+/// A click on `target` in text of `trust`, as the rendered text handles it, for tests.
+#[doc(hidden)]
+pub fn click_link_for_test(target: &str, trust: &LinkTrust, window: &mut Window, cx: &mut App) {
+    open_link(target, trust, window, cx);
+}
+
+/// A `command:` link runs a command of the active document's workbench (a server's too) when
+/// the text may run it (`trust`, the bundle's `enabledCommands`: the handler checks again,
+/// whatever the text built); only web and mail links leave the app (the same rule as the
+/// chat's links).
+fn open_link(target: &str, trust: &LinkTrust, window: &mut Window, cx: &mut App) {
+    if !command_allowed(target, trust) {
+        return;
+    }
     if target.starts_with("command:") {
         if let Some(Some(wb)) = window.root::<crate::workbench::Workbench>() {
             let target = target.to_string();

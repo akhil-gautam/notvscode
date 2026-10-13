@@ -94,6 +94,7 @@ git.commit
 git.commitAllAmend
 git.commitAmend
 git.commitStagedAmend
+git.copyContentToClipboard
 git.createTag
 git.deleteBranch
 git.deleteRemoteBranch

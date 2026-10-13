@@ -14,6 +14,8 @@
 //! text edits applies them as one undo step; resting on a hint shows its tooltips.
 use crate::{
     documents::{DocId, update_workbench},
+    hover::HoverRow,
+    markdown_view::LinkTrust,
     workbench::Workbench,
 };
 use gpui::{Context, EntityId, Modifiers, Window};
@@ -266,17 +268,27 @@ fn hover_rows(contents: lsp::HoverContents) -> Vec<Tooltip> {
 
 /// The tooltip rows of a part, in the bundle's order (`InlayHintsHover.computeAsync`): the
 /// hint's tooltip, the part's, what a cmd+click does, then the double click.
-fn tooltip_rows(hint: &Hint, part: usize, target: Vec<Tooltip>) -> Vec<Tooltip> {
-    let plain = |s: &str| Tooltip {
+///
+/// What a server sent (the tooltips and the target's hover) is untrusted markdown: its
+/// `command:` links are text (WB 2898761). Only the `Execute Command` row is ours, and the
+/// bundle marks it `isTrusted: true`.
+fn tooltip_rows(hint: &Hint, part: usize, target: Vec<Tooltip>) -> Vec<HoverRow> {
+    let untrusted = |t: Tooltip| HoverRow {
+        text: t.text,
+        markdown: t.markdown,
+        trust: LinkTrust::None,
+    };
+    let plain = |s: &str| HoverRow {
         text: s.to_string(),
         markdown: false,
+        trust: LinkTrust::None,
     };
-    let mut rows: Vec<Tooltip> = Vec::new();
-    rows.extend(hint.tooltip.clone());
+    let mut rows: Vec<HoverRow> = Vec::new();
+    rows.extend(hint.tooltip.clone().map(untrusted));
     let p = hint.parts.get(part);
-    rows.extend(p.and_then(|p| p.tooltip.clone()));
+    rows.extend(p.and_then(|p| p.tooltip.clone()).map(untrusted));
     // The hover of what a location part points at comes before the gesture rows.
-    rows.extend(target);
+    rows.extend(target.into_iter().map(untrusted));
     // `editor.multiCursorModifier` is `alt` by default, so the link modifier on macOS is cmd.
     let modifier = "cmd + click";
     if let Some(p) = p {
@@ -286,13 +298,14 @@ fn tooltip_rows(hint: &Hint, part: usize, target: Vec<Tooltip>) -> Vec<Tooltip> 
             ))),
             (Some(_), None) => rows.push(plain(&format!("Go to Definition ({modifier})"))),
             // A trusted markdown link that runs the command, showing its title.
-            (None, Some(c)) => rows.push(Tooltip {
+            (None, Some(c)) => rows.push(HoverRow {
                 text: format!(
                     "[Execute Command]({} \"{}\") ({modifier})",
                     command_uri(c),
                     c.title.replace('"', "&quot;")
                 ),
                 markdown: true,
+                trust: LinkTrust::All,
             }),
             (None, None) => {}
         }
@@ -980,10 +993,9 @@ impl Workbench {
         id: DocId,
         view: gpui::Entity<EditorView>,
         offset: usize,
-        rows: Vec<Tooltip>,
+        rows: Vec<HoverRow>,
         cx: &mut Context<Self>,
     ) {
-        let rows = rows.into_iter().map(|t| (t.text, t.markdown)).collect();
         self.hover_show_text(id, view, offset, rows, cx);
     }
 
