@@ -25,8 +25,9 @@ pub struct Link {
     pub raw: Value,
 }
 
-/// The links of a reply of any shape, sorted by start, clamped to the text; a link that
-/// overlaps or touches the one before it is dropped (`_union`), and so is an empty one.
+/// The links of a reply of any shape, sorted by start, clamped to the text; an empty one is
+/// dropped. One provider's links are all kept, overlapping or not (`_union` only removes
+/// overlaps between providers).
 pub fn links_from_value(v: &Value, text: &Rope) -> Vec<Link> {
     let Value::Array(items) = v else {
         return Vec::new();
@@ -53,14 +54,14 @@ pub fn links_from_value(v: &Value, text: &Rope) -> Vec<Link> {
         })
         .collect();
     out.sort_by_key(|l| l.range.start);
-    let mut kept: Vec<Link> = Vec::with_capacity(out.len());
-    for l in out {
-        if kept.last().is_some_and(|k| l.range.start <= k.range.end) {
-            continue;
-        }
-        kept.push(l);
-    }
-    kept
+    out
+}
+
+/// The first link (by start) of `links`, sorted by start, that holds `offset`.
+pub fn link_at(links: &[Link], offset: usize) -> Option<&Link> {
+    // Only links that start at or before `offset` can hold it.
+    let end = links.partition_point(|l| l.range.start <= offset);
+    links[..end].iter().find(|l| offset < l.range.end)
 }
 
 /// [`links_from_value`] for a reply already typed.

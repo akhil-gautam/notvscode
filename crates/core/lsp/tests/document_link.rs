@@ -94,7 +94,7 @@ fn other_schemes_are_invalid_with_the_message() {
 }
 
 #[test]
-fn links_clamp_to_the_text_and_overlaps_are_dropped() {
+fn links_clamp_to_the_text_and_overlaps_are_kept() {
     let text = Rope::from_str("0123456789\nabc\n");
     let r = |sl, sc, el, ec| json!({"start": {"line": sl, "character": sc}, "end": {"line": el, "character": ec}});
     let v = json!([
@@ -108,9 +108,18 @@ fn links_clamp_to_the_text_and_overlaps_are_dropped() {
     ]);
     let links = links_from_value(&v, &text);
     let spans: Vec<_> = links.iter().map(|l| l.range.clone()).collect();
-    assert_eq!(spans, [0..4, 8..9, 12..14]);
-    assert_eq!(links[1].target, None);
-    assert_eq!(links[2].range, 12..14);
+    assert_eq!(spans, [0..4, 2..3, 4..6, 8..9, 12..14]);
+    assert_eq!(links[3].target, None);
+    // The first link by start that holds the offset wins.
+    assert_eq!(
+        link_at(&links, 2).unwrap().target.as_deref(),
+        Some("http://a")
+    );
+    assert_eq!(
+        link_at(&links, 5).unwrap().target.as_deref(),
+        Some("http://touches")
+    );
+    assert!(link_at(&links, 7).is_none());
 }
 
 #[test]

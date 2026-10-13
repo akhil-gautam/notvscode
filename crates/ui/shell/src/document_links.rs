@@ -261,11 +261,7 @@ impl Workbench {
         if self.doc(id)?.primary_view().read(cx).editor().version() != state.version {
             return None;
         }
-        let ix = state.links.partition_point(|l| l.range.end <= offset);
-        state
-            .links
-            .get(ix)
-            .filter(|l| l.range.start <= offset && offset < l.range.end)
+        document_link::link_at(&state.links, offset)
     }
 
     /// With cmd held the pointer is over `offset`: a document link there is the editor's
