@@ -538,7 +538,11 @@ fn deleting_a_lensed_line_leaves_one_zone_above_the_next_line(cx: &mut TestAppCo
     delete_bytes(&h, cx, 7..14);
     assert_eq!(zone_rows(&h, cx), [0, 1], "one zone for the line");
     assert_eq!(zones(&h, cx), 2);
-    assert_eq!(zone_ids(&h, cx), [ids[0], ids[2]], "c's zone stays, not b's");
+    assert_eq!(
+        zone_ids(&h, cx),
+        [ids[0], ids[2]],
+        "c's zone stays, not b's"
+    );
 }
 
 #[gpui::test]
