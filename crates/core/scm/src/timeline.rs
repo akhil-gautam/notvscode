@@ -63,6 +63,20 @@ pub fn log_file_args(path: &Path, o: &LogFileOptions) -> Vec<OsString> {
     args
 }
 
+/// The arguments of `getCommit`: one commit read by its hash alone, with its line totals. No
+/// pathspec: the totals are the whole commit's, and a commit from before a rename resolves.
+pub fn commit_args(hash: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-c", "i18n.logOutputEncoding=UTF-8", "log", FORMAT, "-z"]
+        .map(Into::into)
+        .into();
+    args.push("-n1".into());
+    args.push("--shortstat".into());
+    args.push(hash.into());
+    // Whatever the hash says, it is a revision here and never a path.
+    args.push("--".into());
+    args
+}
+
 fn is_hash(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -162,6 +176,13 @@ impl Repository {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// `getCommit`: the commit `hash` with its message and line totals; `None` when git does not
+    /// know it.
+    pub fn commit_by_hash(&self, hash: &str) -> Result<Option<LogEntry>, ScmError> {
+        let out = self.run(&commit_args(hash), None, GIT_TIMEOUT)?;
+        Ok(parse_log(&out).into_iter().find(|e| e.hash == hash))
     }
 
     /// `getEmptyTree`: the hash of the empty tree, the "parent" of a first commit.

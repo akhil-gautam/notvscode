@@ -213,3 +213,50 @@ fn garbage_input_never_panics() {
         })
     );
 }
+
+#[test]
+fn a_commit_is_read_by_its_hash_alone_with_the_totals_of_the_whole_commit() {
+    let (t, repo) = repo_with(&[("a.txt", "one\ntwo\nthree\n", "add a")]);
+    // The count below needs rename detection: pin it in the repository's own config, whatever
+    // the user's or the global config says.
+    t.git(&["config", "diff.renames", "true"]);
+    // One commit that renames a file and adds another: a pathspec on either file would cut
+    // the totals, and one on the new name would not find the commit before the rename.
+    t.git(&["mv", "a.txt", "c.txt"]);
+    t.write("d.txt", "x\ny\n");
+    t.git(&["add", "-A"]);
+    t.git(&["commit", "-q", "-m", "rename and add"]);
+    let hash = t.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let first = t
+        .git(&["rev-list", "--max-parents=0", "HEAD"])
+        .trim()
+        .to_string();
+    let entry = repo
+        .commit_by_hash(&hash)
+        .unwrap()
+        .expect("the commit is known");
+    assert_eq!(entry.hash, hash);
+    assert_eq!(entry.message, "rename and add");
+    // The rename is no change of lines; the new file adds two.
+    assert_eq!(entry.short_stat.map(|s| s.insertions), Some(2));
+    // A commit from before the rename resolves too (a path log of `c.txt` skips it).
+    let old = repo
+        .commit_by_hash(&first)
+        .unwrap()
+        .expect("the old commit");
+    assert_eq!(old.message, "add a");
+    // A hash git does not know is not a commit (an error or none), and never read as a path.
+    if let Ok(entry) = repo.commit_by_hash(&"0".repeat(40)) {
+        assert!(entry.is_none());
+    }
+}
+
+#[test]
+fn the_commit_arguments_end_with_a_separator_after_the_hash() {
+    let args: Vec<String> = nv_scm::timeline::commit_args("abc")
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(&args[args.len() - 2..], ["abc", "--"]);
+    assert!(args.contains(&"-n1".to_string()) && args.contains(&"--shortstat".to_string()));
+}
