@@ -631,3 +631,71 @@ fn inline_decorations_arriving_without_an_edit_refresh_the_sticky_lines(cx: &mut
     repaint(cx);
     assert_eq!(builds(&view, cx), first + 1, "the widget is built again");
 }
+
+#[gpui::test]
+fn a_decoration_on_one_row_shapes_only_that_row_again(cx: &mut TestAppContext) {
+    let text: String = (0..12).map(|i| format!("let a{i} = 1;\n")).collect();
+    let (view, cx) = open_view(cx, &format!("|{text}"), nv_settings::RenderWhitespace::None);
+    // Hints on every row, as a server's reply puts them.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            let starts: Vec<usize> = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .take(12)
+                .collect();
+            let hints = starts
+                .iter()
+                .map(|s| hint(s + 5, InjectSide::After, ": Num", parameter(false)))
+                .collect();
+            ed.set_injections(InjectOwner::INLAY_HINTS, hints)
+        })
+    });
+    repaint(cx);
+    let shaped = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.shaped_rows())
+    };
+    let rows = shaped(&view, cx);
+    assert!(rows >= 8, "{rows} rows are on screen");
+    repaint(cx);
+    assert_eq!(shaped(&view, cx), rows, "a repaint shapes nothing");
+    // The cursor line's annotation (blame) comes in: one row changes, the rest keep their shaping.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_injections(
+                InjectOwner::GIT_BLAME,
+                vec![hint(
+                    13,
+                    InjectSide::After,
+                    "  you, now",
+                    InjectStyle::Annotation,
+                )],
+            )
+        })
+    });
+    repaint(cx);
+    assert_eq!(
+        shaped(&view, cx),
+        rows + 1,
+        "only the annotated row is shaped again"
+    );
+    // And it moves to another row with the cursor: the old row and the new one.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.set_injections(
+                InjectOwner::GIT_BLAME,
+                vec![hint(
+                    27,
+                    InjectSide::After,
+                    "  you, now",
+                    InjectStyle::Annotation,
+                )],
+            )
+        })
+    });
+    repaint(cx);
+    assert_eq!(
+        shaped(&view, cx),
+        rows + 3,
+        "the row it left and the row it reached"
+    );
+}

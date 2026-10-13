@@ -251,6 +251,7 @@ pub struct EditorView {
     pub(crate) layout: Option<LayoutSnapshot>,
     /// How many frames built their rows (the others reused the last frame's).
     pub(crate) row_builds: usize,
+    pub(crate) shaped_rows: usize,
     /// Frames that gathered the minimap's rows (tests check blink frames reuse them).
     pub(crate) minimap_builds: usize,
     /// What the last frame's `fit` layout leaves for the next one (see `StableFit`).
@@ -490,6 +491,7 @@ impl EditorView {
             pointer: None,
             window: window.window_handle(),
             row_builds: 0,
+            shaped_rows: 0,
             minimap_builds: 0,
             minimap_stable: Default::default(),
             minimap_rows: Default::default(),
@@ -924,6 +926,11 @@ impl EditorView {
     /// cursor blink, a repaint) reuse the last frame's.
     pub fn row_builds(&self) -> usize {
         self.row_builds
+    }
+
+    /// How many rows were shaped (a row found in the line cache is not).
+    pub fn shaped_rows(&self) -> usize {
+        self.shaped_rows
     }
 
     /// How many frames gathered the minimap's rows; like the rows, blink and unchanged

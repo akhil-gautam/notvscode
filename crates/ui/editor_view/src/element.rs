@@ -808,10 +808,11 @@ impl Element for EditorElement {
                                         .iter()
                                         .map(|(r, s)| (r.start, r.end, *s))
                                         .collect(),
-                                    injections: key.injections,
+                                    injections: crate::cache::row_injections(&line),
                                     display: key.display,
                                 };
                                 let s = view.cache.get_or_insert_with(cache_key, || {
+                                    view.shaped_rows += 1;
                                     let runs = text_runs(
                                         &style,
                                         &view.semantic_palette,

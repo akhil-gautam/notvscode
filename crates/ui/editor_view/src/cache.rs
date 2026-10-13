@@ -14,10 +14,27 @@ pub struct LayoutKey {
     pub marked: Option<(usize, usize)>,
     /// Diagnostics' faded and struck-through text on the row, as text indices.
     pub inline: Vec<(usize, usize, nv_editor::InlineStyle)>,
-    /// Inline decorations changed or moved ([`nv_editor::Editor::injection_generation`]).
+    /// The row's own text and injected spans ([`row_injections`]): a decoration that changed on
+    /// another row leaves this row's shaping alone.
     pub injections: u64,
     /// The rows shown changed with no edit ([`nv_editor::Editor::display_generation`]).
     pub display: u64,
+}
+
+/// A hash of what the row shows besides the buffer: its text (injected text is in it) and its
+/// injected spans. Rows with the same hash shape alike.
+pub fn row_injections(line: &nv_display::DisplayLine) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    line.text.hash(&mut h);
+    for span in &line.injected {
+        span.text_range.hash(&mut h);
+        span.buffer_col.hash(&mut h);
+        span.side.hash(&mut h);
+        span.style.hash(&mut h);
+        span.id.hash(&mut h);
+    }
+    h.finish()
 }
 
 #[derive(Debug)]

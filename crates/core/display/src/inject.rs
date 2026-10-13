@@ -4,21 +4,21 @@
 use std::ops::Range;
 
 /// Drawn before the char at `offset`, or after the char before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InjectSide {
     Before,
     After,
 }
 
 /// LSP `InlayHintKind` 1, 2 and anything else (bundle `_fillInColors`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InlayKind {
     Type,
     Parameter,
     Other,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InjectStyle {
     FoldPlaceholder,
     /// One part of a hint. With `padding` the first part is padded and rounded on its left
