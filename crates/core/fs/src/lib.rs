@@ -686,18 +686,35 @@ pub fn check_encodable(rope: &Rope, id: &str) -> Result<(), encoding::EncodeErro
     enc.finish()
 }
 
-fn write_contents(file: &mut fs::File, rope: &Rope, meta: &FileMeta) -> io::Result<()> {
-    let mut w = BufWriter::new(file);
-    w.write_all(encoding::bom_bytes(meta.encoding))?;
-    if matches!(meta.encoding, "utf8" | "utf8bom") || encoding::info(meta.encoding).is_none() {
-        rope.write_to(&mut w)?;
-        return w.flush();
+/// `text` as a save of a file in `id` writes it: the BOM the id carries, then the text in the
+/// encoding. An index blob staged from an open document is these bytes (the bundle's
+/// `repository.stage(uri, text, document.encoding)` encodes the same way). The one encoder
+/// path: [`write_contents`] writes through the same [`write_encoded`].
+pub fn encode_for_save(text: &str, id: &str) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() + 3);
+    write_encoded(&mut out, std::iter::once(text), id)?;
+    Ok(out)
+}
+
+/// Write `chunks` to `w` as a file in `id`: its BOM, then the text, chunk by chunk. A character
+/// the encoding has no byte for is an error after the rest is written.
+fn write_encoded<'a>(
+    w: &mut impl Write,
+    chunks: impl Iterator<Item = &'a str>,
+    id: &str,
+) -> io::Result<()> {
+    w.write_all(encoding::bom_bytes(id))?;
+    if matches!(id, "utf8" | "utf8bom") || encoding::info(id).is_none() {
+        for chunk in chunks {
+            w.write_all(chunk.as_bytes())?;
+        }
+        return Ok(());
     }
-    let Some(mut enc) = encoding::StreamEncoder::new(meta.encoding) else {
-        return w.flush();
+    let Some(mut enc) = encoding::StreamEncoder::new(id) else {
+        return Ok(());
     };
     let mut out = Vec::with_capacity(CHUNK_SIZE);
-    for chunk in rope.chunks_in(0..rope.len_bytes()) {
+    for chunk in chunks {
         out.clear();
         enc.encode(chunk, false, &mut out);
         w.write_all(&out)?;
@@ -706,6 +723,11 @@ fn write_contents(file: &mut fs::File, rope: &Rope, meta: &FileMeta) -> io::Resu
     enc.encode("", true, &mut out);
     w.write_all(&out)?;
     enc.finish()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn write_contents(file: &mut fs::File, rope: &Rope, meta: &FileMeta) -> io::Result<()> {
+    let mut w = BufWriter::new(file);
+    write_encoded(&mut w, rope.chunks_in(0..rope.len_bytes()), meta.encoding)?;
     w.flush()
 }

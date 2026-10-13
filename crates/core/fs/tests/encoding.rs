@@ -494,3 +494,29 @@ fn a_utf8_file_larger_than_the_guess_window_is_guessed_utf8_whatever_the_cut() {
         }
     }
 }
+
+#[test]
+fn encode_for_save_writes_what_a_save_writes_and_refuses_what_it_cannot_hold() {
+    use nv_fs::encode_for_save;
+    assert_eq!(
+        encode_for_save("caf\u{E9} \u{20AC}\n", "windows1252").unwrap(),
+        b"caf\xE9 \x80\n"
+    );
+    assert_eq!(
+        encode_for_save("a\n", "utf8bom").unwrap(),
+        b"\xEF\xBB\xBFa\n"
+    );
+    assert_eq!(encode_for_save("a", "utf16le").unwrap(), b"\xFF\xFEa\x00");
+    // A character the encoding has no byte for is an error, not a replacement.
+    assert!(encode_for_save("\u{65E5}\u{672C}\n", "windows1252").is_err());
+    // The same bytes as a save of the same text.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.txt");
+    let mut meta = FileMeta::new_utf8(LineEnding::Lf);
+    meta.encoding = "utf16le";
+    save(&path, &Rope::from_str("h\u{E9}llo\n"), &meta).unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        encode_for_save("h\u{E9}llo\n", "utf16le").unwrap()
+    );
+}
