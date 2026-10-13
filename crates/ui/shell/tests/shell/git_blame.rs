@@ -4,6 +4,7 @@ use crate::support;
 
 use gpui::TestAppContext;
 use nv_editor::InjectOwner;
+use nv_shell::diff_editor::{Change, Side};
 use nv_shell::statusbar::Align;
 use nv_text::{SelRange, Selections};
 use support::{
@@ -528,4 +529,161 @@ fn opening_a_root_commit_compares_it_with_the_empty_tree(cx: &mut TestAppContext
         })
         .unwrap();
     assert_eq!(base.as_str(), "");
+}
+
+fn open_diff(h: &Harness, cx: &mut TestAppContext, original: Side, modified: Side) {
+    let file = h.dir.join("a.txt");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_change(
+                Change {
+                    file: file.clone(),
+                    head_path: file,
+                    original: Some(original),
+                    modified,
+                    title: "a.txt (diff)".into(),
+                },
+                nv_workspace::OpenMode::Preview,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(h, cx, "diff laid out", |h, cx| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_document()
+                    .and_then(|d| d.diff.as_ref())
+                    .is_some_and(|d| d.editor.read(cx).laid.base.is_some())
+            })
+            .unwrap()
+    });
+}
+
+fn pane_cursor(h: &Harness, cx: &mut TestAppContext, at: usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let de = wb
+                .active_document()
+                .unwrap()
+                .diff
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            let m = de.read(cx).modified.clone();
+            m.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(Selections::from_ranges(vec![SelRange::cursor(at)], 0))
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_modified_side_of_a_working_tree_diff_is_blamed_by_the_files_lines(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    // Line 1 changed in the working tree: the pane has the old line first (removed row),
+    // then the new one, then `TWO`.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: 0..3,
+                        new_text: "uno".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    open_diff(&h, cx, Side::Index, Side::WorkingTree);
+    // `TWO` is line 2 of the file, whatever row it is on in the pane.
+    let text = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let de = wb
+                .active_document()
+                .unwrap()
+                .diff
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            de.read(cx).modified.read(cx).editor().text()
+        })
+        .unwrap();
+    pane_cursor(&h, cx, text.find("TWO").unwrap() + 1);
+    until(&h, cx, "the blame of line 2", |h, cx| {
+        blame_text(h, cx).is_some_and(|t| t.contains("second commit") || t.contains("You"))
+            || tooltip(h, cx).is_some_and(|t| t.contains("second commit"))
+    });
+    // The changed line has not been committed.
+    pane_cursor(&h, cx, text.find("uno").unwrap() + 1);
+    until(&h, cx, "not committed", |h, cx| {
+        blame_text(h, cx).is_some_and(|t| t.contains("Not Committed Yet"))
+    });
+}
+
+#[gpui::test]
+fn the_staged_diffs_git_document_is_not_blamed(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    h.file("a.txt", "one\nTWO\nthree\nfour\nfive\n");
+    git(&h.dir, &["add", "a.txt"]);
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_scm(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    open_diff(&h, cx, Side::Head, Side::Index);
+    pane_cursor(&h, cx, 5);
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(blame_text(&h, cx), None);
+}
+
+#[gpui::test]
+fn a_settings_page_has_no_blame(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    cursor_at(&h, cx, 5);
+    until(&h, cx, "item", |h, cx| blame_text(h, cx).is_some());
+    run(&h, cx, "workbench.action.openSettings");
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(blame_text(&h, cx), None);
+}
+
+#[gpui::test]
+fn a_reply_for_an_older_head_is_dropped(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    two_commits(&h, cx);
+    cursor_at(&h, cx, 5);
+    // The read for the first HEAD is in flight when HEAD moves.
+    git(
+        &h.dir,
+        &["commit", "-q", "--allow-empty", "-m", "third commit"],
+    );
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_scm(window, cx))
+        .unwrap();
+    cursor_at(&h, cx, 6);
+    until(&h, cx, "the blame of the new head", |h, cx| {
+        reads(h, cx) >= 2 && tooltip(h, cx).is_some_and(|t| t.contains("second commit"))
+    });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // One read per HEAD, and the item is the new HEAD's blame of the line.
+    assert_eq!(reads(&h, cx), 2);
+    assert!(tooltip(&h, cx).unwrap().contains("second commit"));
 }

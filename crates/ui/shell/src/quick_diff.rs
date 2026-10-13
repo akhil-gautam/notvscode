@@ -44,7 +44,7 @@ pub(crate) enum Locate {
 }
 
 impl LineMap {
-    fn new(changes: Vec<diff::LineChange>) -> LineMap {
+    pub(crate) fn new(changes: Vec<diff::LineChange>) -> LineMap {
         let mut total = 0i64;
         let delta = changes
             .iter()

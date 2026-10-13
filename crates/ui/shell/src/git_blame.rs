@@ -83,6 +83,9 @@ pub(crate) struct BlameState {
     decorated: Option<DocId>,
     /// How many times `git blame` was started (it is never started for an edit).
     reads: u64,
+    /// The changes of a working-tree diff tab's text against its index side, by tab and
+    /// layout generation.
+    diff_changes: Option<(DocId, u64, Arc<DocChanges>)>,
 }
 
 impl BlameState {
@@ -137,6 +140,7 @@ impl Workbench {
             self.git_blame.ignore_whitespace = settings.ignore_whitespace;
             self.git_blame.blames += 1;
         }
+        self.git_blame_diff_changes(cx);
         let Some(target) = self.blame_target(&settings, cx) else {
             self.git_blame_clear(cx);
             return;
@@ -171,13 +175,17 @@ impl Workbench {
                 None
             }
         };
-        let Some(changes) = self.quick_diffs.changes_for(target.doc, target.version) else {
+        let Some(changes) = target
+            .changes
+            .clone()
+            .or_else(|| self.quick_diffs.changes_for(target.doc, target.version))
+        else {
             // The diff for this text is still to come, and tells us again; until then the bundle
             // has nothing to say (GE 746396).
             self.git_blame_hide(cx);
             return;
         };
-        let staged = self.quick_diffs.has_staged(target.doc);
+        let staged = target.changes.is_none() && self.quick_diffs.has_staged(target.doc);
         let now = now_seconds();
         let line_of = |row: u32| line_at(row, &changes, staged, blame.as_deref(), from_selection);
         let first = target.rows.first().copied().unwrap_or(0);
@@ -301,9 +309,12 @@ impl Workbench {
         }
         let repo = self.scm.repository()?;
         let head = self.scm.state()?.head.commit.clone()?;
-        let doc = self
-            .active_document()
-            .filter(|d| d.diff.is_none() && d.pane.is_none() && d.virtual_name.is_none())
+        let active = self.active_document()?;
+        if active.diff.is_some() {
+            return self.diff_blame_target(head, cx);
+        }
+        let doc = Some(active)
+            .filter(|d| d.pane.is_none() && d.virtual_name.is_none())
             .filter(|d| !d.loading)?;
         let path = doc.path.clone().filter(|p| p.starts_with(repo.root()))?;
         let view = doc.cursor_view().read(cx);
@@ -340,6 +351,103 @@ impl Workbench {
                 .editor
                 .font_size
                 .max(1.0),
+            changes: None,
+        })
+    }
+
+    /// Fill `diff_changes` for the active tab when it is an Index to working tree diff: the
+    /// changes of its text against the index side, from the layout (the tab has no quick diff).
+    fn git_blame_diff_changes(&mut self, cx: &Context<Self>) {
+        let Some(d) = self
+            .active_document()
+            .filter(|d| d.diff.as_ref().is_some_and(is_working_diff))
+        else {
+            self.git_blame.diff_changes = None;
+            return;
+        };
+        let (id, de) = (d.id, d.diff.as_ref().expect("checked").editor.read(cx));
+        let generation = de.generation();
+        if self
+            .git_blame
+            .diff_changes
+            .as_ref()
+            .is_some_and(|(i, g, _)| *i == id && *g == generation)
+        {
+            return;
+        }
+        let changes = match (&de.laid.base, &de.laid.modified_source) {
+            (Some(base), Some(working)) => Some(Arc::new(DocChanges {
+                version: generation,
+                index_text: None,
+                index: Some(crate::quick_diff::LineMap::new(nv_scm::diff::diff(
+                    base,
+                    working,
+                    nv_scm::diff::DiffOptions::default(),
+                ))),
+                head: None,
+            })),
+            _ => None,
+        };
+        self.git_blame.diff_changes = changes.map(|c| (id, generation, c));
+    }
+
+    /// The modified side of an Index to working tree diff tab is the file as it is: blame
+    /// goes by the file's lines, shown on the pane's rows. (Deviation: `git:` documents, the
+    /// staged and commit diffs' modified sides, are not blamed, and a file with staged
+    /// changes is blamed as if it had none.)
+    fn diff_blame_target(&self, head: String, cx: &Context<Self>) -> Option<Target> {
+        let doc = self.active_document().filter(|d| !d.loading)?;
+        let d = doc.diff.as_ref().filter(|d| is_working_diff(d))?;
+        let (_, generation, changes) = self.git_blame.diff_changes.clone()?;
+        let de = d.editor.read(cx);
+        let pane = if de.inline {
+            &de.laid.inline
+        } else {
+            &de.laid.modified
+        };
+        let view = de.modified.read(cx);
+        let editor = view.editor();
+        let rope = editor.rope();
+        let ranges = editor.selections().ranges();
+        let selections: Vec<(usize, usize)> = ranges.iter().map(|r| (r.anchor, r.head)).collect();
+        // The file's line of a pane row; padding and removed rows are not in the file.
+        let file_row = |row: usize| {
+            let r = pane.rows.get(row)?;
+            matches!(
+                r.kind,
+                nv_scm::layout::RowKind::Unchanged | nv_scm::layout::RowKind::Inserted
+            )
+            .then_some(r.number? - 1)
+        };
+        let mut pane_rows: Vec<usize> = ranges.iter().map(|r| rope.byte_to_line(r.head)).collect();
+        let first = *pane_rows.first()?;
+        pane_rows.sort_unstable();
+        pane_rows.dedup();
+        pane_rows.retain(|r| *r != first);
+        pane_rows.insert(0, first);
+        let (rows, line_ends): (Vec<u32>, Vec<usize>) = pane_rows
+            .iter()
+            .filter_map(|r| Some((file_row(*r)?, rope.line_range(*r).end)))
+            .unzip();
+        if rows.is_empty() {
+            return None;
+        }
+        let language = editor.language().id;
+        Some(Target {
+            doc: doc.id,
+            path: d.change.file.clone(),
+            head,
+            version: generation,
+            selections,
+            rows,
+            line_ends,
+            font_size: self
+                .settings
+                .for_language(language)
+                .editor
+                .font_size
+                .max(1.0),
+            changes: Some(changes),
         })
     }
 
@@ -449,6 +557,11 @@ impl Workbench {
     }
 }
 
+fn is_working_diff(d: &crate::diff_editor::DiffDoc) -> bool {
+    use crate::diff_editor::Side;
+    d.change.modified == Side::WorkingTree && d.change.original == Some(Side::Index)
+}
+
 struct Target {
     doc: DocId,
     path: PathBuf,
@@ -457,8 +570,11 @@ struct Target {
     selections: Vec<(usize, usize)>,
     /// The first selection's line, then the other distinct lines, ascending.
     rows: Vec<u32>,
+    /// Where each of `rows` ends in the decorated view (a diff pane has rows of its own).
     line_ends: Vec<usize>,
     font_size: f32,
+    /// The changes of a diff tab's modified side; none for a file tab (the quick diff's).
+    changes: Option<Arc<DocChanges>>,
 }
 
 fn now_seconds() -> i64 {
