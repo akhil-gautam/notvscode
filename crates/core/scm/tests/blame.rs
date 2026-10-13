@@ -205,3 +205,19 @@ fn ignore_whitespace_passes_w() {
         "{ignoring:?}"
     );
 }
+
+#[test]
+fn the_subject_is_cut_at_fifty_utf16_units() {
+    // Each astral character is two units: 25 fit.
+    let mut h = hunk();
+    h.summary = "\u{1F41B}".repeat(30);
+    assert_eq!(
+        format_template("${subject}", &h, 7, 0),
+        format!("{}…", "\u{1F41B}".repeat(25))
+    );
+    h.summary = format!("{}{}", "x".repeat(49), "\u{1F41B}");
+    assert_eq!(
+        format_template("${subject}", &h, 7, 0),
+        format!("{}…", "x".repeat(49))
+    );
+}

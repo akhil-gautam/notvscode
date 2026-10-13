@@ -143,13 +143,21 @@ pub fn format_template(template: &str, h: &BlameHunk, short_len: usize, now: i64
     out
 }
 
+/// The subject cut at 50 UTF-16 units, as the bundle's `substr` counts them (a character that
+/// would straddle the cut is left out whole).
 fn subject(summary: &str) -> String {
-    if summary.chars().count() > SUBJECT_LIMIT {
-        let cut: String = summary.chars().take(SUBJECT_LIMIT).collect();
-        format!("{cut}…")
-    } else {
-        summary.to_string()
+    if summary.encode_utf16().count() <= SUBJECT_LIMIT {
+        return summary.to_string();
     }
+    let mut units = 0;
+    let cut: String = summary
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= SUBJECT_LIMIT
+        })
+        .collect();
+    format!("{cut}…")
 }
 
 /// JavaScript's `toLocaleString()` in an en-US locale: `10/13/2026, 4:05:09 PM`, local time.
