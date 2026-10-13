@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 /// A running agent CLI: its stdout, stdin and stderr, and the process when there is one (the
@@ -31,7 +31,7 @@ pub struct ProcessLaunch {
 
 impl Launch for ProcessLaunch {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
-        let mut cmd = Command::new(&self.binary);
+        let mut cmd = nv_shell_env::agent_fuse::agent_command(&self.binary);
         // The user's login environment (the sign-in variables of their rc files), then the
         // agent's own `PATH` and variables on top.
         nv_shell_env::apply(&mut cmd);

@@ -1,0 +1,88 @@
+//! The test fuse for agent CLIs (P7-SAFE-1): with `NV_TEST_NO_REAL_AGENTS=1` no agent binary
+//! outside `std::env::temp_dir()` is started. It lives here, below every crate that starts
+//! one (`nv_agents`' probe and spec command, `nv_adapters`' launch), so each `Command` for an
+//! agent binary is made by [`agent_command`] and a refused one cannot start: its program is
+//! a path that does not exist, so starting it fails with `NotFound`, and nothing panics.
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// The variable that arms the fuse (only the exact value `1` does). The repository's
+/// `.cargo/config.toml` sets it for every `cargo` run; `NV_TEST_NO_REAL_AGENTS=0` starts real
+/// agents from a `cargo run`.
+pub const NO_REAL_AGENTS_VAR: &str = "NV_TEST_NO_REAL_AGENTS";
+
+/// What a refused binary is replaced by: a path that is never there.
+const REFUSED_PROGRAM: &str = "/nonexistent/notvscode-refused-agent-binary";
+
+static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Disarms the fuse for this process. Only `agent_host/tests/live.rs` calls it (the static
+/// guard in `nv_agents` enforces that), once `NV_LIVE_AGENTS=1` says the user asked for
+/// their real agents; the variable is set by cargo's config and a process cannot unset it
+/// without `unsafe`.
+#[cfg(feature = "live-agents")]
+pub fn lift_for_live_tests() {
+    LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `binary` is refused: the fuse is armed and the binary is not under the temp directory (by
+/// real path, so `..` and symlink escapes do not count). The caller treats it as not found.
+pub fn refuses_real_agent(binary: &Path) -> bool {
+    if LIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    if std::env::var_os(NO_REAL_AGENTS_VAR).is_none_or(|v| v != "1") {
+        return false;
+    }
+    !is_under_any(binary, &[std::env::temp_dir()])
+}
+
+/// `binary` is inside one of `roots`, by real path where the files exist (macOS: `/var` is
+/// `/private/var`), compared component by component.
+pub fn is_under_any(binary: &Path, roots: &[PathBuf]) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let binary = real(binary);
+    roots.iter().any(|r| binary.starts_with(real(r)))
+}
+
+/// The command that starts the agent binary `binary`: the binary, or when the fuse refuses it
+/// a program that cannot start (so every spawn of it fails with `NotFound`).
+pub fn agent_command(binary: &Path) -> Command {
+    if refuses_real_agent(binary) {
+        return Command::new(REFUSED_PROGRAM);
+    }
+    Command::new(binary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_binary_outside_the_roots_is_not_under_them() {
+        let roots = [std::env::temp_dir()];
+        assert!(!is_under_any(Path::new("/usr/bin/true"), &roots));
+        assert!(!is_under_any(Path::new("/opt/homebrew/bin/claude"), &roots));
+    }
+
+    #[test]
+    fn a_tempdir_script_is_under_the_roots_by_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("claude");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        assert!(is_under_any(&script, &[std::env::temp_dir()]));
+        // A `..` out of the root is not under it.
+        let escape: PathBuf = dir.path().join("../../../usr/bin/true");
+        assert!(!is_under_any(&escape, &[dir.path().to_path_buf()]));
+    }
+
+    #[test]
+    fn a_sibling_that_only_shares_a_name_prefix_is_not_under_a_root() {
+        assert!(!is_under_any(
+            Path::new("/tmp-evil/claude"),
+            &[PathBuf::from("/tmp")]
+        ));
+    }
+}

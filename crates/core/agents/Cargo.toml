@@ -13,6 +13,10 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 
+[features]
+# `allow_real_agents_for_live_tests`: enabled only by nv_agent_host's dev-dependency.
+live-agents = ["nv_shell_env/live-agents"]
+
 [dev-dependencies]
 tempfile.workspace = true
 

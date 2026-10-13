@@ -8,6 +8,7 @@
 //! the shell's output is read on a thread of its own and waited for through a channel with a
 //! timeout, and past the deadline (or when its output stays open after it exits) the shell's
 //! whole process group is killed, so nothing the profile backgrounded outlives a failed read.
+pub mod agent_fuse;
 pub mod search;
 
 use std::{

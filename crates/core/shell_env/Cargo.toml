@@ -10,6 +10,11 @@ libc.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[features]
+# Lets one test binary lift the agent fuse (`agent_fuse::lift_for_live_tests`): enabled only
+# by `nv_agent_host`'s dev-dependency on `nv_agents`.
+live-agents = []
+
 [dev-dependencies]
 tempfile.workspace = true
 

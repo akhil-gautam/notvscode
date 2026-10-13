@@ -49,7 +49,7 @@ impl AgentSpec {
     /// its `PATH`. The environment is the login shell's (the user's own variables, such as
     /// the key an agent signs in with, as in a terminal tab), then `PATH`, then the spec's.
     pub fn command(&self, binary: &Path, cwd: &Path, path_var: &str) -> Command {
-        let mut cmd = Command::new(binary);
+        let mut cmd = nv_shell_env::agent_fuse::agent_command(binary);
         nv_shell_env::apply(&mut cmd);
         cmd.args(&self.args).current_dir(cwd).env("PATH", path_var);
         for (k, v) in &self.env {
@@ -246,7 +246,11 @@ impl Registry {
             .iter()
             .cloned()
             .map(|spec| {
-                let binary = search.resolve(&spec.command);
+                // The fuse refuses a binary outside the temp dirs: it is not found, so a test's result
+                // does not depend on the agents installed on the machine.
+                let binary = search
+                    .resolve(&spec.command)
+                    .filter(|b| !nv_shell_env::agent_fuse::refuses_real_agent(b));
                 let probe = probe.clone();
                 thread::spawn(move || {
                     let version = binary.as_deref().and_then(|b| probe(b));

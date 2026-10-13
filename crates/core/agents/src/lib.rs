@@ -6,10 +6,16 @@ mod process;
 mod registry;
 mod search;
 
+pub use nv_shell_env::agent_fuse::{NO_REAL_AGENTS_VAR, refuses_real_agent};
 pub use nv_shell_env::search::fallback_dirs;
-pub use process::{
-    NO_REAL_AGENTS_VAR, allow_real_agents_for_live_tests, output_with_timeout, parse_version,
-    probe_version, refuses_real_agent,
-};
+pub use process::{output_with_timeout, parse_version, probe_version};
 pub use registry::{AgentSpec, Detected, Protocol, Registry, agents_config_path, builtin_agents};
 pub use search::{SearchPath, login_capture_pending, login_shell_path, wait_for_login_capture};
+
+/// Lifts the test fuse for this process (`agent_host/tests/live.rs` only; the static guard in
+/// `tests/guard.rs` fails any other use). Behind the `live-agents` feature, which only
+/// `nv_agent_host`'s dev-dependencies enable.
+#[cfg(feature = "live-agents")]
+pub fn allow_real_agents_for_live_tests() {
+    nv_shell_env::agent_fuse::lift_for_live_tests();
+}
