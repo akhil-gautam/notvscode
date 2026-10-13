@@ -4093,9 +4093,11 @@ dependencies = [
 name = "nv_scm"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "nv_git",
  "nv_process",
+ "proptest 1.11.0",
  "regex",
  "similar",
  "tempfile",

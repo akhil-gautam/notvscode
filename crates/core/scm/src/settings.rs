@@ -38,6 +38,40 @@ pub struct ActionButtons {
     pub sync: bool,
 }
 
+/// `git.blame.*` and `git.commitShortHashLength`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameSettings {
+    pub status_bar_enabled: bool,
+    pub status_bar_template: String,
+    pub decoration_enabled: bool,
+    pub decoration_template: String,
+    pub decoration_disable_hover: bool,
+    pub ignore_whitespace: bool,
+    /// `git.commitShortHashLength`, 7 to 40.
+    pub short_hash_length: usize,
+}
+
+impl BlameSettings {
+    pub fn read(src: &dyn SettingSource) -> BlameSettings {
+        let flag = |key: &str, default: bool| src.bool(key).unwrap_or(default);
+        BlameSettings {
+            status_bar_enabled: flag("git.blame.statusBarItem.enabled", true),
+            status_bar_template: src
+                .string("git.blame.statusBarItem.template")
+                .unwrap_or_else(|| "${authorName} (${authorDateAgo})".into()),
+            decoration_enabled: flag("git.blame.editorDecoration.enabled", false),
+            decoration_template: src
+                .string("git.blame.editorDecoration.template")
+                .unwrap_or_else(|| "${subject}, ${authorName} (${authorDateAgo})".into()),
+            decoration_disable_hover: flag("git.blame.editorDecoration.disableHover", false),
+            ignore_whitespace: flag("git.blame.ignoreWhitespace", false),
+            short_hash_length: src
+                .u64("git.commitShortHashLength")
+                .map_or(7, |n| n.clamp(7, 40) as usize),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GitSettings {
     pub autofetch: Autofetch,
@@ -66,6 +100,7 @@ pub struct GitSettings {
     pub use_editor_as_commit_input: bool,
     /// `git.supportCancellation`: sync shows a notification with a Cancel button.
     pub support_cancellation: bool,
+    pub blame: BlameSettings,
 }
 
 impl GitSettings {
@@ -113,6 +148,7 @@ impl GitSettings {
             use_integrated_ask_pass: flag("useIntegratedAskPass", true),
             use_editor_as_commit_input: flag("useEditorAsCommitInput", true),
             support_cancellation: flag("supportCancellation", false),
+            blame: BlameSettings::read(src),
         }
     }
 }
@@ -181,6 +217,15 @@ mod tests {
                 use_integrated_ask_pass: true,
                 use_editor_as_commit_input: true,
                 support_cancellation: false,
+                blame: BlameSettings {
+                    status_bar_enabled: true,
+                    status_bar_template: "${authorName} (${authorDateAgo})".into(),
+                    decoration_enabled: false,
+                    decoration_template: "${subject}, ${authorName} (${authorDateAgo})".into(),
+                    decoration_disable_hover: false,
+                    ignore_whitespace: false,
+                    short_hash_length: 7,
+                },
             }
         );
     }
@@ -228,5 +273,23 @@ mod tests {
         let mut m = Map::default();
         m.strs.insert("git.autofetch", "sometimes".into());
         assert_eq!(GitSettings::read(&m).autofetch, Autofetch::Off);
+    }
+
+    #[test]
+    fn blame_settings_read_and_the_hash_length_is_clamped() {
+        let mut m = Map::default();
+        m.bools.insert("git.blame.editorDecoration.enabled", true);
+        m.bools.insert("git.blame.statusBarItem.enabled", false);
+        m.bools.insert("git.blame.ignoreWhitespace", true);
+        m.strs
+            .insert("git.blame.statusBarItem.template", "${hashShort}".into());
+        m.nums.insert("git.commitShortHashLength", 3);
+        let b = BlameSettings::read(&m);
+        assert!(b.decoration_enabled && !b.status_bar_enabled && b.ignore_whitespace);
+        assert_eq!(b.status_bar_template, "${hashShort}");
+        assert_eq!(b.short_hash_length, 7);
+        m.nums.insert("git.commitShortHashLength", 99);
+        assert_eq!(BlameSettings::read(&m).short_hash_length, 40);
+        assert_eq!(GitSettings::read(&m).blame.short_hash_length, 40);
     }
 }

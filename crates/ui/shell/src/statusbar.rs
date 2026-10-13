@@ -365,6 +365,9 @@ impl Workbench {
         for entry in self.editor_status_entries(cx) {
             model.set(entry);
         }
+        if let Some(entry) = self.git_blame_status_entry() {
+            model.set(entry);
+        }
         model.set(self.bell_entry());
         model
     }

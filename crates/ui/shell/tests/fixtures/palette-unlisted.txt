@@ -78,6 +78,8 @@ filesExplorer.findInFolder
 filesExplorer.openFilePreserveFocus
 filesExplorer.paste
 git.addRemote
+git.blame.toggleEditorDecoration
+git.blame.toggleStatusBarItem
 git.branch
 git.branchFrom
 git.checkout
@@ -122,10 +124,12 @@ git.rebaseAbort
 git.refresh
 git.removeRemote
 git.renameBranch
+git.revertSelectedRanges
 git.showOutput
 git.stage
 git.stageAll
 git.stageAllMerge
+git.stageSelectedRanges
 git.stash
 git.stashApply
 git.stashApplyLatest
@@ -146,6 +150,8 @@ git.timeline.viewCommit
 git.undoCommit
 git.unstage
 git.unstageAll
+git.unstageSelectedRanges
+git.viewCommit
 goToNextReference
 goToPreviousReference
 hideCodeActionWidget

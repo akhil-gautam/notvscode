@@ -25,12 +25,72 @@ struct Originals {
     head: Option<String>,
 }
 
+/// A file's line changes against one original, with what a row of the changed text was in
+/// the original: found by bisection, so a lookup costs the same for any number of changes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LineMap {
+    changes: Vec<diff::LineChange>,
+    /// `delta[i]`: how many lines the changes before `i` added to the original's.
+    delta: Vec<i64>,
+}
+
+/// What a row of the changed text is in its original.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Locate {
+    /// Inside a change: the row is not in the original.
+    Changed,
+    /// Untouched, and this row of the original.
+    Same(u32),
+}
+
+impl LineMap {
+    fn new(changes: Vec<diff::LineChange>) -> LineMap {
+        let mut total = 0i64;
+        let delta = changes
+            .iter()
+            .map(|c| {
+                let before = total;
+                total += i64::from(c.original.len() as u32) - i64::from(c.modified.len() as u32);
+                before
+            })
+            .collect();
+        LineMap { changes, delta }
+    }
+
+    pub(crate) fn locate(&self, row: u32) -> Locate {
+        // The first change that ends after `row`; every earlier one is above it.
+        let i = self.changes.partition_point(|c| c.modified.end <= row);
+        if self.changes.get(i).is_some_and(|c| c.modified.start <= row) {
+            return Locate::Changed;
+        }
+        let shift = self.delta.get(i).copied().unwrap_or_else(|| {
+            self.delta.last().copied().unwrap_or(0)
+                + self.changes.last().map_or(0, |c| {
+                    i64::from(c.original.len() as u32) - i64::from(c.modified.len() as u32)
+                })
+        });
+        Locate::Same((i64::from(row) + shift).max(0) as u32)
+    }
+}
+
+/// The changes a diff of the file's text found, for the text of `version`: against the index
+/// (the primary quick diff) and, for a file with staged changes, against HEAD.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DocChanges {
+    pub(crate) version: u64,
+    pub(crate) index: Option<LineMap>,
+    pub(crate) head: Option<LineMap>,
+}
+
 /// Each open file's originals, and the last diff started for it (an older one's result is
 /// dropped).
 #[derive(Default)]
 pub struct QuickDiffs {
     originals: HashMap<DocId, Originals>,
     epochs: HashMap<DocId, u64>,
+    changes: HashMap<DocId, std::sync::Arc<DocChanges>>,
+    /// Bumped whenever any file's changes were replaced.
+    changes_epoch: u64,
 }
 
 impl QuickDiffs {
@@ -38,6 +98,27 @@ impl QuickDiffs {
     /// `editor.formatOnSaveMode: modifications`; `None` where the file has none.
     pub(crate) fn index_text(&self, id: DocId) -> Option<String> {
         self.originals.get(&id)?.index.clone()
+    }
+
+    /// `id`'s changes, when they are for text of `version`.
+    pub(crate) fn changes_for(
+        &self,
+        id: DocId,
+        version: u64,
+    ) -> Option<std::sync::Arc<DocChanges>> {
+        self.changes
+            .get(&id)
+            .filter(|c| c.version == version)
+            .cloned()
+    }
+
+    pub(crate) fn changes_epoch(&self) -> u64 {
+        self.changes_epoch
+    }
+
+    /// Whether `id`'s file has staged changes (a HEAD original beside the index one).
+    pub(crate) fn has_staged(&self, id: DocId) -> bool {
+        self.originals.get(&id).is_some_and(|o| o.head.is_some())
     }
 
     fn bump(&mut self, id: DocId) -> u64 {
@@ -94,26 +175,32 @@ impl Originals {
         }
     }
 
-    /// `scm.diffDecorationsIgnoreTrimWhitespace` is `false`.
-    fn marks(&self, text: &str) -> Vec<QuickDiffMark> {
+    /// The gutter marks, and the changes they come from (one diff per original, kept for the
+    /// blame lookup and the selected-range commands). `scm.diffDecorationsIgnoreTrimWhitespace`
+    /// is `false`.
+    fn analyse(&self, text: &str) -> (Vec<QuickDiffMark>, Option<LineMap>, Option<LineMap>) {
         let changes = |original: &Option<String>| {
             original
                 .as_deref()
                 .map(|o| diff::diff(o, text, DiffOptions::default()))
-                .unwrap_or_default()
         };
-        diff::gutter_marks(&changes(&self.index), &changes(&self.head))
-            .into_iter()
-            .map(|m| QuickDiffMark {
-                kind: match m.kind {
-                    MarkKind::Added => QuickDiffKind::Added,
-                    MarkKind::Modified => QuickDiffKind::Modified,
-                    MarkKind::Deleted => QuickDiffKind::Deleted,
-                },
-                rows: m.lines,
-                secondary: m.secondary,
-            })
-            .collect()
+        let (index, head) = (changes(&self.index), changes(&self.head));
+        let marks = diff::gutter_marks(
+            index.as_deref().unwrap_or_default(),
+            head.as_deref().unwrap_or_default(),
+        )
+        .into_iter()
+        .map(|m| QuickDiffMark {
+            kind: match m.kind {
+                MarkKind::Added => QuickDiffKind::Added,
+                MarkKind::Modified => QuickDiffKind::Modified,
+                MarkKind::Deleted => QuickDiffKind::Deleted,
+            },
+            rows: m.lines,
+            secondary: m.secondary,
+        })
+        .collect();
+        (marks, index.map(LineMap::new), head.map(LineMap::new))
     }
 }
 
@@ -124,6 +211,7 @@ impl Workbench {
         let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
         self.quick_diffs.originals.retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
+        self.quick_diffs.changes.retain(|id, _| ids.contains(id));
         for id in ids {
             self.update_quick_diff(id, true, window, cx);
         }
@@ -180,11 +268,17 @@ impl Workbench {
         ) else {
             doc.for_each_view(cx, |v, cx| v.set_decorations(Decorations::default(), cx));
             self.quick_diffs.originals.remove(&id);
+            if self.quick_diffs.changes.remove(&id).is_some() {
+                self.quick_diffs.changes_epoch += 1;
+            }
             return;
         };
         let has = |kind| state.group(kind).iter().any(|r| r.path == path);
         let (conflicted, staged) = (has(GroupKind::Merge), has(GroupKind::Index));
-        let text = view.read(cx).editor().text();
+        let (text, version) = {
+            let editor = view.read(cx).editor();
+            (editor.text(), editor.version())
+        };
         // A re-read forgets the originals, so an edit that drops its result re-reads too
         // instead of diffing against the ones from before a stage or commit.
         let known = if reread {
@@ -205,16 +299,26 @@ impl Workbench {
                     None => read(),
                 }
             });
-            let marks = originals.marks(&text);
-            (originals, marks)
+            let (marks, index, head) = originals.analyse(&text);
+            (originals, marks, index, head)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (originals, marks) = task.await;
+            let (originals, marks, index, head) = task.await;
             update_workbench(&this, cx, |wb, _, cx| {
                 if wb.quick_diffs.epochs.get(&id) != Some(&epoch) {
                     return;
                 }
                 wb.quick_diffs.originals.insert(id, originals);
+                wb.quick_diffs.changes.insert(
+                    id,
+                    std::sync::Arc::new(DocChanges {
+                        version,
+                        index,
+                        head,
+                    }),
+                );
+                wb.quick_diffs.changes_epoch += 1;
+                wb.git_blame_sync(cx);
                 // Every view of the document shows the marks.
                 if let Some(doc) = wb.doc(id) {
                     doc.for_each_view(cx, |v, cx| {
@@ -231,5 +335,37 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod line_map_tests {
+    use super::*;
+
+    fn change(original: std::ops::Range<u32>, modified: std::ops::Range<u32>) -> diff::LineChange {
+        diff::LineChange {
+            original,
+            modified,
+            inner: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rows_map_back_through_insertions_and_deletions() {
+        // Original rows 2..4 became one row (2..3); one row was added at 6 (original 5..5).
+        let map = LineMap::new(vec![change(2..4, 2..3), change(5..5, 4..5)]);
+        assert_eq!(map.locate(0), Locate::Same(0));
+        assert_eq!(map.locate(1), Locate::Same(1));
+        assert_eq!(map.locate(2), Locate::Changed);
+        assert_eq!(map.locate(3), Locate::Same(4));
+        assert_eq!(map.locate(4), Locate::Changed);
+        assert_eq!(map.locate(5), Locate::Same(5));
+        assert_eq!(map.locate(100), Locate::Same(100));
+    }
+
+    #[test]
+    fn no_changes_is_the_identity() {
+        let map = LineMap::new(Vec::new());
+        assert_eq!(map.locate(7), Locate::Same(7));
     }
 }

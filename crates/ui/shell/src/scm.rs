@@ -615,6 +615,7 @@ pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
     crate::git_remote::register_git_remote_commands(reg);
     crate::git_clone::register_git_clone_commands(reg);
     crate::git_history::register_git_history_commands(reg);
+    crate::git_blame::register_git_blame_commands(reg);
     register(
         reg,
         "git.stage",

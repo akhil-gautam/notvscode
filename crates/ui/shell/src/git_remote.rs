@@ -379,6 +379,7 @@ pub fn palette_lists(id: &str, ctx: &nv_keymap::ContextKeys) -> bool {
     parsed.get(id).is_some_and(|e| e.eval(ctx))
         || crate::git_clone::palette_lists(id, ctx)
         || crate::git_history::palette_lists(id, ctx)
+        || crate::git_blame::palette_lists(id, ctx)
 }
 
 /// Whether `id` is one of the git extension's commands, whose palette conditions are
@@ -387,6 +388,7 @@ pub fn is_git_extension_command(id: &str) -> bool {
     COMMANDS.iter().any(|(c, _, _)| *c == id)
         || crate::git_clone::COMMANDS.iter().any(|(c, _)| *c == id)
         || crate::git_history::is_history_command(id)
+        || crate::git_blame::is_blame_command(id)
 }
 
 /// The remotes and the checked-out branch, read before a command decides what to do.

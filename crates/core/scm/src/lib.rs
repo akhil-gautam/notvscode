@@ -3,11 +3,13 @@
 //! the Source Control view shows, the repository's HEAD, staging,
 //! discarding, committing and branches, line diffs for quick diff,
 //! and the rows of the side-by-side and inline diff editor.
+pub mod blame;
 pub mod clone;
 pub mod diff;
 mod error_code;
 mod git;
 pub mod history;
+pub mod hunk_stage;
 pub mod layout;
 mod log;
 mod ops;
@@ -32,5 +34,7 @@ pub use remote_ops::{
     FetchOptions, Progress, PullOptions, PushOptions, REMOTE_TIMEOUT, SyncOptions, SyncOutcome,
     fetch_args, pull_args, push_args,
 };
-pub use settings::{ActionButtons, Autofetch, GitSettings, OpenAfterClone, SettingSource};
+pub use settings::{
+    ActionButtons, Autofetch, BlameSettings, GitSettings, OpenAfterClone, SettingSource,
+};
 pub use status::{GroupKind, Head, RepoState, Resource, Status};

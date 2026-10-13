@@ -32,6 +32,9 @@ pub enum InjectStyle {
     },
     /// Editor foreground at the editor font size.
     Plain,
+    /// The git blame annotation after a line: `git.blame.editorDecorationForeground` at the
+    /// editor font size.
+    Annotation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

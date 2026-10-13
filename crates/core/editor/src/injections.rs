@@ -11,6 +11,7 @@ pub struct InjectOwner(pub u32);
 impl InjectOwner {
     pub const FOLDING: Self = Self(0);
     pub const INLAY_HINTS: Self = Self(1);
+    pub const GIT_BLAME: Self = Self(2);
 }
 
 fn side_rank(side: InjectSide) -> u8 {

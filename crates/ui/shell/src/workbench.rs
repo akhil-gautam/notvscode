@@ -93,6 +93,7 @@ pub struct Workbench {
     /// The open folder's Git repository.
     pub scm: crate::scm::Scm,
     pub quick_diffs: crate::quick_diff::QuickDiffs,
+    pub(crate) git_blame: crate::git_blame::BlameState,
     /// `toggle.diff.renderSideBySide` this session, over `diffEditor.renderSideBySide`.
     pub diff_side_by_side: Option<bool>,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
@@ -619,6 +620,7 @@ impl Workbench {
             terminals: Default::default(),
             scm: Default::default(),
             quick_diffs: Default::default(),
+            git_blame: Default::default(),
             diff_side_by_side: None,
             aux_visible: true,
             centered: false,
@@ -888,7 +890,17 @@ impl Workbench {
             if d.pane.is_none() {
                 view.set(
                     "resourceScheme",
-                    if d.path.is_some() || d.diff.is_some() {
+                    // The modified side of a staged or commit diff is a `git:` document.
+                    if d.diff.as_ref().is_some_and(|x| {
+                        matches!(
+                            x.change.modified,
+                            crate::diff_editor::Side::Index
+                                | crate::diff_editor::Side::Head
+                                | crate::diff_editor::Side::Commit(_)
+                        )
+                    }) {
+                        "git"
+                    } else if d.path.is_some() || d.diff.is_some() {
                         "file"
                     } else {
                         "untitled"

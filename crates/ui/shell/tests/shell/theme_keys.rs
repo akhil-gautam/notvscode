@@ -17,6 +17,10 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "outline.problems.badges",
     "outline.icons",
     "workbench.explorer.fileView.focus",
+    // Git blame (git_blame.rs): its status item id and the settings its toggles flip.
+    "git.blame",
+    "git.blame.statusBarItem.enabled",
+    "git.blame.editorDecoration.enabled",
     // The Timeline view (timeline_view.rs, git_timeline.rs): its settings.
     "timeline.pageSize",
     "timeline.pageOnScroll",

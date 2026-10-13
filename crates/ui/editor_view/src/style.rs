@@ -262,6 +262,8 @@ pub struct InlayStyle {
     pub base: (Option<Hsla>, Hsla),
     pub type_: (Option<Hsla>, Hsla),
     pub parameter: (Option<Hsla>, Hsla),
+    /// `git.blame.editorDecorationForeground` (the base hint colour when the theme has none).
+    pub blame: Hsla,
     pub font_size: Option<f32>,
     /// `editor.inlayHints.fontFamily` (`None`: the editor's).
     pub font_family: Option<SharedString>,
@@ -285,6 +287,15 @@ impl InlayStyle {
                 "editorInlayHint.parameterBackground",
                 "editorInlayHint.parameterForeground",
             ),
+            blame: theme
+                .color("git.blame.editorDecorationForeground")
+                .map(hsla)
+                .unwrap_or_else(|| {
+                    theme
+                        .color("editorInlayHint.foreground")
+                        .map(hsla)
+                        .unwrap_or(foreground)
+                }),
             font_size: None,
             font_family: None,
         }
@@ -828,6 +839,7 @@ impl EditorStyle {
             FoldPlaceholder => self.fold_placeholder,
             Inlay { kind, .. } => self.inlay_paint(kind).foreground,
             Plain => self.foreground,
+            Annotation => self.inlay.blame,
         }
     }
 

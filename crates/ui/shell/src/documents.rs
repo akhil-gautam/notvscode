@@ -1270,6 +1270,7 @@ impl Workbench {
             && !self.groups.is_open(id)
         {
             self.lsp_closed(id);
+            self.git_blame_closed(id);
             self.discard_backup_of_closed(id);
             self.documents.retain(|d| d.id != id);
             self.mru.retain(|&d| d != id);
@@ -2925,6 +2926,7 @@ impl Workbench {
         }
         self.refresh_breadcrumbs(cx);
         self.nav_sync(cx);
+        self.git_blame_sync(cx);
         self.note_session_dirty(cx);
         cx.notify();
     }
