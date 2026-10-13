@@ -312,6 +312,64 @@ fn typing_waits_before_asking_again(cx: &mut TestAppContext) {
     });
 }
 
+fn insert(h: &Harness, cx: &mut TestAppContext, at: usize, text: &str) {
+    let text = text.to_string();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: at..at,
+                        new_text: text,
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn links_follow_edits_until_the_next_reply(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--delay", "textDocument/documentLink", "10"]);
+    let p = h.file("a.rs", "link:web x link:file y\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let _ = hover_link(&h, cx, 1);
+    let base = requests(&h, cx);
+    // Text before the links pushes them along, with no new request yet.
+    insert(&h, cx, 0, "yy ");
+    let at = point_of(&h, cx, 4);
+    cmd_to(&h, cx, at);
+    assert_eq!(link(&h, cx), Some(3..11));
+    let at = point_of(&h, cx, 16);
+    cmd_to(&h, cx, at);
+    assert_eq!(link(&h, cx), Some(14..23));
+    // An edit inside a link takes that link away and leaves the other.
+    insert(&h, cx, 6, "Q");
+    let at = point_of(&h, cx, 4);
+    cmd_to(&h, cx, at);
+    assert_eq!(link(&h, cx), None);
+    let at = point_of(&h, cx, 17);
+    cmd_to(&h, cx, at);
+    assert_eq!(link(&h, cx), Some(15..24));
+    assert_eq!(requests(&h, cx), base, "still within the wait");
+}
+
+#[gpui::test]
+fn a_command_link_the_server_runs_goes_to_it_with_all_its_arguments(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "x link:cmd\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let at = hover_link(&h, cx, 4);
+    cmd_click(&h, cx, at);
+    until(cx, "the command", |cx| {
+        server_log(&h, cx).iter().any(|l| l == "args [1,\"a\"]")
+    });
+}
+
 #[gpui::test]
 fn each_link_is_found_by_its_position(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);

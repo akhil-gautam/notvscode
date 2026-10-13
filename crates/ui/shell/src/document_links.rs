@@ -2,9 +2,9 @@
 //! provider (static or registered) and `editor.links` on asks for its links once on open and
 //! after a pause when it is edited (the adaptive wait of `nv_lsp::debounce`, 1.5 s the first
 //! time), and again when the server or a setting changes. A reply for text that has changed
-//! since is dropped, and so are links of text that has changed since they were asked for: a
-//! lookup finds a link by bisection on its position, only while the text is the one it was
-//! asked for.
+//! since is dropped. Links move with the edits made after they were asked for (one an edit
+//! touches is dropped), so they work until the next reply replaces them; a lookup finds the
+//! first link holding a position.
 //!
 //! With cmd held, the link under the pointer is the editor's link (underlined in
 //! `editorLink.activeForeground`), and resting on it shows `Follow link (cmd + click)`; a
@@ -22,6 +22,7 @@ use nv_lsp::{
     document_link::{self, Link, LinkAction},
     lsp::{self, TextDocumentIdentifier},
 };
+use nv_text::ChangeSet;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -57,9 +58,9 @@ struct DocLinks {
     /// Numbers the requests: a reply of an older one is dropped.
     generation: u64,
     debounce: Adaptive,
-    /// Sorted by position, none overlapping.
+    /// Sorted by start; overlapping ones are all kept.
     links: Vec<Link>,
-    /// The text version `links` were asked for.
+    /// The text version `links` stand for: asked for, or carried through the edits since.
     version: u64,
 }
 
@@ -137,12 +138,28 @@ impl Workbench {
         }
     }
 
-    /// The text of document `id` changed: its links are for text that is gone, and the next
-    /// request is after the wait.
-    pub(crate) fn document_links_changed(&mut self, id: DocId, cx: &mut Context<Self>) {
+    /// The text of document `id` changed by `changes`: its links move with the text (one an
+    /// edit touches is gone) until the next request, which is after the wait.
+    pub(crate) fn document_links_changed(
+        &mut self,
+        id: DocId,
+        changes: &[ChangeSet],
+        cx: &mut Context<Self>,
+    ) {
+        let version = self
+            .doc(id)
+            .map(|d| d.primary_view().read(cx).editor().version());
         let Some(state) = self.document_links.docs.get_mut(&id) else {
             return;
         };
+        if let Some(version) = version
+            && state.version != version
+        {
+            for cs in changes {
+                document_link::map_links(&mut state.links, cs);
+            }
+            state.version = version;
+        }
         state.generation += 1;
         let delay = state.debounce.delay();
         self.document_links_schedule(id, delay, cx);
@@ -398,6 +415,26 @@ impl Workbench {
                     window.defer(cx, move |window, cx| {
                         crate::globals::dispatch_command(&command, &args, window, cx);
                     });
+                } else if self.server_executes(id, &command) {
+                    // The server's own command, with every argument the link has.
+                    let Some(server) = self.server_for(id) else {
+                        return;
+                    };
+                    let request = server.server.request::<lsp::request::ExecuteCommand>(
+                        lsp::ExecuteCommandParams {
+                            command,
+                            arguments: args,
+                            work_done_progress_params: Default::default(),
+                        },
+                    );
+                    cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+                        if let Err(err) = request.await
+                            && !err.is_cancelled()
+                        {
+                            let _ = this.update(cx, |wb, cx| wb.notify_error(err.to_string(), cx));
+                        }
+                    })
+                    .detach();
                 } else {
                     self.show_error(format!("command '{command}' not found"));
                 }

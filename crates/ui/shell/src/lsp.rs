@@ -302,7 +302,7 @@ impl Workbench {
             self.semantic_tokens_changed(id, cx);
             self.inlay_hints_changed(id, cx);
             self.code_lens_changed(id, cx);
-            self.document_links_changed(id, cx);
+            self.document_links_changed(id, &changes, cx);
             self.folding_provider_changed(id, cx);
         }
     }

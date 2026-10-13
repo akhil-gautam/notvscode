@@ -1,5 +1,5 @@
 use nv_lsp::document_link::*;
-use nv_text::Rope;
+use nv_text::{ChangeSet, Rope};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -133,4 +133,66 @@ fn any_json_reply_converts_without_panicking() {
     ] {
         let _ = links_from_value(&v, &text);
     }
+}
+
+fn link_at_range(range: std::ops::Range<usize>) -> Link {
+    Link {
+        range,
+        target: Some("http://x".into()),
+        tooltip: None,
+        data: None,
+        raw: json!({}),
+    }
+}
+
+fn mapped(
+    links: &[(usize, usize)],
+    len: usize,
+    edits: &[(std::ops::Range<usize>, &str)],
+) -> Vec<(usize, usize)> {
+    let mut l: Vec<Link> = links.iter().map(|(a, b)| link_at_range(*a..*b)).collect();
+    map_links(&mut l, &ChangeSet::from_edits(len, edits));
+    l.iter().map(|l| (l.range.start, l.range.end)).collect()
+}
+
+#[test]
+fn links_move_with_the_text_around_them() {
+    // Text before shifts them, text after leaves them.
+    assert_eq!(
+        mapped(&[(10, 14), (20, 24)], 30, &[(0..0, "abc")]),
+        [(13, 17), (23, 27)]
+    );
+    assert_eq!(
+        mapped(&[(10, 14), (20, 24)], 30, &[(2..5, "")]),
+        [(7, 11), (17, 21)]
+    );
+    assert_eq!(
+        mapped(&[(10, 14), (20, 24)], 30, &[(28..28, "zz")]),
+        [(10, 14), (20, 24)]
+    );
+    // An insert at either edge stays outside the link.
+    assert_eq!(mapped(&[(10, 14)], 30, &[(10..10, "ab")]), [(12, 16)]);
+    assert_eq!(mapped(&[(10, 14)], 30, &[(14..14, "ab")]), [(10, 14)]);
+}
+
+#[test]
+fn an_edit_that_touches_a_link_drops_it() {
+    assert_eq!(
+        mapped(&[(10, 14), (20, 24)], 30, &[(12..12, "x")]),
+        [(21, 25)]
+    );
+    assert_eq!(
+        mapped(&[(10, 14), (20, 24)], 30, &[(13..15, "x")]),
+        [(19, 23)]
+    );
+    assert_eq!(
+        mapped(&[(10, 14), (20, 24)], 30, &[(8..11, "")]),
+        [(17, 21)]
+    );
+    assert_eq!(mapped(&[(10, 14)], 30, &[(9..25, "q")]), []);
+    // Adjacent deletions leave the link whole.
+    assert_eq!(
+        mapped(&[(10, 14)], 30, &[(8..10, ""), (14..16, "")]),
+        [(8, 12)]
+    );
 }

@@ -3,7 +3,7 @@
 use crate::position::to_byte_range;
 use crate::uri::uri_to_path;
 use lsp_types::Uri;
-use nv_text::Rope;
+use nv_text::{Assoc, ChangeSet, Op, Rope};
 use serde_json::Value;
 use std::{
     ops::Range,
@@ -62,6 +62,44 @@ pub fn link_at(links: &[Link], offset: usize) -> Option<&Link> {
     // Only links that start at or before `offset` can hold it.
     let end = links.partition_point(|l| l.range.start <= offset);
     links[..end].iter().find(|l| offset < l.range.end)
+}
+
+/// Carry `links` (sorted by start) through the edit `cs`: each moves with the text around
+/// it, and one the edit touches (deletes or replaces any of it, or inserts inside it) is
+/// dropped, as the link is no longer what the server described.
+pub fn map_links(links: &mut Vec<Link>, cs: &ChangeSet) {
+    let mut edits: Vec<Range<usize>> = Vec::new();
+    let mut old = 0;
+    for op in cs.ops() {
+        match op {
+            Op::Retain(n) => old += n,
+            Op::Delete(n) => {
+                match edits.last_mut() {
+                    Some(r) if r.end == old => r.end = old + n,
+                    _ => edits.push(old..old + n),
+                }
+                old += n;
+            }
+            Op::Insert(_) => match edits.last() {
+                Some(r) if r.end == old => {}
+                _ => edits.push(old..old),
+            },
+        }
+    }
+    links.retain_mut(|l| {
+        let touched = edits.iter().any(|e| {
+            if e.start == e.end {
+                l.range.start < e.start && e.start < l.range.end
+            } else {
+                e.start < l.range.end && l.range.start < e.end
+            }
+        });
+        if touched {
+            return false;
+        }
+        l.range = cs.map(l.range.start, Assoc::After)..cs.map(l.range.end, Assoc::Before);
+        l.range.start < l.range.end
+    });
 }
 
 /// [`links_from_value`] for a reply already typed.

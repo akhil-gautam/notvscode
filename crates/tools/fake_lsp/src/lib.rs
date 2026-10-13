@@ -31,7 +31,8 @@
 //!   `fake.refreshCodeLenses` sends `workspace/codeLens/refresh`;
 //! - document links: every `link:WORD` token. `link:file` targets the document at `#L3,2`
 //!   (with a tooltip), `link:web` an https URL, `link:lazy` has no target until
-//!   `documentLink/resolve` gives it the document at `#L1`, `link:gone` never gets one,
+//!   `documentLink/resolve` gives it the document at `#L1`, `link:cmd` runs
+//!   `fake.args` with the arguments `[1, "a"]`, `link:gone` never gets one,
 //!   `link:bad` has a target that is no URI. Logged as `documentLink` and
 //!   `documentLink/resolve WORD`;
 //! - folding ranges: each `{` that closes on a later line folds up to the line before its
@@ -78,7 +79,8 @@ pub const SEMANTIC_TOKEN_TYPES: [&str; 5] =
     ["keyword", "function", "variable", "type", "parameter"];
 pub const SEMANTIC_TOKEN_MODIFIERS: [&str; 2] = ["declaration", "readonly"];
 const KEYWORDS: [&str; 5] = ["fn", "let", "type", "struct", "impl"];
-const EXECUTE_COMMANDS: [&str; 7] = [
+const EXECUTE_COMMANDS: [&str; 8] = [
+    "fake.args",
     "fake.applyEdit",
     "fake.register",
     "fake.unregister",
@@ -648,6 +650,12 @@ impl<W: Write> Server<W> {
             "executeCommand {}",
             params["command"].as_str().unwrap_or_default()
         ));
+        // `fake.args`: its arguments are logged as "args JSON".
+        if params["command"] == "fake.args" {
+            let _ = self.log(format!("args {}", params["arguments"]));
+            self.reply(id, Value::Null)?;
+            return Ok(Flow::Continue);
+        }
         // `fake.register [id, method, options]` and `fake.unregister [id, method]`: the
         // server registers or unregisters a capability at run time.
         if params["command"] == "fake.register" || params["command"] == "fake.unregister" {
@@ -1444,6 +1452,7 @@ fn document_links(uri: &str, text: &str) -> Vec<Value> {
                 link["tooltip"] = json!("Open the file");
             }
             "web" => link["target"] = json!("https://example.com/"),
+            "cmd" => link["target"] = json!("command:fake.args?%5B1%2C%22a%22%5D"),
             "bad" => link["target"] = json!("not a uri"),
             _ => {}
         }
