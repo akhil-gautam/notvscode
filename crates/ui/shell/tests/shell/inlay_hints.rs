@@ -586,12 +586,15 @@ fn resting_on_a_hint_shows_its_tooltips_in_the_bundles_order(cx: &mut TestAppCon
     assert_eq!(hover_text(&h, cx), None, "not before editor.hover.delay");
     wait(cx, 1);
     until(cx, "the tooltip", |cx| hover_text(&h, cx).is_some());
-    // The hint's tooltip, the part's, what cmd+click does, and the double click.
+    // The hint's tooltip, the part's, the hover of what it points at (streamed in from the
+    // server), what cmd+click does, and the double click.
     assert_eq!(
         hover_text(&h, cx).unwrap(),
         [
             "resolved x",
             "Num type",
+            "struct Num",
+            "Defined in a.rs",
             "Go to Definition (cmd + click)",
             "Double-click to insert"
         ]
@@ -736,4 +739,27 @@ fn hints_hidden_by_ctrl_alt_still_follow_edits(cx: &mut TestAppContext) {
     for ((o, t), (n, u)) in before.iter().zip(&after) {
         assert_eq!((o + 5, t), (*n, u), "{before:?} {after:?}");
     }
+}
+
+#[gpui::test]
+fn a_command_part_shows_the_execute_command_row_and_no_target_hover(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    // No definition of `Num`: the part has a command instead of a location.
+    let p = h.file("a.rs", "let x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    let at = point_of_part(&h, cx, 4, 6, 1);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+    drop(vcx);
+    wait(cx, 300);
+    until(cx, "the tooltip", |cx| hover_text(&h, cx).is_some());
+    let rows = hover_text(&h, cx).unwrap();
+    assert!(
+        rows.contains(&"Execute Command (cmd + click)".to_string()),
+        "{rows:?}"
+    );
+    assert!(!rows.iter().any(|r| r.contains("Defined in")), "{rows:?}");
 }

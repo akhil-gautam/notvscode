@@ -225,9 +225,48 @@ fn part_is_link(hint: &Hint, part: usize) -> bool {
         .is_some_and(|p| p.location.is_some() || p.command.is_some())
 }
 
+/// `command:ID?ARGS`, the arguments as `encodeURIComponent(JSON)`.
+fn command_uri(c: &lsp::Command) -> String {
+    let mut uri = format!("command:{}", c.command);
+    if let Some(args) = c.arguments.as_ref().filter(|a| !a.is_empty()) {
+        let json = serde_json::to_string(args).unwrap_or_default();
+        uri.push('?');
+        for b in json.bytes() {
+            if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                uri.push(b as char);
+            } else {
+                uri.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    uri
+}
+
+/// The hover rows (text, markdown) of a server's hover contents.
+fn hover_rows(contents: lsp::HoverContents) -> Vec<Tooltip> {
+    let marked = |m: lsp::MarkedString| match m {
+        lsp::MarkedString::String(s) => Tooltip {
+            text: s,
+            markdown: true,
+        },
+        lsp::MarkedString::LanguageString(l) => Tooltip {
+            text: format!("```{}\n{}\n```", l.language, l.value),
+            markdown: true,
+        },
+    };
+    match contents {
+        lsp::HoverContents::Scalar(m) => vec![marked(m)],
+        lsp::HoverContents::Array(a) => a.into_iter().map(marked).collect(),
+        lsp::HoverContents::Markup(m) => vec![Tooltip {
+            text: m.value,
+            markdown: m.kind == lsp::MarkupKind::Markdown,
+        }],
+    }
+}
+
 /// The tooltip rows of a part, in the bundle's order (`InlayHintsHover.computeAsync`): the
 /// hint's tooltip, the part's, what a cmd+click does, then the double click.
-fn tooltip_rows(hint: &Hint, part: usize) -> Vec<Tooltip> {
+fn tooltip_rows(hint: &Hint, part: usize, target: Vec<Tooltip>) -> Vec<Tooltip> {
     let plain = |s: &str| Tooltip {
         text: s.to_string(),
         markdown: false,
@@ -236,6 +275,8 @@ fn tooltip_rows(hint: &Hint, part: usize) -> Vec<Tooltip> {
     rows.extend(hint.tooltip.clone());
     let p = hint.parts.get(part);
     rows.extend(p.and_then(|p| p.tooltip.clone()));
+    // The hover of what a location part points at comes before the gesture rows.
+    rows.extend(target);
     // `editor.multiCursorModifier` is `alt` by default, so the link modifier on macOS is cmd.
     let modifier = "cmd + click";
     if let Some(p) = p {
@@ -244,7 +285,15 @@ fn tooltip_rows(hint: &Hint, part: usize) -> Vec<Tooltip> {
                 "Go to Definition ({modifier}), right click for more"
             ))),
             (Some(_), None) => rows.push(plain(&format!("Go to Definition ({modifier})"))),
-            (None, Some(_)) => rows.push(plain(&format!("Execute Command ({modifier})"))),
+            // A trusted markdown link that runs the command, showing its title.
+            (None, Some(c)) => rows.push(Tooltip {
+                text: format!(
+                    "[Execute Command]({} \"{}\") ({modifier})",
+                    command_uri(c),
+                    c.title.replace('"', "&quot;")
+                ),
+                markdown: true,
+            }),
             (None, None) => {}
         }
     }
@@ -871,8 +920,53 @@ impl Workbench {
                     else {
                         return;
                     };
-                    let rows = tooltip_rows(hint, part_ix);
-                    wb.inlay_hint_show(id, view, offset, rows, cx);
+                    let Some(location) = hint
+                        .parts
+                        .get(part_ix)
+                        .and_then(|p| p.location.clone())
+                        .filter(|_| wb.server_for(id).is_some())
+                    else {
+                        let rows = tooltip_rows(hint, part_ix, Vec::new());
+                        wb.inlay_hint_show(id, view, offset, rows, cx);
+                        return;
+                    };
+                    // What the part points at has a hover of its own, streamed in after the
+                    // part's tooltip (`_resolveInlayHintLabelPartHover`).
+                    let request = wb.server_for(id).map(|s| {
+                        s.server
+                            .request::<lsp::request::HoverRequest>(lsp::HoverParams {
+                                text_document_position_params: lsp::TextDocumentPositionParams {
+                                    text_document: TextDocumentIdentifier {
+                                        uri: location.uri.clone(),
+                                    },
+                                    position: location.range.start,
+                                },
+                                work_done_progress_params: Default::default(),
+                            })
+                    });
+                    let Some(request) = request else { return };
+                    cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+                        let target = match request.await {
+                            Ok(Some(hover)) => hover_rows(hover.contents),
+                            _ => Vec::new(),
+                        };
+                        let _ = this.update(cx, |wb, cx| {
+                            if !wb.hover_wait_is_current(epoch) {
+                                return;
+                            }
+                            let Some(hint) = wb
+                                .inlay_hints
+                                .docs
+                                .get(&id)
+                                .and_then(|s| s.hints.get(hint_ix))
+                            else {
+                                return;
+                            };
+                            let rows = tooltip_rows(hint, part_ix, target);
+                            wb.inlay_hint_show(id, view, offset, rows, cx);
+                        });
+                    })
+                    .detach();
                 });
             })
             .await;
@@ -1182,6 +1276,24 @@ fn decoration(
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_link_encodes_its_arguments_like_encode_uri_component() {
+        let c = lsp::Command {
+            title: "Run it".into(),
+            command: "x.run".into(),
+            arguments: Some(vec![serde_json::json!({"a": "b c"}), serde_json::json!(1)]),
+        };
+        assert_eq!(
+            command_uri(&c),
+            "command:x.run?%5B%7B%22a%22%3A%22b%20c%22%7D%2C1%5D"
+        );
+        let c = lsp::Command {
+            arguments: None,
+            ..c
+        };
+        assert_eq!(command_uri(&c), "command:x.run");
+    }
 
     fn info(until: Instant) -> CursorInfo {
         CursorInfo {

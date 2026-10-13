@@ -279,9 +279,9 @@ fn render_node(node: &Node, style: &MarkdownStyle, id: &str) -> AnyElement {
                 let ranges = links.iter().map(|(r, _)| r.clone()).collect();
                 let targets: Vec<String> = links.iter().map(|(_, t)| t.clone()).collect();
                 InteractiveText::new(SharedString::from(id.to_string()), styled)
-                    .on_click(ranges, move |ix, _: &mut Window, cx: &mut App| {
+                    .on_click(ranges, move |ix, window: &mut Window, cx: &mut App| {
                         if let Some(t) = targets.get(ix) {
-                            open_link(t, cx);
+                            open_link(t, window, cx);
                         }
                     })
                     .into_any_element()
@@ -337,7 +337,15 @@ fn render_node(node: &Node, style: &MarkdownStyle, id: &str) -> AnyElement {
     }
 }
 
-/// Only web and mail links leave the app (the same rule as the chat's links).
-fn open_link(target: &str, cx: &mut App) {
+/// A `command:` link runs a command of the active document's workbench (a server's too);
+/// only web and mail links leave the app (the same rule as the chat's links).
+fn open_link(target: &str, window: &mut Window, cx: &mut App) {
+    if target.starts_with("command:") {
+        if let Some(Some(wb)) = window.root::<crate::workbench::Workbench>() {
+            let target = target.to_string();
+            wb.update(cx, |wb, cx| wb.run_command_link(&target, window, cx));
+        }
+        return;
+    }
     nv_agent_panel::open_web_link(target, cx);
 }

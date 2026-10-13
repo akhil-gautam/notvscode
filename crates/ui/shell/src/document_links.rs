@@ -383,6 +383,18 @@ impl Workbench {
         .detach();
     }
 
+    /// A `command:` link of a hover or tooltip: opened for the active document.
+    pub(crate) fn run_command_link(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.active_document().map(|d| d.id) {
+            self.document_link_open(id, target, window, cx);
+        }
+    }
+
     /// Do what opening `target` does.
     fn document_link_open(
         &mut self,
