@@ -3154,9 +3154,9 @@ pub(crate) fn entry_key(path: &Path) -> PathBuf {
 /// window animation) while gpui is updating the app, and an update from a task fails then
 /// although the workbench is fine: a dropped load would leave its tab on the placeholder
 /// and a dropped write its save in flight, for good. Tries again on a timer every
-/// [`BUSY_RETRY`] (16ms, not a frame callback, so it also runs for a window macOS is not
-/// drawing) until the update runs, or until the workbench or its window is gone (`None`): a
-/// task whose window closed ends instead of retrying forever.
+/// [`BUSY_RETRY`](nv_widgets::busy::BUSY_RETRY) (16ms, not a frame callback, so it also runs
+/// for a window macOS is not drawing) until the update runs, or until the workbench or its
+/// window is gone (`None`): a task whose window closed ends instead of retrying forever.
 pub(crate) async fn update_workbench<R>(
     this: &WeakEntity<Workbench>,
     cx: &mut AsyncWindowContext,
@@ -3169,7 +3169,9 @@ pub(crate) async fn update_workbench<R>(
     .await
     .flatten();
     if ran.is_none() {
-        tracing::debug!("an update of the workbench was dropped: its window is gone");
+        tracing::debug!(
+            "an update of the workbench was dropped: its window or the workbench is gone"
+        );
     }
     ran
 }
@@ -3177,8 +3179,8 @@ pub(crate) async fn update_workbench<R>(
 /// [`update_workbench`] for a task that has no window of its own (a timer or a reply
 /// started where only the app context was at hand). `WeakEntity::update` on an `AsyncApp`
 /// panics while the app is borrowed; this goes through the workbench's window, which fails
-/// instead, and tries again every [`BUSY_RETRY`] until the update runs or the workbench is
-/// gone (`None`).
+/// instead, and tries again every [`BUSY_RETRY`](nv_widgets::busy::BUSY_RETRY) until the
+/// update runs or the workbench is gone (`None`).
 pub(crate) async fn update_workbench_app<R>(
     this: &WeakEntity<Workbench>,
     window: gpui::AnyWindowHandle,
