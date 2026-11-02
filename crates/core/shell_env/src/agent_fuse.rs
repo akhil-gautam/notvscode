@@ -33,10 +33,16 @@ pub fn refuses_real_agent(binary: &Path) -> bool {
     if LIVE.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
-    if std::env::var_os(NO_REAL_AGENTS_VAR).is_none_or(|v| v != "1") {
+    if !arms(std::env::var_os(NO_REAL_AGENTS_VAR).as_deref()) {
         return false;
     }
     !is_under_any(binary, &[std::env::temp_dir()])
+}
+
+/// `value` of [`NO_REAL_AGENTS_VAR`] arms the fuse: only the exact value `1` does, so `0` (or
+/// any other value) starts the real agents from a `cargo run`.
+fn arms(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
 }
 
 /// `binary` is inside one of `roots`, by real path where the files exist (macOS: `/var` is
@@ -76,6 +82,16 @@ mod tests {
         // A `..` out of the root is not under it.
         let escape: PathBuf = dir.path().join("../../../usr/bin/true");
         assert!(!is_under_any(&escape, &[dir.path().to_path_buf()]));
+    }
+
+    #[test]
+    fn only_the_exact_value_1_arms_the_fuse() {
+        use std::ffi::OsStr;
+        assert!(arms(Some(OsStr::new("1"))));
+        for value in ["0", "", "true", "yes", " 1", "1 ", "01", "11"] {
+            assert!(!arms(Some(OsStr::new(value))), "{value:?} armed the fuse");
+        }
+        assert!(!arms(None));
     }
 
     #[test]
