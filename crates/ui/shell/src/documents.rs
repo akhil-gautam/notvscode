@@ -21,7 +21,6 @@ use nv_editor_view::{EditorEvent, EditorView};
 use nv_fs::{FileMeta, FsError, Loaded};
 use nv_settings::AutoSave;
 use nv_text::{Buffer, LineEnding};
-use nv_widgets::busy::BUSY_RETRY;
 use nv_workspace::{GroupId, OpenMode};
 use std::{
     cell::Cell,
@@ -3156,27 +3155,23 @@ pub(crate) fn entry_key(path: &Path) -> PathBuf {
 /// although the workbench is fine: a dropped load would leave its tab on the placeholder
 /// and a dropped write its save in flight, for good. Tries again on a timer every
 /// [`BUSY_RETRY`] (16ms, not a frame callback, so it also runs for a window macOS is not
-/// drawing) until the update runs, or until the workbench is gone (`None`).
+/// drawing) until the update runs, or until the workbench or its window is gone (`None`): a
+/// task whose window closed ends instead of retrying forever.
 pub(crate) async fn update_workbench<R>(
     this: &WeakEntity<Workbench>,
     cx: &mut AsyncWindowContext,
     update: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
 ) -> Option<R> {
-    let mut update = Some(update);
-    loop {
-        let result = this.update_in(cx, |wb, window, cx| {
-            let update = update.take().expect("an update runs once");
-            update(wb, window, cx)
-        });
-        match result {
-            Ok(result) => return Some(result),
-            Err(_) if this.upgrade().is_none() => return None,
-            Err(err) => {
-                tracing::debug!(%err, "the app is busy; updating the workbench in 16ms");
-                cx.background_executor().timer(BUSY_RETRY).await;
-            }
-        }
+    let window = cx.window_handle();
+    let ran = nv_widgets::busy::update_window_when_free(window, cx, |window, app| {
+        this.update(app, |wb, cx| update(wb, window, cx)).ok()
+    })
+    .await
+    .flatten();
+    if ran.is_none() {
+        tracing::debug!("an update of the workbench was dropped: its window is gone");
     }
+    ran
 }
 
 /// [`update_workbench`] for a task that has no window of its own (a timer or a reply
@@ -3194,6 +3189,27 @@ pub(crate) async fn update_workbench_app<R>(
 }
 
 impl Workbench {
+    /// [`Self::busy_update_probe_for_test`] for [`update_workbench`] (a task with its own
+    /// window: the revert, the scroll timer, loads and writes).
+    #[doc(hidden)]
+    pub fn busy_update_workbench_probe_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        std::rc::Rc<std::cell::Cell<Option<bool>>>,
+        Entity<Workbench>,
+    ) {
+        let ended = std::rc::Rc::new(std::cell::Cell::new(None));
+        let out = ended.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let ran = update_workbench(&this, cx, |_, _, _| ()).await;
+            out.set(Some(ran.is_some()));
+        })
+        .detach();
+        (ended, cx.entity())
+    }
+
     /// Starts a task that waits for [`update_workbench_app`] to run an empty update, and
     /// returns what it ended with (`Some(true)` ran, `Some(false)` gave up) and this
     /// workbench, so a test can keep it alive after its window is gone.

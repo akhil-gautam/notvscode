@@ -213,7 +213,7 @@ impl Workbench {
         });
         cx.spawn_in(window, async move |this, cx| {
             let new = task.await;
-            crate::documents::update_workbench(&this, cx, move |wb, window, cx| {
+            let ran = crate::documents::update_workbench(&this, cx, move |wb, window, cx| {
                 let Some(new) = new else {
                     wb.notify_info(NO_CHANGES, cx);
                     return;
@@ -247,6 +247,9 @@ impl Workbench {
                 wb.save_document(doc, false, window, cx).detach();
             })
             .await;
+            if ran.is_none() {
+                tracing::warn!("a revert was dropped: its window is gone");
+            }
         })
         .detach();
     }

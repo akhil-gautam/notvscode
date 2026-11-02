@@ -631,6 +631,42 @@ fn a_busy_retry_ends_when_its_window_is_gone_though_the_workbench_lives(cx: &mut
 }
 
 #[gpui::test]
+fn a_busy_revert_style_update_ends_when_its_window_is_gone_though_the_workbench_lives(
+    cx: &mut TestAppContext,
+) {
+    // `update_workbench` carries the revert, the scroll timer, loads and writes.
+    let h = setup(cx, &[]);
+    let mut probe = None;
+    h.window
+        .update(cx, |wb, window, cx| {
+            probe = Some(wb.busy_update_workbench_probe_for_test(window, cx));
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    let (ended, _workbench) = probe.unwrap();
+    assert_eq!(ended.get(), None, "the update is waiting");
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    for _ in 0..50 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        for _ in 0..500 {
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        if ended.get().is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        ended.get(),
+        Some(false),
+        "the update did not end after 50 frames with its window gone"
+    );
+}
+
+#[gpui::test]
 fn a_lens_reply_that_lands_while_the_app_is_busy_is_applied_once_it_is_free(
     cx: &mut TestAppContext,
 ) {
