@@ -6,5 +6,10 @@
 # Not forced, so one can start the real agents from the app:
 #     NV_TEST_NO_REAL_AGENTS=0 cargo run -p notvscode
 # (`agent_host/tests/live.rs` lifts it for itself under `NV_LIVE_AGENTS=1`.)
+#
+# Armed only when cargo runs from inside this checkout (cargo finds this file from its working
+# directory, not from --manifest-path) and the shell has not exported NV_TEST_NO_REAL_AGENTS=0
+# (an exported value wins over this one). `agents/tests/fuse.rs` the_fuse_is_armed_for_tests
+# fails when it is not armed.
 [env]
 NV_TEST_NO_REAL_AGENTS = { value = "1" }
