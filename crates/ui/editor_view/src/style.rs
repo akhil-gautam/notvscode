@@ -120,6 +120,23 @@ pub struct EditorStyle {
     pub whitespace: Hsla,
     /// The matching-bracket and selection highlight colours.
     pub highlights: HighlightStyle,
+    /// `Some` for a simple widget (VS Code `isSimpleWidget`, such as the Source Control
+    /// input): see [`SimpleWidget`]. `None` for a text editor.
+    pub simple: Option<SimpleWidget>,
+}
+
+/// What a simple widget changes in the view (VS Code's SCM input: `isSimpleWidget: true` with
+/// `getEditorConstructionOptions`, WB `lineDecorationsWidth:6`): its line decorations lane
+/// is `line_decorations_width` wide; it draws no scrollbars and no overview ruler
+/// (`scrollbar.vertical/horizontal: "hidden"`, `overviewRulerLanes: 0`) though its content
+/// still scrolls, and a wheel at the end of its scroll goes on to what is under it
+/// (`alwaysConsumeMouseWheel: false`); the editor zoom does not size its font
+/// (`BareFontInfo._create(..., ignoreEditorZoom = isSimpleWidget)`), nor does the window
+/// zoom here (it sits in the workbench chrome, which does not scale); and it has no find
+/// widget (the find contribution is not among its contributions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimpleWidget {
+    pub line_decorations_width: f32,
 }
 
 /// `editorBracketMatch.*`, `editor.selectionHighlight*` and `minimap.selectionOccurrenceHighlight`.
@@ -795,6 +812,7 @@ impl EditorStyle {
             display: nv_settings::DisplaySettings::default(),
             word_wrap: nv_settings::WordWrap::Off,
             word_wrap_column: 80,
+            simple: None,
             word_wrap_indicator_color: theme
                 .color("editorWordWrapIndicator.foreground")
                 .or_else(|| theme.color("editorWhitespace.foreground"))

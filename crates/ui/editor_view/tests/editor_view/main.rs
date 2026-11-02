@@ -23,6 +23,7 @@ mod row_text;
 mod rulers;
 mod scrollbar_view;
 mod scrollbars;
+mod simple_widget;
 mod squiggles;
 mod sticky;
 mod style;

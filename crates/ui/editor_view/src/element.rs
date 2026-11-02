@@ -669,6 +669,9 @@ impl Element for EditorElement {
                         != nv_settings::ShowFoldingControls::Never,
                 glyph_margin: style.glyph_margin,
                 line_numbers: style.display.line_numbers != nv_settings::LineNumbers::Off,
+                line_decorations: style
+                    .simple
+                    .map_or(plan::LINE_DECORATIONS_WIDTH, |s| s.line_decorations_width),
             };
             view.editor
                 .set_viewport_extent(metrics.height / metrics.line_height);
@@ -957,6 +960,22 @@ impl Element for EditorElement {
                 &state,
                 &mut view.overview_cache,
             );
+            // A simple widget scrolls without scrollbars or an overview ruler.
+            if style.simple.is_some() {
+                plan.overview = None;
+                plan.rects.retain(|r| {
+                    !matches!(
+                        r.kind,
+                        RectKind::ScrollbarThumb | RectKind::HorizontalScrollbarThumb
+                    )
+                });
+            }
+            // The rows the content takes changed (an edit, or a new wrapping width): a host
+            // that sizes the view to its content hears of it.
+            if view.content_rows != Some(total) {
+                view.content_rows = Some(total);
+                cx.emit(crate::EditorEvent::ContentHeightChanged);
+            }
             // The focus follows the widget: it goes with the lines, and stays inside them.
             view.sticky.focused = match (&plan.sticky, view.sticky.focused) {
                 (Some(s), Some(i)) => Some(i.min(s.lines.len() - 1)),

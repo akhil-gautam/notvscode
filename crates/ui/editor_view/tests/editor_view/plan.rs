@@ -21,6 +21,7 @@ const M: Metrics = Metrics {
     folding: true,
     glyph_margin: true,
     line_numbers: true,
+    line_decorations: 10.0,
 };
 
 fn focused() -> ViewState {
@@ -61,6 +62,7 @@ fn a_four_line_document_at_12pt_menlo_lays_out_like_vs_code() {
         folding: true,
         glyph_margin: true,
         line_numbers: true,
+        line_decorations: 10.0,
     };
     // glyph margin 18 (lineHeight x 1 lane), numbers round(3 x 7.22) = 22, decorations
     // 10 + 16 (folding): contentLeft 66.

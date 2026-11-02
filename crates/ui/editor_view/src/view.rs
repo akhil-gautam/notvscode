@@ -113,6 +113,10 @@ pub enum EditorEvent {
     /// lines) was attached to the view: the host warns once that the display features are
     /// off (VS Code's `largeFileOptimizationsWarner` runs on every model change).
     LargeFileNotice,
+    /// The number of rows the content takes changed (an edit, or a new wrapping width), as
+    /// [`EditorView::content_rows`] tells: a host sizing the view to its content lays it
+    /// out again (VS Code `onDidContentSizeChange` with `contentHeightChanged`).
+    ContentHeightChanged,
 }
 
 /// What the rows of a frame depend on: a frame with the same key reuses the last one's rows
@@ -377,6 +381,8 @@ pub struct EditorView {
     pub(crate) highlight: crate::highlights::HighlightFrame,
     /// [`EditorView::set_document_highlights_active`].
     pub(crate) document_highlights_active: bool,
+    /// The display rows the last frame laid out (see [`EditorEvent::ContentHeightChanged`]).
+    pub(crate) content_rows: Option<u32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -457,6 +463,7 @@ impl EditorView {
             overview_cache: None,
             highlight: Default::default(),
             document_highlights_active: false,
+            content_rows: None,
             highlights: Vec::new(),
             word_highlights: Rc::from([]),
             words_epoch: 0,
@@ -545,10 +552,31 @@ impl EditorView {
         &self.style
     }
 
-    /// The font size and line height in use: the style's, zoomed.
+    /// The font size and line height in use: the style's, zoomed (a simple widget's are
+    /// never zoomed).
     pub fn effective_font(&self, cx: &App) -> (Pixels, Pixels) {
         let level = cx.try_global::<EditorZoom>().map_or(0.0, EditorZoom::level);
         self.font_scaled(level, self.window_factor(cx))
+    }
+
+    /// The display rows the content takes now: the wrapped rows of the text, at least one
+    /// (VS Code `getContentHeight` is this times the line height, plus the padding). O(1):
+    /// the display map keeps the count. After the width changes it is right once the next
+    /// frame has wrapped the text again, which [`EditorEvent::ContentHeightChanged`] tells.
+    pub fn content_rows(&self) -> u32 {
+        self.editor.display_row_count().max(1)
+    }
+
+    /// The primary cursor is at the first view position (view line 1, column 1) and at the
+    /// last one (the last view line, after its last character): VS Code's
+    /// `scmInputIsInFirstPosition` / `scmInputIsInLastPosition`, computed on every cursor
+    /// change in view coordinates. A model position converts to view line 1 column 1 only
+    /// from offset 0, and to the end of the last view line only from the end of the text,
+    /// so both are O(1) offset checks (a caret at the start of a wrapped continuation row is
+    /// not first).
+    pub fn cursor_at_view_edges(&self) -> (bool, bool) {
+        let head = self.editor.selections().primary().head;
+        (head == 0, head >= self.editor.rope().len_bytes())
     }
 
     /// The style with the zoomed font size and line height: what popups sized to the editor's
@@ -572,6 +600,9 @@ impl EditorView {
 
     /// [`font_at`](Self::font_at) with the window zoom `scale` (1.2^level) on top.
     fn font_scaled(&self, level: f64, scale: f32) -> (Pixels, Pixels) {
+        if self.style.simple.is_some() {
+            return (self.style.font_size, self.style.line_height);
+        }
         let (f, l) = zoomed(
             self.style.font_size.as_f32(),
             self.style.line_height.as_f32(),
@@ -1225,6 +1256,10 @@ impl EditorView {
         if let Some(done) = self.sticky_command(id, cx) {
             return done;
         }
+        // A simple widget has no find contribution: its keys do nothing there.
+        if self.style.simple.is_some() && nv_editor::find::FIND_COMMANDS.contains(&id) {
+            return true;
+        }
         self.flush_find_search(cx);
         self.update_editor(cx, |ed| match ed.run(id, args) {
             Ok(found) => found,
@@ -1608,6 +1643,9 @@ impl EditorView {
     /// position along its track. The vertical bar is full height and owns the corner; the
     /// horizontal one spans the text area less the vertical bar (`getRectangleLargeSize`).
     fn scrollbar_at(&self, position: Point<Pixels>) -> Option<(Bar, f32)> {
+        if self.style.simple.is_some() {
+            return None;
+        }
         let l = self.layout.as_ref()?;
         let m = &l.metrics;
         let x = (position.x - l.bounds.left()).as_f32();
@@ -2093,6 +2131,16 @@ impl EditorView {
     /// The editor always takes the wheel over it (`alwaysConsumeMouseWheel`), so an editor
     /// inside a zone of another scrolls alone.
     fn on_scroll(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // A simple widget lets a wheel it cannot scroll by go on to what is under it
+        // (`alwaysConsumeMouseWheel: false`).
+        let before = (self.editor.scroll_row(), self.scroll_x);
+        if self.style.simple.is_some() {
+            self.scroll_simple(ev, cx);
+            if (self.editor.scroll_row(), self.scroll_x) != before {
+                cx.stop_propagation();
+            }
+            return;
+        }
         cx.stop_propagation();
         // The rows move under the pointer: its tooltip target waits for the next move.
         if self.update_fold_tooltip(None) {
@@ -2118,6 +2166,18 @@ impl EditorView {
 }
 
 impl EditorView {
+    /// A wheel over a simple widget: it scrolls the content (no zoom, no fast scroll).
+    fn scroll_simple(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let lh = self.style.line_height;
+        let d = ev.delta.pixel_delta(lh);
+        if d.y.abs() >= d.x.abs() {
+            let rows = -(d.y / lh);
+            self.update_editor(cx, |ed| ed.set_scroll_row(ed.scroll_row() + rows));
+        } else {
+            self.set_scroll_x(self.scroll_x - d.x.as_f32(), cx);
+        }
+    }
+
     /// `_setupMouseWheelZoomListener`: a wheel with the modifier down zooms the editors and is
     /// not scrolled. True when the event was a zoom.
     fn wheel_zoom(&mut self, ev: &ScrollWheelEvent, lh: Pixels, cx: &mut Context<Self>) -> bool {

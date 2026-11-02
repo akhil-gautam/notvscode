@@ -21,10 +21,12 @@ use std::{borrow::Borrow, fmt::Write as _, ops::Range, rc::Rc};
 /// VS Code `glyphMarginDecorationLaneCount` with no glyph decorations (`Loe`:
 /// `this._glyphMarginDecorationLaneCount=1`); the glyph margin is one line height per lane.
 pub const GLYPH_MARGIN_LANES: f32 = 1.0;
+/// VS Code `editor.lineDecorationsWidth` (default 10).
+pub const LINE_DECORATIONS_WIDTH: f32 = 10.0;
 /// VS Code `editor.lineDecorationsWidth` (default 10) plus 16 for the folding controls
 /// (`editor.folding` true, `editor.showFoldingControls` "mouseover"):
 /// `ce=o.get(74);$&&re&&(ce+=16)`.
-pub const LINE_DECORATIONS: f32 = 10.0 + FOLDING_WIDTH;
+pub const LINE_DECORATIONS: f32 = LINE_DECORATIONS_WIDTH + FOLDING_WIDTH;
 /// The folding controls' part of [`LINE_DECORATIONS`] (none with `editor.folding` off, as in
 /// a diff editor's panes: `_adjustOptionsForSubEditor` sets `folding=!1`).
 pub const FOLDING_WIDTH: f32 = 16.0;
@@ -361,6 +363,9 @@ pub struct Metrics {
     pub glyph_margin: bool,
     /// `editor.lineNumbers` is not `off`: with it off the number column is 0 wide.
     pub line_numbers: bool,
+    /// `editor.lineDecorationsWidth`: [`LINE_DECORATIONS_WIDTH`], or a simple widget's own
+    /// (the folding controls' 16 come on top).
+    pub line_decorations: f32,
 }
 
 /// The left of VS Code's editor layout (`EditorLayoutInfoComputer.computeLayout`), pixels
@@ -401,9 +406,9 @@ impl Metrics {
             0.0
         };
         let decorations_width = if self.folding {
-            LINE_DECORATIONS
+            self.line_decorations + FOLDING_WIDTH
         } else {
-            LINE_DECORATIONS - FOLDING_WIDTH
+            self.line_decorations
         };
         // A minimap on the left comes first: every column of the layout moves right by its
         // width (`Rt.minimapLeft === 0 && (he += width, ...)` in `computeLayout`).

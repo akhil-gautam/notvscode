@@ -27,6 +27,7 @@ fn metrics(width: f32, height: f32) -> Metrics {
         folding: true,
         glyph_margin: true,
         line_numbers: true,
+        line_decorations: 10.0,
     }
 }
 

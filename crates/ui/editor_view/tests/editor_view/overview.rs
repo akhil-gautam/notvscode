@@ -28,6 +28,7 @@ const M: Metrics = Metrics {
     folding: true,
     glyph_margin: true,
     line_numbers: true,
+    line_decorations: 10.0,
 };
 
 fn rows() -> Editor {

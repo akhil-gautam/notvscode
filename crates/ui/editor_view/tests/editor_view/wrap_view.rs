@@ -36,6 +36,7 @@ const W_METRICS: Metrics = Metrics {
     folding: true,
     glyph_margin: true,
     line_numbers: true,
+    line_decorations: 10.0,
 };
 const W: &str = "aaaa bbbb cccc\nxy";
 const INDENTED: &str = "    abcdefghij kl";

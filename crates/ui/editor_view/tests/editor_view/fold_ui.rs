@@ -40,6 +40,7 @@ const M: Metrics = Metrics {
     folding: true,
     glyph_margin: true,
     line_numbers: true,
+    line_decorations: 10.0,
 };
 const LANE: f32 = 40.0;
 const TEXT_X: f32 = 66.0;

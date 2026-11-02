@@ -30,6 +30,7 @@ const W_METRICS: Metrics = Metrics {
     folding: true,
     glyph_margin: true,
     line_numbers: true,
+    line_decorations: 10.0,
 };
 const STICKY: &str = "|fn main() {\n    let a = 1;\n    if a > 0 {\n        b();\n        c();\n    }\n    d();\n}\n\nfn other() {\n    e();\n    f();\n}";
 
