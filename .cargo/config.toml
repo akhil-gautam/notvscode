@@ -4,7 +4,7 @@
 # probed or spawned by accident.
 #
 # Not forced, so one can start the real agents from the app:
-#     NV_TEST_NO_REAL_AGENTS=0 cargo run -p nv_app
+#     NV_TEST_NO_REAL_AGENTS=0 cargo run -p notvscode
 # (`agent_host/tests/live.rs` lifts it for itself under `NV_LIVE_AGENTS=1`.)
 [env]
 NV_TEST_NO_REAL_AGENTS = { value = "1" }
