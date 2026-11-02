@@ -10,6 +10,7 @@ mod error_code;
 mod git;
 pub mod history;
 pub mod hunk_stage;
+pub mod input;
 pub mod layout;
 mod log;
 mod ops;
@@ -22,6 +23,7 @@ pub mod timeline;
 pub use error_code::{ForceMode, GitErrorCode, Operation, classify};
 pub use git::{Repository, ScmError};
 pub use history::{CherryPickOutcome, Stash, UndoOutcome};
+pub use input::{RebaseCommit, strip_commit_message_comments};
 pub use log::{CommandLog, CommandLogLine, set_command_log, set_commands_to_log, with_scoped_log};
 pub use ops::{
     CommitDetails, Ref, RefKind, Rev, Track, from_now, sanitize_branch_name, sanitize_remote_name,

@@ -1,0 +1,113 @@
+//! The commit input's text from the repository: the template after a commit (MERGE_MSG,
+//! SQUASH_MSG, `commit.template`), comment stripping, and the stopped rebase's commit.
+mod support;
+
+use nv_scm::{Repository, input::commit_template_path, strip_commit_message_comments};
+use std::path::Path;
+use support::TestRepo;
+
+fn repo_of(t: &TestRepo) -> Repository {
+    Repository::discover(&t.root)
+        .unwrap()
+        .expect("a repository")
+}
+
+#[test]
+fn comments_are_stripped_as_the_extensions_regex_does() {
+    let cases = [
+        ("", ""),
+        ("Subject\n\nBody\n", "Subject\n\nBody"),
+        ("Subject\n# comment\nBody\n", "Subject\nBody"),
+        // `^\s*#` runs over the blank lines before a comment.
+        ("Subject\n\n\n# comment\n", "Subject"),
+        ("a\n\n#x\nb", "a\nb"),
+        ("  # indented comment\nText", "Text"),
+        ("# only a comment", ""),
+        (
+            "Merge branch 'topic'\n\n# Conflicts:\n#\ta.txt\n",
+            "Merge branch 'topic'",
+        ),
+        // A `#` inside a line is text.
+        ("Fix #12\n", "Fix #12"),
+        ("a\n#x\n#y\nb", "a\nb"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(strip_commit_message_comments(input), want, "{input:?}");
+    }
+}
+
+#[test]
+fn the_template_path_expands_home_and_takes_relative_paths_from_the_root() {
+    let home = Path::new("/Users/me");
+    let root = Path::new("/work/repo");
+    assert_eq!(
+        commit_template_path("~/t.txt", home, root),
+        Path::new("/Users/me/t.txt")
+    );
+    assert_eq!(
+        commit_template_path("~bob/t.txt\n", home, root),
+        Path::new("/Users/bob/t.txt")
+    );
+    assert_eq!(
+        commit_template_path("/abs/t.txt", home, root),
+        Path::new("/abs/t.txt")
+    );
+    assert_eq!(
+        commit_template_path(".github/t.txt", home, root),
+        Path::new("/work/repo/.github/t.txt")
+    );
+}
+
+#[test]
+fn the_input_template_is_merge_msg_then_squash_msg_then_the_commit_template() {
+    let t = TestRepo::new();
+    t.write("a.txt", "one\n");
+    t.commit_all("first");
+    let r = repo_of(&t);
+    assert_eq!(r.input_template(), "");
+    // `commit.template`, relative to the root, comments stripped.
+    t.write("tmpl.txt", "Template subject\n# a hint\n");
+    t.git(&["config", "commit.template", "tmpl.txt"]);
+    assert_eq!(r.input_template(), "Template subject");
+    // SQUASH_MSG before the template, MERGE_MSG before both.
+    std::fs::write(t.root.join(".git/SQUASH_MSG"), "Squashed\n# note\n").unwrap();
+    assert_eq!(r.input_template(), "Squashed");
+    std::fs::write(t.root.join(".git/MERGE_MSG"), "Merged\n").unwrap();
+    assert_eq!(r.input_template(), "Merged");
+    // A MERGE_MSG that is only comments is skipped.
+    std::fs::write(t.root.join(".git/MERGE_MSG"), "# nothing\n").unwrap();
+    assert_eq!(r.input_template(), "Squashed");
+    // A template that cannot be read is "".
+    std::fs::remove_file(t.root.join(".git/MERGE_MSG")).unwrap();
+    std::fs::remove_file(t.root.join(".git/SQUASH_MSG")).unwrap();
+    t.git(&["config", "commit.template", "missing.txt"]);
+    assert_eq!(r.input_template(), "");
+}
+
+#[test]
+fn a_stopped_rebase_has_its_commit_and_message() {
+    let t = TestRepo::new();
+    t.write("a.txt", "one\n");
+    t.commit_all("first");
+    t.git(&["checkout", "-q", "-b", "topic"]);
+    t.write("a.txt", "topic\n");
+    t.commit_all("topic change\n\nwith a body");
+    t.git(&["checkout", "-q", "main"]);
+    t.write("a.txt", "main\n");
+    t.commit_all("main change");
+    t.git(&["checkout", "-q", "topic"]);
+    let r = repo_of(&t);
+    assert_eq!(r.state().unwrap().rebase_commit, None);
+    let _ = r.rebase("main").unwrap_err();
+    let state = r.state().unwrap();
+    assert!(state.rebase_in_progress);
+    let commit = state.rebase_commit.expect("the rebase commit");
+    assert_eq!(commit.message, "topic change\n\nwith a body");
+    assert_eq!(
+        commit.hash,
+        t.git(&["rev-parse", "topic"]).trim(),
+        "REBASE_HEAD is the commit being applied"
+    );
+    r.rebase_abort().unwrap();
+    assert_eq!(r.state().unwrap().rebase_commit, None);
+}

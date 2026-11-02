@@ -251,6 +251,9 @@ pub struct RepoState {
     pub merge_in_progress: bool,
     /// A rebase stopped (VS Code's `rebaseCommit`).
     pub rebase_in_progress: bool,
+    /// The commit the stopped rebase is at, when git can show it (VS Code `rebaseCommit`):
+    /// the input shows its message, and warns when the text differs from it.
+    pub rebase_commit: Option<crate::input::RebaseCommit>,
     /// A cherry-pick stopped for its conflicts (`CHERRY_PICK_HEAD`).
     pub cherry_pick_in_progress: bool,
 }
