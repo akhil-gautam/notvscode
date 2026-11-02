@@ -43,6 +43,28 @@ fn a_script_in_a_temp_dir_is_probed() {
     );
 }
 
+/// A relative path or a bare name is refused even when it names a file under the temp dir from
+/// here: `Command` would resolve it elsewhere (a bare name on `PATH`, a relative one from the
+/// child's directory), so the file the fuse checked is not the one that would run.
+#[test]
+fn a_relative_or_bare_name_is_refused_even_when_it_resolves_under_the_temp_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = std::fs::canonicalize(dir.path()).unwrap().join("claude");
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The same file, as a path relative to this test's directory.
+    let cwd = std::env::current_dir().unwrap();
+    let mut relative = std::path::PathBuf::new();
+    for _ in cwd.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(script.strip_prefix("/").unwrap());
+    assert_eq!(std::fs::canonicalize(&relative).unwrap(), script);
+    assert!(!refuses_real_agent(&script), "the absolute path is allowed");
+    assert!(refuses_real_agent(&relative), "{}", relative.display());
+    assert!(refuses_real_agent(Path::new("claude")));
+}
+
 /// `AgentSpec::command` is the ACP start (`Peer::spawn(spec.command(..))`): a refused binary
 /// becomes a program that is not there.
 #[test]

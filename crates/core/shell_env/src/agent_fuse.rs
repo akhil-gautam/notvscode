@@ -27,8 +27,12 @@ pub fn lift_for_live_tests() {
     LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// `binary` is refused: the fuse is armed and the binary is not under the temp directory (by
-/// real path, so `..` and symlink escapes do not count). The caller treats it as not found.
+/// `binary` is refused: the fuse is armed and the binary is not an absolute path under the
+/// temp directory (by real path, so `..` and symlink escapes do not count). A bare name or a
+/// relative path is refused whatever it resolves to here: `Command` looks a bare name up on
+/// `PATH` and a relative one from the child's directory, not from the file this checks. The
+/// app's binaries come from `SearchPath::resolve` and are absolute. The caller treats a
+/// refused binary as not found.
 pub fn refuses_real_agent(binary: &Path) -> bool {
     if LIVE.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
@@ -36,7 +40,7 @@ pub fn refuses_real_agent(binary: &Path) -> bool {
     if !arms(std::env::var_os(NO_REAL_AGENTS_VAR).as_deref()) {
         return false;
     }
-    !is_under_any(binary, &[std::env::temp_dir()])
+    !binary.is_absolute() || !is_under_any(binary, &[std::env::temp_dir()])
 }
 
 /// `value` of [`NO_REAL_AGENTS_VAR`] arms the fuse: only the exact value `1` does, so `0` (or

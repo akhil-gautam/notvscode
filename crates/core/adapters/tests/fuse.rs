@@ -7,7 +7,9 @@ use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 #[test]
 fn launching_a_binary_outside_the_temp_dirs_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
-    for binary in ["/usr/bin/true", "/opt/homebrew/bin/claude", "claude"] {
+    // Stand-ins, never an agent CLI: if the fuse broke, these would start harmlessly. `cat`
+    // is a bare name that `PATH` (below) finds.
+    for binary in ["/usr/bin/true", "/bin/cat", "cat"] {
         let launch = ProcessLaunch {
             binary: binary.into(),
             args: Vec::new(),
