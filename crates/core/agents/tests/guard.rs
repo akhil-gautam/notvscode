@@ -70,7 +70,9 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
             out.push(format!("`{p}` (allowed only in {file})"));
         }
     }
-    let own_lookup = code.contains("set_detection") || code.contains("probe");
+    // An injected probe is `probe: Some(..)`: a bare "probe" also matches `probe: None`, the
+    // real `--version` lookup, and unrelated names.
+    let own_lookup = code.contains("set_detection") || code.contains("probe: Some(");
     for p in NEEDS_OWN_LOOKUP {
         if code.contains(p) && !own_lookup {
             out.push(format!(
@@ -110,7 +112,10 @@ fn no_source_reaches_the_real_agents() {
             .flatten()
             .flatten()
         {
-            sources(&krate.path().join("tests"), &mut tests);
+            // Examples and benches are dev builds like tests: scanned as tests.
+            for dir in ["tests", "examples", "benches"] {
+                sources(&krate.path().join(dir), &mut tests);
+            }
             sources(&krate.path().join("src"), &mut src);
         }
     }
@@ -203,10 +208,20 @@ fn paths_match_component_wise_not_by_suffix() {
 }
 
 #[test]
+fn a_detection_whose_probe_is_none_or_only_a_name_is_caught() {
+    let t = |text| plant("ui/shell/tests/shell/x.rs", text, true);
+    assert!(
+        !t("Agents::detect_with(&Detection { probe: None, fallback: None, config: None })")
+            .is_empty()
+    );
+    assert!(!t("fn busy_update_probe_for_test() {}\nAgents::detect_with(&d);").is_empty());
+}
+
+#[test]
 fn a_detection_with_its_own_lookup_and_a_comment_are_not_flagged() {
     let t = |text| plant("ui/shell/tests/shell/x.rs", text, true);
     assert!(t("p.set_detection(d);\np.detect_agents(cx);").is_empty());
-    assert!(t("Agents::detect_with(&d, probe)").is_empty());
+    assert!(t("Agents::detect_with(&Detection { probe: Some(probe), ..d })").is_empty());
     assert!(t("// Agents::detect( is what the app does\nlet x = 1;").is_empty());
     assert!(t("d.installed()").is_empty());
 }
