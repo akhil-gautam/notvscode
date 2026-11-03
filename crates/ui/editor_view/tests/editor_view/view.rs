@@ -117,6 +117,33 @@ fn an_inactive_window_paints_the_editor_unfocused(cx: &mut TestAppContext) {
     assert!(!view.read_with(cx, |v, _| v.cursor_visible()));
 }
 
+/// F3-m3: the live focus agrees with the cached flags while the window is inactive (gpui
+/// blurs every view then, though `window.focus` still names the view).
+#[gpui::test]
+fn an_inactive_windows_editor_has_no_live_focus(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "a«b|»c");
+    let live = |view: &Entity<EditorView>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let mut ctx = ContextKeys::new();
+            view.read(cx).write_context_in(window, cx, &mut ctx);
+            (
+                view.read(cx).contains_focus_in(window, cx),
+                ctx.is_true("editorTextFocus"),
+                ctx.is_true("editorHasSelection"),
+            )
+        })
+    };
+    assert_eq!(live(&view, cx), (true, true, true));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(
+        !view.read_with(cx, |v, _| v.contains_focus()),
+        "the cached flag"
+    );
+    assert_eq!(live(&view, cx), (false, false, false), "the live focus");
+    assert!(!cx.update(|window, cx| view.read(cx).text_focused_in(window, cx)));
+}
+
 #[gpui::test]
 fn the_cursor_blinks_and_typing_holds_it_solid(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "|");

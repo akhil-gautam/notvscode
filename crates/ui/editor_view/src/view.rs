@@ -883,7 +883,7 @@ impl EditorView {
         self.focused
     }
 
-    /// [`Self::is_focused`] read from `window` now.
+    /// [`Self::is_focused`] read from `window` now (false while the window is inactive).
     pub fn text_focused_in(&self, window: &Window, cx: &App) -> bool {
         self.focus_parts_in(window, cx).text
     }

@@ -206,6 +206,38 @@ fn the_peek_keys_apply_only_while_its_editor_is_the_active_one(cx: &mut TestAppC
     assert!(visible(cx));
 }
 
+/// F3-m3: the list's focus is read live, as the editors' is: focus moved into the list
+/// (a mouse press) and the keys read before the frame that tells the peek.
+#[gpui::test]
+fn the_peek_list_counts_as_inside_before_the_next_frame(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "fn foo\nfoo\nx foo\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    // The focus leaves the peek, and a frame says so.
+    h.window
+        .update(cx, |wb, window, cx| window.focus(&wb.focus_handle(cx), cx))
+        .unwrap();
+    let _ = h.bounds(cx, "peek-tree");
+    assert!(
+        !h.context_true(cx, "referenceSearchVisible"),
+        "the focus is outside the peek"
+    );
+    let inside = h
+        .window
+        .update(cx, |wb, window, cx| {
+            let list = wb.peek_widget().unwrap().read(cx).focus_handle(cx);
+            window.focus(&list, cx);
+            wb.context_in(window, cx).is_true("referenceSearchVisible")
+        })
+        .unwrap();
+    assert!(inside, "the list has the focus now");
+}
+
 #[gpui::test]
 fn the_wheel_over_the_peek_list_scrolls_the_list_not_the_editor(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);

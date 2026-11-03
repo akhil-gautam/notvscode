@@ -437,7 +437,7 @@ impl EditorView {
     /// [`Self::contains_focus`] read from `window` now, not from the flags the last frame
     /// set: the text, the find and replace inputs, or a control of the widget has the focus.
     /// For what runs before the frame that follows a `window.focus(..)` (a mouse handler, a
-    /// deferred command).
+    /// deferred command). False while the window is inactive, as the flags are.
     pub fn contains_focus_in(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus_parts_in(window, cx).any()
     }
@@ -455,6 +455,11 @@ impl EditorView {
 
     /// [`Self::focus_parts`] read from `window` now.
     pub(crate) fn focus_parts_in(&self, window: &Window, cx: &gpui::App) -> FocusParts {
+        // gpui blurs every view of a window that loses activation (an empty focus path), but
+        // `window.focus` still names the view: the cached flags say "not focused" then.
+        if !window.is_window_active() {
+            return FocusParts::default();
+        }
         let w = &self.find_widget;
         let has = |input: &Entity<TextInput>| {
             gpui::Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx)

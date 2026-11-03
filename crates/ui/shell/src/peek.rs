@@ -1101,8 +1101,14 @@ impl Workbench {
     ) {
         use crate::workbench::editor_focused;
         let inside = self.peek.as_ref().is_some_and(|p| {
-            p.list_focused
-                || editor_focused(window, &p.view, cx)
+            // The list's focus read as the editors' is: live with a window (F3-m3).
+            let list = match window {
+                Some(window) => {
+                    window.is_window_active() && p.widget.read(cx).focus_handle.is_focused(window)
+                }
+                None => p.list_focused,
+            };
+            list || editor_focused(window, &p.view, cx)
                 || editor_focused(window, p.widget.read(cx).preview(), cx)
         });
         keys.set_bool("referenceSearchVisible", inside);
