@@ -124,7 +124,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(doc) = self.active_document() else {
+        let Some(doc) = self.editor_command_target(window, cx) else {
             return true;
         };
         let id = doc.id;
@@ -216,7 +216,9 @@ impl Workbench {
 
     /// `editor.action.formatDocument.none`: no formatter for the active editor's language.
     pub fn format_document_none(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_document() else {
+        // From the Source Control input neither the message nor a deferred format
+        // (`format_when_ready`) is for the document.
+        let Some(doc) = self.editor_command_target(window, cx) else {
             return;
         };
         // VS Code waits for the provider: the message is for a language that has none.

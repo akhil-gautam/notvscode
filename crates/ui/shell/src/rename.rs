@@ -129,7 +129,10 @@ impl Workbench {
     /// `editor.action.rename`.
     pub fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_cancel(false, window, cx);
-        let Some(doc) = self.active_document().filter(|d| !d.loading) else {
+        let Some(doc) = self
+            .editor_command_target(window, cx)
+            .filter(|d| !d.loading)
+        else {
             return;
         };
         let (id, view) = (doc.id, doc.cursor_view().clone());

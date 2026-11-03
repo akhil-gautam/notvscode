@@ -267,6 +267,138 @@ fn the_input_menu_acts_on_the_input_never_on_the_document(cx: &mut TestAppContex
     assert_eq!(doc(&h, cx), before);
 }
 
+/// The document's state a document-targeted command would change: its version, its
+/// selections, the message shown in it, and the server requests of those commands.
+type DocState = (
+    u64,
+    Vec<std::ops::Range<usize>>,
+    Option<String>,
+    Vec<String>,
+);
+
+fn doc_state(h: &Harness, cx: &mut TestAppContext) -> DocState {
+    let (version, selections, message) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            let e = v.editor();
+            let sel = e
+                .selections()
+                .ranges()
+                .iter()
+                .map(|r| r.anchor..r.head)
+                .collect();
+            (e.version(), sel, v.message().map(str::to_string))
+        })
+        .unwrap();
+    let requests = support::fake::server_log(h, cx)
+        .into_iter()
+        .filter(|l| {
+            ["selectionRange", "formatting", "codeAction", "hover"]
+                .iter()
+                .any(|m| l.contains(m))
+        })
+        .collect();
+    (version, selections, message, requests)
+}
+
+/// A Rust document with problems open beside a repository, its server ready, and the focus
+/// in the Source Control input (with text in it).
+fn doc_and_input(cx: &mut TestAppContext) -> Harness {
+    let h = support::fake::setup(cx, &["--log-requests", "textDocument/codeAction"]);
+    init_repo(&h.dir);
+    let file = h.file("a.rs", "warning x error\nfn a() {  \n    x;\t\n}\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &file);
+    support::fake::ready(&h, cx);
+    support::fake::until(cx, "diagnostics", |cx| {
+        support::fake::counts(&h, cx).total() == 2
+    });
+    // The requests the document makes by itself (code actions for the lightbulb) are over.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "msg");
+    assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "the input has the focus"
+    );
+    h
+}
+
+/// `keys` in the input: the document, its server and its widgets are untouched.
+fn untouched_by(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    let before = doc_state(h, cx);
+    cx.simulate_keystrokes(h.any, keys);
+    // Long enough for a request to the in-process server and its reply.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        doc_state(h, cx),
+        before,
+        "{keys}: the document is untouched"
+    );
+    let widgets = h
+        .window
+        .update(cx, |wb, _, _| {
+            (
+                wb.marker_widget().is_some(),
+                wb.hover_widget().is_some(),
+                wb.code_action_widget().is_some(),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        widgets,
+        (false, false, false),
+        "{keys}: no widget in the document"
+    );
+    assert!(!cx.has_pending_prompt(), "{keys}: no prompt");
+    assert_eq!(text(h, cx), "msg", "{keys}: the input keeps its text");
+}
+
+#[gpui::test]
+fn problem_navigation_keys_in_the_input_leave_the_document(cx: &mut TestAppContext) {
+    let h = doc_and_input(cx);
+    for keys in ["f8", "shift-f8", "alt-f8"] {
+        untouched_by(&h, cx, keys);
+    }
+}
+
+#[gpui::test]
+fn show_hover_in_the_input_leaves_the_document(cx: &mut TestAppContext) {
+    let h = doc_and_input(cx);
+    untouched_by(&h, cx, "cmd-k cmd-i");
+}
+
+#[gpui::test]
+fn smart_select_in_the_input_leaves_the_document(cx: &mut TestAppContext) {
+    let h = doc_and_input(cx);
+    for keys in ["ctrl-shift-right", "ctrl-shift-left"] {
+        untouched_by(&h, cx, keys);
+    }
+}
+
+#[gpui::test]
+fn format_in_the_input_leaves_the_document(cx: &mut TestAppContext) {
+    let h = doc_and_input(cx);
+    untouched_by(&h, cx, "shift-alt-f");
+}
+
+#[gpui::test]
+fn refactor_in_the_input_leaves_the_document(cx: &mut TestAppContext) {
+    let h = doc_and_input(cx);
+    set_settings(&h, cx, r#"{ "git.inputValidation": true }"#);
+    assert!(h.context_true(cx, "editorHasCodeActionsProvider"));
+    untouched_by(&h, cx, "ctrl-shift-r");
+}
+
 // ---- size and appearance ----
 
 #[gpui::test]

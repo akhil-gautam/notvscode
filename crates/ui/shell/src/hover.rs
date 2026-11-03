@@ -300,7 +300,7 @@ impl Workbench {
 
     /// `editor.action.showHover`: at the cursor, now.
     pub fn show_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_document() else {
+        let Some(doc) = self.editor_command_target(window, cx) else {
             return;
         };
         let id = doc.id;

@@ -377,7 +377,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.active_document().filter(|d| !d.loading) else {
+        let Some(doc) = self
+            .editor_command_target(window, cx)
+            .filter(|d| !d.loading)
+        else {
             return;
         };
         let (id, view) = (doc.id, doc.cursor_view().clone());

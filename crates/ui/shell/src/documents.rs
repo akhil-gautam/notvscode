@@ -608,6 +608,18 @@ impl Workbench {
         self.groups.active_doc().and_then(|id| self.doc(id))
     }
 
+    /// The document an editor command bound to the editor's focus acts on (problem
+    /// navigation, hover, smart select, format, code actions, go to, rename, parameter
+    /// hints, word highlights): the active document, or none while the focus is in the
+    /// Source Control input. VS Code runs those EditorActions on the focused editor, and the
+    /// input has none of their contributions but the hover (its own; see `show_hover`).
+    pub fn editor_command_target(&self, window: &Window, cx: &App) -> Option<&Document> {
+        if self.scm_input_focused(window, cx) {
+            return None;
+        }
+        self.active_document()
+    }
+
     /// The active group's view of the active document (cursor-sensitive features).
     pub fn active_view(&self) -> Option<Entity<EditorView>> {
         let group = self.groups.active_group().id;

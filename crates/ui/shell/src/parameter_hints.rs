@@ -355,7 +355,7 @@ impl Workbench {
 
     /// `editor.action.triggerParameterHints`.
     pub fn trigger_parameter_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_document() else {
+        let Some(doc) = self.editor_command_target(window, cx) else {
             return;
         };
         let id = doc.id;

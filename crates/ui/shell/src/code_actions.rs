@@ -448,7 +448,10 @@ impl Workbench {
 
     fn code_action_invoke(&mut self, invoke: Invoke, window: &mut Window, cx: &mut Context<Self>) {
         self.code_action_hide_menu(cx);
-        let Some(doc) = self.active_document().filter(|d| !d.loading) else {
+        let Some(doc) = self
+            .editor_command_target(window, cx)
+            .filter(|d| !d.loading)
+        else {
             return;
         };
         let (id, view) = (doc.id, doc.cursor_view().clone());

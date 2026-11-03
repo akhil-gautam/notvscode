@@ -253,7 +253,7 @@ impl Workbench {
 
     /// `editor.action.revealDefinition` and its siblings, at the cursor.
     pub fn goto_location(&mut self, kind: GotoKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_document() else {
+        let Some(doc) = self.editor_command_target(window, cx) else {
             return;
         };
         let id = doc.id;
@@ -269,7 +269,7 @@ impl Workbench {
 
     /// The Peek commands: the locations always open in the peek.
     pub fn peek_location(&mut self, kind: GotoKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_document() else {
+        let Some(doc) = self.editor_command_target(window, cx) else {
             return;
         };
         let id = doc.id;

@@ -184,7 +184,7 @@ impl Workbench {
     /// `editor.action.wordHighlight.trigger`.
     pub fn trigger_word_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((id, from)) = self
-            .active_document()
+            .editor_command_target(window, cx)
             .map(|d| (d.id, d.cursor_view().entity_id()))
         {
             self.word_highlight.shown = None;

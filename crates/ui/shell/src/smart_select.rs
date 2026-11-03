@@ -50,13 +50,8 @@ impl Workbench {
     }
 
     /// `editor.action.smartSelect.expand` (`forward`) and `.shrink`.
-    pub fn smart_select_run(
-        &mut self,
-        forward: bool,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(doc) = self.active_document() else {
+    pub fn smart_select_run(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.editor_command_target(window, cx) else {
             return;
         };
         let id = doc.id;
