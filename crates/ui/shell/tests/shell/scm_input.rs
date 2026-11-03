@@ -1039,7 +1039,14 @@ fn hard_wrap_line_and_hard_wrap_all_lines_quick_fixes(cx: &mut TestAppContext) {
             })
             .unwrap()
     };
-    assert_eq!(rows(&h, cx), ["Hard wrap line", "Hard wrap all lines"]);
+    assert_eq!(
+        rows(&h, cx),
+        [
+            "4 characters over 10 in current line",
+            "Hard wrap line",
+            "Hard wrap all lines"
+        ]
+    );
     cx.simulate_keystrokes(h.any, "down down enter");
     assert_eq!(text(&h, cx), "aaaa bbbb\ncccc\nok\ndddd eeee\nffff");
     cx.simulate_keystrokes(h.any, "cmd-z");
@@ -1051,6 +1058,93 @@ fn hard_wrap_line_and_hard_wrap_all_lines_quick_fixes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "cmd-.");
     cx.simulate_keystrokes(h.any, "down enter");
     assert_eq!(text(&h, cx), "aaaa bbbb\ncccc\nok\ndddd eeee ffff");
+}
+
+/// Where the input's `offset` is on screen: just right of its x, mid-line.
+fn input_point(h: &Harness, cx: &mut TestAppContext, offset: usize) -> gpui::Point<gpui::Pixels> {
+    repaint(h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.scm_input().unwrap().read(cx);
+            let origin = v.last_bounds().unwrap().origin;
+            let l = v.line_box(offset).unwrap();
+            origin + gpui::point(px(l.x + 2.0), px((l.top + l.bottom) / 2.0))
+        })
+        .unwrap()
+}
+
+fn mouse_to(h: &Harness, cx: &mut TestAppContext, at: gpui::Point<gpui::Pixels>) {
+    let vcx = &mut VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+}
+
+fn input_hover(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, _| wb.scm_input_hover().map(str::to_string))
+        .unwrap()
+}
+
+#[gpui::test]
+fn hovering_a_validation_squiggle_shows_its_message(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    set_settings(&h, cx, r#"{ "git.inputValidation": true }"#);
+    cx.simulate_input(h.any, &"s".repeat(51));
+    let at = input_point(&h, cx, 10);
+    mouse_to(&h, cx, at);
+    assert_eq!(input_hover(&h, cx), None, "not before the hover delay");
+    cx.executor().advance_clock(Duration::from_millis(350));
+    cx.run_until_parked();
+    assert_eq!(
+        input_hover(&h, cx).as_deref(),
+        Some("1 character over 50 in current line")
+    );
+    repaint(&h, cx);
+    assert!(h.bounds(cx, "scm-input-hover").is_some(), "drawn");
+    // Off the text: it goes.
+    mouse_to(&h, cx, gpui::point(px(2.), px(2.)));
+    cx.executor().advance_clock(Duration::from_millis(350));
+    cx.run_until_parked();
+    assert_eq!(input_hover(&h, cx), None);
+    // Show Hover at the caret shows it at once.
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-i");
+    assert_eq!(
+        input_hover(&h, cx).as_deref(),
+        Some("1 character over 50 in current line")
+    );
+    // Typing hides it.
+    cx.simulate_input(h.any, "s");
+    assert_eq!(input_hover(&h, cx), None);
+}
+
+#[gpui::test]
+fn the_quick_fix_menu_leads_with_the_problem(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    set_settings(&h, cx, r#"{ "git.inputValidation": true }"#);
+    cx.simulate_input(h.any, &"s".repeat(51));
+    cx.simulate_keystrokes(h.any, "cmd-.");
+    let rows: Vec<(String, bool)> = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.context_menu_entries(cx)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|e| match e {
+                    nv_widgets::context_menu::Entry::Item(i) => {
+                        Some((i.label.to_string(), i.enabled))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("1 character over 50 in current line".to_string(), false),
+            ("Hard wrap line".to_string(), true)
+        ]
+    );
 }
 
 /// A rebase stopped at a conflict on `topic`'s commit "topic change".

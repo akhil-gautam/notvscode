@@ -643,6 +643,38 @@ pub struct ScmInputState {
     pub(crate) template: String,
     template_cache: Option<nv_scm::input::TemplateCache>,
     template_task: Option<Task<()>>,
+    /// The problem the hover shows, and the wait for the hover delay.
+    hover: Option<InputHover>,
+    hover_task: Option<Task<()>>,
+}
+
+/// The input's hover: a `git.inputValidation` problem (the hover contribution's marker part).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InputHover {
+    range: Range<usize>,
+    message: String,
+    /// `(code)`: git's problems have a code and no source.
+    details: String,
+}
+
+impl InputHover {
+    fn of(d: &InputDiagnostic) -> InputHover {
+        InputHover {
+            range: d.range.clone(),
+            message: d.message.clone(),
+            details: format!("({})", d.check.code()),
+        }
+    }
+}
+
+impl InputCheck {
+    /// The diagnostic's `code`.
+    pub fn code(self) -> &'static str {
+        match self {
+            InputCheck::EmptyMessage => "empty_message",
+            InputCheck::LineLength => "line_length",
+        }
+    }
 }
 
 /// An editor on `text` for the input: plain text, no language.
@@ -705,6 +737,80 @@ impl Workbench {
     pub fn scm_input_has_focus(&self, cx: &App) -> bool {
         self.scm_input()
             .is_some_and(|v| v.read(cx).contains_focus())
+    }
+
+    /// The message the input's hover shows (a `git.inputValidation` problem under the
+    /// pointer or, with Show Hover, the caret).
+    pub fn scm_input_hover(&self) -> Option<&str> {
+        self.scm.input.hover.as_ref().map(|h| h.message.as_str())
+    }
+
+    /// The first problem whose range holds `offset` (`MarkerHoverParticipant`: start and end
+    /// included).
+    fn scm_input_problem_at(&self, offset: usize) -> Option<InputHover> {
+        self.scm
+            .input
+            .diagnostics
+            .iter()
+            .find(|d| d.range.start <= offset && offset <= d.range.end)
+            .map(InputHover::of)
+    }
+
+    /// The pointer rests over `offset` of the input (`None`: it left the text): after
+    /// `editor.hover.delay`, the problem there.
+    fn scm_input_hover_mouse(
+        &mut self,
+        offset: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self.settings.settings().editor.hover.clone();
+        let problem = offset
+            .filter(|_| settings.enabled)
+            .and_then(|o| self.scm_input_problem_at(o));
+        let Some(problem) = problem else {
+            self.scm_input_hide_hover(cx);
+            return;
+        };
+        if self.scm.input.hover.as_ref() == Some(&problem) {
+            self.scm.input.hover_task = None;
+            return;
+        }
+        let delay = std::time::Duration::from_millis(settings.delay);
+        self.scm.input.hover_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            update_workbench(&this, cx, move |wb, _, cx| {
+                wb.scm.input.hover_task = None;
+                // Still a problem of the text (no edit came in between).
+                if wb
+                    .scm
+                    .input
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.range == problem.range)
+                {
+                    wb.scm.input.hover = Some(problem);
+                    cx.notify();
+                }
+            })
+            .await;
+        }));
+    }
+
+    /// `editor.action.showHover` in the input: the problem at the caret, now.
+    pub(crate) fn scm_input_show_hover(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.scm_input() else { return };
+        let head = view.read(cx).editor().selections().primary().head;
+        self.scm.input.hover_task = None;
+        self.scm.input.hover = self.scm_input_problem_at(head);
+        cx.notify();
+    }
+
+    fn scm_input_hide_hover(&mut self, cx: &mut Context<Self>) {
+        self.scm.input.hover_task = None;
+        if self.scm.input.hover.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The input has the keyboard focus now (read from the window): what command routing
@@ -1192,12 +1298,14 @@ impl Workbench {
                     .map_or(0, |v| v.read(cx).editor().version());
                 if version != self.scm.input.version {
                     self.scm.input.version = version;
+                    self.scm_input_hide_hover(cx);
                     self.scm_input_check(cx);
                 }
                 self.scm_input_validate_later(window, cx);
                 self.scm_input_relayout(cx);
             }
             EditorEvent::ContentHeightChanged => self.scm_input_relayout(cx),
+            EditorEvent::MouseHover(offset) => self.scm_input_hover_mouse(*offset, window, cx),
             EditorEvent::ContextMenu(position) => {
                 // The text input menu's rows (Undo, Redo, Cut, Copy, Paste, Select All): their
                 // commands reach the input, which gets the focus back first.
@@ -1306,18 +1414,29 @@ impl Workbench {
         let fixes = input_fixes(
             &text,
             &self.scm.input.diagnostics,
-            sel,
+            sel.clone(),
             &self.scm.input.settings.validation,
         );
         if fixes.is_empty() {
             return;
         }
-        let entries = fixes
+        // The problems at the caret lead, as rows that cannot be chosen: the menu is where
+        // the keyboard reads them (the bundle's action widget has no such row; its hover
+        // shows the message).
+        let problems = self
+            .scm
+            .input
+            .diagnostics
             .iter()
-            .enumerate()
-            .map(|(i, f)| {
+            .filter(|d| d.range.start <= sel.start && sel.end <= d.range.end)
+            .map(|d| {
+                nv_widgets::context_menu::Entry::item("scm.input.problem", d.message.clone())
+                    .disabled()
+            });
+        let entries = problems
+            .chain(fixes.iter().enumerate().map(|(i, f)| {
                 nv_widgets::context_menu::Entry::item(format!("{FIX_MENU_ID}{i}"), f.title)
-            })
+            }))
             .collect();
         self.scm.input.offered_fixes = fixes;
         let anchor = bounds.map_or(nv_widgets::context_menu::Rect::new(0., 0., 2., 2.), |b| {
@@ -1464,6 +1583,40 @@ impl Workbench {
             )
             .with_priority(1)
         });
+        let hover = self.scm.input.hover.as_ref().and_then(|hv| {
+            let line = v.input.read(cx).line_box(hv.range.start)?;
+            let fg = color(t, "editorHoverWidget.foreground");
+            // Above the problem's line (`editor.hover.above`), at its start; drawn over the
+            // view like the bundle's overflowing hover.
+            Some(
+                deferred(
+                    div()
+                        .debug_selector(|| "scm-input-hover".into())
+                        .absolute()
+                        .bottom(px(height - INPUT_PADDING_Y - line.top))
+                        .left(px(line.x))
+                        .max_w(px(500.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .border_1()
+                        .border_color(color(t, "editorHoverWidget.border"))
+                        .rounded(px(l::tokens::RADIUS_LARGE))
+                        .bg(color(t, "editorHoverWidget.background"))
+                        .text_color(fg)
+                        .font_family(SharedString::from(s.font_family.clone()))
+                        .text_size(px(s.font_size))
+                        .occlude()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .child(hv.message.clone())
+                                .child(div().pl(px(6.)).opacity(0.6).child(hv.details.clone())),
+                        ),
+                )
+                .with_priority(1),
+            )
+        });
         Some(
             div()
                 .debug_selector(|| "scm-input-row".into())
@@ -1494,7 +1647,8 @@ impl Workbench {
                                 .child(v.input.clone())
                                 .children(placeholder),
                         )
-                        .children(popup),
+                        .children(popup)
+                        .children(hover),
                 )
                 .into_any_element(),
         )

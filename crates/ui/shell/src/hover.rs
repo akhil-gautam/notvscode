@@ -300,6 +300,11 @@ impl Workbench {
 
     /// `editor.action.showHover`: at the cursor, now.
     pub fn show_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The Source Control input's own hover: its problem at the caret.
+        if self.scm_input_focused(window, cx) {
+            self.scm_input_show_hover(cx);
+            return;
+        }
         let Some(doc) = self.editor_command_target(window, cx) else {
             return;
         };
