@@ -834,6 +834,25 @@ impl Workbench {
         );
     }
 
+    /// Run a commit's cleanup as a commit started at `generation` would, with the template
+    /// it read (for tests).
+    #[doc(hidden)]
+    pub fn commit_cleanup_for_test(
+        &mut self,
+        generation: u64,
+        template: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        Self::commit_cleanup(generation)(self, Ok(template), window, cx)
+    }
+
+    /// The repository generation (for tests: a commit started now carries it).
+    #[doc(hidden)]
+    pub fn scm_generation_for_test(&self) -> u64 {
+        self.scm.generation
+    }
+
     /// After a commit: `commitOperationCleanup` sets the input to the template when the
     /// commit had a message (`setValue(template, false)`: the message stays in the history).
     /// It is the cleanup of the repository the commit started in (`generation`): when the
@@ -847,8 +866,11 @@ impl Workbench {
             Ok(_) if wb.scm.generation != generation => {}
             Ok(Some(template)) => {
                 wb.scm_input_set_value(&template, false, crate::scm_input::SetReason::Other, cx);
-                // The status after the commit reads the same template: nothing to apply.
+                // The status after the commit reads the same template: nothing to apply. A
+                // read started before the commit (a merge message since committed) is dropped.
                 wb.scm.input.template = template;
+                wb.scm.input.template_task = None;
+                wb.scm.input.template_generation += 1;
             }
             Ok(None) => {}
             Err(err) => wb.show_error(err.to_string()),

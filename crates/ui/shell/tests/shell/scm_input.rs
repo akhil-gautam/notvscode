@@ -359,6 +359,42 @@ fn a_restored_draft_once_deleted_leaves_the_input_empty(cx: &mut TestAppContext)
     assert_eq!(text_of(cx), "", "the box stays empty");
 }
 
+/// F2-m4: a template read started before a commit's cleanup does not land after it: the
+/// cleanup's template is the input's, and a stale merge message must not come back.
+#[gpui::test]
+fn a_template_read_from_before_a_commit_does_not_land_after_it(cx: &mut TestAppContext) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    h.window
+        .update(cx, |wb, _, _| wb.hold_template_reads_for_test(true))
+        .unwrap();
+    h.file(".git/MERGE_MSG", "Merge stale\n");
+    run(&h, cx, "git.refresh");
+    until(cx, "the held read", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm_input_template_read_running_for_test())
+            .unwrap()
+    });
+    // The merge is committed: the cleanup puts the template in (here "").
+    std::fs::remove_file(h.dir.join(".git/MERGE_MSG")).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            let generation = wb.scm_generation_for_test();
+            wb.commit_cleanup_for_test(generation, Some(String::new()), window, cx);
+        })
+        .unwrap();
+    assert_eq!(text(&h, cx), "");
+    h.window
+        .update(cx, |wb, _, _| wb.hold_template_reads_for_test(false))
+        .unwrap();
+    settle_template(h.window, cx);
+    assert_eq!(
+        text(&h, cx),
+        "",
+        "the read from before the commit is dropped"
+    );
+}
+
 #[gpui::test]
 fn an_unchanged_template_is_not_read_again(cx: &mut TestAppContext) {
     let h = templated_repo(cx);

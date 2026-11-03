@@ -642,7 +642,10 @@ pub struct ScmInputState {
     /// just shown), what it was read from, and the read under way.
     pub(crate) template: String,
     template_cache: Option<nv_scm::input::TemplateCache>,
-    template_task: Option<Task<()>>,
+    pub(crate) template_task: Option<Task<()>>,
+    /// Bumped when a template is set from elsewhere (a commit's cleanup): a read started
+    /// before lands nothing.
+    pub(crate) template_generation: u64,
     /// The problem the hover shows, and the wait for the hover delay.
     hover: Option<InputHover>,
     hover_task: Option<Task<()>>,
@@ -653,6 +656,9 @@ pub struct ScmInputState {
     kept: std::collections::HashMap<String, KeptInput>,
     /// How many times a settings change restyled the input (for tests).
     style_sets: usize,
+    /// While `Some` (a test holds them), a finished template read waits for its sender here
+    /// before it lands.
+    held_reads: Option<Vec<futures::channel::oneshot::Sender<()>>>,
 }
 
 /// A repository's input while another repository (or none) is shown.
@@ -764,6 +770,19 @@ impl Workbench {
     #[doc(hidden)]
     pub fn scm_input_style_sets_for_test(&self) -> usize {
         self.scm.input.style_sets
+    }
+
+    /// Hold the template reads that finish from now (`true`), or let the held ones land
+    /// (`false`), for a test of what lands after what.
+    #[doc(hidden)]
+    pub fn hold_template_reads_for_test(&mut self, hold: bool) {
+        if hold {
+            self.scm.input.held_reads.get_or_insert_with(Vec::new);
+        } else {
+            for tx in self.scm.input.held_reads.take().into_iter().flatten() {
+                let _ = tx.send(());
+            }
+        }
     }
 
     /// A template read is under way (for tests: wait for it to land).
@@ -1128,6 +1147,7 @@ impl Workbench {
         }
         let mut cache = self.scm.input.template_cache.clone().unwrap_or_default();
         let generation = self.scm.generation;
+        let read_generation = self.scm.input.template_generation;
         let root = self.scm.input.repo.clone();
         let scope = self.git_log_scope();
         let read = cx.background_executor().spawn(async move {
@@ -1136,11 +1156,22 @@ impl Workbench {
                 cache
             })
         });
+        let held = self.scm.input.held_reads.as_mut().map(|held| {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            held.push(tx);
+            rx
+        });
         self.scm.input.template_task = Some(cx.spawn(async move |this, cx| {
             let cache = read.await;
+            if let Some(held) = held {
+                let _ = held.await;
+            }
             let _ = this.update(cx, |wb, cx| {
                 wb.scm.input.template_task = None;
-                if wb.scm.generation != generation || wb.scm.input.repo != root {
+                if wb.scm.generation != generation
+                    || wb.scm.input.repo != root
+                    || wb.scm.input.template_generation != read_generation
+                {
                     return;
                 }
                 let template = cache.template().to_string();
