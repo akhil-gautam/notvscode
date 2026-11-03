@@ -257,36 +257,106 @@ fn a_stopped_merge_puts_its_message_in_the_input(cx: &mut TestAppContext) {
     assert!(!text(&h, cx).contains('#'), "comments stripped");
 }
 
+/// Wait until `window`'s statuses and template reads have landed (bounded).
+fn settle_template(window: WindowHandle<Workbench>, cx: &mut TestAppContext) {
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    until(cx, "the template read to land", |cx| {
+        !window
+            .update(cx, |wb, _, _| wb.scm_input_template_read_running_for_test())
+            .unwrap()
+    });
+}
+
+fn touch_template(h: &Harness, text: &str, secs: u64) {
+    h.file(".git/msg-template", text);
+    let f = std::fs::File::options()
+        .write(true)
+        .open(h.dir.join(".git/msg-template"))
+        .unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// WB 16882687: the template the widget last saw (`h`) moves on with every status, a draft
+/// or not; a new one goes in only when the box is empty or still shows the previous one.
 #[gpui::test]
 fn a_typed_draft_is_never_replaced_by_a_new_template(cx: &mut TestAppContext) {
     let h = templated_repo(cx);
     until(cx, "the template", |cx| text(&h, cx) == "Template subject");
     cx.simulate_keystrokes(h.any, "cmd-a");
     cx.simulate_input(h.any, "my draft");
-    h.file(".git/msg-template", "New template\n");
-    let f = std::fs::File::options()
-        .write(true)
-        .open(h.dir.join(".git/msg-template"))
-        .unwrap();
-    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000))
-        .unwrap();
+    touch_template(&h, "New template\n", 1_000);
     let runs = template_config_runs(&h, cx);
     run(&h, cx, "git.refresh");
-    // The template changed, but the box holds a draft: the template is not even read.
-    for _ in 0..20 {
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    settle_template(h.window, cx);
     assert_eq!(text(&h, cx), "my draft");
     assert_eq!(
         template_config_runs(&h, cx),
-        runs,
-        "no read while a draft is shown"
+        runs + 1,
+        "the changed template is read while the draft shows"
     );
-    // Emptied: the next status brings the new template.
+    // Emptied: the template did not change since, so nothing comes in (F2-I1).
     cx.simulate_keystrokes(h.any, "cmd-a backspace");
     run(&h, cx, "git.refresh");
+    settle_template(h.window, cx);
+    assert_eq!(text(&h, cx), "", "the box stays empty");
+}
+
+/// F2-I1: a draft equal to the previous template is not a draft: the new template replaces it.
+#[gpui::test]
+fn a_draft_equal_to_the_template_takes_the_new_one(cx: &mut TestAppContext) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "Template subject");
+    touch_template(&h, "New template\n", 1_000);
+    run(&h, cx, "git.refresh");
     until(cx, "the new template", |cx| text(&h, cx) == "New template");
+}
+
+/// F2-I1: after a restart the restored draft shows, and the first status records the
+/// template; the draft deleted, the box stays empty (VS Code's autorun runs only when the
+/// template changes).
+#[gpui::test]
+fn a_restored_draft_once_deleted_leaves_the_input_empty(cx: &mut TestAppContext) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "wip");
+    cx.update(nv_shell::session::save_all_windows);
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let again = new_window(cx);
+    let any: gpui::AnyWindowHandle = again.into();
+    let dir = h.dir.clone();
+    again
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    until(cx, "the repository", |cx| {
+        again
+            .update(cx, |wb, _, _| wb.scm.repository().is_some())
+            .unwrap()
+    });
+    cx.simulate_keystrokes(any, "ctrl-shift-g");
+    let text_of =
+        |cx: &mut TestAppContext| again.update(cx, |wb, _, cx| wb.scm_input_text(cx)).unwrap();
+    until(cx, "the restored draft", |cx| text_of(cx) == "wip");
+    settle_template(again, cx);
+    assert_eq!(text_of(cx), "wip", "the draft is kept");
+    cx.simulate_keystrokes(any, "cmd-a backspace");
+    assert_eq!(text_of(cx), "");
+    again
+        .update(cx, |wb, window, cx| {
+            wb.run_command("git.refresh", window, cx)
+        })
+        .unwrap();
+    settle_template(again, cx);
+    assert_eq!(text_of(cx), "", "the box stays empty");
 }
 
 #[gpui::test]

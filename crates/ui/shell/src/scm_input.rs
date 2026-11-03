@@ -766,6 +766,12 @@ impl Workbench {
         self.scm.input.style_sets
     }
 
+    /// A template read is under way (for tests: wait for it to land).
+    #[doc(hidden)]
+    pub fn scm_input_template_read_running_for_test(&self) -> bool {
+        self.scm.input.template_task.is_some()
+    }
+
     /// How many repositories' input states are kept while they are away (for tests).
     pub fn scm_input_kept_count(&self) -> usize {
         self.scm.input.kept.len()
@@ -1109,18 +1115,15 @@ impl Workbench {
     }
 
     /// git's `updateModelState` sets `commitTemplate = await getInputTemplate()` on every
-    /// status (GE 550551), and the widget puts a new template into an input that is empty
-    /// or still shows the previous one (WB 16882687). The template is read only while the
-    /// input could take it, and only when a file it comes from changed.
+    /// status (GE 550300 / 550922), whatever the input holds, and the widget's autorun
+    /// (WB 16882687) moves its last template on and puts a new one into an input that is
+    /// empty or still shows the previous one. The files are read again only when one of them
+    /// changed (the stamps), so an unchanged status costs a few `stat`s and no `git config`.
     fn scm_input_refresh_template(&mut self, cx: &mut Context<Self>) {
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
         if !self.scm.input.settings.show {
-            return;
-        }
-        let text = self.scm_input_text(cx);
-        if !text.is_empty() && text != self.scm.input.template {
             return;
         }
         let mut cache = self.scm.input.template_cache.clone().unwrap_or_default();
@@ -1148,7 +1151,7 @@ impl Workbench {
     }
 
     /// The widget's autorun: `v = h; h = template; b = value; b && b !== v || setValue(h)`,
-    /// run only when the template changed.
+    /// run only when the template changed. `h` moves on whatever the input holds.
     fn scm_input_apply_template(&mut self, template: String, cx: &mut Context<Self>) {
         // Before the view exists there is no widget to run it: the view's own sync does.
         if template == self.scm.input.template || self.scm_input().is_none() {
