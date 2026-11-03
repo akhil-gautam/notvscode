@@ -150,6 +150,33 @@ pub fn server_text(h: &Harness, cx: &mut TestAppContext, path: &Path) -> Option<
     futures::executor::block_on(request).ok().flatten()
 }
 
+pub enum OpenDocuments {}
+impl Request for OpenDocuments {
+    type Params = serde_json::Value;
+    type Result = Vec<String>;
+    const METHOD: &'static str = "fake/openDocuments";
+}
+
+/// The URIs the active editor's server has open, asked of it: its answer comes after every
+/// notification the client sent before (one pipe, in order), so a late `didOpen` is in it.
+/// Bounded: the request fails after ten seconds.
+pub fn server_open_documents(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    let id = active_id(h, cx);
+    let request = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.server_for(id).map(|s| {
+                s.server
+                    .request_within::<OpenDocuments>(serde_json::json!({}), Duration::from_secs(10))
+            })
+        })
+        .unwrap()
+        .expect("the active document has a server");
+    let mut open = futures::executor::block_on(request).expect("the server answers");
+    open.sort();
+    open
+}
+
 /// The active editor's text with its selection marked (`nv_editor::testing::marked`).
 pub fn marked(h: &Harness, cx: &mut TestAppContext) -> String {
     h.window

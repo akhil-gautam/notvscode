@@ -1334,9 +1334,17 @@ fn the_input_is_not_a_document(cx: &mut TestAppContext) {
     let documents = h.window.update(cx, |wb, _, _| wb.documents.len()).unwrap();
     cx.simulate_keystrokes(h.any, "ctrl-shift-g");
     cx.run_until_parked();
+    let open = support::fake::server_open_documents(&h, cx);
+    assert_eq!(open, [nv_lsp::path_to_uri(&file).as_str().to_string()]);
     cx.simulate_input(h.any, "fn not_rust() {}\nmore");
     cx.run_until_parked();
     assert_eq!(text(&h, cx), "fn not_rust() {}\nmore");
+    // Asked after the typing: anything the client sent for the input is in the answer.
+    assert_eq!(
+        support::fake::server_open_documents(&h, cx),
+        open,
+        "the server has only the file open"
+    );
     assert_eq!(opens(&h, cx), opened, "no didOpen for the input");
     assert_eq!(h.tabs(cx), docs);
     h.window
