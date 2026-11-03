@@ -587,7 +587,10 @@ fn the_commit_input_survives_trust_revoked_and_granted_again(cx: &mut TestAppCon
         .current_dir(&h.dir)
         .output()
         .unwrap();
-    assert!(!stopped.status.success(), "the rebase stops at the conflict");
+    assert!(
+        !stopped.status.success(),
+        "the rebase stops at the conflict"
+    );
     open_folder(&h, cx);
     assert!(trusted(&h, cx));
     cx.simulate_keystrokes(h.any, "ctrl-shift-g");

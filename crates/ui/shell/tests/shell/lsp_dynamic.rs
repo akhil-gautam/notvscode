@@ -122,7 +122,10 @@ fn each_server_has_an_output_channel_with_its_stderr_and_log_messages(cx: &mut T
     // The server's thread can still be writing: wait until the channel has stopped growing
     // (the same count over 200 ms of real time, polled each time), within a deadline.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let (mut count, mut since) = (channel_text(&h, cx, "lsp:Fake").len(), std::time::Instant::now());
+    let (mut count, mut since) = (
+        channel_text(&h, cx, "lsp:Fake").len(),
+        std::time::Instant::now(),
+    );
     while since.elapsed() < Duration::from_millis(200) {
         assert!(
             std::time::Instant::now() < deadline,

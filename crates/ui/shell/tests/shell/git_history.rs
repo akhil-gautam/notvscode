@@ -1322,12 +1322,7 @@ fn a_commit_that_finishes_after_a_folder_switch_leaves_the_new_input_alone(
     // Started in this folder, finished (when the app next runs) in the other.
     h.window
         .update(cx, |wb, window, cx| {
-            wb.scm_input_set_value(
-                "A message",
-                true,
-                nv_shell::scm_input::SetReason::Other,
-                cx,
-            );
+            wb.scm_input_set_value("A message", true, nv_shell::scm_input::SetReason::Other, cx);
             assert_eq!(wb.scm_input_text(cx), "A message");
             wb.commit_scm(window, cx);
             assert_eq!(

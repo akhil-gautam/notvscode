@@ -1307,11 +1307,17 @@ fn the_input_is_read_only_while_a_commit_waits_its_turn(cx: &mut TestAppContext)
     assert_eq!(text(&h, cx), "msg", "typing does nothing while it waits");
     assert!(h.context_true(cx, "editorReadonly"));
     h.window
-        .update(cx, |wb, window, cx| wb.release_local_op_for_test(window, cx))
+        .update(cx, |wb, window, cx| {
+            wb.release_local_op_for_test(window, cx)
+        })
         .unwrap();
     until(cx, "the commit", |_| last_message(&h.dir) == "msg");
     until(cx, "the input to empty", |cx| text(&h, cx).is_empty());
-    assert_eq!(history(&h, cx), ["msg", ""], "the committed message is history");
+    assert_eq!(
+        history(&h, cx),
+        ["msg", ""],
+        "the committed message is history"
+    );
     assert!(!h.context_true(cx, "editorReadonly"));
 }
 
@@ -1486,9 +1492,7 @@ fn kept(h: &Harness, cx: &mut TestAppContext) -> usize {
 }
 
 #[gpui::test]
-fn the_text_and_its_undo_survive_the_repository_going_and_coming_back(
-    cx: &mut TestAppContext,
-) {
+fn the_text_and_its_undo_survive_the_repository_going_and_coming_back(cx: &mut TestAppContext) {
     let h = setup(cx);
     stopped_rebase(&h, cx);
     assert_eq!(text(&h, cx), "topic change\n\nwith a body");
@@ -1506,9 +1510,7 @@ fn the_text_and_its_undo_survive_the_repository_going_and_coming_back(
 }
 
 #[gpui::test]
-fn an_edited_old_message_survives_the_repository_going_and_coming_back(
-    cx: &mut TestAppContext,
-) {
+fn an_edited_old_message_survives_the_repository_going_and_coming_back(cx: &mut TestAppContext) {
     let h = repo(cx);
     commit_typed(&h, cx, "one.txt", "one");
     cx.simulate_keystrokes(h.any, "up");

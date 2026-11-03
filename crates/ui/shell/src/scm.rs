@@ -37,16 +37,19 @@ pub enum ScmStatus {
     Open { repo: Repository, state: RepoState },
 }
 
+/// What a queued local operation runs when its turn comes.
+pub(crate) type QueuedRun = Box<
+    dyn FnOnce(
+        &mut crate::workbench::Workbench,
+        &mut gpui::Window,
+        &mut gpui::Context<crate::workbench::Workbench>,
+    ),
+>;
+
 /// A local operation that waits its turn, and which one it is.
 pub(crate) struct QueuedOp {
     pub(crate) local: Option<crate::scm_sync::LocalOp>,
-    pub(crate) run: Box<
-        dyn FnOnce(
-            &mut crate::workbench::Workbench,
-            &mut gpui::Window,
-            &mut gpui::Context<crate::workbench::Workbench>,
-        ),
-    >,
+    pub(crate) run: QueuedRun,
 }
 
 #[derive(Default)]

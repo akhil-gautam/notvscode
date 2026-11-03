@@ -1210,9 +1210,7 @@ impl Workbench {
             .cloned()
             .map(|view| view.update(cx, |v, cx| v.swap_editor(editor, cx)));
         // The repository that goes keeps its input, while its folder is the window's.
-        if same_folder
-            && let (Some(old), Some(editor)) = (self.scm.input.repo.take(), outgoing)
-        {
+        if same_folder && let (Some(old), Some(editor)) = (self.scm.input.repo.take(), outgoing) {
             let kept = KeptInput {
                 editor,
                 rebase: self.scm.input.rebase.take(),
