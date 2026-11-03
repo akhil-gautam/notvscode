@@ -118,13 +118,38 @@ impl Repository {
     /// [`Repository::input_template`], read again only when a file it depends on changed
     /// since `cache` was filled: true when it was read (and `git config` ran).
     pub fn input_template_cached(&self, cache: &mut TemplateCache) -> bool {
-        let fixed = self.template_inputs();
-        let stamps = TemplateStamps::of(fixed.iter().chain(cache.template_file.as_ref()));
+        self.input_template_cached_inner(cache, &mut || {})
+    }
+
+    /// [`Self::input_template_cached`] with `during` run after the merge and squash messages
+    /// were read and before `git config` (for a test: a file written while a read runs).
+    #[doc(hidden)]
+    pub fn input_template_cached_for_test(
+        &self,
+        cache: &mut TemplateCache,
+        mut during: impl FnMut(),
+    ) -> bool {
+        self.input_template_cached_inner(cache, &mut during)
+    }
+
+    fn input_template_cached_inner(
+        &self,
+        cache: &mut TemplateCache,
+        during: &mut dyn FnMut(),
+    ) -> bool {
+        // Every stamp is taken before the file it stamps is read, so a change while reading is
+        // seen at the next call.
+        let fixed = TemplateStamps::of(self.template_inputs().iter());
+        let with_file = |file: Option<&PathBuf>| {
+            let mut stamps = fixed.clone();
+            stamps.0.extend(TemplateStamps::of(file.into_iter()).0);
+            stamps
+        };
+        let stamps = with_file(cache.template_file.as_ref());
         if cache.stamps.as_ref() == Some(&stamps) {
             return false;
         }
-        // As `input_template`; the stamps were taken before the reads, so a change while
-        // reading is seen at the next call.
+        // As `input_template`.
         let message = [
             self.dot_git_message("MERGE_MSG"),
             self.dot_git_message("SQUASH_MSG"),
@@ -138,11 +163,14 @@ impl Repository {
                 stamps
             }
             None => {
+                during();
                 let file = self.commit_template_file();
+                // Another template file: only it is stamped now (before it is read); the
+                // others keep the stamps taken before the merge and squash messages were read.
                 let stamps = if file == cache.template_file {
                     stamps
                 } else {
-                    TemplateStamps::of(fixed.iter().chain(file.as_ref()))
+                    with_file(file.as_ref())
                 };
                 cache.template = file
                     .as_deref()

@@ -163,3 +163,31 @@ fn the_cached_template_is_read_again_only_when_a_file_it_depends_on_changed() {
     assert_eq!(cache.template(), "From other");
     assert!(!r.input_template_cached(&mut cache));
 }
+
+/// F2-m1: a merge message written while a read runs (here: just before `git config`, in the
+/// first read of a template file) is read at the next call: the stamps are the ones taken
+/// before the reads.
+#[test]
+fn a_merge_message_written_during_a_read_is_read_next_time() {
+    let t = TestRepo::new();
+    t.write("a.txt", "one\n");
+    t.commit_all("first");
+    t.write("tmpl.txt", "Template subject\n");
+    t.git(&["config", "commit.template", "tmpl.txt"]);
+    let r = repo_of(&t);
+    let mut cache = TemplateCache::default();
+    let merge = t.root.join(".git/MERGE_MSG");
+    assert!(r.input_template_cached_for_test(&mut cache, || {
+        std::fs::write(&merge, "Merged while reading\n").unwrap();
+    }));
+    assert_eq!(
+        cache.template(),
+        "Template subject",
+        "read before it was written"
+    );
+    assert!(
+        r.input_template_cached(&mut cache),
+        "the merge message changed a stamp taken before it"
+    );
+    assert_eq!(cache.template(), "Merged while reading");
+}
