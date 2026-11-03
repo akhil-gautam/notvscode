@@ -1208,6 +1208,105 @@ fn input_hover(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
         .unwrap()
 }
 
+/// A 51-character subject with validation on, and its hover shown with Show Hover.
+fn input_hover_shown(cx: &mut TestAppContext) -> Harness {
+    let h = repo(cx);
+    set_settings(&h, cx, r#"{ "git.inputValidation": true }"#);
+    cx.simulate_input(h.any, &"s".repeat(51));
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-i");
+    assert_eq!(
+        input_hover(&h, cx).as_deref(),
+        Some("1 character over 50 in current line")
+    );
+    h
+}
+
+// F2-m3: a hover goes with what it was about.
+
+/// The repository's input is swapped for another's (here: the repository goes) while the
+/// hover shows over a restored, unedited draft: a fresh editor has the same version as the
+/// draft's, so an edit check alone would keep the hover.
+#[gpui::test]
+fn the_hover_goes_when_the_repositorys_input_is_swapped(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    cx.simulate_input(h.any, &"s".repeat(51));
+    cx.update(nv_shell::session::save_all_windows);
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let again = new_window(cx);
+    let any: gpui::AnyWindowHandle = again.into();
+    let dir = h.dir.clone();
+    again
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(r#"{ "git.inputValidation": true }"#))
+                .unwrap();
+            wb.apply_settings(window, cx);
+            wb.open_folder(dir, window, cx)
+        })
+        .unwrap();
+    until(cx, "the repository", |cx| {
+        again
+            .update(cx, |wb, _, _| wb.scm.repository().is_some())
+            .unwrap()
+    });
+    cx.simulate_keystrokes(any, "ctrl-shift-g");
+    let hover = |cx: &mut TestAppContext| {
+        again
+            .update(cx, |wb, _, _| wb.scm_input_hover().map(str::to_string))
+            .unwrap()
+    };
+    until(cx, "the restored draft", |cx| {
+        again.update(cx, |wb, _, cx| wb.scm_input_text(cx)).unwrap() == "s".repeat(51)
+    });
+    // The caret to the end (no edit), where the problem is.
+    cx.simulate_keystrokes(any, "cmd-down cmd-k cmd-i");
+    assert_eq!(
+        hover(cx).as_deref(),
+        Some("1 character over 50 in current line")
+    );
+    let away = h.dir.join(".git-away");
+    std::fs::rename(h.dir.join(".git"), &away).unwrap();
+    again
+        .update(cx, |wb, window, cx| {
+            wb.run_command("git.refresh", window, cx)
+        })
+        .unwrap();
+    until(cx, "the repository to go", |cx| {
+        again
+            .update(cx, |wb, _, _| wb.scm.repository().is_none())
+            .unwrap()
+    });
+    assert_eq!(hover(cx), None);
+}
+
+#[gpui::test]
+fn the_hover_goes_when_validation_turns_off(cx: &mut TestAppContext) {
+    let h = input_hover_shown(cx);
+    set_settings(&h, cx, r#"{ "git.inputValidation": false }"#);
+    assert_eq!(input_hover(&h, cx), None);
+}
+
+#[gpui::test]
+fn the_hover_goes_when_its_problem_does(cx: &mut TestAppContext) {
+    let h = input_hover_shown(cx);
+    set_settings(
+        &h,
+        cx,
+        r#"{ "git.inputValidation": true, "git.inputValidationSubjectLength": 60 }"#,
+    );
+    assert_eq!(input_hover(&h, cx), None, "51 characters are fine now");
+}
+
+#[gpui::test]
+fn a_keyboard_hover_goes_when_the_caret_moves(cx: &mut TestAppContext) {
+    let h = input_hover_shown(cx);
+    cx.simulate_keystrokes(h.any, "left");
+    assert_eq!(input_hover(&h, cx), None);
+}
+
 #[gpui::test]
 fn hovering_a_validation_squiggle_shows_its_message(cx: &mut TestAppContext) {
     let h = repo(cx);

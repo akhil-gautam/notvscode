@@ -624,8 +624,10 @@ pub struct ScmInputState {
     pub(crate) validation: Option<&'static str>,
     pub(crate) validation_shown: bool,
     validation_task: Option<Task<()>>,
-    /// The `git.inputValidation` diagnostics of the text, replaced on each change.
+    /// The `git.inputValidation` diagnostics of the text, replaced on each change, and how
+    /// many times they were.
     pub(crate) diagnostics: Vec<InputDiagnostic>,
+    diagnostics_generation: u64,
     /// The quick fixes the open menu offers.
     offered_fixes: Vec<InputFix>,
     pub(crate) settings: InputSettings,
@@ -676,16 +678,14 @@ struct InputHover {
     message: String,
     /// `(code)`: git's problems have a code and no source.
     details: String,
-}
-
-impl InputHover {
-    fn of(d: &InputDiagnostic) -> InputHover {
-        InputHover {
-            range: d.range.clone(),
-            message: d.message.clone(),
-            details: format!("({})", d.check.code()),
-        }
-    }
+    /// What it is about: the repository whose input it was shown over and the diagnostics
+    /// it came from ([`ScmInputState::diagnostics_generation`]). Shown only while both are
+    /// the current ones.
+    repo: Option<String>,
+    generation: u64,
+    /// Shown by Show Hover with the caret here: a caret move hides it (as VS Code hides a
+    /// keyboard hover on a cursor change). `None` for the pointer's hover.
+    caret: Option<usize>,
 }
 
 impl InputCheck {
@@ -799,7 +799,16 @@ impl Workbench {
     /// The message the input's hover shows (a `git.inputValidation` problem under the
     /// pointer or, with Show Hover, the caret).
     pub fn scm_input_hover(&self) -> Option<&str> {
-        self.scm.input.hover.as_ref().map(|h| h.message.as_str())
+        self.scm_input_hover_shown().map(|h| h.message.as_str())
+    }
+
+    /// The hover, while it is about the input's current repository and diagnostics.
+    fn scm_input_hover_shown(&self) -> Option<&InputHover> {
+        let input = &self.scm.input;
+        input
+            .hover
+            .as_ref()
+            .filter(|h| h.repo == input.repo && h.generation == input.diagnostics_generation)
     }
 
     /// The first problem whose range holds `offset` (`MarkerHoverParticipant`: start and end
@@ -810,7 +819,14 @@ impl Workbench {
             .diagnostics
             .iter()
             .find(|d| d.range.start <= offset && offset <= d.range.end)
-            .map(InputHover::of)
+            .map(|d| InputHover {
+                range: d.range.clone(),
+                message: d.message.clone(),
+                details: format!("({})", d.check.code()),
+                repo: self.scm.input.repo.clone(),
+                generation: self.scm.input.diagnostics_generation,
+                caret: None,
+            })
     }
 
     /// The pointer rests over `offset` of the input (`None`: it left the text): after
@@ -838,13 +854,9 @@ impl Workbench {
             cx.background_executor().timer(delay).await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 wb.scm.input.hover_task = None;
-                // Still a problem of the text (no edit came in between).
-                if wb
-                    .scm
-                    .input
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.range == problem.range)
+                // Still a problem of the text (no edit, check or swap came in between).
+                if problem.generation == wb.scm.input.diagnostics_generation
+                    && problem.repo == wb.scm.input.repo
                 {
                     wb.scm.input.hover = Some(problem);
                     cx.notify();
@@ -859,7 +871,10 @@ impl Workbench {
         let Some(view) = self.scm_input() else { return };
         let head = view.read(cx).editor().selections().primary().head;
         self.scm.input.hover_task = None;
-        self.scm.input.hover = self.scm_input_problem_at(head);
+        self.scm.input.hover = self.scm_input_problem_at(head).map(|h| InputHover {
+            caret: Some(head),
+            ..h
+        });
         cx.notify();
     }
 
@@ -1261,6 +1276,8 @@ impl Workbench {
         self.scm.input.validation = None;
         self.scm.input.validation_shown = false;
         self.scm.input.validation_task = None;
+        // The hover was about the input that went.
+        self.scm_input_hide_hover(cx);
         self.scm_input_check(cx);
         cx.notify();
     }
@@ -1410,6 +1427,14 @@ impl Workbench {
                     self.scm.input.version = version;
                     self.scm_input_hide_hover(cx);
                     self.scm_input_check(cx);
+                } else if let Some(at) = self.scm.input.hover.as_ref().and_then(|h| h.caret) {
+                    // Only the selection changed: a keyboard hover goes with a caret move.
+                    let head = self
+                        .scm_input()
+                        .map(|v| v.read(cx).editor().selections().primary().head);
+                    if head != Some(at) {
+                        self.scm_input_hide_hover(cx);
+                    }
                 }
                 self.scm_input_validate_later(window, cx);
                 self.scm_input_relayout(cx);
@@ -1506,7 +1531,22 @@ impl Workbench {
                 deprecated: false,
             })
             .collect();
+        // A hover stays only while its problem is still one (validation off, other limits).
+        let kept = self.scm.input.hover.as_ref().is_some_and(|h| {
+            diagnostics
+                .iter()
+                .any(|d| d.range == h.range && d.message == h.message)
+        });
         self.scm.input.diagnostics = diagnostics;
+        self.scm.input.diagnostics_generation += 1;
+        if kept {
+            let generation = self.scm.input.diagnostics_generation;
+            if let Some(h) = self.scm.input.hover.as_mut() {
+                h.generation = generation;
+            }
+        } else {
+            self.scm_input_hide_hover(cx);
+        }
         view.update(cx, |v, cx| v.set_diagnostics(&marks, cx));
     }
 
@@ -1693,7 +1733,7 @@ impl Workbench {
             )
             .with_priority(1)
         });
-        let hover = self.scm.input.hover.as_ref().and_then(|hv| {
+        let hover = self.scm_input_hover_shown().and_then(|hv| {
             let line = v.input.read(cx).line_box(hv.range.start)?;
             let fg = color(t, "editorHoverWidget.foreground");
             // Above the problem's line (`editor.hover.above`), at its start; drawn over the

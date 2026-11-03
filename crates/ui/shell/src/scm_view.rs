@@ -293,6 +293,9 @@ impl Workbench {
             _subscriptions: subscriptions,
         });
         self.sync_scm_input(cx);
+        // A restored draft is checked now, not at its first edit (the repository was synced
+        // before the view existed, so the sync above changed nothing).
+        self.scm_input_check(cx);
     }
 
     /// The Changes list: each group that shows (Merge and Staged only with files), then its
