@@ -130,6 +130,23 @@ fn language_overrides_apply() {
 }
 
 #[test]
+fn has_language_override_sees_only_a_block_that_names_the_key() {
+    // `inspect(key, {overrideIdentifier})` lists the language only when a block for it
+    // sets the key (the Source Control input reads `[scminput]` this way).
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{"editor.rulers": [80], "[scminput]": {"editor.rulers": [50]}}"#,
+        ))
+        .expect("valid settings");
+    assert!(store.has_language_override("scminput", "editor.rulers"));
+    assert!(!store.has_language_override("scminput", "editor.wordWrap"));
+    assert!(!store.has_language_override("markdown", "editor.rulers"));
+    // The default `[git-commit]` block counts too.
+    assert!(store.has_language_override("git-commit", "editor.rulers"));
+}
+
+#[test]
 fn the_remaining_keys_parse_and_fall_back() {
     let d = with_user(
         r#"{

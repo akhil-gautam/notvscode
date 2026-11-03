@@ -537,6 +537,14 @@ pub fn resolve_font_family(families: &str, available: &[String]) -> String {
         .to_string()
 }
 
+/// `f` with the platform's font names (listed once, in the background at startup).
+pub(crate) fn with_font_names<R>(cx: &mut App, f: impl FnOnce(&[String]) -> R) -> R {
+    let names = cx.default_global::<FontNames>().clone();
+    let text_system = cx.text_system().clone();
+    let names = names.0.get_or_init(|| text_system.all_font_names());
+    f(names)
+}
+
 /// [`editor_style`] with Zen Mode's `lineNumbers: "off"` override when `zen_numbers_off`.
 pub fn editor_style_zen(settings: &Settings, zen_numbers_off: bool, cx: &mut App) -> EditorStyle {
     let mut style = editor_style(settings, cx);

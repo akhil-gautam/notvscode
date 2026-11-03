@@ -2899,6 +2899,7 @@ impl Workbench {
             });
         }
         self.apply_terminal_settings(cx);
+        self.scm_input_settings_changed(cx);
         self.semantic_tokens_restyle(cx);
         self.inlay_hints_settings_changed(cx);
         self.code_lens_settings_changed(cx);

@@ -874,6 +874,13 @@ impl Workbench {
     /// Where editor commands and the clipboard go: a diff tab's original pane while it has
     /// focus, else the active document's view (VS Code acts on the focused sub-editor).
     pub fn focused_view(&self, cx: &gpui::App) -> Option<Entity<EditorView>> {
+        // The Source Control input is a code editor of its own: with the focus there, the
+        // editor commands (undo, cut, word moves, ...) act on it, never on the document.
+        if let Some(input) = self.scm_input()
+            && input.read(cx).contains_focus()
+        {
+            return Some(input.clone());
+        }
         let doc = self.active_document()?;
         if let Some(d) = &doc.diff {
             let original = &d.editor.read(cx).original;

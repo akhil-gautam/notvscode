@@ -602,7 +602,7 @@ impl Workbench {
         self.close_quick(window, cx);
         match purpose {
             InputPurpose::CommitMessage { all, empty } => {
-                self.run_commit(text, all, empty, false, window, cx)
+                self.run_commit(text, all, empty, window, cx)
             }
             InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
             InputPurpose::StashMessage { untracked, staged } => {

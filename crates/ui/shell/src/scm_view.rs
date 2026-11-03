@@ -15,7 +15,6 @@ use gpui::{
 };
 use nv_icons::{Icon, icon};
 use nv_scm::{GroupKind, Resource};
-use nv_widgets::TextInput;
 use nv_workspace::OpenMode;
 use std::{collections::HashSet, ops::Range, path::PathBuf};
 
@@ -218,8 +217,9 @@ impl Workbench {
 
 /// The Changes view's widgets and list state, made the first time the view shows.
 pub struct ScmView {
-    /// The commit message input (`scm.inputBox`).
-    pub input: Entity<TextInput>,
+    /// The commit message input (`scm.inputBox`): a simple-widget editor, see
+    /// [`crate::scm_input`].
+    pub input: Entity<nv_editor_view::EditorView>,
     pub(crate) list_focus: FocusHandle,
     pub(crate) list_focused: bool,
     pub(crate) input_focused: bool,
@@ -241,16 +241,12 @@ pub enum ScmRow {
     Resource(GroupKind, usize),
 }
 
-/// The keybinding label of `scm.acceptInput` (Cmd+Enter) on macOS.
-const ACCEPT_INPUT_LABEL: &str = "\u{2318}Enter";
-
 impl Workbench {
     pub(crate) fn ensure_scm_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scm.view.is_some() {
             return;
         }
-        let style = crate::search_view::input_style(cx);
-        let input = cx.new(|cx| TextInput::new("", style, cx));
+        let input = self.new_scm_input(window, cx);
         let list_focus = cx.focus_handle();
         let input_focus = input.focus_handle(cx);
         let subscriptions = vec![
@@ -258,13 +254,18 @@ impl Workbench {
                 if let Some(v) = &mut wb.scm.view {
                     v.input_focused = true;
                 }
+                wb.scm_input_focus_changed(true, cx);
                 cx.notify();
             }),
             cx.on_focus_out(&input_focus, window, |wb, _, _, cx| {
                 if let Some(v) = &mut wb.scm.view {
                     v.input_focused = false;
                 }
+                wb.scm_input_focus_changed(false, cx);
                 cx.notify();
+            }),
+            cx.subscribe_in(&input, window, |wb, _, ev, window, cx| {
+                wb.on_scm_input_event(ev, window, cx)
             }),
             cx.on_focus(&list_focus, window, |wb, _, cx| {
                 if let Some(v) = &mut wb.scm.view {
@@ -292,29 +293,6 @@ impl Workbench {
             _subscriptions: subscriptions,
         });
         self.sync_scm_input(cx);
-    }
-
-    /// The commit input's placeholder (`updateInputBoxPlaceholder`).
-    pub fn scm_placeholder(&self) -> String {
-        let name = self
-            .scm
-            .state()
-            .map(|s| s.head.short_name())
-            .unwrap_or_default();
-        if name.is_empty() {
-            format!("Message ({ACCEPT_INPUT_LABEL} to commit)")
-        } else {
-            format!("Message ({ACCEPT_INPUT_LABEL} to commit on \"{name}\")")
-        }
-    }
-
-    /// Show the current branch in the commit input's placeholder.
-    pub(crate) fn sync_scm_input(&mut self, cx: &mut Context<Self>) {
-        let placeholder = self.scm_placeholder();
-        if let Some(v) = &self.scm.view {
-            v.input
-                .update(cx, |i, cx| i.set_placeholder(placeholder, cx));
-        }
     }
 
     /// The Changes list: each group that shows (Merge and Staged only with files), then its
@@ -405,33 +383,7 @@ impl Workbench {
                 header_fg,
             )))
             .child("CHANGES");
-        let focused = v.input_focused;
-        let input = div()
-            .flex_none()
-            .h(px(l::SCM_INPUT_ROW_HEIGHT))
-            .pl(px(l::SCM_INPUT_PADDING_LEFT))
-            .pr(px(l::LIST_ROW_INSET + l::SCM_ROW_PADDING_RIGHT))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .debug_selector(|| "scm-input".into())
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(l::SCM_INPUT_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .rounded(px(l::tokens::RADIUS_SMALL))
-                    .bg(color(t, "input.background"))
-                    .border_1()
-                    .border_color(if focused {
-                        color(t, "focusBorder")
-                    } else {
-                        color(t, "input.border")
-                    })
-                    .overflow_hidden()
-                    .child(div().flex_1().min_w_0().child(v.input.clone())),
-            );
+        let input = self.render_scm_input(v, cx);
         let action = self.scm_action_button();
         let commit_shown = self.scm_commit_button_shown();
         let commit_button = div()
@@ -495,7 +447,7 @@ impl Workbench {
             .flex_col()
             .relative()
             .child(header)
-            .child(input)
+            .children(input)
             .children(button)
             .child(list)
             // `withProgress({location: SourceControl})`: a thin bar along the top of the view

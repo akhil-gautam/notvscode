@@ -249,6 +249,12 @@ renameFile
 revealInExplorer
 revealReference
 scm.acceptInput
+scm.clearInput
+scm.clearValidation
+scm.forceViewNextCommit
+scm.forceViewPreviousCommit
+scm.viewNextCommit
+scm.viewPreviousCommit
 search.action.copyAll
 search.action.copyMatch
 search.action.copyPath

@@ -100,6 +100,7 @@ mod save_actions;
 mod save_errors;
 mod scm;
 mod scm_branches;
+mod scm_input;
 mod scm_ops;
 mod scm_remote_ui;
 mod seams;

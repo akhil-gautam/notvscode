@@ -178,6 +178,10 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
                 .is_some_and(|t| t.view.read(cx).marked_text().is_some())
                 // The text inputs (Search, SCM, the find widget, the palette) and the chat
                 // input have marked text of their own.
+                || wb.scm_input().is_some_and(|v| {
+                    let view = v.read(cx);
+                    view.is_focused() && view.marked_range().is_some()
+                })
                 || nv_widgets::TextInput::focused(window, cx)
                     .is_some_and(|i| i.read(cx).is_composing())
                 || {

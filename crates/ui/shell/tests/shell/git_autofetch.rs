@@ -533,8 +533,8 @@ fn it_waits_while_a_local_operation_runs(cx: &mut TestAppContext) {
     until(&h, cx, "the first fetch", |h, cx| fetches(h, cx) == 1);
     // A merge, a rebase or a stash runs: the view shows progress and no fetch starts.
     h.window
-        .update(cx, |wb, _, _| {
-            wb.hold_local_op_for_test(Some(nv_shell::scm_sync::LocalOp::History))
+        .update(cx, |wb, _, cx| {
+            wb.hold_local_op_for_test(Some(nv_shell::scm_sync::LocalOp::History), cx)
         })
         .unwrap();
     assert!(
@@ -545,7 +545,7 @@ fn it_waits_while_a_local_operation_runs(cx: &mut TestAppContext) {
     wait(cx, Duration::from_secs(600));
     assert_eq!(fetches(&h, cx), 1, "busy");
     h.window
-        .update(cx, |wb, _, _| wb.hold_local_op_for_test(None))
+        .update(cx, |wb, _, cx| wb.hold_local_op_for_test(None, cx))
         .unwrap();
     wait(cx, IDLE_POLL);
     until(&h, cx, "the fetch once idle", |h, cx| fetches(h, cx) == 2);

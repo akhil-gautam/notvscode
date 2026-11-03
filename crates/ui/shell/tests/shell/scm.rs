@@ -287,7 +287,7 @@ fn the_changes_view_lists_groups_and_files(cx: &mut TestAppContext) {
     assert!(h.context_true(cx, "scmRepository"));
     let placeholder = h
         .window
-        .update(cx, |wb, _, _| wb.scm_placeholder())
+        .update(cx, |wb, _, cx| wb.scm_placeholder(cx))
         .unwrap();
     assert_eq!(placeholder, "Message (\u{2318}Enter to commit on \"main\")");
     // Rows are 22px and the input row 34px.
@@ -352,7 +352,7 @@ fn a_clean_repository_shows_an_empty_changes_group(cx: &mut TestAppContext) {
     let head = git(&h.dir, &["rev-parse", "HEAD"]);
     let placeholder = h
         .window
-        .update(cx, |wb, _, _| wb.scm_placeholder())
+        .update(cx, |wb, _, cx| wb.scm_placeholder(cx))
         .unwrap();
     assert_eq!(
         placeholder,

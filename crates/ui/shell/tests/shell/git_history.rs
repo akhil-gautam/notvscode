@@ -87,22 +87,15 @@ fn note_messages(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
 
 fn input_text(h: &Harness, cx: &mut TestAppContext) -> String {
     h.window
-        .update(cx, |wb, _, cx| {
-            wb.scm
-                .view
-                .as_ref()
-                .map(|v| v.input.read(cx).text().to_string())
-                .unwrap_or_default()
-        })
+        .update(cx, |wb, _, cx| wb.scm_input_text(cx))
         .unwrap()
 }
 
+/// Text in the commit input as typing leaves it (a transient value).
 fn set_input(h: &Harness, cx: &mut TestAppContext, text: &str) {
     h.window
         .update(cx, |wb, _, cx| {
-            if let Some(v) = &wb.scm.view {
-                v.input.update(cx, |i, cx| i.set_text(text, cx));
-            }
+            wb.scm_input_set_value(text, true, nv_shell::scm_input::SetReason::Other, cx)
         })
         .unwrap();
 }
@@ -705,7 +698,7 @@ fn undo_last_commit_restores_the_message_into_the_commit_box_and_keeps_the_chang
     run(&h, cx, "git.undoCommit");
     until(&h, cx, "undone", |h, _| last(&h.dir) == "first");
     cx.run_until_parked();
-    assert_eq!(input_text(&h, cx), "add b  with a body");
+    assert_eq!(input_text(&h, cx), "add b\n\nwith a body");
     assert!(h.dir.join("b.txt").exists());
     assert_eq!(
         git(&h.dir, &["diff", "--cached", "--name-only"]).trim(),
@@ -1118,8 +1111,8 @@ fn undo_then_commit_writes_the_original_message(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         input_text(&h, cx),
-        "add b  with a body",
-        "the box is one line"
+        "add b\n\nwith a body",
+        "the box holds the message as it was"
     );
     run(&h, cx, "git.commit");
     until(&h, cx, "recommitted", |h, _| last(&h.dir) != "first");
@@ -1235,9 +1228,8 @@ fn a_queued_operation_never_runs_in_the_next_folder(cx: &mut TestAppContext) {
     let queued = h
         .window
         .update(cx, |wb, window, cx| {
-            wb.hold_local_op_for_test(Some(LocalOp::History));
+            wb.hold_local_op_for_test(Some(LocalOp::History), cx);
             wb.merge_ref("topic".into(), window, cx);
-            wb.set_restored_message_for_test(Some("kept\nmessage".into()));
             wb.queued_git_ops()
         })
         .unwrap();
@@ -1252,10 +1244,9 @@ fn a_queued_operation_never_runs_in_the_next_folder(cx: &mut TestAppContext) {
     open_folder(&h, cx, &other);
     cx.run_until_parked();
     h.window
-        .update(cx, |wb, _, _| {
+        .update(cx, |wb, _, cx| {
             assert_eq!(wb.queued_git_ops(), 0);
-            assert_eq!(wb.restored_message_for_test(), None);
-            wb.hold_local_op_for_test(None);
+            wb.hold_local_op_for_test(None, cx);
         })
         .unwrap();
     cx.run_until_parked();
@@ -1295,9 +1286,12 @@ fn an_undo_that_finishes_after_a_folder_switch_writes_nothing(cx: &mut TestAppCo
     cx.run_until_parked();
     h.window
         .update(cx, |wb, _, cx| {
-            assert_eq!(wb.restored_message_for_test(), None);
-            let input = wb.scm.view.as_ref().map(|v| v.input.read(cx).text());
-            assert!(input.is_none_or(|t| t.is_empty()), "{input:?}");
+            let input = wb
+                .scm
+                .view
+                .as_ref()
+                .map(|v| v.input.read(cx).editor().text());
+            assert!(input.as_ref().is_none_or(|t| t.is_empty()), "{input:?}");
         })
         .unwrap();
 }

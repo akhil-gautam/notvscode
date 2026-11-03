@@ -184,14 +184,7 @@ fn cmd_enter_commits_the_staged_changes(cx: &mut TestAppContext) {
     let input = h
         .window
         .update(cx, |wb, _, cx| {
-            wb.scm
-                .view
-                .as_ref()
-                .unwrap()
-                .input
-                .read(cx)
-                .text()
-                .to_string()
+            wb.scm.view.as_ref().unwrap().input.read(cx).editor().text()
         })
         .unwrap();
     assert_eq!(input, "", "the input empties after the commit");

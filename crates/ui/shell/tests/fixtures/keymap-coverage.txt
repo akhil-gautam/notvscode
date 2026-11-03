@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 392 implemented, 612 deferred
-# when keys: 142 implemented, 294 deferred
+# commands: 398 implemented, 606 deferred
+# when keys: 145 implemented, 291 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -201,6 +201,12 @@ implemented renameFile
 implemented revealFileInOS
 implemented revealReference
 implemented scm.acceptInput
+implemented scm.clearInput
+implemented scm.clearValidation
+implemented scm.forceViewNextCommit
+implemented scm.forceViewPreviousCommit
+implemented scm.viewNextCommit
+implemented scm.viewPreviousCommit
 implemented search.action.copyMatch
 implemented search.action.copyPath
 implemented search.action.focusNextSearchResult
@@ -755,12 +761,6 @@ deferred repl.focusLastItemExecuted
 deferred repl.input.focus
 deferred rerunSearchEditorSearch
 deferred saveAll
-deferred scm.clearInput
-deferred scm.clearValidation
-deferred scm.forceViewNextCommit
-deferred scm.forceViewPreviousCommit
-deferred scm.viewNextCommit
-deferred scm.viewPreviousCommit
 deferred scrollLineDown
 deferred scrollLineUp
 deferred scrollPageDown
@@ -1104,6 +1104,9 @@ when-implemented relatedInformationFocus
 when-implemented replaceActive
 when-implemented replaceInputFocussed
 when-implemented resourceScheme
+when-implemented scmInputHasValidationMessage
+when-implemented scmInputIsInFirstPosition
+when-implemented scmInputIsInLastPosition
 when-implemented scmRepository
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
@@ -1382,9 +1385,6 @@ when-deferred replaceInputBoxFocus
 when-deferred resource
 when-deferred resourceLangId
 when-deferred resourceSet
-when-deferred scmInputHasValidationMessage
-when-deferred scmInputIsInFirstPosition
-when-deferred scmInputIsInLastPosition
 when-deferred scopedChatSynthesisInProgress
 when-deferred scopedVoiceChatGettingReady
 when-deferred scopedVoiceChatInProgress

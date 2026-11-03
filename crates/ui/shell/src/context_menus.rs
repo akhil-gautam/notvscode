@@ -2472,6 +2472,11 @@ impl Workbench {
                     self.run_status_menu_action(action, cx);
                     return;
                 }
+                if let Some(fix) = crate::scm_input::parse_fix_id(&command) {
+                    self.close_context_menu(window, cx);
+                    self.scm_input_apply_fix(fix, cx);
+                    return;
+                }
                 if let Some(action) = crate::notifications::parse_menu_id(&command) {
                     self.close_context_menu(window, cx);
                     self.run_notification_menu_action(action, window, cx);

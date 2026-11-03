@@ -41,6 +41,18 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "terminal.external.osxExec",
     "terminal.integrated.profiles.osx",
     "terminal.integrated.defaultProfile.osx",
+    // The Source Control input (scm_input.rs): its settings, the `[scminput]` keys it reads
+    // and its history's storage key.
+    "scm.inputFontSize",
+    "scm.inputFontFamily",
+    "scm.inputMinLineCount",
+    "scm.inputMaxLineCount",
+    "scm.history",
+    "git.inputValidation",
+    "git.inputValidationLength",
+    "git.inputValidationSubjectLength",
+    "git.showCommitInput",
+    "editor.rulers",
     // The sync item and the Source Control "..." menu (scm_sync.rs, statusbar.rs,
     // context_menus.rs): a setting, a status entry id and the git extension's menu ids.
     "git.enableStatusBarSync",

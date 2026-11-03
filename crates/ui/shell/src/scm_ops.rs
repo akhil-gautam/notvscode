@@ -183,6 +183,7 @@ impl Workbench {
                 return;
             }
             self.scm.local_op = local;
+            self.scm_input_sync_enabled(cx);
             cx.notify();
         }
         let scope = self.git_log_scope();
@@ -194,6 +195,7 @@ impl Workbench {
             update_workbench(&this, cx, move |wb, window, cx| {
                 if local.is_some() {
                     wb.scm.local_op = None;
+                    wb.scm_input_sync_enabled(cx);
                 }
                 then(wb, result, window, cx);
                 wb.refresh_scm(window, cx);
@@ -252,45 +254,19 @@ impl Workbench {
     /// Pretend a local operation runs (`None` ends it), for a test that cannot hold a real one
     /// in flight: the background executor of a test runs it on the thread that waits.
     #[doc(hidden)]
-    pub fn hold_local_op_for_test(&mut self, op: Option<crate::scm_sync::LocalOp>) {
+    pub fn hold_local_op_for_test(
+        &mut self,
+        op: Option<crate::scm_sync::LocalOp>,
+        cx: &mut Context<Self>,
+    ) {
         self.scm.local_op = op;
-    }
-
-    /// The message Undo Last Commit took off, for a test.
-    #[doc(hidden)]
-    pub fn restored_message_for_test(&self) -> Option<String> {
-        self.scm.restored_message.clone()
-    }
-
-    #[doc(hidden)]
-    pub fn set_restored_message_for_test(&mut self, message: Option<String>) {
-        self.scm.restored_message = message;
+        self.scm_input_sync_enabled(cx);
     }
 
     /// How many local operations wait for the running one.
     #[doc(hidden)]
     pub fn queued_git_ops(&self) -> usize {
         self.scm.queued_ops.len()
-    }
-
-    /// The commit input's text. After an Undo Last Commit the box holds the undone message with
-    /// its line breaks folded (the box is one line); while it still holds exactly that, the
-    /// message is the original, so a recommit writes the same message. Any other text clears
-    /// the original.
-    pub(crate) fn commit_input_text(&mut self, cx: &mut Context<Self>) -> String {
-        let text = self
-            .scm
-            .view
-            .as_ref()
-            .map(|v| v.input.read(cx).text().to_string())
-            .unwrap_or_default();
-        match self.scm.restored_message.take() {
-            Some(raw) if nv_widgets::text_input::fold_line_breaks(&raw) == text => {
-                self.scm.restored_message = Some(raw.clone());
-                raw
-            }
-            _ => text,
-        }
     }
 
     /// The files a command without a row acts on: the selected file when the Changes list
@@ -718,23 +694,19 @@ impl Workbench {
         } else {
             Vec::new()
         };
-        let text = self.commit_input_text(cx);
+        let text = self.scm_input_text(cx);
         let message = (!text.trim().is_empty()).then_some(text);
-        let from_input = message.is_some();
-        self.run_git_op(
+        self.run_git_result(
             Some(crate::scm_sync::LocalOp::Commit),
             move |r| {
                 if !paths.is_empty() {
                     r.stage(&paths)?;
                 }
-                r.amend(message.as_deref(), false, false)
+                r.amend(message.as_deref(), false, false)?;
+                // `commitOperationCleanup`: with a message, the input takes the template.
+                Ok(message.is_some().then(|| r.input_template()))
             },
-            move |wb, _, cx| {
-                if from_input && let Some(v) = &wb.scm.view {
-                    wb.scm.restored_message = None;
-                    v.input.update(cx, |i, cx| i.set_text("", cx));
-                }
-            },
+            Self::commit_cleanup,
             window,
             cx,
         );
@@ -779,9 +751,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.commit_input_text(cx);
+        let text = self.scm_input_text(cx);
         if !text.trim().is_empty() {
-            self.run_commit(text, all, empty, true, window, cx);
+            self.run_commit(text, all, empty, window, cx);
             return;
         }
         let name = self
@@ -804,13 +776,12 @@ impl Workbench {
     }
 
     /// Commit `message`; `all` also stages untracked files first (`git.smartCommitChanges`:
-    /// `all`). The input empties when its text was the message.
+    /// `all`). The input then takes the template (`commitOperationCleanup`).
     pub(crate) fn run_commit(
         &mut self,
         message: String,
         all: bool,
         empty: bool,
-        from_input: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -826,27 +797,41 @@ impl Workbench {
         } else {
             Vec::new()
         };
-        self.run_git_op(
+        self.run_git_result(
             Some(crate::scm_sync::LocalOp::Commit),
             move |r| {
                 if !untracked.is_empty() {
                     r.stage(&untracked)?;
                 }
                 if empty {
-                    r.commit_empty(&message)
+                    r.commit_empty(&message)?;
                 } else {
-                    r.commit(&message, all)
+                    r.commit(&message, all)?;
                 }
+                // Read once, now (MERGE_MSG, SQUASH_MSG, `commit.template`): not watched.
+                Ok(Some(r.input_template()))
             },
-            move |wb, _, cx| {
-                if from_input && let Some(v) = &wb.scm.view {
-                    wb.scm.restored_message = None;
-                    v.input.update(cx, |i, cx| i.set_text("", cx));
-                }
-            },
+            Self::commit_cleanup,
             window,
             cx,
         );
+    }
+
+    /// After a commit: `commitOperationCleanup` sets the input to the template when the
+    /// commit had a message (`setValue(template, false)`: the message stays in the history).
+    fn commit_cleanup(
+        &mut self,
+        result: Result<Option<String>, ScmError>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(Some(template)) => {
+                self.scm_input_set_value(&template, false, crate::scm_input::SetReason::Other, cx)
+            }
+            Ok(None) => {}
+            Err(err) => self.show_error(err.to_string()),
+        }
     }
 
     /// `git.stageAll` and friends: every file in `kind`.

@@ -394,7 +394,7 @@ impl Workbench {
             .value("git.useCommitInputAsStashMessage")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let text = self.commit_input_text(cx);
+        let text = self.scm_input_text(cx);
         if use_input && !text.is_empty() {
             self.set_quick_text(&text, cx);
         }
@@ -782,12 +782,13 @@ impl Workbench {
             |r| r.undo_last_commit(),
             move |wb, result, window, cx| match result {
                 Ok(_) if wb.scm.generation != generation => {}
-                Ok(out) => {
-                    wb.scm.restored_message = Some(out.message.clone());
-                    if let Some(v) = &wb.scm.view {
-                        v.input.update(cx, |i, cx| i.set_text(&out.message, cx));
-                    }
-                }
+                // `inputBox.value = commit.message`: the raw message, line breaks and all.
+                Ok(out) => wb.scm_input_set_value(
+                    &out.message,
+                    false,
+                    crate::scm_input::SetReason::Other,
+                    cx,
+                ),
                 Err(err) => wb.present_git_error(err, window, cx),
             },
             window,

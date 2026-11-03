@@ -89,9 +89,8 @@ pub struct Scm {
     pub(crate) autofetch_auth_stopped: bool,
     /// `git.autofetch` as the last settings left it.
     pub(crate) autofetch_seen: Option<nv_scm::Autofetch>,
-    /// The message Undo Last Commit took off, with its line breaks (the commit input shows it
-    /// folded); see `commit_input_text`.
-    pub(crate) restored_message: Option<String>,
+    /// The commit input's value, history and checks.
+    pub(crate) input: crate::scm_input::ScmInputState,
     /// The first-good-operation question was reached this session (the bundle's `once`).
     pub(crate) autofetch_asked: bool,
     pub(crate) sync: std::cell::RefCell<crate::scm_sync::SyncCache>,
@@ -255,11 +254,10 @@ impl Workbench {
         .detach();
     }
 
-    /// What belongs to the repository that is going: the operations waiting for it and the
-    /// message an undo took off (they must not reach the next repository).
+    /// What belongs to the repository that is going: the operations waiting for it (they
+    /// must not reach the next repository).
     fn forget_repository_state(&mut self) {
         self.scm.queued_ops.clear();
-        self.scm.restored_message = None;
     }
 
     /// The folder changed: find its repository on a background thread.
@@ -619,8 +617,16 @@ pub(crate) fn register(
     .expect("unique");
 }
 
-/// `scm.acceptInput` is the input's keybinding target, not a palette command.
-pub const HIDDEN_SCM_COMMANDS: [&str; 1] = ["scm.acceptInput"];
+/// The input's keybinding targets, not palette commands.
+pub const HIDDEN_SCM_COMMANDS: [&str; 7] = [
+    "scm.acceptInput",
+    "scm.clearInput",
+    "scm.clearValidation",
+    "scm.viewNextCommit",
+    "scm.viewPreviousCommit",
+    "scm.forceViewNextCommit",
+    "scm.forceViewPreviousCommit",
+];
 
 pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
     use nv_scm::GroupKind::*;
@@ -725,10 +731,45 @@ pub fn register_scm_commands(reg: &mut Registry<AppHandler>) {
     register(
         reg,
         "scm.acceptInput",
-        "Accept",
+        "Source Control: Accept Input",
         None,
         Workbench::commit_scm,
     );
+    // The input's keybinding commands (WB `registerCommandAndKeybindingRule`): they act on
+    // the input of the repository it shows.
+    register(reg, "scm.clearInput", "Clear Input", None, |wb, _, cx| {
+        wb.scm_input_clear(cx)
+    });
+    register(
+        reg,
+        "scm.clearValidation",
+        "Clear Validation",
+        None,
+        |wb, _, cx| wb.scm_input_clear_validation(cx),
+    );
+    for (id, title) in [
+        ("scm.viewNextCommit", "Source Control: View Next Commit"),
+        (
+            "scm.forceViewNextCommit",
+            "Source Control: View Next Commit",
+        ),
+    ] {
+        register(reg, id, title, None, |wb, _, cx| wb.scm_input_show_next(cx));
+    }
+    for (id, title) in [
+        (
+            "scm.viewPreviousCommit",
+            "Source Control: View Previous Commit",
+        ),
+        (
+            "scm.forceViewPreviousCommit",
+            "Source Control: View Previous Commit",
+        ),
+    ] {
+        register(reg, id, title, None, |wb, _, cx| {
+            wb.scm_input_show_previous(cx)
+        });
+    }
     register(
         reg,
         "git.openChange",

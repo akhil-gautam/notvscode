@@ -162,6 +162,14 @@ impl SettingsStore {
         layer::merged_value(self.layers().as_slice(), key)
     }
 
+    /// Whether a `[language]` block of some layer sets `key` (VS Code `inspect(key,
+    /// {overrideIdentifier}).overrideIdentifiers` includes `language`).
+    pub fn has_language_override(&self, language: &str, key: &str) -> bool {
+        self.layers()
+            .iter()
+            .any(|l| l.get_override(language, key).is_some())
+    }
+
     /// `key` (dotted) as the user's `settings.json` holds it, if it does.
     pub fn user_value(&self, key: &str) -> Option<Value> {
         self.user.get(key).cloned()

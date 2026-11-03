@@ -1,0 +1,932 @@
+//! The Source Control input (T23b): a simple-widget code editor on the commit message, with
+//! its growth, fonts, placeholder, history, Escape, validation, quick fixes, read-only state
+//! while a commit runs, and its routing (it is not a document). Real repositories.
+use crate::support;
+
+use gpui::{Focusable, TestAppContext, VisualTestContext, WindowHandle, px, size};
+use nv_shell::{Workbench, scm_input::SetReason};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use support::{
+    Harness,
+    git::{changed_repo, commit_all, git, init_repo, open_folder},
+    setup,
+};
+
+fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn repaint(h: &Harness, cx: &mut TestAppContext) {
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+}
+
+fn text(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, cx| wb.scm_input_text(cx))
+        .unwrap()
+}
+
+/// The input's caret (its primary selection's head).
+fn caret(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.scm_input()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .selections()
+                .primary()
+                .head
+        })
+        .unwrap()
+}
+
+fn history(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.scm_input_history()
+                .map(|h| h.nav.entries().map(str::to_string).collect())
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+fn height(h: &Harness, cx: &mut TestAppContext) -> f32 {
+    h.window
+        .update(cx, |wb, _, cx| wb.scm_input_height(cx))
+        .unwrap()
+}
+
+fn drawn_height(h: &Harness, cx: &mut TestAppContext, selector: &'static str) -> f32 {
+    f32::from(h.bounds(cx, selector).expect(selector).size.height)
+}
+
+fn set_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings.set_user(Some(json)).unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn last_message(dir: &Path) -> String {
+    git(dir, &["log", "-1", "--format=%B"])
+        .trim_end()
+        .to_string()
+}
+
+/// A repository with one commit and a change, the Source Control view shown and its input
+/// focused (Ctrl+Shift+G).
+fn repo(cx: &mut TestAppContext) -> Harness {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h
+}
+
+/// Type `message` and commit it with Cmd+Enter (a new change is staged first).
+fn commit_typed(h: &Harness, cx: &mut TestAppContext, file: &str, message: &str) {
+    h.file(file, message);
+    git(&h.dir, &["add", file]);
+    run(h, cx, "git.refresh");
+    cx.simulate_input(h.any, message);
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    until(cx, "the commit", |_| last_message(&h.dir) == message);
+    until(cx, "the input to take the template", |cx| {
+        text(h, cx).is_empty()
+    });
+}
+
+// ---- typing and committing ----
+
+#[gpui::test]
+fn enter_inserts_a_newline_and_cmd_enter_commits_the_whole_message(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    cx.simulate_input(h.any, "subject");
+    cx.simulate_keystrokes(h.any, "enter enter");
+    cx.simulate_input(h.any, "body");
+    assert_eq!(text(&h, cx), "subject\n\nbody");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    until(cx, "the commit", |_| last_message(&h.dir) != "first");
+    assert_eq!(last_message(&h.dir), "subject\n\nbody");
+    assert_eq!(text(&h, cx), "");
+}
+
+#[gpui::test]
+fn undo_last_commit_puts_the_multi_line_message_back_verbatim_and_recommit_keeps_it(
+    cx: &mut TestAppContext,
+) {
+    let h = repo(cx);
+    h.file("z.txt", "z\n");
+    commit_all(&h.dir, "add z\n\nwith  two  spaces\nand a body");
+    run(&h, cx, "git.refresh");
+    run(&h, cx, "git.undoCommit");
+    until(cx, "undone", |_| last_message(&h.dir) == "first");
+    assert_eq!(text(&h, cx), "add z\n\nwith  two  spaces\nand a body");
+    // The undone message is now history: the draft slot holds it.
+    assert_eq!(
+        history(&h, cx),
+        ["", "add z\n\nwith  two  spaces\nand a body"]
+    );
+    run(&h, cx, "git.commit");
+    until(cx, "recommitted", |_| last_message(&h.dir) != "first");
+    assert_eq!(
+        last_message(&h.dir),
+        "add z\n\nwith  two  spaces\nand a body"
+    );
+    assert_eq!(text(&h, cx), "");
+}
+
+#[gpui::test]
+fn a_commit_template_fills_the_input_after_a_commit(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    h.file(".git/msg-template", "Template subject\n# a hint\n");
+    git(&h.dir, &["config", "commit.template", ".git/msg-template"]);
+    cx.simulate_input(h.any, "Add c");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    until(cx, "the commit", |_| last_message(&h.dir) == "Add c");
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    // The committed message is history; the template is the new draft.
+    assert_eq!(history(&h, cx), ["Add c", "Template subject"]);
+}
+
+#[gpui::test]
+fn editor_commands_in_the_input_never_reach_the_active_document(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    let file = h.dir.join("a.txt");
+    h.open(cx, &file);
+    cx.simulate_input(h.any, "doc edit");
+    let doc_version = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().version()
+            })
+            .unwrap()
+    };
+    let before = doc_version(&h, cx);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "msg");
+    assert_eq!(text(&h, cx), "msg");
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(text(&h, cx), "", "the input's typing is undone");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "replaced");
+    cx.simulate_keystrokes(h.any, "alt-left");
+    assert_eq!(caret(&h, cx), 0, "a word move in the input");
+    assert_eq!(doc_version(&h, cx), before, "the document is untouched");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    assert!(h.context_true(cx, "scmRepository"));
+}
+
+// ---- size and appearance ----
+
+#[gpui::test]
+fn the_box_grows_one_line_per_line_from_24_to_204_px_then_scrolls(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 24.);
+    assert_eq!(drawn_height(&h, cx, "scm-input"), 26.);
+    assert_eq!(drawn_height(&h, cx, "scm-input-row"), 34.);
+    cx.simulate_input(h.any, "1");
+    for n in 2..=10 {
+        cx.simulate_keystrokes(h.any, "enter");
+        cx.simulate_input(h.any, &n.to_string());
+        repaint(&h, cx);
+        let want = 20. * n as f32 + 4.;
+        assert_eq!(height(&h, cx), want, "{n} lines");
+        assert_eq!(drawn_height(&h, cx, "scm-input"), want + 2.);
+        assert_eq!(drawn_height(&h, cx, "scm-input-row"), want + 10.);
+    }
+    let scroll = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.scm_input().unwrap().read(cx).scroll_position().0
+            })
+            .unwrap()
+    };
+    assert_eq!(scroll(&h, cx), 0., "all ten lines show");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.simulate_input(h.any, "11");
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 204.);
+    assert_eq!(drawn_height(&h, cx, "scm-input"), 206.);
+    // The caret's line (the 11th) is visible: the content scrolled one row.
+    let top = scroll(&h, cx);
+    assert!((1.0..=1.0 + f32::EPSILON).contains(&top), "{top}");
+}
+
+#[gpui::test]
+fn wrapped_rows_count_toward_growth(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    cx.simulate_input(h.any, &"word ".repeat(6));
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 24., "one row at the default width");
+    // A narrow window wraps the subject: the box takes the rows.
+    let vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_resize(size(px(420.), px(700.)));
+    vcx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.set_part_sizes(
+                nv_shell::part_sizes::PartSizes {
+                    sidebar: 180.0,
+                    aux: 200.0,
+                    panel: 150.0,
+                    panel_width: 300.0,
+                },
+                cx,
+            )
+        })
+        .unwrap();
+    repaint(&h, cx);
+    repaint(&h, cx);
+    let rows = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.scm_input().unwrap().read(cx).content_rows()
+        })
+        .unwrap();
+    assert!(rows >= 2, "{rows} rows");
+    assert_eq!(height(&h, cx), 20. * rows as f32 + 4.);
+    assert_eq!(drawn_height(&h, cx, "scm-input"), 20. * rows as f32 + 6.);
+}
+
+#[gpui::test]
+fn min_and_max_line_count_settings_clamp_1_to_50(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    set_settings(&h, cx, r#"{ "scm.inputMinLineCount": 3 }"#);
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 64.);
+    cx.simulate_input(h.any, "1\n2\n3\n4\n5");
+    set_settings(&h, cx, r#"{ "scm.inputMaxLineCount": 2 }"#);
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 44.);
+    set_settings(
+        &h,
+        cx,
+        r#"{ "scm.inputMinLineCount": 0, "scm.inputMaxLineCount": 99 }"#,
+    );
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 104., "five lines; 0 is 1 and 99 is 50");
+    cx.simulate_keystrokes(h.any, "cmd-a backspace");
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 24.);
+    set_settings(
+        &h,
+        cx,
+        r#"{ "scm.inputMinLineCount": "x", "scm.inputMaxLineCount": "y" }"#,
+    );
+    cx.simulate_input(h.any, &"\n".repeat(20));
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 204., "non-numbers: 1 and 10");
+}
+
+#[gpui::test]
+fn input_font_settings(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    let style = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let s = wb.scm_input().unwrap().read(cx).style().clone();
+                (
+                    s.font_family.to_string(),
+                    f32::from(s.font_size),
+                    f32::from(s.line_height),
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(style(&h, cx), (".SystemUIFont".to_string(), 13., 20.));
+    set_settings(
+        &h,
+        cx,
+        r#"{ "scm.inputFontFamily": " Editor ", "editor.fontFamily": "Menlo, monospace", "scm.inputFontSize": 15 }"#,
+    );
+    // `editor.fontFamily` resolved as the editor does: Menlo (first, or the fallback).
+    assert_eq!(style(&h, cx), ("Menlo".to_string(), 15., 23.));
+    repaint(&h, cx);
+    assert_eq!(height(&h, cx), 27., "a live change lays the box out again");
+    set_settings(
+        &h,
+        cx,
+        r#"{ "scm.inputFontFamily": "'Not A Font', Other" }"#,
+    );
+    assert_eq!(style(&h, cx).0, "Not A Font", "a custom family as written");
+}
+
+#[gpui::test]
+fn placeholder_follows_branch_detached_and_no_head(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "workbench.view.scm");
+    let placeholder = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| wb.scm_placeholder(cx))
+            .unwrap()
+    };
+    // An unborn branch is a HEAD with a name (the extension's `getHEADFS` reads
+    // `ref: refs/heads/main`), so the empty repository's placeholder names it too.
+    assert_eq!(
+        placeholder(&h, cx),
+        "Message (\u{2318}Enter to commit on \"main\")"
+    );
+    repaint(&h, cx);
+    assert!(
+        h.bounds(cx, "scm-input-placeholder").is_some(),
+        "drawn while empty"
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            let f = wb.scm_input().unwrap().focus_handle(cx);
+            window.focus(&f, cx);
+        })
+        .unwrap();
+    cx.simulate_input(h.any, "x");
+    repaint(&h, cx);
+    assert!(
+        h.bounds(cx, "scm-input-placeholder").is_none(),
+        "hidden with text"
+    );
+    h.file("a.txt", "a\n");
+    commit_all(&h.dir, "first");
+    run(&h, cx, "git.refresh");
+    assert_eq!(
+        placeholder(&h, cx),
+        "Message (\u{2318}Enter to commit on \"main\")"
+    );
+    git(&h.dir, &["checkout", "-q", "--detach"]);
+    run(&h, cx, "git.refresh");
+    let head = git(&h.dir, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        placeholder(&h, cx),
+        format!("Message (\u{2318}Enter to commit on \"{}\")", &head[..8])
+    );
+}
+
+#[gpui::test]
+fn placeholder_label_follows_a_rebound_accept_input(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    let keys = tempfile::tempdir().unwrap();
+    let path = keys.path().join("keybindings.json");
+    std::fs::write(
+        &path,
+        r#"[{ "key": "ctrl+enter", "command": "scm.acceptInput", "when": "scmRepository" },
+            { "key": "cmd+enter", "command": "-scm.acceptInput" }]"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::load_user_keybindings(cx, &path));
+    cx.run_until_parked();
+    let placeholder = h
+        .window
+        .update(cx, |wb, _, cx| wb.scm_placeholder(cx))
+        .unwrap();
+    assert_eq!(placeholder, "Message (\u{2303}Enter to commit on \"main\")");
+}
+
+// ---- history ----
+
+#[gpui::test]
+fn up_at_first_position_shows_the_previous_commit_message_caret_at_start(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    commit_typed(&h, cx, "one.txt", "one");
+    commit_typed(&h, cx, "two.txt", "two\nbody");
+    assert_eq!(history(&h, cx), ["one", "two\nbody", ""]);
+    cx.simulate_keystrokes(h.any, "up");
+    assert_eq!(text(&h, cx), "two\nbody");
+    assert_eq!(
+        caret(&h, cx),
+        0,
+        "the previous value puts the caret at the start"
+    );
+    cx.simulate_keystrokes(h.any, "up");
+    assert_eq!(text(&h, cx), "one");
+    cx.simulate_keystrokes(h.any, "down");
+    assert_eq!(
+        text(&h, cx),
+        "one",
+        "not at the last position: the caret moves"
+    );
+    assert_eq!(caret(&h, cx), 3);
+    cx.simulate_keystrokes(h.any, "down");
+    assert_eq!(text(&h, cx), "two\nbody");
+    assert_eq!(
+        caret(&h, cx),
+        "two\nbody".len(),
+        "the next value: caret at the end"
+    );
+    // Up elsewhere moves the caret, as in the editor.
+    cx.simulate_keystrokes(h.any, "up");
+    assert_eq!(text(&h, cx), "two\nbody");
+    assert_eq!(caret(&h, cx), 3);
+    // Alt+Up and Alt+Down work from anywhere.
+    cx.simulate_keystrokes(h.any, "alt-up");
+    assert_eq!(text(&h, cx), "one");
+    cx.simulate_keystrokes(h.any, "right alt-down");
+    assert_eq!(text(&h, cx), "two\nbody");
+    cx.simulate_keystrokes(h.any, "alt-down");
+    assert_eq!(text(&h, cx), "", "back to the draft");
+}
+
+#[gpui::test]
+fn typing_never_adds_history_and_a_commit_adds_the_committed_message(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    assert_eq!(history(&h, cx), [""]);
+    cx.simulate_input(h.any, "typed but not sent");
+    cx.simulate_keystrokes(h.any, "cmd-a backspace");
+    cx.simulate_input(h.any, "Add c");
+    assert_eq!(history(&h, cx), [""], "typing is transient");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    until(cx, "the commit", |_| last_message(&h.dir) == "Add c");
+    until(cx, "the history", |cx| history(&h, cx) == ["Add c", ""]);
+    // The same message again is kept once, at the end.
+    commit_typed(&h, cx, "x.txt", "other");
+    commit_typed(&h, cx, "y.txt", "Add c");
+    assert_eq!(history(&h, cx), ["other", "Add c", ""]);
+}
+
+fn stored_history(folder: &Path, cx: &mut TestAppContext) -> Option<String> {
+    cx.update(|cx| {
+        nv_shell::folder::storage(cx)
+            .and_then(|s| s.view_state(Some(folder), "scm.history"))
+            .map(str::to_string)
+    })
+}
+
+fn new_window(cx: &mut TestAppContext) -> WindowHandle<Workbench> {
+    let window = cx.add_window(Workbench::new);
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    window
+}
+
+#[gpui::test]
+fn an_unsent_draft_survives_restart(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    // A repository whose history is only [""] is not written.
+    cx.update(nv_shell::session::save_all_windows);
+    assert_eq!(stored_history(&h.dir, cx), None);
+    commit_typed(&h, cx, "one.txt", "one");
+    cx.simulate_input(h.any, "a draft\nof two lines");
+    assert_eq!(
+        stored_history(&h.dir, cx),
+        None,
+        "nothing is written per keystroke or commit"
+    );
+    cx.update(nv_shell::session::save_all_windows);
+    let uri = nv_lsp::path_to_uri(&h.dir).as_str().to_string();
+    let stored: serde_json::Value =
+        serde_json::from_str(&stored_history(&h.dir, cx).expect("written at state save")).unwrap();
+    assert_eq!(
+        stored,
+        serde_json::json!([["Git", uri, ["one", "a draft\nof two lines"]]])
+    );
+    // The window closes and another opens the folder (the app started again): the draft,
+    // then the history.
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let again = new_window(cx);
+    let dir = h.dir.clone();
+    again
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    until(cx, "the repository", |cx| {
+        again
+            .update(cx, |wb, _, _| wb.scm.repository().is_some())
+            .unwrap()
+    });
+    again
+        .update(cx, |wb, window, cx| wb.show_scm(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let text_of =
+        |cx: &mut TestAppContext| again.update(cx, |wb, _, cx| wb.scm_input_text(cx)).unwrap();
+    assert_eq!(text_of(cx), "a draft\nof two lines");
+    again
+        .update(cx, |wb, _, cx| wb.scm_input_show_previous(cx))
+        .unwrap();
+    assert_eq!(text_of(cx), "one");
+}
+
+#[gpui::test]
+fn first_and_last_position_keys_use_view_rows(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    assert!(
+        h.context_true(cx, "scmInputIsInFirstPosition"),
+        "an empty box: first"
+    );
+    assert!(h.context_true(cx, "scmInputIsInLastPosition"), "and last");
+    cx.simulate_input(h.any, &"word ".repeat(60));
+    repaint(&h, cx);
+    assert!(!h.context_true(cx, "scmInputIsInFirstPosition"));
+    assert!(h.context_true(cx, "scmInputIsInLastPosition"));
+    // The start of the first line's wrapped continuation row is not the first position.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.scm_input().unwrap().clone();
+            view.update(cx, |v, cx| {
+                let e = v.editor();
+                assert!(e.display_row_count() > 1, "the line wraps");
+                let second = e.display_map().row_range(&e.rope(), 1).start;
+                v.update_editor(cx, |ed| {
+                    ed.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(
+                        second,
+                    )))
+                });
+            });
+        })
+        .unwrap();
+    assert!(!h.context_true(cx, "scmInputIsInFirstPosition"));
+    assert!(!h.context_true(cx, "scmInputIsInLastPosition"));
+    cx.simulate_keystrokes(h.any, "cmd-up");
+    assert!(h.context_true(cx, "scmInputIsInFirstPosition"));
+    assert!(!h.context_true(cx, "scmInputIsInLastPosition"));
+}
+
+// ---- Escape ----
+
+#[gpui::test]
+fn escape_clears_the_input_without_touching_history(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    commit_typed(&h, cx, "one.txt", "one");
+    cx.simulate_input(h.any, "draft");
+    cx.simulate_keystrokes(h.any, "escape");
+    assert_eq!(text(&h, cx), "");
+    assert_eq!(history(&h, cx), ["one", ""], "a transient value");
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(text(&h, cx), "draft", "one undoable edit");
+    // With a selection, Escape only cancels it.
+    cx.simulate_keystrokes(h.any, "cmd-a escape");
+    assert_eq!(text(&h, cx), "draft");
+    cx.simulate_keystrokes(h.any, "escape");
+    assert_eq!(text(&h, cx), "");
+}
+
+// ---- validation ----
+
+#[gpui::test]
+fn git_input_validation_is_off_by_default(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    cx.simulate_input(h.any, &"s".repeat(90));
+    let (diagnostics, squiggles) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            (
+                wb.scm_input_diagnostics().len(),
+                wb.scm_input()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .diagnostics()
+                    .len(),
+            )
+        })
+        .unwrap();
+    let provider = h.context_true(cx, "editorHasCodeActionsProvider");
+    assert_eq!((diagnostics, squiggles, provider), (0, 0, false));
+}
+
+fn messages(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.scm_input_diagnostics()
+                .iter()
+                .map(|d| d.message.clone())
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn git_input_validation_warns_per_line(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    set_settings(&h, cx, r#"{ "git.inputValidation": true }"#);
+    cx.simulate_input(h.any, &"s".repeat(51));
+    assert_eq!(messages(&h, cx), ["1 character over 50 in current line"]);
+    cx.simulate_keystrokes(h.any, "enter enter");
+    cx.simulate_input(h.any, &"b".repeat(80));
+    assert_eq!(
+        messages(&h, cx),
+        [
+            "1 character over 50 in current line",
+            "8 characters over 72 in current line"
+        ]
+    );
+    let squiggles = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let e = wb
+                .scm_input()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .diagnostics()
+                .to_vec();
+            e.iter()
+                .map(|d| d.squiggle == Some(nv_editor::Squiggle::Warning))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(squiggles, [true, true], "warning squiggles");
+    assert!(h.context_true(cx, "editorHasCodeActionsProvider"));
+    // A null subject length takes the line length.
+    set_settings(
+        &h,
+        cx,
+        r#"{ "git.inputValidation": true, "git.inputValidationSubjectLength": null }"#,
+    );
+    assert_eq!(messages(&h, cx), ["8 characters over 72 in current line"]);
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "   \n  ");
+    assert_eq!(
+        messages(&h, cx),
+        ["Current commit message only contains whitespace characters"]
+    );
+    cx.simulate_keystrokes(h.any, "cmd-a backspace");
+    assert!(messages(&h, cx).is_empty(), "\"\" has none");
+    // Off again: nothing.
+    cx.simulate_input(h.any, &"s".repeat(60));
+    set_settings(&h, cx, "{}");
+    assert!(messages(&h, cx).is_empty());
+}
+
+#[gpui::test]
+fn hard_wrap_line_and_hard_wrap_all_lines_quick_fixes(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    set_settings(
+        &h,
+        cx,
+        r#"{ "git.inputValidation": true, "git.inputValidationLength": 10, "git.inputValidationSubjectLength": 10 }"#,
+    );
+    cx.simulate_input(h.any, "aaaa bbbb cccc\nok\ndddd eeee ffff");
+    cx.simulate_keystrokes(h.any, "cmd-up");
+    cx.simulate_keystrokes(h.any, "cmd-.");
+    let rows = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.context_menu_entries(cx)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|e| match e {
+                        nv_widgets::context_menu::Entry::Item(i) => Some(i.label.to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    assert_eq!(rows(&h, cx), ["Hard wrap line", "Hard wrap all lines"]);
+    cx.simulate_keystrokes(h.any, "down down enter");
+    assert_eq!(text(&h, cx), "aaaa bbbb\ncccc\nok\ndddd eeee\nffff");
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(
+        text(&h, cx),
+        "aaaa bbbb cccc\nok\ndddd eeee ffff",
+        "one undo step"
+    );
+    cx.simulate_keystrokes(h.any, "cmd-.");
+    cx.simulate_keystrokes(h.any, "down enter");
+    assert_eq!(text(&h, cx), "aaaa bbbb\ncccc\nok\ndddd eeee ffff");
+}
+
+/// A rebase stopped at a conflict on `topic`'s commit "topic change".
+fn stopped_rebase(h: &Harness, cx: &mut TestAppContext) {
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    h.file("a.txt", "topic\n");
+    commit_all(&h.dir, "topic change\n\nwith a body");
+    git(&h.dir, &["checkout", "-q", "main"]);
+    h.file("a.txt", "main\n");
+    commit_all(&h.dir, "main change");
+    git(&h.dir, &["checkout", "-q", "topic"]);
+    let status = std::process::Command::new("git")
+        .args(["-c", "core.editor=true", "rebase", "main"])
+        .current_dir(&h.dir)
+        .output()
+        .unwrap()
+        .status;
+    assert!(!status.success(), "the rebase stops at the conflict");
+    open_folder(h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn rebase_in_progress_shows_the_warning_while_focused(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    stopped_rebase(&h, cx);
+    assert_eq!(
+        text(&h, cx),
+        "topic change\n\nwith a body",
+        "the rebase commit's message"
+    );
+    let validation = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm_input_validation())
+            .unwrap()
+    };
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.simulate_input(h.any, "!");
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    assert_eq!(validation(&h, cx), (None, false), "debounced 200 ms");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    let (message, shown) = validation(&h, cx);
+    assert_eq!(
+        message,
+        Some(
+            "It's not possible to change the commit message in the middle of a rebase. Please complete the rebase operation and use interactive rebase instead."
+        )
+    );
+    assert!(shown);
+    assert!(h.context_true(cx, "scmInputHasValidationMessage"));
+    repaint(&h, cx);
+    assert!(h.bounds(cx, "scm-input-validation").is_some());
+    // Escape hides it and leaves the text.
+    cx.simulate_keystrokes(h.any, "escape");
+    assert!(!validation(&h, cx).1);
+    assert_eq!(text(&h, cx), "topic change\n\nwith a body!");
+    // Typing brings it back; the focus leaving hides it.
+    cx.simulate_input(h.any, "?");
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert!(validation(&h, cx).1);
+    h.window
+        .update(cx, |wb, window, cx| {
+            let row = wb.scm_rows().into_iter().next().expect("a row");
+            wb.click_scm_row(row, false, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!validation(&h, cx).1, "hidden on blur");
+    assert!(!h.context_true(cx, "scmInputHasValidationMessage"));
+    repaint(&h, cx);
+    assert!(h.bounds(cx, "scm-input-validation").is_none());
+    // The rebase's own message has no warning.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let f = wb.scm_input().unwrap().focus_handle(cx);
+            window.focus(&f, cx);
+            wb.scm_input_set_value("topic change\n\nwith a body", true, SetReason::Other, cx);
+        })
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    assert_eq!(validation(&h, cx), (None, false));
+    // The rebase ends: the input empties.
+    git(&h.dir, &["rebase", "--abort"]);
+    run(&h, cx, "git.refresh");
+    assert_eq!(text(&h, cx), "");
+}
+
+// ---- state, RAM and visibility ----
+
+#[gpui::test]
+fn the_input_is_read_only_while_a_commit_runs(cx: &mut TestAppContext) {
+    use nv_shell::scm_sync::LocalOp;
+    let h = repo(cx);
+    cx.simulate_input(h.any, "msg");
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.hold_local_op_for_test(Some(LocalOp::Commit), cx)
+        })
+        .unwrap();
+    cx.simulate_input(h.any, " more");
+    assert_eq!(text(&h, cx), "msg");
+    assert!(h.context_true(cx, "editorReadonly"));
+    // Another kind of operation leaves it editable.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.hold_local_op_for_test(Some(LocalOp::History), cx)
+        })
+        .unwrap();
+    cx.simulate_input(h.any, "!");
+    assert_eq!(text(&h, cx), "msg!");
+    h.window
+        .update(cx, |wb, _, cx| wb.hold_local_op_for_test(None, cx))
+        .unwrap();
+    assert!(!h.context_true(cx, "editorReadonly"));
+}
+
+#[gpui::test]
+fn the_input_is_not_a_document(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    init_repo(&h.dir);
+    let file = h.file("main.rs", "fn main() {}\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &file);
+    support::fake::ready(&h, cx);
+    let opens = |h: &Harness, cx: &mut TestAppContext| {
+        support::fake::server_log(h, cx)
+            .iter()
+            .filter(|l| l.contains("didOpen"))
+            .count()
+    };
+    let (docs, opened) = (h.tabs(cx), opens(&h, cx));
+    let documents = h.window.update(cx, |wb, _, _| wb.documents.len()).unwrap();
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "fn not_rust() {}\nmore");
+    cx.run_until_parked();
+    assert_eq!(text(&h, cx), "fn not_rust() {}\nmore");
+    assert_eq!(opens(&h, cx), opened, "no didOpen for the input");
+    assert_eq!(h.tabs(cx), docs);
+    h.window
+        .update(cx, |wb, _, cx| {
+            assert_eq!(
+                wb.documents.len(),
+                documents,
+                "the documents map does not grow"
+            );
+            let input = wb.scm_input().unwrap().clone();
+            input.update(cx, |view, cx| {
+                let d = view.decorations();
+                assert!(
+                    d.marks.is_empty() && d.lines.is_empty() && d.text.is_empty(),
+                    "no quick diff, blame or link decorations"
+                );
+                view.update_editor(cx, |ed| {
+                    assert_eq!(ed.language().id, "plaintext");
+                    assert!(ed.syntax().is_none(), "no syntax tree");
+                    assert!(ed.zones().is_empty(), "no zones");
+                });
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn show_commit_input_off_hides_the_input(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    repaint(&h, cx);
+    assert!(h.bounds(cx, "scm-input").is_some());
+    set_settings(&h, cx, r#"{ "git.showCommitInput": false }"#);
+    repaint(&h, cx);
+    assert!(h.bounds(cx, "scm-input").is_none());
+    assert!(
+        h.bounds(cx, "scm-commit-button").is_some(),
+        "the button stays"
+    );
+}
+
+#[gpui::test]
+fn only_a_scminput_block_sets_word_wrap_and_rulers(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    let display = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let s = wb.scm_input().unwrap().read(cx).style().clone();
+                (
+                    s.word_wrap,
+                    s.display
+                        .rulers
+                        .iter()
+                        .map(|r| r.column)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap()
+    };
+    set_settings(
+        &h,
+        cx,
+        r#"{ "editor.wordWrap": "off", "editor.rulers": [80] }"#,
+    );
+    assert_eq!(display(&h, cx), (nv_settings::WordWrap::On, vec![]));
+    set_settings(
+        &h,
+        cx,
+        r#"{ "editor.rulers": [80], "[scminput]": { "editor.rulers": [50, 72], "editor.wordWrap": "off" } }"#,
+    );
+    assert_eq!(display(&h, cx), (nv_settings::WordWrap::Off, vec![50, 72]));
+}

@@ -637,6 +637,8 @@ impl Workbench {
         if !writes_enabled(cx) {
             return;
         }
+        // `onWillSaveState`: the Source Control input's histories and draft.
+        self.scm_input_save_state(cx);
         let ws = capture_window(self, window, cx);
         let hollow = is_hollow(&ws);
         let listed = storage(cx).and_then(|s| {
@@ -677,6 +679,7 @@ impl Workbench {
         if !writes_enabled(cx) {
             return;
         }
+        self.scm_input_save_state(cx);
         let ws = capture_window(self, window, cx);
         let hollow = is_hollow(&ws);
         update_storage(cx, |s| {
@@ -720,7 +723,10 @@ pub fn save_all_windows(cx: &mut App) {
         let Some(wb) = handle.downcast::<Workbench>() else {
             continue;
         };
-        let Ok(ws) = wb.update(cx, |wb, window, cx| capture_window(wb, window, cx)) else {
+        let Ok(ws) = wb.update(cx, |wb, window, cx| {
+            wb.scm_input_save_state(cx);
+            capture_window(wb, window, cx)
+        }) else {
             continue;
         };
         seen += 1;

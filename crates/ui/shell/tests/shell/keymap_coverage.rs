@@ -129,6 +129,15 @@ fn context_keys_lists_exactly_the_keys_the_app_sets(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     set.extend(h.context(cx).iter().map(|(k, _)| k.to_string()));
+    // The Source Control input's scoped keys exist only while it has focus (Ctrl+Shift+G
+    // focuses it, with a repository open).
+    support::git::init_repo(&h.dir);
+    support::git::open_folder(&h, cx, &h.dir);
+    h.window
+        .update(cx, |wb, window, cx| wb.show_scm(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    set.extend(h.context(cx).iter().map(|(k, _)| k.to_string()));
     let listed: BTreeSet<String> = CONTEXT_KEYS.iter().map(|k| k.to_string()).collect();
     assert_eq!(set, listed);
 }

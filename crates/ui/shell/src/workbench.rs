@@ -873,6 +873,12 @@ impl Workbench {
                 "markersNavigationVisible",
                 self.markers_navigation_visible_in(focused),
             );
+        } else if let Some(input) = self.scm_input()
+            && input.read(cx).contains_focus()
+        {
+            // The Source Control input: the editor's keys, and its own scoped ones.
+            input.read(cx).write_context(&mut view);
+            self.write_scm_input_context(&mut view, cx);
         }
         self.write_diff_context(&mut view, cx);
         view.set_bool(
