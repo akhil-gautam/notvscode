@@ -641,6 +641,23 @@ fn min_and_max_line_count_settings_clamp_1_to_50(cx: &mut TestAppContext) {
     assert_eq!(height(&h, cx), 204., "non-numbers: 1 and 10");
 }
 
+/// F1-M6: a setting the input does not use leaves its style alone (no restyle, so no
+/// shaped line is thrown away); one it uses restyles it.
+#[gpui::test]
+fn an_unrelated_setting_does_not_restyle_the_input(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    let sets = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm_input_style_sets_for_test())
+            .unwrap()
+    };
+    let before = sets(cx);
+    set_settings(&h, cx, r#"{ "workbench.tree.indent": 12 }"#);
+    assert_eq!(sets(cx), before, "an unrelated setting");
+    set_settings(&h, cx, r#"{ "scm.inputFontSize": 15 }"#);
+    assert_eq!(sets(cx), before + 1, "the input's font size");
+}
+
 #[gpui::test]
 fn input_font_settings(cx: &mut TestAppContext) {
     let h = repo(cx);

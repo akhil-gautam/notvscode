@@ -651,6 +651,8 @@ pub struct ScmInputState {
     /// `_rebaseCommit` per repository, so its text, undo stack and edited history entry
     /// come back with it. At most one per root; emptied when the folder changes.
     kept: std::collections::HashMap<String, KeptInput>,
+    /// How many times a settings change restyled the input (for tests).
+    style_sets: usize,
 }
 
 /// A repository's input while another repository (or none) is shown.
@@ -713,13 +715,19 @@ pub fn placeholder_text(label: &str, head_short_name: &str) -> String {
     }
 }
 
+/// `scm.inputFontFamily` is the UI font ("default" or empty): no font list is needed.
+fn input_font_is_default(setting: &str) -> bool {
+    let v = setting.trim();
+    v.is_empty() || v.eq_ignore_ascii_case("default")
+}
+
 /// `scm.inputFontFamily`: "editor" is `editor.fontFamily`, "default" (or empty) the UI font,
 /// anything else a family as written (the first one available of a list).
 pub fn input_font_family(setting: &str, editor_family: &str, available: &[String]) -> String {
     let v = setting.trim();
     if v.eq_ignore_ascii_case("editor") {
         crate::settings::resolve_font_family(editor_family, available)
-    } else if v.is_empty() || v.eq_ignore_ascii_case("default") {
+    } else if input_font_is_default(v) {
         ".SystemUIFont".into()
     } else {
         let families = || {
@@ -750,6 +758,12 @@ impl Workbench {
     pub fn scm_input_has_focus(&self, cx: &App) -> bool {
         self.scm_input()
             .is_some_and(|v| v.read(cx).contains_focus())
+    }
+
+    /// How many times a settings change restyled the input (for tests).
+    #[doc(hidden)]
+    pub fn scm_input_style_sets_for_test(&self) -> usize {
+        self.scm.input.style_sets
     }
 
     /// How many repositories' input states are kept while they are away (for tests).
@@ -922,9 +936,15 @@ impl Workbench {
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_else(|| "default".into());
         let editor_family = settings.editor.font_family.clone();
-        let font_family = crate::settings::with_font_names(cx, |names| {
-            input_font_family(&family, &editor_family, names)
-        });
+        // Only "editor" or a family as written looks at the installed fonts (the listing can
+        // still be running: it is waited for).
+        let font_family = if input_font_is_default(&family) {
+            ".SystemUIFont".to_string()
+        } else {
+            crate::settings::with_font_names(cx, |names| {
+                input_font_family(&family, &editor_family, names)
+            })
+        };
         let validation = ValidationSettings {
             enabled: match value("git.inputValidation") {
                 Some(serde_json::Value::Bool(b)) => b,
@@ -1038,17 +1058,21 @@ impl Workbench {
 
     /// The settings changed: restyle and resize the input, and check its text again.
     pub(crate) fn scm_input_settings_changed(&mut self, cx: &mut Context<Self>) {
+        // Without the view nothing shows them: the view reads them when it is made.
+        let Some(view) = self.scm_input().cloned() else {
+            return;
+        };
         let settings = self.read_scm_input_settings(cx);
         let validation_changed = settings.validation != self.scm.input.settings.validation;
         self.scm.input.settings = settings;
-        if let Some(view) = self.scm_input().cloned() {
-            let style = self.scm_input_style(cx);
-            let blinks = self.scm.input.settings.cursor_blinks;
-            view.update(cx, |v, cx| {
-                v.set_style(style, cx);
-                v.set_cursor_blinking(blinks, cx);
-            });
+        let style = self.scm_input_style(cx);
+        let blinks = self.scm.input.settings.cursor_blinks;
+        // A restyle drops the shaped lines: only for a setting the input uses.
+        if *view.read(cx).style() != style {
+            self.scm.input.style_sets += 1;
+            view.update(cx, |v, cx| v.set_style(style, cx));
         }
+        view.update(cx, |v, cx| v.set_cursor_blinking(blinks, cx));
         if validation_changed {
             self.scm_input_check(cx);
         }
