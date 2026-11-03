@@ -883,6 +883,11 @@ impl EditorView {
         self.focused
     }
 
+    /// [`Self::is_focused`] read from `window` now.
+    pub fn text_focused_in(&self, window: &Window, cx: &App) -> bool {
+        self.focus_parts_in(window, cx).text
+    }
+
     /// Emit [`EditorEvent::Focused`] / [`EditorEvent::Blurred`] when focus enters or leaves
     /// the editor widget: the text and its find widget together, like VS Code's
     /// `onDidFocusEditorWidget` / `onDidBlurEditorWidget`, so moving between them is not a
@@ -1278,21 +1283,30 @@ impl EditorView {
         })
     }
 
-    /// Context keys for the shell's `when` clauses. In the find widget's inputs the editor
-    /// has focus (`editorFocus`) but its text does not (`editorTextFocus`).
+    /// Context keys for the shell's `when` clauses, with the focus from the flags the last
+    /// frame set (for what runs without a window, such as the app menu's state). In the find
+    /// widget's inputs the editor has focus (`editorFocus`) but its text does not
+    /// (`editorTextFocus`).
     pub fn write_context(&self, ctx: &mut ContextKeys) {
-        let focused = self.focused;
-        let w = &self.find_widget;
+        self.write_context_from(self.focus_parts(), ctx);
+    }
+
+    /// [`Self::write_context`] with the focus read from `window` now: right for a menu built
+    /// in a mouse handler that has just focused this view, before the frame that tells the
+    /// view (VS Code's mousedown focuses the editor before `contextmenu` fires).
+    pub fn write_context_in(&self, window: &Window, cx: &App, ctx: &mut ContextKeys) {
+        self.write_context_from(self.focus_parts_in(window, cx), ctx);
+    }
+
+    fn write_context_from(&self, parts: crate::find_widget::FocusParts, ctx: &mut ContextKeys) {
+        let focused = parts.text;
         // The focused widget is its own DOM tree: the text has no focus while it has.
         ctx.set_bool("editorTextFocus", focused && self.sticky.focused.is_none());
-        ctx.set_bool("editorFocus", self.contains_focus());
-        ctx.set_bool(
-            "textInputFocus",
-            focused || w.find_focused || w.replace_focused,
-        );
+        ctx.set_bool("editorFocus", parts.any());
+        ctx.set_bool("textInputFocus", focused || parts.find || parts.replace);
         ctx.set_bool("findWidgetVisible", self.editor.find_state().revealed);
-        ctx.set_bool("findInputFocussed", w.find_focused);
-        ctx.set_bool("replaceInputFocussed", w.replace_focused);
+        ctx.set_bool("findInputFocussed", parts.find);
+        ctx.set_bool("replaceInputFocussed", parts.replace);
         let sels = self.editor.selections();
         ctx.set_bool(
             "editorHasSelection",

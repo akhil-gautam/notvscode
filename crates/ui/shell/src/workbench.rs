@@ -841,6 +841,34 @@ pub(crate) fn editor_focused(
     }
 }
 
+/// `view`'s text has the keyboard focus (not its find widget), read as [`editor_focused`]
+/// reads it.
+pub(crate) fn editor_text_focused(
+    window: Option<&Window>,
+    view: &Entity<nv_editor_view::EditorView>,
+    cx: &App,
+) -> bool {
+    match window {
+        Some(window) => view.read(cx).text_focused_in(window, cx),
+        None => view.read(cx).is_focused(),
+    }
+}
+
+/// `view`'s context keys, with its focus read the way [`editor_focused`] reads it: the keys
+/// of the editor that was chosen as focused say that it is (a right click focuses an editor
+/// and builds its menu before the frame that tells the editor).
+pub(crate) fn write_editor_context(
+    window: Option<&Window>,
+    view: &Entity<nv_editor_view::EditorView>,
+    ctx: &mut ContextKeys,
+    cx: &App,
+) {
+    match window {
+        Some(window) => view.read(cx).write_context_in(window, cx, ctx),
+        None => view.read(cx).write_context(ctx),
+    }
+}
+
 impl Workbench {
     /// [`Self::context_in`] without a window: the focused editor is the one whose flag says
     /// so at the last frame (for what runs outside a window, such as the app menu's state).
@@ -885,7 +913,7 @@ impl Workbench {
                 .find(|v| editor_focused(window, v, cx))
                 .map(|v| (d, v))
         }) {
-            focused.read(cx).write_context(&mut view);
+            write_editor_context(window, focused, &mut view, cx);
             self.write_lsp_context(doc.id, &mut view);
             // The widgets' keys hold only in the editor that shows them (VS Code binds each
             // in that editor's scoped context).
@@ -901,10 +929,10 @@ impl Workbench {
             && editor_focused(window, input, cx)
         {
             // The Source Control input: the editor's keys, and its own scoped ones.
-            input.read(cx).write_context(&mut view);
+            write_editor_context(window, input, &mut view, cx);
             self.write_scm_input_context(&mut view, cx);
         }
-        self.write_diff_context(&mut view, cx);
+        self.write_diff_context(window, &mut view, cx);
         view.set_bool(
             "resourceSelectedForCompare",
             self.compare_selected.is_some(),

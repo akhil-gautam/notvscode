@@ -235,6 +235,22 @@ impl FindWidget {
     }
 }
 
+/// Where in an [`EditorView`] the focus is: its text, the find input, the replace input or
+/// a toggle or button of the find widget.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FocusParts {
+    pub text: bool,
+    pub find: bool,
+    pub replace: bool,
+    pub control: bool,
+}
+
+impl FocusParts {
+    pub fn any(self) -> bool {
+        self.text || self.find || self.replace || self.control
+    }
+}
+
 impl EditorView {
     fn set_widget_focus(
         &mut self,
@@ -415,10 +431,7 @@ impl EditorView {
 
     /// Focus is in the text or in the find widget (VS Code's `editorFocus`).
     pub fn contains_focus(&self) -> bool {
-        self.focused
-            || self.find_widget.find_focused
-            || self.find_widget.replace_focused
-            || self.find_widget.control_focused
+        self.focus_parts().any()
     }
 
     /// [`Self::contains_focus`] read from `window` now, not from the flags the last frame
@@ -426,11 +439,32 @@ impl EditorView {
     /// For what runs before the frame that follows a `window.focus(..)` (a mouse handler, a
     /// deferred command).
     pub fn contains_focus_in(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus_parts_in(window, cx).any()
+    }
+
+    /// Which part of the view has the focus, by the flags the last frame's focus events set.
+    pub(crate) fn focus_parts(&self) -> FocusParts {
         let w = &self.find_widget;
-        self.focus_handle.contains_focused(window, cx)
-            || gpui::Focusable::focus_handle(w.find.read(cx), cx).contains_focused(window, cx)
-            || gpui::Focusable::focus_handle(w.replace.read(cx), cx).contains_focused(window, cx)
-            || w.controls.iter().any(|(_, h)| h.is_focused(window))
+        FocusParts {
+            text: self.focused,
+            find: w.find_focused,
+            replace: w.replace_focused,
+            control: w.control_focused,
+        }
+    }
+
+    /// [`Self::focus_parts`] read from `window` now.
+    pub(crate) fn focus_parts_in(&self, window: &Window, cx: &gpui::App) -> FocusParts {
+        let w = &self.find_widget;
+        let has = |input: &Entity<TextInput>| {
+            gpui::Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx)
+        };
+        FocusParts {
+            text: self.focus_handle.contains_focused(window, cx),
+            find: has(&w.find),
+            replace: has(&w.replace),
+            control: w.controls.iter().any(|(_, h)| h.is_focused(window)),
+        }
     }
 
     /// The find box, for a test that looks at its caret.

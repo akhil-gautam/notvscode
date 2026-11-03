@@ -952,7 +952,15 @@ impl Workbench {
         });
     }
 
-    pub(crate) fn write_diff_context(&self, ctx: &mut nv_keymap::ContextKeys, cx: &gpui::App) {
+    pub(crate) fn write_diff_context(
+        &self,
+        window: Option<&Window>,
+        ctx: &mut nv_keymap::ContextKeys,
+        cx: &gpui::App,
+    ) {
+        // Read live with a window: the keys a right click's menu is built from (F3-I1).
+        let has_focus =
+            |v: &Entity<EditorView>| crate::workbench::editor_text_focused(window, v, cx);
         let compare = self
             .active_document()
             .and_then(|d| d.diff.as_ref())
@@ -965,7 +973,7 @@ impl Workbench {
                 .filter(|x| x.change.compares())
                 .is_some_and(|x| {
                     let e = x.editor.read(cx);
-                    e.original.read(cx).is_focused() || e.modified.read(cx).is_focused()
+                    has_focus(&e.original) || has_focus(&e.modified)
                 })
         });
         ctx.set_bool("isInDiffEditor", focused);
@@ -975,13 +983,13 @@ impl Workbench {
             d.diff
                 .as_ref()
                 .filter(|x| x.change.compares())
-                .is_some_and(|x| x.editor.read(cx).modified.read(cx).is_focused())
+                .is_some_and(|x| has_focus(&x.editor.read(cx).modified))
         });
         ctx.set_bool("isInDiffRightEditor", right);
         if let Some(original) = self.visible_diff().map(|d| d.read(cx).original.clone())
-            && original.read(cx).is_focused()
+            && has_focus(&original)
         {
-            original.read(cx).write_context(ctx);
+            crate::workbench::write_editor_context(window, &original, ctx, cx);
         }
     }
 }

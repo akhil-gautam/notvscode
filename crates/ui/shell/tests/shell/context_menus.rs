@@ -78,6 +78,86 @@ fn a_right_click_in_the_editor_shows_vs_codes_editor_menu(cx: &mut TestAppContex
     );
 }
 
+/// The open menu has VS Code's first editor row: `editorTextFocus && !editorReadonly` held
+/// for the editor the right click focused, though no frame has been drawn since (F3-I1).
+fn has_change_all(h: &Harness, cx: &mut TestAppContext) {
+    let rows = menu(h, cx).expect("a menu opened");
+    assert!(
+        rows.iter().any(|r| r == "Change All Occurrences ⌘F2"),
+        "the editor's menu: {rows:?}"
+    );
+}
+
+/// A point in the text of the `index`th view of the active document.
+fn point_in_view(h: &Harness, cx: &mut TestAppContext, index: usize) -> Point<gpui::Pixels> {
+    let _ = h.bounds(cx, "editor-text");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.active_document().unwrap();
+            let view = doc.views().nth(index).unwrap().1.read(cx);
+            let origin = view.last_bounds().unwrap().origin;
+            let l = view.line_box(2).unwrap();
+            origin + point(px(l.x + 2.0), px((l.top + l.bottom) / 2.0))
+        })
+        .unwrap()
+}
+
+/// F3-I1: VS Code's mousedown focuses the editor before `contextmenu`, so the menu of the
+/// other split's editor is its own editor menu.
+#[gpui::test]
+fn a_right_click_in_the_unfocused_split_shows_its_editor_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a_file(&h, cx, "hello world\n");
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    let active = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.groups.active_index())
+            .unwrap()
+    };
+    assert_eq!(active(cx), 1, "the split group has the focus");
+    let at = point_in_view(&h, cx, 0);
+    right_click(&h, cx, at);
+    assert_eq!(active(cx), 0);
+    has_change_all(&h, cx);
+}
+
+/// F3-I1: from the Source Control input, a right click in a document shows its menu.
+#[gpui::test]
+fn a_right_click_in_a_document_from_the_scm_input_shows_its_editor_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    support::git::init_repo(&h.dir);
+    let file = h.file("a.txt", "hello world\n");
+    support::git::commit_all(&h.dir, "first");
+    support::git::open_folder(&h, cx, &h.dir);
+    h.open(cx, &file);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    assert!(
+        h.window
+            .update(cx, |wb, window, cx| wb.scm_input_focused(window, cx))
+            .unwrap(),
+        "the input has the focus"
+    );
+    let at = editor_click_point(&h, cx);
+    right_click(&h, cx, at);
+    has_change_all(&h, cx);
+}
+
+/// F3-I1: from the Explorer, a right click in a document shows its menu.
+#[gpui::test]
+fn a_right_click_in_a_document_from_the_explorer_shows_its_editor_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.open(cx, &ws.join("b.txt"));
+    // docs/ (a folder row): the tree has the focus and nothing opens.
+    h.click(cx, "explorer-row-0");
+    assert!(h.context_true(cx, "filesExplorerFocus"));
+    let at = editor_click_point(&h, cx);
+    right_click(&h, cx, at);
+    has_change_all(&h, cx);
+}
+
 #[gpui::test]
 fn the_editor_menu_opens_below_and_left_aligned_to_the_click(cx: &mut TestAppContext) {
     let h = setup(cx);
