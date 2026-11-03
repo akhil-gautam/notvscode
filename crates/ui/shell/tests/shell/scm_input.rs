@@ -1362,3 +1362,44 @@ fn only_a_scminput_block_sets_word_wrap_and_rulers(cx: &mut TestAppContext) {
     );
     assert_eq!(display(&h, cx), (nv_settings::WordWrap::Off, vec![50, 72]));
 }
+
+#[gpui::test]
+fn only_the_cursor_display_settings_reach_the_input(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    set_settings(
+        &h,
+        cx,
+        r#"{
+            "editor.renderControlCharacters": false,
+            "editor.wordWrapIndicator": true,
+            "editor.selectedTextMatchMode": "caseSensitive",
+            "editor.cursorStyle": "block",
+            "editor.cursorWidth": 3
+        }"#,
+    );
+    let display = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.scm_input().unwrap().read(cx).style().display.clone()
+        })
+        .unwrap();
+    let default = nv_settings::DisplaySettings::default();
+    assert_eq!(
+        (
+            display.render_control_characters,
+            display.word_wrap_indicator,
+            display.selected_text_match_mode
+        ),
+        (
+            default.render_control_characters,
+            default.word_wrap_indicator,
+            default.selected_text_match_mode
+        ),
+        "the user's editor display settings stay out"
+    );
+    assert_eq!(
+        (display.cursor_style, display.cursor_width),
+        (nv_settings::CursorStyle::Block, 3),
+        "the cursor settings (S-4) come in"
+    );
+}

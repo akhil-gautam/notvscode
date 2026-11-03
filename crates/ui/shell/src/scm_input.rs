@@ -974,7 +974,15 @@ impl Workbench {
         style.guides.indentation = false;
         style.guides.highlight_active = false;
         style.brackets.enabled = false;
-        let mut display = self.settings.settings().editor.display.clone();
+        // One fixed set of display settings (the simple widget's and the SCM overrides), plus
+        // only the cursor options S-4 follows: the user's other `editor.*` display settings
+        // are a document editor's, not the input's.
+        let user = &self.settings.settings().editor.display;
+        let mut display = nv_settings::DisplaySettings {
+            cursor_style: user.cursor_style,
+            cursor_width: user.cursor_width,
+            ..nv_settings::DisplaySettings::default()
+        };
         display.line_numbers = nv_settings::LineNumbers::Off;
         display.folding = false;
         display.rulers = s.rulers.clone();
