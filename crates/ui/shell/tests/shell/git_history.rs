@@ -1362,6 +1362,59 @@ fn a_commit_that_finishes_after_a_folder_switch_leaves_the_new_input_alone(
         .unwrap();
 }
 
+/// F2-m5: the same as the seeded test, without the scheduler: the cleanup of a commit
+/// started in folder A (an older generation) runs while folder B is shown.
+#[gpui::test]
+fn a_stale_commit_cleanup_leaves_the_shown_input_and_history_alone(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    let started = h
+        .window
+        .update(cx, |wb, _, _| wb.scm_generation_for_test())
+        .unwrap();
+    let other = h.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    init_repo(&other);
+    std::fs::write(other.join("f.txt"), "f\n").unwrap();
+    commit_all(&other, "other first");
+    open_folder(&h, cx, &other);
+    until(&h, cx, "the other repository", |_, cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.scm
+                    .repository()
+                    .is_some_and(|r| r.root().ends_with("other"))
+            })
+            .unwrap()
+    });
+    let history = |cx: &mut TestAppContext| -> Vec<String> {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.scm_input_history()
+                    .map(|h| h.nav.entries().map(str::to_string).collect())
+                    .unwrap_or_default()
+            })
+            .unwrap()
+    };
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.scm_input_set_value("B draft", true, nv_shell::scm_input::SetReason::Other, cx)
+        })
+        .unwrap();
+    let before = history(cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            assert_ne!(wb.scm_generation_for_test(), started);
+            wb.commit_cleanup_for_test(started, Some("A template".into()), window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(input_text(&h, cx), "B draft", "B's input");
+    assert_eq!(history(cx), before, "B's history");
+}
+
 #[gpui::test]
 fn entries_that_start_nothing_do_not_stall_the_queue(cx: &mut TestAppContext) {
     let h = setup(cx);
