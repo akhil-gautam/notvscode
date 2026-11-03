@@ -175,11 +175,14 @@ impl Workbench {
         };
         if local.is_some() {
             if self.scm.local_op.is_some() {
-                self.scm
-                    .queued_ops
-                    .push_back(Box::new(move |wb, window, cx| {
+                self.scm.queued_ops.push_back(crate::scm::QueuedOp {
+                    local,
+                    run: Box::new(move |wb, window, cx| {
                         wb.run_git_result(local, op, then, window, cx)
-                    }));
+                    }),
+                });
+                // A Commit that waits has its message: the input is read-only from now.
+                self.scm_input_sync_enabled(cx);
                 return;
             }
             self.scm.local_op = local;
@@ -199,18 +202,23 @@ impl Workbench {
                 }
                 then(wb, result, window, cx);
                 wb.refresh_scm(window, cx);
-                // An entry that starts nothing (the repository went, trust was lost) leaves the
-                // next one its turn.
-                while wb.scm.local_op.is_none()
-                    && let Some(next) = wb.scm.queued_ops.pop_front()
-                {
-                    next(wb, window, cx);
-                }
+                wb.run_queued_git_ops(window, cx);
                 cx.notify();
             })
             .await;
         })
         .detach();
+    }
+
+    /// The next queued operations, now that none runs. An entry that starts nothing (the
+    /// repository went, trust was lost) leaves the next one its turn.
+    fn run_queued_git_ops(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.scm.local_op.is_none()
+            && let Some(next) = self.scm.queued_ops.pop_front()
+        {
+            (next.run)(self, window, cx);
+        }
+        self.scm_input_sync_enabled(cx);
     }
 
     /// A git read that changes nothing: `op` runs off the UI thread and `then` gets the
@@ -261,6 +269,14 @@ impl Workbench {
     ) {
         self.scm.local_op = op;
         self.scm_input_sync_enabled(cx);
+    }
+
+    /// End the pretended operation as a real one ends: the queued ones run.
+    #[doc(hidden)]
+    pub fn release_local_op_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scm.local_op = None;
+        self.scm_input_sync_enabled(cx);
+        self.run_queued_git_ops(window, cx);
     }
 
     /// How many local operations wait for the running one.

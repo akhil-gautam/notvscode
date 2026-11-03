@@ -37,14 +37,17 @@ pub enum ScmStatus {
     Open { repo: Repository, state: RepoState },
 }
 
-/// A local operation that waits its turn.
-pub(crate) type QueuedOp = Box<
-    dyn FnOnce(
-        &mut crate::workbench::Workbench,
-        &mut gpui::Window,
-        &mut gpui::Context<crate::workbench::Workbench>,
-    ),
->;
+/// A local operation that waits its turn, and which one it is.
+pub(crate) struct QueuedOp {
+    pub(crate) local: Option<crate::scm_sync::LocalOp>,
+    pub(crate) run: Box<
+        dyn FnOnce(
+            &mut crate::workbench::Workbench,
+            &mut gpui::Window,
+            &mut gpui::Context<crate::workbench::Workbench>,
+        ),
+    >,
+}
 
 #[derive(Default)]
 pub struct Scm {
@@ -264,6 +267,7 @@ impl Workbench {
     pub(crate) fn discover_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scm.generation += 1;
         self.forget_repository_state();
+        self.scm_input_sync_enabled(cx);
         self.scm.refreshing = false;
         self.scm.refresh_again = false;
         let Some(folder) = self.folder.clone() else {

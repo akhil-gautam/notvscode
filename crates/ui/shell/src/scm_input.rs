@@ -1055,9 +1055,11 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A Commit operation runs: the input is read-only (`inputBox.enabled`).
+    /// A Commit operation runs or waits its turn (its message is taken): the input is
+    /// read-only (`inputBox.enabled`).
     fn scm_commit_running(&self) -> bool {
-        self.scm.local_op == Some(crate::scm_sync::LocalOp::Commit)
+        let commit = Some(crate::scm_sync::LocalOp::Commit);
+        self.scm.local_op == commit || self.scm.queued_ops.iter().any(|q| q.local == commit)
     }
 
     /// Follow [`Self::scm_commit_running`] (`readOnly = !enabled`).
@@ -1076,6 +1078,8 @@ impl Workbench {
     /// rebase's commit message while a rebase is stopped.
     pub(crate) fn sync_scm_input(&mut self, cx: &mut Context<Self>) {
         self.scm_input_sync_repository(cx);
+        // A queued Commit forgotten with its repository gives the input back.
+        self.scm_input_sync_enabled(cx);
         self.scm_input_sync_rebase(cx);
         self.scm_input_refresh_template(cx);
     }

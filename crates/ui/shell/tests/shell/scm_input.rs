@@ -1269,6 +1269,35 @@ fn the_input_is_read_only_while_a_commit_runs(cx: &mut TestAppContext) {
     assert!(!h.context_true(cx, "editorReadonly"));
 }
 
+/// F1-M5: a Commit waiting behind another operation has its message: the input is read-only
+/// until it ran, so what is typed meanwhile cannot become the message history records.
+#[gpui::test]
+fn the_input_is_read_only_while_a_commit_waits_its_turn(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.hold_local_op_for_test(Some(nv_shell::scm_sync::LocalOp::Checkout), cx)
+        })
+        .unwrap();
+    cx.simulate_input(h.any, "msg");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.queued_git_ops()).unwrap(),
+        1,
+        "the commit waits for the checkout"
+    );
+    cx.simulate_input(h.any, " more");
+    assert_eq!(text(&h, cx), "msg", "typing does nothing while it waits");
+    assert!(h.context_true(cx, "editorReadonly"));
+    h.window
+        .update(cx, |wb, window, cx| wb.release_local_op_for_test(window, cx))
+        .unwrap();
+    until(cx, "the commit", |_| last_message(&h.dir) == "msg");
+    until(cx, "the input to empty", |cx| text(&h, cx).is_empty());
+    assert_eq!(history(&h, cx), ["msg", ""], "the committed message is history");
+    assert!(!h.context_true(cx, "editorReadonly"));
+}
+
 #[gpui::test]
 fn the_input_is_not_a_document(cx: &mut TestAppContext) {
     let h = support::fake::setup(cx, &[]);
