@@ -200,6 +200,73 @@ fn editor_commands_in_the_input_never_reach_the_active_document(cx: &mut TestApp
     assert!(h.context_true(cx, "scmRepository"));
 }
 
+/// Right-click the input and activate the menu row `label` with the keyboard.
+fn input_menu(h: &Harness, cx: &mut TestAppContext, label: &str) {
+    let b = h.bounds(cx, "scm-input").expect("the input is drawn");
+    // Right of the text: a right click moves the caret there (the end of the line).
+    let at = gpui::point(b.origin.x + b.size.width - px(20.), b.origin.y + px(10.));
+    let vcx = &mut VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    // A frame with the menu open: the input's view has seen the focus leave.
+    repaint(h, cx);
+    let labels: Vec<String> = h
+        .window
+        .update(cx, |wb, _, cx| wb.context_menu_entries(cx))
+        .unwrap()
+        .expect("the input's menu opened")
+        .iter()
+        .filter_map(|e| match e {
+            nv_widgets::context_menu::Entry::Item(i) if i.enabled => Some(i.label.to_string()),
+            _ => None,
+        })
+        .collect();
+    let n = labels
+        .iter()
+        .position(|l| l == label)
+        .unwrap_or_else(|| panic!("no {label} in {labels:?}"));
+    let keys = format!("{}enter", "down ".repeat(n + 1));
+    cx.simulate_keystrokes(h.any, &keys);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_input_menu_acts_on_the_input_never_on_the_document(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    let file = h.dir.join("a.txt");
+    h.open(cx, &file);
+    cx.simulate_input(h.any, "doc ");
+    let doc = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let v = wb.active_view().unwrap().read(cx);
+                (v.editor().version(), v.editor().text())
+            })
+            .unwrap()
+    };
+    let before = doc(&h, cx);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "msg");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("CLIP".into()));
+    input_menu(&h, cx, "Paste");
+    assert_eq!(text(&h, cx), "msgCLIP", "Paste reaches the input");
+    assert_eq!(doc(&h, cx), before, "the document is untouched by Paste");
+    input_menu(&h, cx, "Undo");
+    assert_eq!(text(&h, cx), "msg", "Undo undoes the input's paste");
+    assert_eq!(doc(&h, cx), before, "the document is untouched by Undo");
+    input_menu(&h, cx, "Select All");
+    input_menu(&h, cx, "Cut");
+    assert_eq!(text(&h, cx), "");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("msg"),
+        "Cut takes only the input's text"
+    );
+    assert_eq!(doc(&h, cx), before);
+}
+
 // ---- size and appearance ----
 
 #[gpui::test]

@@ -410,7 +410,7 @@ impl Workbench {
     /// `editor.action.quickFix`: every action but source actions.
     pub fn quick_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The Source Control input's fixes are git's (`git.inputValidation`), not a server's.
-        if self.scm_input_has_focus(cx) {
+        if self.scm_input_focused(window, cx) {
             self.scm_input_quick_fix(window, cx);
             return;
         }

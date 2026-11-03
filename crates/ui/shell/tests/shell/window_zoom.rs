@@ -145,8 +145,8 @@ fn the_editor_text_scales_by_1_2_to_the_level_apart_from_the_font_zoom(cx: &mut 
     h.open(cx, &p);
     let font = |cx: &mut TestAppContext| {
         h.window
-            .update(cx, |wb, _, cx| {
-                let v = wb.focused_view(cx).unwrap();
+            .update(cx, |wb, window, cx| {
+                let v = wb.focused_view(window, cx).unwrap();
                 let (f, l) = v.read(cx).effective_font(cx);
                 (f.as_f32(), l.as_f32())
             })

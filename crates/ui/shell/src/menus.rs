@@ -363,8 +363,9 @@ fn act_on_focus(id: &str, window: &mut gpui::Window, cx: &mut App) -> bool {
         }
         return true;
     }
-    !wb.focused_view(cx)
-        .is_some_and(|view| view.read(cx).contains_focus())
+    !wb.focused_view(window, cx).is_some_and(|view| {
+        gpui::Focusable::focus_handle(view.read(cx), cx).contains_focused(window, cx)
+    })
 }
 
 /// Deferred: gpui delivers menu actions from inside the active window's update

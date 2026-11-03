@@ -695,10 +695,19 @@ impl Workbench {
         self.scm.view.as_ref().map(|v| &v.input)
     }
 
-    /// The input has the keyboard focus.
+    /// The input had the keyboard focus at the last frame (its view's cached flag): for work
+    /// that runs without a window, such as the validation timer.
     pub fn scm_input_has_focus(&self, cx: &App) -> bool {
         self.scm_input()
             .is_some_and(|v| v.read(cx).contains_focus())
+    }
+
+    /// The input has the keyboard focus now (read from the window): what command routing
+    /// asks, since a command can run before the frame that would refresh the cached flag.
+    pub fn scm_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.scm_input().is_some_and(|v| {
+            gpui::Focusable::focus_handle(v.read(cx), cx).contains_focused(window, cx)
+        })
     }
 
     /// The input's text: the editor's, or before the view exists the value its history keeps.

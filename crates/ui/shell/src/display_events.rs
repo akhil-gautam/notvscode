@@ -109,7 +109,7 @@ impl Workbench {
                     .map(|(_, v)| v.clone())
                     .find(|v| v.entity_id() == id)
             })
-            .or_else(|| self.focused_view(cx));
+            .or_else(|| self.focused_view(window, cx));
         if let Some(view) = view {
             let handle = view.read(cx).focus_handle(cx);
             window.focus(&handle, cx);

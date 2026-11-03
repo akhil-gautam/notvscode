@@ -221,7 +221,7 @@ pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
             Rc::new(move |args: &Args, _window, cx| {
                 let args = args.clone();
                 Workbench::update_active(cx, move |wb, window, cx| {
-                    if let Some(view) = wb.focused_view(cx) {
+                    if let Some(view) = wb.focused_view(window, cx) {
                         view.update(cx, |v, cx| {
                             v.run_command(id, &args, cx);
                             v.sync_find_widget(window, cx);
@@ -244,8 +244,8 @@ pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
             },
             Rc::new(move |args: &Args, _window, cx| {
                 let args = args.clone();
-                Workbench::update_active(cx, move |wb, _, cx| {
-                    if let Some(view) = wb.focused_view(cx) {
+                Workbench::update_active(cx, move |wb, window, cx| {
+                    if let Some(view) = wb.focused_view(window, cx) {
                         view.update(cx, |v, cx| {
                             v.run_command(id, &args, cx);
                         });
@@ -276,8 +276,8 @@ pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
                 category: None,
             },
             Rc::new(move |_, _window, cx| {
-                Workbench::update_active(cx, move |wb, _, cx| {
-                    if let Some(view) = wb.focused_view(cx) {
+                Workbench::update_active(cx, move |wb, window, cx| {
+                    if let Some(view) = wb.focused_view(window, cx) {
                         view.update(cx, |v, cx| match id {
                             "editor.action.clipboardCopyAction" => v.copy(cx),
                             "editor.action.clipboardCutAction" => v.cut(cx),
