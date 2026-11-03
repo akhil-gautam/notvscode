@@ -88,8 +88,12 @@ fn a_server_refresh_asks_again(cx: &mut TestAppContext) {
     ready(&h, cx);
     until(cx, "the first reply", |cx| requests(&h, cx) == 1);
     server_runs(&h, cx, "fake.refreshFoldingRanges", json!([]));
-    wait(cx, 400);
-    until(cx, "a second request", |cx| requests(&h, cx) == 2);
+    // The refresh comes from the server's thread, in real time: one clock step taken before
+    // it arrived would never pass its debounce. Step the clock until the request is seen.
+    until(cx, "a second request", |cx| {
+        wait(cx, 100);
+        requests(&h, cx) == 2
+    });
 }
 
 #[gpui::test]
