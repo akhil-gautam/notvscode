@@ -1093,11 +1093,17 @@ impl Workbench {
     /// (`this._referenceSearchVisible=zwe.bindTo(t)` in the references controller), so it
     /// holds only while the focus is in that editor or in the peek, which is a zone of it
     /// (its list or its preview).
-    pub(crate) fn write_peek_context(&self, keys: &mut nv_keymap::ContextKeys, cx: &gpui::App) {
+    pub(crate) fn write_peek_context(
+        &self,
+        keys: &mut nv_keymap::ContextKeys,
+        window: Option<&gpui::Window>,
+        cx: &gpui::App,
+    ) {
+        use crate::workbench::editor_focused;
         let inside = self.peek.as_ref().is_some_and(|p| {
             p.list_focused
-                || p.view.read(cx).contains_focus()
-                || p.widget.read(cx).preview().read(cx).contains_focus()
+                || editor_focused(window, &p.view, cx)
+                || editor_focused(window, p.widget.read(cx).preview(), cx)
         });
         keys.set_bool("referenceSearchVisible", inside);
     }

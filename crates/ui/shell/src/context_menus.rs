@@ -2282,7 +2282,7 @@ impl Workbench {
             label_arg,
             target,
         } = request;
-        let ctx = ContextKeys::layered(&[&self.context(cx), &keys]);
+        let ctx = ContextKeys::layered(&[&self.context_in(window, cx), &keys]);
         let mut entries = build_menu(
             MENU_ITEMS,
             menu,

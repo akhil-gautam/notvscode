@@ -888,9 +888,8 @@ impl Workbench {
     /// The input has the keyboard focus now (read from the window): what command routing
     /// asks, since a command can run before the frame that would refresh the cached flag.
     pub fn scm_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.scm_input().is_some_and(|v| {
-            gpui::Focusable::focus_handle(v.read(cx), cx).contains_focused(window, cx)
-        })
+        self.scm_input()
+            .is_some_and(|v| v.read(cx).contains_focus_in(window, cx))
     }
 
     /// The input's text: the editor's, or before the view exists the value its history keeps.

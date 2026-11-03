@@ -209,7 +209,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ctx = self.context(cx);
+        let ctx = self.context_in(window, cx);
         let commands = &cx.global::<Commands>().0;
         let entries = manage_entries(
             MANAGE_MENU,

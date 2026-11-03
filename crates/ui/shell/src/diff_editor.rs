@@ -878,9 +878,8 @@ impl Workbench {
     /// changes only when a frame is drawn, and a command can run before the next one (a
     /// context menu row gives the focus back and runs its command at once).
     pub fn focused_view(&self, window: &Window, cx: &gpui::App) -> Option<Entity<EditorView>> {
-        let live = |v: &Entity<EditorView>| {
-            gpui::Focusable::focus_handle(v.read(cx), cx).contains_focused(window, cx)
-        };
+        // The text or its find widget, as the cached flag counts them.
+        let live = |v: &Entity<EditorView>| v.read(cx).contains_focus_in(window, cx);
         // The Source Control input is a code editor of its own: with the focus there, the
         // editor commands (undo, cut, word moves, ...) act on it, never on the document.
         if let Some(input) = self.scm_input()

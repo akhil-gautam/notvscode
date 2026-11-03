@@ -214,7 +214,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
                 window: window.window_handle(),
                 workbench: root.downgrade(),
             });
-            (root.read(cx).context(cx), skip_shell)
+            (root.read(cx).context_in(window, cx), skip_shell)
         }
         _ => (cx.global::<ContextKeysGlobal>().0.clone(), None),
     };

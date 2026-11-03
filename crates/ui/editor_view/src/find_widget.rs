@@ -421,6 +421,18 @@ impl EditorView {
             || self.find_widget.control_focused
     }
 
+    /// [`Self::contains_focus`] read from `window` now, not from the flags the last frame
+    /// set: the text, the find and replace inputs, or a control of the widget has the focus.
+    /// For what runs before the frame that follows a `window.focus(..)` (a mouse handler, a
+    /// deferred command).
+    pub fn contains_focus_in(&self, window: &Window, cx: &gpui::App) -> bool {
+        let w = &self.find_widget;
+        self.focus_handle.contains_focused(window, cx)
+            || gpui::Focusable::focus_handle(w.find.read(cx), cx).contains_focused(window, cx)
+            || gpui::Focusable::focus_handle(w.replace.read(cx), cx).contains_focused(window, cx)
+            || w.controls.iter().any(|(_, h)| h.is_focused(window))
+    }
+
     /// The find box, for a test that looks at its caret.
     #[doc(hidden)]
     pub fn find_input_for_test(&self) -> gpui::Entity<nv_widgets::TextInput> {

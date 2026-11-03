@@ -476,6 +476,64 @@ fn input_menu(h: &Harness, cx: &mut TestAppContext, label: &str) {
     cx.run_until_parked();
 }
 
+/// F2-m6: the keys are resolved against the live focus. The input's menu took the focus
+/// for a frame (its view's cached flag is false); it is dismissed, which gives the focus
+/// back at once, and a key the shell resolves from the input's own context keys
+/// (Cmd+.: `editorHasCodeActionsProvider && textInputFocus`) comes before the next frame.
+#[gpui::test]
+fn a_key_right_after_the_input_menu_closes_resolves_against_the_input(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    set_settings(&h, cx, r#"{ "git.inputValidation": true }"#);
+    cx.simulate_input(h.any, &"s".repeat(51));
+    let b = h.bounds(cx, "scm-input").expect("the input is drawn");
+    let at = gpui::point(b.origin.x + b.size.width - px(20.), b.origin.y + px(10.));
+    let vcx = &mut VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    repaint(&h, cx);
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.context_menu_open())
+            .unwrap()
+    );
+    // Dismissed and the key in the same update: no frame between them.
+    cx.update(|cx| {
+        h.any
+            .update(cx, |root, window, cx| {
+                let wb = root.downcast::<Workbench>().unwrap();
+                wb.update(cx, |wb, cx| wb.dismiss_context_menu(window, cx));
+                {
+                    let w = wb.read(cx);
+                    assert!(!w.context_menu_open());
+                    assert!(w.scm_input_focused(window, cx), "the input has the focus");
+                    assert!(
+                        !w.scm_input().unwrap().read(cx).contains_focus(),
+                        "the cached flag is stale"
+                    );
+                }
+                window.dispatch_keystroke(gpui::Keystroke::parse("cmd-.").unwrap(), cx);
+            })
+            .unwrap()
+    });
+    cx.run_until_parked();
+    let rows: Vec<String> = h
+        .window
+        .update(cx, |wb, _, cx| wb.context_menu_entries(cx))
+        .unwrap()
+        .expect("the quick fix menu opened")
+        .iter()
+        .filter_map(|e| match e {
+            nv_widgets::context_menu::Entry::Item(i) => Some(i.label.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        rows.iter().any(|r| r == "Hard wrap line"),
+        "the input's quick fixes: {rows:?}"
+    );
+}
+
 #[gpui::test]
 fn the_input_menu_acts_on_the_input_never_on_the_document(cx: &mut TestAppContext) {
     let h = repo(cx);

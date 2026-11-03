@@ -827,11 +827,35 @@ impl Workbench {
     }
 }
 
+/// `view` has the keyboard focus: read from `window` when there is one (the focus now), else
+/// the view's flag from the last frame. A key or a command can come before the frame that
+/// follows a `window.focus(..)`, when the flag is still the old focus's.
+pub(crate) fn editor_focused(
+    window: Option<&Window>,
+    view: &Entity<nv_editor_view::EditorView>,
+    cx: &App,
+) -> bool {
+    match window {
+        Some(window) => view.read(cx).contains_focus_in(window, cx),
+        None => view.read(cx).contains_focus(),
+    }
+}
+
 impl Workbench {
+    /// [`Self::context_in`] without a window: the focused editor is the one whose flag says
+    /// so at the last frame (for what runs outside a window, such as the app menu's state).
+    pub fn context(&self, cx: &App) -> ContextKeys {
+        self.context_for(None, cx)
+    }
+
     /// The context keys a keystroke in this window is resolved against: the application's
     /// keys, then this window's, then the chat view's, then the focused editor's (VS Code's
-    /// context hierarchy).
-    pub fn context(&self, cx: &App) -> ContextKeys {
+    /// context hierarchy). The focused editor is read from `window`.
+    pub fn context_in(&self, window: &Window, cx: &App) -> ContextKeys {
+        self.context_for(Some(window), cx)
+    }
+
+    fn context_for(&self, window: Option<&Window>, cx: &App) -> ContextKeys {
         let mut chat = ContextKeys::new();
         self.agent_panel.read(cx).write_context(&mut chat, cx);
         let mut view = ContextKeys::new();
@@ -843,7 +867,7 @@ impl Workbench {
         self.write_problems_context(&mut view);
         self.write_terminal_context(&mut view, cx);
         self.write_scm_context(&mut view);
-        self.write_peek_context(&mut view, cx);
+        self.write_peek_context(&mut view, window, cx);
         self.write_references_context(&mut view);
         self.write_nav_context(&mut view);
         self.write_part_context(&mut view);
@@ -858,7 +882,7 @@ impl Workbench {
         if let Some((doc, focused)) = self.documents.iter().find_map(|d| {
             d.views()
                 .map(|(_, v)| v)
-                .find(|v| v.read(cx).contains_focus())
+                .find(|v| editor_focused(window, v, cx))
                 .map(|v| (d, v))
         }) {
             focused.read(cx).write_context(&mut view);
@@ -874,7 +898,7 @@ impl Workbench {
                 self.markers_navigation_visible_in(focused),
             );
         } else if let Some(input) = self.scm_input()
-            && input.read(cx).contains_focus()
+            && editor_focused(window, input, cx)
         {
             // The Source Control input: the editor's keys, and its own scoped ones.
             input.read(cx).write_context(&mut view);

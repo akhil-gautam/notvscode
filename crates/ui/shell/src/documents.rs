@@ -940,7 +940,7 @@ impl Workbench {
         let source = d
             .views()
             .map(|(_, v)| v)
-            .find(|v| v.read(cx).contains_focus())
+            .find(|v| crate::workbench::editor_focused(Some(window), v, cx))
             .unwrap_or(d.primary_view())
             .clone();
         let (editor, scroll_x) = {
