@@ -785,6 +785,15 @@ impl Workbench {
         }
     }
 
+    /// How many times the open repository's system config was asked for (for tests).
+    #[doc(hidden)]
+    pub fn scm_system_config_lookups_for_test(&self) -> usize {
+        self.scm
+            .system_config
+            .as_ref()
+            .map_or(0, |(_, s)| s.lookups_for_test())
+    }
+
     /// A template read is under way (for tests: wait for it to land).
     #[doc(hidden)]
     pub fn scm_input_template_read_running_for_test(&self) -> bool {
@@ -1162,13 +1171,21 @@ impl Workbench {
             return;
         }
         let mut cache = self.scm.input.template_cache.clone().unwrap_or_default();
+        let system = match &self.scm.system_config {
+            Some((root, system)) if root == repo.root() => system.clone(),
+            _ => {
+                let system = nv_scm::input::SystemConfig::default();
+                self.scm.system_config = Some((repo.root().to_path_buf(), system.clone()));
+                system
+            }
+        };
         let generation = self.scm.generation;
         let read_generation = self.scm.input.template_generation;
         let root = self.scm.input.repo.clone();
         let scope = self.git_log_scope();
         let read = cx.background_executor().spawn(async move {
             scope.run(|| {
-                repo.input_template_cached(&mut cache);
+                repo.input_template_cached(&mut cache, &system);
                 cache
             })
         });

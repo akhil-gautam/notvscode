@@ -395,6 +395,67 @@ fn a_template_read_from_before_a_commit_does_not_land_after_it(cx: &mut TestAppC
     );
 }
 
+/// How many times the Git channel shows `git var` (VS Code never runs it).
+fn git_var_lines(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, _| {
+            let hub = wb.output_hub();
+            let hub = hub.lock().unwrap();
+            hub.get(&nv_output::ChannelId("git".into()))
+                .map(|c| c.lines().filter(|l| l.text.contains("> git var")).count())
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+/// F3-m1: the system config is asked for once per repository open, by the repository's
+/// state: a first template read replaced before it lands does not ask again, and the
+/// lookup is not in Output > Git.
+#[gpui::test]
+fn the_system_config_is_looked_up_once_per_open_and_not_logged(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    h.file(".git/msg-template", "Template subject\n");
+    git(&h.dir, &["config", "commit.template", ".git/msg-template"]);
+    h.file("a.txt", "two\n");
+    h.window
+        .update(cx, |wb, _, _| wb.hold_template_reads_for_test(true))
+        .unwrap();
+    open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    until(cx, "the first read, held", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm_input_template_read_running_for_test())
+            .unwrap()
+    });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // A second status replaces the held read before it lands.
+    h.file(".git/msg-template", "Template subject\n# changed\n");
+    run(&h, cx, "git.refresh");
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.window
+        .update(cx, |wb, _, _| wb.hold_template_reads_for_test(false))
+        .unwrap();
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    settle_template(h.window, cx);
+    assert_eq!(git_var_lines(&h, cx), 0, "the lookup is not logged");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.scm_system_config_lookups_for_test())
+            .unwrap(),
+        1,
+        "asked once for the open, though the first read never landed"
+    );
+}
+
 #[gpui::test]
 fn an_unchanged_template_is_not_read_again(cx: &mut TestAppContext) {
     let h = templated_repo(cx);

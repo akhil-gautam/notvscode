@@ -276,6 +276,12 @@ impl Repository {
         self.run(args, None, GIT_TIMEOUT)
     }
 
+    /// `git args` through the app's git runner but out of the command log: for what the app
+    /// runs and VS Code does not (Output > Git shows VS Code's commands).
+    pub(crate) fn git_unlogged(&self, args: &[&str]) -> std::io::Result<std::process::Output> {
+        nv_git::output(Some(&self.root), args, &[], None, GIT_TIMEOUT)
+    }
+
     /// A commit: `input` on stdin, and the hooks' longer timeout.
     pub(crate) fn git_commit(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, ScmError> {
         self.run(args, Some(input), COMMIT_TIMEOUT)

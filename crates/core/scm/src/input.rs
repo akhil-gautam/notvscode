@@ -2,7 +2,13 @@
 //! `getInputTemplate` (after a commit), `stripCommitMessageComments`, and `getRebaseCommit`
 //! (the stopped rebase's commit, whose message the input shows).
 use crate::git::Repository;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 /// The commit a stopped rebase is at (VS Code `rebaseCommit`): its hash and message.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -86,9 +92,39 @@ pub struct TemplateCache {
     stamps: Option<TemplateStamps>,
     template_file: Option<PathBuf>,
     template: String,
-    /// The system config file as git names it (`git var GIT_CONFIG_SYSTEM`), asked once per
-    /// cache, so once per repository shown; `Some(None)` when git names none.
-    system_config: Option<Option<PathBuf>>,
+}
+
+/// The system config file git reads, as git itself names it (`git var GIT_CONFIG_SYSTEM`:
+/// git's own prefix, with `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` applied), asked
+/// once. The caller keeps one per repository open and hands it to every template read;
+/// clones share the answer, so a read replaced before it lands does not ask again. A
+/// failure means no system stamp until the repository is opened again (a new value).
+#[derive(Clone, Debug, Default)]
+pub struct SystemConfig(Arc<SystemConfigInner>);
+
+#[derive(Debug, Default)]
+struct SystemConfigInner {
+    answer: OnceLock<Option<PathBuf>>,
+    lookups: AtomicUsize,
+}
+
+impl SystemConfig {
+    /// The file, asked for at the first call (on the caller's thread: a background one).
+    fn path(&self, repo: &Repository) -> Option<PathBuf> {
+        self.0
+            .answer
+            .get_or_init(|| {
+                self.0.lookups.fetch_add(1, Ordering::Relaxed);
+                repo.system_config_file()
+            })
+            .clone()
+    }
+
+    /// How many times git was asked (for tests: once per value).
+    #[doc(hidden)]
+    pub fn lookups_for_test(&self) -> usize {
+        self.0.lookups.load(Ordering::Relaxed)
+    }
 }
 
 impl TemplateCache {
@@ -119,9 +155,10 @@ impl TemplateStamps {
 
 impl Repository {
     /// [`Repository::input_template`], read again only when a file it depends on changed
-    /// since `cache` was filled: true when it was read (and `git config` ran).
-    pub fn input_template_cached(&self, cache: &mut TemplateCache) -> bool {
-        self.input_template_cached_inner(cache, &mut || {})
+    /// since `cache` was filled: true when it was read (and `git config` ran). `system` is
+    /// the repository open's [`SystemConfig`].
+    pub fn input_template_cached(&self, cache: &mut TemplateCache, system: &SystemConfig) -> bool {
+        self.input_template_cached_inner(cache, system, &mut || {})
     }
 
     /// [`Self::input_template_cached`] with `during` run after the merge and squash messages
@@ -130,19 +167,21 @@ impl Repository {
     pub fn input_template_cached_for_test(
         &self,
         cache: &mut TemplateCache,
+        system: &SystemConfig,
         mut during: impl FnMut(),
     ) -> bool {
-        self.input_template_cached_inner(cache, &mut during)
+        self.input_template_cached_inner(cache, system, &mut during)
     }
 
     fn input_template_cached_inner(
         &self,
         cache: &mut TemplateCache,
+        system: &SystemConfig,
         during: &mut dyn FnMut(),
     ) -> bool {
         // Every stamp is taken before the file it stamps is read, so a change while reading is
         // seen at the next call.
-        let fixed = TemplateStamps::of(self.template_inputs(cache).iter());
+        let fixed = TemplateStamps::of(self.template_inputs(system).iter());
         let with_file = |file: Option<&PathBuf>| {
             let mut stamps = fixed.clone();
             stamps.0.extend(TemplateStamps::of(file.into_iter()).0);
@@ -190,9 +229,10 @@ impl Repository {
     /// The files the template comes from besides the template file itself: the merge and
     /// squash messages and the config files `commit.template` is read from (the repository's
     /// in the common dir, a worktree's `config.worktree`, the global one as git finds it from
-    /// the environment, and the system one as git names it). Files a config includes are not
-    /// followed.
-    fn template_inputs(&self, cache: &mut TemplateCache) -> Vec<PathBuf> {
+    /// the environment, and the system one as git names it, once per `system`). Files a config
+    /// includes are not followed, nor the config Apple's git reads from its Xcode prefix
+    /// (scope "unknown", which `git var` does not name).
+    fn template_inputs(&self, system: &SystemConfig) -> Vec<PathBuf> {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
         let home = env("HOME").map(PathBuf::from);
         let mut files = vec![
@@ -214,19 +254,31 @@ impl Repository {
                 files.extend(home.map(|h| h.join(".gitconfig")));
             }
         }
-        if env("GIT_CONFIG_NOSYSTEM").is_none() {
-            let system = cache.system_config.get_or_insert_with(|| {
-                // git's own prefix (Apple's, Homebrew's, ...), with GIT_CONFIG_SYSTEM applied.
-                // An older git without the variable names none: nothing is stamped.
-                self.git(&["var", "GIT_CONFIG_SYSTEM"])
-                    .ok()
-                    .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+        files.extend(system.path(self));
+        files
+    }
+
+    /// `git var GIT_CONFIG_SYSTEM`, not logged (VS Code never runs it, so Output > Git does
+    /// not show it). Exit 1 with nothing printed is git's "none" (`GIT_CONFIG_NOSYSTEM`);
+    /// exit 129 is an older git without the variable. Either way, and on any other failure,
+    /// nothing is stamped.
+    fn system_config_file(&self) -> Option<PathBuf> {
+        match self.git_unlogged(&["var", "GIT_CONFIG_SYSTEM"]) {
+            Ok(out) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
                     .filter(|p| !p.is_empty())
                     .map(PathBuf::from)
-            });
-            files.extend(system.clone());
+            }
+            Ok(out) if matches!(out.status.code(), Some(1) | Some(129)) => None,
+            failed => {
+                tracing::warn!(
+                    ?failed,
+                    "`git var GIT_CONFIG_SYSTEM` failed: the system config is not watched for \
+                     commit.template until the repository is opened again"
+                );
+                None
+            }
         }
-        files
     }
 
     /// `.git/<name>` under the working tree (the extension joins it to the root), its comment

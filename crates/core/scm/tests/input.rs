@@ -4,7 +4,7 @@ mod support;
 
 use nv_scm::{
     Repository,
-    input::{TemplateCache, commit_template_path},
+    input::{SystemConfig, TemplateCache, commit_template_path},
     strip_commit_message_comments,
 };
 use std::path::Path;
@@ -132,36 +132,39 @@ fn the_cached_template_is_read_again_only_when_a_file_it_depends_on_changed() {
     t.write("tmpl.txt", "Template subject\n");
     t.git(&["config", "commit.template", "tmpl.txt"]);
     let r = repo_of(&t);
-    let mut cache = TemplateCache::default();
-    assert!(r.input_template_cached(&mut cache), "the first call reads");
+    let (mut cache, system) = (TemplateCache::default(), SystemConfig::default());
+    assert!(
+        r.input_template_cached(&mut cache, &system),
+        "the first call reads"
+    );
     assert_eq!(cache.template(), "Template subject");
     assert!(
-        !r.input_template_cached(&mut cache),
+        !r.input_template_cached(&mut cache, &system),
         "nothing changed: no read"
     );
-    assert!(!r.input_template_cached(&mut cache));
+    assert!(!r.input_template_cached(&mut cache, &system));
     // The template file changes.
     t.write("tmpl.txt", "Other subject\n");
     stamp(&t.root.join("tmpl.txt"), 1_000);
-    assert!(r.input_template_cached(&mut cache));
+    assert!(r.input_template_cached(&mut cache, &system));
     assert_eq!(cache.template(), "Other subject");
-    assert!(!r.input_template_cached(&mut cache));
+    assert!(!r.input_template_cached(&mut cache, &system));
     // A merge message appears, then goes.
     let merge = t.root.join(".git/MERGE_MSG");
     std::fs::write(&merge, "Merged\n").unwrap();
-    assert!(r.input_template_cached(&mut cache));
+    assert!(r.input_template_cached(&mut cache, &system));
     assert_eq!(cache.template(), "Merged");
-    assert!(!r.input_template_cached(&mut cache));
+    assert!(!r.input_template_cached(&mut cache, &system));
     std::fs::remove_file(&merge).unwrap();
-    assert!(r.input_template_cached(&mut cache));
+    assert!(r.input_template_cached(&mut cache, &system));
     assert_eq!(cache.template(), "Other subject");
     // The repository's config names another file.
     t.write("other.txt", "From other\n");
     t.git(&["config", "commit.template", "other.txt"]);
     stamp(&t.root.join(".git/config"), 2_000);
-    assert!(r.input_template_cached(&mut cache));
+    assert!(r.input_template_cached(&mut cache, &system));
     assert_eq!(cache.template(), "From other");
-    assert!(!r.input_template_cached(&mut cache));
+    assert!(!r.input_template_cached(&mut cache, &system));
 }
 
 /// F2-m1: a merge message written while a read runs (here: just before `git config`, in the
@@ -175,9 +178,9 @@ fn a_merge_message_written_during_a_read_is_read_next_time() {
     t.write("tmpl.txt", "Template subject\n");
     t.git(&["config", "commit.template", "tmpl.txt"]);
     let r = repo_of(&t);
-    let mut cache = TemplateCache::default();
+    let (mut cache, system) = (TemplateCache::default(), SystemConfig::default());
     let merge = t.root.join(".git/MERGE_MSG");
-    assert!(r.input_template_cached_for_test(&mut cache, || {
+    assert!(r.input_template_cached_for_test(&mut cache, &system, || {
         std::fs::write(&merge, "Merged while reading\n").unwrap();
     }));
     assert_eq!(
@@ -186,7 +189,7 @@ fn a_merge_message_written_during_a_read_is_read_next_time() {
         "read before it was written"
     );
     assert!(
-        r.input_template_cached(&mut cache),
+        r.input_template_cached(&mut cache, &system),
         "the merge message changed a stamp taken before it"
     );
     assert_eq!(cache.template(), "Merged while reading");
@@ -211,15 +214,34 @@ fn a_linked_worktrees_template_follows_the_common_config() {
         t.root.join(".git"),
         "a linked worktree's git dir"
     );
-    let mut cache = TemplateCache::default();
-    assert!(r.input_template_cached(&mut cache));
+    let (mut cache, system) = (TemplateCache::default(), SystemConfig::default());
+    assert!(r.input_template_cached(&mut cache, &system));
     assert_eq!(cache.template(), "Worktree subject");
-    assert!(!r.input_template_cached(&mut cache));
+    assert!(!r.input_template_cached(&mut cache, &system));
     support::git(&wt, &["config", "commit.template", "other.txt"]);
     stamp(&t.root.join(".git/config"), 3_000);
     assert!(
-        r.input_template_cached(&mut cache),
+        r.input_template_cached(&mut cache, &system),
         "the common config changed"
     );
     assert_eq!(cache.template(), "From other");
+}
+
+/// F3-m1: one [`SystemConfig`] asks git once, whatever the reads and caches that use it.
+#[test]
+fn the_system_config_is_asked_once_per_value() {
+    let t = TestRepo::new();
+    t.write("a.txt", "one\n");
+    t.commit_all("first");
+    let r = repo_of(&t);
+    let system = SystemConfig::default();
+    assert_eq!(system.lookups_for_test(), 0);
+    for _ in 0..3 {
+        // A fresh cache each time: a read that never landed.
+        assert!(r.input_template_cached(&mut TemplateCache::default(), &system));
+    }
+    assert_eq!(system.lookups_for_test(), 1);
+    let again = system.clone();
+    assert!(r.input_template_cached(&mut TemplateCache::default(), &again));
+    assert_eq!(system.lookups_for_test(), 1, "clones share the answer");
 }

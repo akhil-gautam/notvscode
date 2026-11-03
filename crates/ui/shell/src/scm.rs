@@ -97,6 +97,10 @@ pub struct Scm {
     pub(crate) autofetch_seen: Option<nv_scm::Autofetch>,
     /// The commit input's value, history and checks.
     pub(crate) input: crate::scm_input::ScmInputState,
+    /// The system git config the template reads stamp, asked once per repository open
+    /// (by root): kept here, not with a read, so a read replaced before it lands does not
+    /// ask again.
+    pub(crate) system_config: Option<(PathBuf, nv_scm::input::SystemConfig)>,
     /// The first-good-operation question was reached this session (the bundle's `once`).
     pub(crate) autofetch_asked: bool,
     pub(crate) sync: std::cell::RefCell<crate::scm_sync::SyncCache>,
@@ -264,6 +268,7 @@ impl Workbench {
     /// must not reach the next repository).
     fn forget_repository_state(&mut self) {
         self.scm.queued_ops.clear();
+        self.scm.system_config = None;
     }
 
     /// The folder changed: find its repository on a background thread.
