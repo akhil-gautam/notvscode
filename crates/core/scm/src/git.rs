@@ -169,6 +169,9 @@ fn line(out: &[u8]) -> String {
 pub struct Repository {
     root: PathBuf,
     git_dir: PathBuf,
+    /// `--git-common-dir`: the git dir itself, except in a linked worktree, whose git dir is
+    /// `<common>/worktrees/<name>` (its `config` and refs live in the common dir).
+    common_dir: PathBuf,
 }
 
 impl Repository {
@@ -178,17 +181,31 @@ impl Repository {
     pub fn discover(dir: &Path) -> Result<Option<Repository>, ScmError> {
         match git(
             dir,
-            &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            &[
+                "rev-parse",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--git-common-dir",
+            ],
             None,
         ) {
             Ok(out) => {
                 let text = String::from_utf8_lossy(&out);
                 let mut lines = text.lines();
-                match (lines.next(), lines.next()) {
-                    (Some(root), Some(git_dir)) if !root.is_empty() => Ok(Some(Repository {
-                        root: PathBuf::from(root),
-                        git_dir: PathBuf::from(git_dir),
-                    })),
+                match (lines.next(), lines.next(), lines.next()) {
+                    (Some(root), Some(git_dir), common) if !root.is_empty() => {
+                        // Printed relative to `dir` unless it is elsewhere.
+                        let common_dir = match common.filter(|c| !c.is_empty()) {
+                            Some(c) => dir.join(c),
+                            None => PathBuf::from(git_dir),
+                        };
+                        let common_dir = common_dir.canonicalize().unwrap_or(common_dir);
+                        Ok(Some(Repository {
+                            root: PathBuf::from(root),
+                            git_dir: PathBuf::from(git_dir),
+                            common_dir,
+                        }))
+                    }
                     _ => Ok(None),
                 }
             }
@@ -211,6 +228,12 @@ impl Repository {
 
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// The common git dir (`--git-common-dir`): [`Self::git_dir`] unless this is a linked
+    /// worktree.
+    pub fn common_dir(&self) -> &Path {
+        &self.common_dir
     }
 
     /// The repository is above `folder` (VS Code's "found in the parent folders" case).

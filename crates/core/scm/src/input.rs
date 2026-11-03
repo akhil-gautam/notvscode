@@ -86,6 +86,9 @@ pub struct TemplateCache {
     stamps: Option<TemplateStamps>,
     template_file: Option<PathBuf>,
     template: String,
+    /// The system config file as git names it (`git var GIT_CONFIG_SYSTEM`), asked once per
+    /// cache, so once per repository shown; `Some(None)` when git names none.
+    system_config: Option<Option<PathBuf>>,
 }
 
 impl TemplateCache {
@@ -139,7 +142,7 @@ impl Repository {
     ) -> bool {
         // Every stamp is taken before the file it stamps is read, so a change while reading is
         // seen at the next call.
-        let fixed = TemplateStamps::of(self.template_inputs().iter());
+        let fixed = TemplateStamps::of(self.template_inputs(cache).iter());
         let with_file = |file: Option<&PathBuf>| {
             let mut stamps = fixed.clone();
             stamps.0.extend(TemplateStamps::of(file.into_iter()).0);
@@ -185,18 +188,22 @@ impl Repository {
     }
 
     /// The files the template comes from besides the template file itself: the merge and
-    /// squash messages and the config files `commit.template` is read from (the repository's,
-    /// the global and the system one, as git finds them from the environment). Files a config
-    /// includes are not followed.
-    fn template_inputs(&self) -> Vec<PathBuf> {
+    /// squash messages and the config files `commit.template` is read from (the repository's
+    /// in the common dir, a worktree's `config.worktree`, the global one as git finds it from
+    /// the environment, and the system one as git names it). Files a config includes are not
+    /// followed.
+    fn template_inputs(&self, cache: &mut TemplateCache) -> Vec<PathBuf> {
         let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
         let home = env("HOME").map(PathBuf::from);
         let mut files = vec![
             self.root().join(".git").join("MERGE_MSG"),
             self.root().join(".git").join("SQUASH_MSG"),
-            self.git_dir().join("config"),
-            self.git_dir().join("config.worktree"),
+            self.common_dir().join("config"),
+            self.common_dir().join("config.worktree"),
         ];
+        if self.git_dir() != self.common_dir() {
+            files.push(self.git_dir().join("config.worktree"));
+        }
         match env("GIT_CONFIG_GLOBAL") {
             Some(global) => files.push(PathBuf::from(global)),
             None => {
@@ -208,11 +215,16 @@ impl Repository {
             }
         }
         if env("GIT_CONFIG_NOSYSTEM").is_none() {
-            files.push(
-                env("GIT_CONFIG_SYSTEM")
+            let system = cache.system_config.get_or_insert_with(|| {
+                // git's own prefix (Apple's, Homebrew's, ...), with GIT_CONFIG_SYSTEM applied.
+                // An older git without the variable names none: nothing is stamped.
+                self.git(&["var", "GIT_CONFIG_SYSTEM"])
+                    .ok()
+                    .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+                    .filter(|p| !p.is_empty())
                     .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("/etc/gitconfig")),
-            );
+            });
+            files.extend(system.clone());
         }
         files
     }

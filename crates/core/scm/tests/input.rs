@@ -191,3 +191,35 @@ fn a_merge_message_written_during_a_read_is_read_next_time() {
     );
     assert_eq!(cache.template(), "Merged while reading");
 }
+
+/// F2-m2: in a linked worktree `git config` (no `--worktree`) writes the common dir's
+/// `config`, not the worktree's git dir: a `commit.template` changed there is read again.
+#[test]
+fn a_linked_worktrees_template_follows_the_common_config() {
+    let t = TestRepo::new();
+    t.write("a.txt", "one\n");
+    t.commit_all("first");
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt = wt_parent.path().join("wt");
+    t.git(&["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()]);
+    std::fs::write(wt.join("tmpl.txt"), "Worktree subject\n").unwrap();
+    std::fs::write(wt.join("other.txt"), "From other\n").unwrap();
+    support::git(&wt, &["config", "commit.template", "tmpl.txt"]);
+    let r = Repository::discover(&wt).unwrap().expect("the worktree");
+    assert_ne!(
+        r.git_dir(),
+        t.root.join(".git"),
+        "a linked worktree's git dir"
+    );
+    let mut cache = TemplateCache::default();
+    assert!(r.input_template_cached(&mut cache));
+    assert_eq!(cache.template(), "Worktree subject");
+    assert!(!r.input_template_cached(&mut cache));
+    support::git(&wt, &["config", "commit.template", "other.txt"]);
+    stamp(&t.root.join(".git/config"), 3_000);
+    assert!(
+        r.input_template_cached(&mut cache),
+        "the common config changed"
+    );
+    assert_eq!(cache.template(), "From other");
+}

@@ -27,7 +27,11 @@ fn every_git_call_of_the_process_is_logged_including_discover_and_init() {
         // The extension's `commandsToLog` entry: stdout follows the line.
         let entries = lines[0].entries();
         assert_eq!(entries.len(), 2, "{entries:?}");
-        assert!(entries[0].starts_with("> git rev-parse --show-toplevel --absolute-git-dir ["));
+        assert!(
+            entries[0].starts_with(
+                "> git rev-parse --show-toplevel --absolute-git-dir --git-common-dir ["
+            )
+        );
         assert!(entries[1].contains(&*repo.root.to_string_lossy()));
         assert!(entries.iter().all(|e| !e.ends_with('\n')));
     }
