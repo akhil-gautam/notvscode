@@ -560,9 +560,11 @@ fn scm_input_text(h: &Harness, cx: &mut TestAppContext) -> String {
         .unwrap()
 }
 
-/// F1-M3: VS Code keeps each repository's text model and `_rebaseCommit` while the
-/// workspace is restricted, so the typed text and its undo come back with trust, and the
-/// stopped rebase's message does not replace them again.
+/// F1-M3: this app keeps each repository's input (its editor and undo stack, and the stopped
+/// rebase's commit) while the workspace is restricted, so the typed text and its undo come
+/// back with trust and the rebase message does not replace them again. That is this app's
+/// choice (T23b fix1 M3), not VS Code's: its git extension does not run in an untrusted
+/// workspace (`untrustedWorkspaces.supported: false`), so there is no input to keep there.
 #[gpui::test]
 fn the_commit_input_survives_trust_revoked_and_granted_again(cx: &mut TestAppContext) {
     let (h, _c) = untrusted(cx, None);

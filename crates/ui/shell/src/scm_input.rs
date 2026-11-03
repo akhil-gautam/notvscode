@@ -792,12 +792,14 @@ impl Workbench {
     }
 
     /// How many repositories' input states are kept while they are away (for tests).
+    #[doc(hidden)]
     pub fn scm_input_kept_count(&self) -> usize {
         self.scm.input.kept.len()
     }
 
     /// The message the input's hover shows (a `git.inputValidation` problem under the
     /// pointer or, with Show Hover, the caret).
+    #[doc(hidden)]
     pub fn scm_input_hover(&self) -> Option<&str> {
         self.scm_input_hover_shown().map(|h| h.message.as_str())
     }
