@@ -706,7 +706,7 @@ impl Workbench {
                 // `commitOperationCleanup`: with a message, the input takes the template.
                 Ok(message.is_some().then(|| r.input_template()))
             },
-            Self::commit_cleanup,
+            Self::commit_cleanup(self.scm.generation),
             window,
             cx,
         );
@@ -812,7 +812,7 @@ impl Workbench {
                 // again only when its files changed).
                 Ok(Some(r.input_template()))
             },
-            Self::commit_cleanup,
+            Self::commit_cleanup(self.scm.generation),
             window,
             cx,
         );
@@ -820,20 +820,22 @@ impl Workbench {
 
     /// After a commit: `commitOperationCleanup` sets the input to the template when the
     /// commit had a message (`setValue(template, false)`: the message stays in the history).
+    /// It is the cleanup of the repository the commit started in (`generation`): when the
+    /// folder changed or trust was lost before it finished, the input and history shown now
+    /// are another repository's, and it leaves them alone (as Undo Last Commit does).
     fn commit_cleanup(
-        &mut self,
-        result: Result<Option<String>, ScmError>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match result {
+        generation: u64,
+    ) -> impl FnOnce(&mut Self, Result<Option<String>, ScmError>, &mut Window, &mut Context<Self>)
+    + 'static {
+        move |wb, result, _, cx| match result {
+            Ok(_) if wb.scm.generation != generation => {}
             Ok(Some(template)) => {
-                self.scm_input_set_value(&template, false, crate::scm_input::SetReason::Other, cx);
+                wb.scm_input_set_value(&template, false, crate::scm_input::SetReason::Other, cx);
                 // The status after the commit reads the same template: nothing to apply.
-                self.scm.input.template = template;
+                wb.scm.input.template = template;
             }
             Ok(None) => {}
-            Err(err) => self.show_error(err.to_string()),
+            Err(err) => wb.show_error(err.to_string()),
         }
     }
 

@@ -1296,6 +1296,77 @@ fn an_undo_that_finishes_after_a_folder_switch_writes_nothing(cx: &mut TestAppCo
         .unwrap();
 }
 
+/// F1-M4: a commit still running when the folder changes (a slow pre-commit hook) does
+/// not put its repository's template into the new folder's input or history
+/// (`commitOperationCleanup` runs for the repository it was started in).
+// The scheduler's order is the seed's: seed 2 lands the commit after the other folder's
+// repository is shown (the case the guard is for); the others before it.
+#[gpui::test(iterations = 8)]
+fn a_commit_that_finishes_after_a_folder_switch_leaves_the_new_input_alone(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    repo(&h, cx);
+    h.file(".git/msg-template", "A template\n");
+    git(&h.dir, &["config", "commit.template", ".git/msg-template"]);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    h.file("b.txt", "b\n");
+    git(&h.dir, &["add", "b.txt"]);
+    run(&h, cx, "git.refresh");
+    let other = h.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    init_repo(&other);
+    std::fs::write(other.join("f.txt"), "f\n").unwrap();
+    commit_all(&other, "other first");
+    // Started in this folder, finished (when the app next runs) in the other.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.scm_input_set_value(
+                "A message",
+                true,
+                nv_shell::scm_input::SetReason::Other,
+                cx,
+            );
+            assert_eq!(wb.scm_input_text(cx), "A message");
+            wb.commit_scm(window, cx);
+            assert_eq!(
+                wb.local_op_for_test(),
+                Some(nv_shell::scm_sync::LocalOp::Commit),
+                "the commit runs"
+            );
+            wb.open_folder(other.clone(), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    until(&h, cx, "the commit in the first folder", |h, _| {
+        last(&h.dir) == "A message"
+    });
+    until(&h, cx, "the other repository", |_, cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.scm
+                    .repository()
+                    .is_some_and(|r| r.root().ends_with("other"))
+            })
+            .unwrap()
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            assert_eq!(wb.scm_input_text(cx), "", "the other folder's input");
+            let history: Vec<String> = wb
+                .scm_input_history()
+                .map(|h| h.nav.entries().map(str::to_string).collect())
+                .unwrap_or_default();
+            assert!(
+                !history.iter().any(|e| e.contains("A ")),
+                "the other folder's history: {history:?}"
+            );
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn entries_that_start_nothing_do_not_stall_the_queue(cx: &mut TestAppContext) {
     let h = setup(cx);
