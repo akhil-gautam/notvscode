@@ -171,6 +171,145 @@ fn a_commit_template_fills_the_input_after_a_commit(cx: &mut TestAppContext) {
     assert_eq!(history(&h, cx), ["Add c", "Template subject"]);
 }
 
+/// The `git config --get commit.template` runs the Git output channel logged.
+fn template_config_runs(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, _| {
+            let hub = wb.output_hub();
+            let hub = hub.lock().unwrap();
+            hub.get(&nv_output::ChannelId("git".into()))
+                .map(|c| {
+                    c.lines()
+                        .filter(|l| l.text.contains("> git config --get commit.template"))
+                        .count()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+/// A repository with `commit.template` set (`.git/msg-template`), opened, the view shown.
+fn templated_repo(cx: &mut TestAppContext) -> Harness {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    h.file(".git/msg-template", "Template subject\n# a hint\n");
+    git(&h.dir, &["config", "commit.template", ".git/msg-template"]);
+    h.file("a.txt", "two\n");
+    open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    h
+}
+
+#[gpui::test]
+fn the_commit_template_is_in_the_empty_input_from_the_first_status(cx: &mut TestAppContext) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    assert_eq!(history(&h, cx), [""], "the template is not history");
+    // Emptied and the app started again: the template is back.
+    cx.simulate_keystrokes(h.any, "cmd-a backspace");
+    cx.update(nv_shell::session::save_all_windows);
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let again = new_window(cx);
+    let dir = h.dir.clone();
+    again
+        .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
+        .unwrap();
+    again
+        .update(cx, |wb, window, cx| wb.show_scm(window, cx))
+        .unwrap();
+    until(cx, "the template after a restart", |cx| {
+        again.update(cx, |wb, _, cx| wb.scm_input_text(cx)).unwrap() == "Template subject"
+    });
+}
+
+#[gpui::test]
+fn a_stopped_merge_puts_its_message_in_the_input(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    h.file("a.txt", "topic\n");
+    commit_all(&h.dir, "topic change");
+    git(&h.dir, &["checkout", "-q", "main"]);
+    h.file("a.txt", "main\n");
+    commit_all(&h.dir, "main change");
+    open_folder(&h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    assert_eq!(text(&h, cx), "");
+    let merged = std::process::Command::new("git")
+        .args(["merge", "topic"])
+        .current_dir(&h.dir)
+        .output()
+        .unwrap();
+    assert!(!merged.status.success(), "the merge stops at the conflict");
+    run(&h, cx, "git.refresh");
+    until(cx, "the merge message", |cx| {
+        text(&h, cx).starts_with("Merge branch 'topic'")
+    });
+    assert!(!text(&h, cx).contains('#'), "comments stripped");
+}
+
+#[gpui::test]
+fn a_typed_draft_is_never_replaced_by_a_new_template(cx: &mut TestAppContext) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "my draft");
+    h.file(".git/msg-template", "New template\n");
+    let f = std::fs::File::options()
+        .write(true)
+        .open(h.dir.join(".git/msg-template"))
+        .unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000))
+        .unwrap();
+    let runs = template_config_runs(&h, cx);
+    run(&h, cx, "git.refresh");
+    // The template changed, but the box holds a draft: the template is not even read.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(text(&h, cx), "my draft");
+    assert_eq!(
+        template_config_runs(&h, cx),
+        runs,
+        "no read while a draft is shown"
+    );
+    // Emptied: the next status brings the new template.
+    cx.simulate_keystrokes(h.any, "cmd-a backspace");
+    run(&h, cx, "git.refresh");
+    until(cx, "the new template", |cx| text(&h, cx) == "New template");
+}
+
+#[gpui::test]
+fn an_unchanged_template_is_not_read_again(cx: &mut TestAppContext) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    let runs = template_config_runs(&h, cx);
+    assert!(runs >= 1, "read at the first status");
+    for _ in 0..3 {
+        run(&h, cx, "git.refresh");
+        for _ in 0..10 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(
+        template_config_runs(&h, cx),
+        runs,
+        "three statuses, nothing changed: no git config"
+    );
+    assert_eq!(text(&h, cx), "Template subject");
+}
+
 #[gpui::test]
 fn editor_commands_in_the_input_never_reach_the_active_document(cx: &mut TestAppContext) {
     let h = repo(cx);

@@ -79,7 +79,116 @@ pub fn commit_template_path(configured: &str, home: &Path, root: &Path) -> PathB
     }
 }
 
+/// The last `getInputTemplate` answer of a repository and what it was read from, so a status
+/// update reads it again (two files and a `git config`) only when one of those changed.
+#[derive(Clone, Debug, Default)]
+pub struct TemplateCache {
+    stamps: Option<TemplateStamps>,
+    template_file: Option<PathBuf>,
+    template: String,
+}
+
+impl TemplateCache {
+    /// The template as last read ("" before the first read).
+    pub fn template(&self) -> &str {
+        &self.template
+    }
+}
+
+/// The modification times (`None`: missing) of the files the template depends on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TemplateStamps(Vec<(PathBuf, Option<std::time::SystemTime>)>);
+
+impl TemplateStamps {
+    fn of<'a>(files: impl Iterator<Item = &'a PathBuf>) -> TemplateStamps {
+        TemplateStamps(
+            files
+                .map(|f| {
+                    (
+                        f.clone(),
+                        std::fs::metadata(f).and_then(|m| m.modified()).ok(),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
 impl Repository {
+    /// [`Repository::input_template`], read again only when a file it depends on changed
+    /// since `cache` was filled: true when it was read (and `git config` ran).
+    pub fn input_template_cached(&self, cache: &mut TemplateCache) -> bool {
+        let fixed = self.template_inputs();
+        let stamps = TemplateStamps::of(fixed.iter().chain(cache.template_file.as_ref()));
+        if cache.stamps.as_ref() == Some(&stamps) {
+            return false;
+        }
+        // As `input_template`; the stamps were taken before the reads, so a change while
+        // reading is seen at the next call.
+        let message = [
+            self.dot_git_message("MERGE_MSG"),
+            self.dot_git_message("SQUASH_MSG"),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|m| !m.is_empty());
+        cache.stamps = Some(match message {
+            Some(m) => {
+                cache.template = m;
+                stamps
+            }
+            None => {
+                let file = self.commit_template_file();
+                let stamps = if file == cache.template_file {
+                    stamps
+                } else {
+                    TemplateStamps::of(fixed.iter().chain(file.as_ref()))
+                };
+                cache.template = file
+                    .as_deref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|t| strip_commit_message_comments(&t))
+                    .unwrap_or_default();
+                cache.template_file = file;
+                stamps
+            }
+        });
+        true
+    }
+
+    /// The files the template comes from besides the template file itself: the merge and
+    /// squash messages and the config files `commit.template` is read from (the repository's,
+    /// the global and the system one, as git finds them from the environment). Files a config
+    /// includes are not followed.
+    fn template_inputs(&self) -> Vec<PathBuf> {
+        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+        let home = env("HOME").map(PathBuf::from);
+        let mut files = vec![
+            self.root().join(".git").join("MERGE_MSG"),
+            self.root().join(".git").join("SQUASH_MSG"),
+            self.git_dir().join("config"),
+            self.git_dir().join("config.worktree"),
+        ];
+        match env("GIT_CONFIG_GLOBAL") {
+            Some(global) => files.push(PathBuf::from(global)),
+            None => {
+                let xdg = env("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| home.as_ref().map(|h| h.join(".config")));
+                files.extend(xdg.map(|x| x.join("git").join("config")));
+                files.extend(home.map(|h| h.join(".gitconfig")));
+            }
+        }
+        if env("GIT_CONFIG_NOSYSTEM").is_none() {
+            files.push(
+                env("GIT_CONFIG_SYSTEM")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/etc/gitconfig")),
+            );
+        }
+        files
+    }
+
     /// `.git/<name>` under the working tree (the extension joins it to the root), its comment
     /// lines stripped; `None` when it cannot be read.
     fn dot_git_message(&self, name: &str) -> Option<String> {
@@ -90,20 +199,23 @@ impl Repository {
     /// `getCommitTemplate`: the file `git config --get commit.template` names, comment lines
     /// stripped; "" when none is set or it cannot be read.
     pub fn commit_template(&self) -> String {
-        let Ok(out) = self.git(&["config", "--get", "commit.template"]) else {
-            return String::new();
-        };
+        self.commit_template_file()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|t| strip_commit_message_comments(&t))
+            .unwrap_or_default()
+    }
+
+    /// The file `git config --get commit.template` names, if one is set.
+    fn commit_template_file(&self) -> Option<PathBuf> {
+        let out = self.git(&["config", "--get", "commit.template"]).ok()?;
         let configured = String::from_utf8_lossy(&out).to_string();
-        if configured.is_empty() {
-            return String::new();
+        if configured.trim().is_empty() {
+            return None;
         }
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
-        let path = commit_template_path(&configured, &home, self.root());
-        std::fs::read_to_string(path)
-            .map(|t| strip_commit_message_comments(&t))
-            .unwrap_or_default()
+        Some(commit_template_path(&configured, &home, self.root()))
     }
 
     /// `getInputTemplate`: `.git/MERGE_MSG`, else `.git/SQUASH_MSG` (the first that is not

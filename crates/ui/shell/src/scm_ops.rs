@@ -808,7 +808,8 @@ impl Workbench {
                 } else {
                     r.commit(&message, all)?;
                 }
-                // Read once, now (MERGE_MSG, SQUASH_MSG, `commit.template`): not watched.
+                // `commitOperationCleanup`: the template, now (the status updates read it
+                // again only when its files changed).
                 Ok(Some(r.input_template()))
             },
             Self::commit_cleanup,
@@ -827,7 +828,9 @@ impl Workbench {
     ) {
         match result {
             Ok(Some(template)) => {
-                self.scm_input_set_value(&template, false, crate::scm_input::SetReason::Other, cx)
+                self.scm_input_set_value(&template, false, crate::scm_input::SetReason::Other, cx);
+                // The status after the commit reads the same template: nothing to apply.
+                self.scm.input.template = template;
             }
             Ok(None) => {}
             Err(err) => self.show_error(err.to_string()),

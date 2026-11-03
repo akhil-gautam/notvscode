@@ -638,6 +638,11 @@ pub struct ScmInputState {
     /// The placeholder, built when the keymap or the status changes (keymap revision, scm
     /// stamp, text).
     placeholder: RefCell<Option<(u64, u64, SharedString)>>,
+    /// The provider's `commitTemplate` last applied (the widget's `h`; "" for a repository
+    /// just shown), what it was read from, and the read under way.
+    pub(crate) template: String,
+    template_cache: Option<nv_scm::input::TemplateCache>,
+    template_task: Option<Task<()>>,
 }
 
 /// An editor on `text` for the input: plain text, no language.
@@ -940,6 +945,60 @@ impl Workbench {
     pub(crate) fn sync_scm_input(&mut self, cx: &mut Context<Self>) {
         self.scm_input_sync_repository(cx);
         self.scm_input_sync_rebase(cx);
+        self.scm_input_refresh_template(cx);
+    }
+
+    /// git's `updateModelState` sets `commitTemplate = await getInputTemplate()` on every
+    /// status (GE 550551), and the widget puts a new template into an input that is empty
+    /// or still shows the previous one (WB 16882687). The template is read only while the
+    /// input could take it, and only when a file it comes from changed.
+    fn scm_input_refresh_template(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.scm.repository().cloned() else {
+            return;
+        };
+        if !self.scm.input.settings.show {
+            return;
+        }
+        let text = self.scm_input_text(cx);
+        if !text.is_empty() && text != self.scm.input.template {
+            return;
+        }
+        let mut cache = self.scm.input.template_cache.clone().unwrap_or_default();
+        let generation = self.scm.generation;
+        let root = self.scm.input.repo.clone();
+        let scope = self.git_log_scope();
+        let read = cx.background_executor().spawn(async move {
+            scope.run(|| {
+                repo.input_template_cached(&mut cache);
+                cache
+            })
+        });
+        self.scm.input.template_task = Some(cx.spawn(async move |this, cx| {
+            let cache = read.await;
+            let _ = this.update(cx, |wb, cx| {
+                wb.scm.input.template_task = None;
+                if wb.scm.generation != generation || wb.scm.input.repo != root {
+                    return;
+                }
+                let template = cache.template().to_string();
+                wb.scm.input.template_cache = Some(cache);
+                wb.scm_input_apply_template(template, cx);
+            });
+        }));
+    }
+
+    /// The widget's autorun: `v = h; h = template; b = value; b && b !== v || setValue(h)`,
+    /// run only when the template changed.
+    fn scm_input_apply_template(&mut self, template: String, cx: &mut Context<Self>) {
+        // Before the view exists there is no widget to run it: the view's own sync does.
+        if template == self.scm.input.template || self.scm_input().is_none() {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.scm.input.template, template.clone());
+        let text = self.scm_input_text(cx);
+        if text.is_empty() || text == previous {
+            self.scm_input_set_value(&template, true, SetReason::Other, cx);
+        }
     }
 
     /// Another repository (or none): the one that goes keeps its draft (`onWillSaveState`),
@@ -963,6 +1022,9 @@ impl Workbench {
         }
         self.scm.input.repo = root.clone();
         self.scm.input.rebase = None;
+        self.scm.input.template.clear();
+        self.scm.input.template_cache = None;
+        self.scm.input.template_task = None;
         self.scm.input.validation = None;
         self.scm.input.validation_shown = false;
         self.scm.input.validation_task = None;

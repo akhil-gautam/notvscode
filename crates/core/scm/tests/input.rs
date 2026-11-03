@@ -2,7 +2,11 @@
 //! SQUASH_MSG, `commit.template`), comment stripping, and the stopped rebase's commit.
 mod support;
 
-use nv_scm::{Repository, input::commit_template_path, strip_commit_message_comments};
+use nv_scm::{
+    Repository,
+    input::{TemplateCache, commit_template_path},
+    strip_commit_message_comments,
+};
 use std::path::Path;
 use support::TestRepo;
 
@@ -110,4 +114,52 @@ fn a_stopped_rebase_has_its_commit_and_message() {
     );
     r.rebase_abort().unwrap();
     assert_eq!(r.state().unwrap().rebase_commit, None);
+}
+
+/// Give `path` a modification time `secs` after the epoch, so a change is seen whatever the
+/// file system's time resolution.
+fn stamp(path: &Path, secs: u64) {
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[test]
+fn the_cached_template_is_read_again_only_when_a_file_it_depends_on_changed() {
+    let t = TestRepo::new();
+    t.write("a.txt", "one\n");
+    t.commit_all("first");
+    t.write("tmpl.txt", "Template subject\n");
+    t.git(&["config", "commit.template", "tmpl.txt"]);
+    let r = repo_of(&t);
+    let mut cache = TemplateCache::default();
+    assert!(r.input_template_cached(&mut cache), "the first call reads");
+    assert_eq!(cache.template(), "Template subject");
+    assert!(
+        !r.input_template_cached(&mut cache),
+        "nothing changed: no read"
+    );
+    assert!(!r.input_template_cached(&mut cache));
+    // The template file changes.
+    t.write("tmpl.txt", "Other subject\n");
+    stamp(&t.root.join("tmpl.txt"), 1_000);
+    assert!(r.input_template_cached(&mut cache));
+    assert_eq!(cache.template(), "Other subject");
+    assert!(!r.input_template_cached(&mut cache));
+    // A merge message appears, then goes.
+    let merge = t.root.join(".git/MERGE_MSG");
+    std::fs::write(&merge, "Merged\n").unwrap();
+    assert!(r.input_template_cached(&mut cache));
+    assert_eq!(cache.template(), "Merged");
+    assert!(!r.input_template_cached(&mut cache));
+    std::fs::remove_file(&merge).unwrap();
+    assert!(r.input_template_cached(&mut cache));
+    assert_eq!(cache.template(), "Other subject");
+    // The repository's config names another file.
+    t.write("other.txt", "From other\n");
+    t.git(&["config", "commit.template", "other.txt"]);
+    stamp(&t.root.join(".git/config"), 2_000);
+    assert!(r.input_template_cached(&mut cache));
+    assert_eq!(cache.template(), "From other");
+    assert!(!r.input_template_cached(&mut cache));
 }
