@@ -173,7 +173,12 @@ fn a_commit_template_fills_the_input_after_a_commit(cx: &mut TestAppContext) {
 
 /// The `git config --get commit.template` runs the Git output channel logged.
 fn template_config_runs(h: &Harness, cx: &mut TestAppContext) -> usize {
-    h.window
+    config_runs_in(h.window, cx)
+}
+
+/// How many times `window`'s Git channel shows the template's `git config`.
+fn config_runs_in(window: WindowHandle<Workbench>, cx: &mut TestAppContext) -> usize {
+    window
         .update(cx, |wb, _, _| {
             let hub = wb.output_hub();
             let hub = hub.lock().unwrap();
@@ -333,6 +338,7 @@ fn a_restored_draft_once_deleted_leaves_the_input_empty(cx: &mut TestAppContext)
     cx.run_until_parked();
     let again = new_window(cx);
     let any: gpui::AnyWindowHandle = again.into();
+    let runs = config_runs_in(again, cx);
     let dir = h.dir.clone();
     again
         .update(cx, |wb, window, cx| wb.open_folder(dir, window, cx))
@@ -348,6 +354,11 @@ fn a_restored_draft_once_deleted_leaves_the_input_empty(cx: &mut TestAppContext)
     until(cx, "the restored draft", |cx| text_of(cx) == "wip");
     settle_template(again, cx);
     assert_eq!(text_of(cx), "wip", "the draft is kept");
+    // F3-m2: the template was read (so the widget's `h` moved on), not skipped.
+    assert!(
+        config_runs_in(again, cx) > runs,
+        "the restarted window read the template"
+    );
     cx.simulate_keystrokes(any, "cmd-a backspace");
     assert_eq!(text_of(cx), "");
     again
