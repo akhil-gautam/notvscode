@@ -1403,3 +1403,109 @@ fn only_the_cursor_display_settings_reach_the_input(cx: &mut TestAppContext) {
         "the cursor settings (S-4) come in"
     );
 }
+
+/// The repository goes (its `.git` moved away) and comes back, as when it drops out of
+/// status or trust is revoked and granted again.
+fn lose_and_regain_the_repository(h: &Harness, cx: &mut TestAppContext) {
+    let away = h.dir.join(".git-away");
+    std::fs::rename(h.dir.join(".git"), &away).unwrap();
+    run(h, cx, "git.refresh");
+    until(cx, "the repository to go", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm.repository().is_none())
+            .unwrap()
+    });
+    assert_eq!(text(h, cx), "", "no repository, no text");
+    std::fs::rename(&away, h.dir.join(".git")).unwrap();
+    run(h, cx, "git.refresh");
+    until(cx, "the repository to come back", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm.repository().is_some())
+            .unwrap()
+    });
+}
+
+fn kept(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, _| wb.scm_input_kept_count())
+        .unwrap()
+}
+
+#[gpui::test]
+fn the_text_and_its_undo_survive_the_repository_going_and_coming_back(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    stopped_rebase(&h, cx);
+    assert_eq!(text(&h, cx), "topic change\n\nwith a body");
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.simulate_input(h.any, "!");
+    lose_and_regain_the_repository(&h, cx);
+    assert_eq!(
+        text(&h, cx),
+        "topic change\n\nwith a body!",
+        "the typed text, not the rebase message again"
+    );
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(text(&h, cx), "topic change\n\nwith a body", "its undo too");
+    assert_eq!(kept(&h, cx), 0, "nothing is kept once it is back");
+}
+
+#[gpui::test]
+fn an_edited_old_message_survives_the_repository_going_and_coming_back(
+    cx: &mut TestAppContext,
+) {
+    let h = repo(cx);
+    commit_typed(&h, cx, "one.txt", "one");
+    cx.simulate_keystrokes(h.any, "up");
+    assert_eq!(text(&h, cx), "one");
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.simulate_input(h.any, " edited");
+    h.window
+        .update(cx, |wb, _, _| assert!(wb.scm.repository().is_some()))
+        .unwrap();
+    let away = h.dir.join(".git-away");
+    std::fs::rename(h.dir.join(".git"), &away).unwrap();
+    run(&h, cx, "git.refresh");
+    until(cx, "the repository to go", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm.repository().is_none())
+            .unwrap()
+    });
+    assert_eq!(kept(&h, cx), 1, "one repository's state is kept");
+    std::fs::rename(&away, h.dir.join(".git")).unwrap();
+    run(&h, cx, "git.refresh");
+    until(cx, "the repository to come back", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm.repository().is_some())
+            .unwrap()
+    });
+    assert_eq!(text(&h, cx), "one edited");
+}
+
+#[gpui::test]
+fn a_kept_input_state_goes_with_the_folder(cx: &mut TestAppContext) {
+    let h = repo(cx);
+    cx.simulate_input(h.any, "draft");
+    let away = h.dir.join(".git-away");
+    std::fs::rename(h.dir.join(".git"), &away).unwrap();
+    run(&h, cx, "git.refresh");
+    until(cx, "the repository to go", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm.repository().is_none())
+            .unwrap()
+    });
+    assert_eq!(kept(&h, cx), 1);
+    let other = h.dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    init_repo(&other);
+    std::fs::write(other.join("f.txt"), "f\n").unwrap();
+    commit_all(&other, "other first");
+    open_folder(&h, cx, &other);
+    until(cx, "the other repository", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm.repository().is_some())
+            .unwrap()
+    });
+    assert_eq!(kept(&h, cx), 0, "the folder left the workspace");
+}

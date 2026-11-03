@@ -549,3 +549,66 @@ fn the_empty_window_setting_applies_to_a_live_window(cx: &mut TestAppContext) {
     write_user_setting(cx, "security.workspace.trust.emptyWindow", "true");
     assert!(trusted(&h, cx));
 }
+
+fn scm_input_text(h: &Harness, cx: &mut TestAppContext) -> String {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.scm_input()
+                .map(|v| v.read(cx).editor().text())
+                .unwrap_or_default()
+        })
+        .unwrap()
+}
+
+/// F1-M3: VS Code keeps each repository's text model and `_rebaseCommit` while the
+/// workspace is restricted, so the typed text and its undo come back with trust, and the
+/// stopped rebase's message does not replace them again.
+#[gpui::test]
+fn the_commit_input_survives_trust_revoked_and_granted_again(cx: &mut TestAppContext) {
+    let (h, _c) = untrusted(cx, None);
+    let dir = h.dir.clone();
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&[dir], true)
+        })
+    });
+    git::init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    git::commit_all(&h.dir, "first");
+    git::git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    h.file("a.txt", "topic\n");
+    git::commit_all(&h.dir, "topic change");
+    git::git(&h.dir, &["checkout", "-q", "main"]);
+    h.file("a.txt", "main\n");
+    git::commit_all(&h.dir, "main change");
+    git::git(&h.dir, &["checkout", "-q", "topic"]);
+    let stopped = std::process::Command::new("git")
+        .args(["-c", "core.editor=true", "rebase", "main"])
+        .current_dir(&h.dir)
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success(), "the rebase stops at the conflict");
+    open_folder(&h, cx);
+    assert!(trusted(&h, cx));
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    support::fake::until(cx, "the rebase message", |cx| {
+        scm_input_text(&h, cx) == "topic change"
+    });
+    cx.simulate_keystrokes(h.any, "cmd-down");
+    cx.simulate_input(h.any, "!");
+    assert_eq!(scm_input_text(&h, cx), "topic change!");
+    set_trust(&h, cx, false);
+    assert_eq!(scm_status(&h, cx), ScmStatus::Restricted);
+    assert_eq!(scm_input_text(&h, cx), "", "no repository while restricted");
+    set_trust(&h, cx, true);
+    support::fake::until(cx, "git to be read again", |cx| {
+        matches!(scm_status(&h, cx), ScmStatus::Open { .. })
+    });
+    assert_eq!(
+        scm_input_text(&h, cx),
+        "topic change!",
+        "the typed text, not the rebase message again"
+    );
+    cx.simulate_keystrokes(h.any, "cmd-z");
+    assert_eq!(scm_input_text(&h, cx), "topic change", "and its undo");
+}

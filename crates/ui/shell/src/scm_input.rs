@@ -646,6 +646,19 @@ pub struct ScmInputState {
     /// The problem the hover shows, and the wait for the hover delay.
     hover: Option<InputHover>,
     hover_task: Option<Task<()>>,
+    /// The input of each repository of the folder that is away (lost from status, or the
+    /// workspace restricted), by root URI: VS Code keeps one text model and one
+    /// `_rebaseCommit` per repository, so its text, undo stack and edited history entry
+    /// come back with it. At most one per root; emptied when the folder changes.
+    kept: std::collections::HashMap<String, KeptInput>,
+}
+
+/// A repository's input while another repository (or none) is shown.
+struct KeptInput {
+    editor: Editor,
+    rebase: Option<RebaseCommit>,
+    template: String,
+    template_cache: Option<nv_scm::input::TemplateCache>,
 }
 
 /// The input's hover: a `git.inputValidation` problem (the hover contribution's marker part).
@@ -737,6 +750,11 @@ impl Workbench {
     pub fn scm_input_has_focus(&self, cx: &App) -> bool {
         self.scm_input()
             .is_some_and(|v| v.read(cx).contains_focus())
+    }
+
+    /// How many repositories' input states are kept while they are away (for tests).
+    pub fn scm_input_kept_count(&self) -> usize {
+        self.scm.input.kept.len()
     }
 
     /// The message the input's hover shows (a `git.inputValidation` problem under the
@@ -1115,9 +1133,11 @@ impl Workbench {
         }
     }
 
-    /// Another repository (or none): the one that goes keeps its draft (`onWillSaveState`),
-    /// and the input shows the new one's value with an undo history of its own (VS Code
-    /// swaps the text model; the view stays).
+    /// Another repository (or none): the one that goes keeps its draft (`onWillSaveState`)
+    /// and, while its folder is the window's, its editor (text, undo stack, selections),
+    /// rebase commit and template; a repository that comes back gets those again, and one
+    /// seen first shows its history's value with an undo history of its own (VS Code swaps
+    /// the text model per repository; the view stays).
     fn scm_input_sync_repository(&mut self, cx: &mut Context<Self>) {
         let root = self
             .scm
@@ -1127,38 +1147,60 @@ impl Workbench {
             return;
         }
         self.scm_input_save_state(cx);
-        if self.scm.input.loaded_for.as_ref() != Some(&self.folder) {
+        let same_folder = self.scm.input.loaded_for.as_ref() == Some(&self.folder);
+        if !same_folder {
+            // The folder's repositories left the workspace with it.
+            self.scm.input.kept.clear();
             let stored = crate::folder::storage(cx)
                 .and_then(|s| s.view_state(self.folder.as_deref(), HISTORY_STORAGE_KEY))
                 .map(InputHistories::from_json);
             self.scm.input.histories = stored.unwrap_or_default();
             self.scm.input.loaded_for = Some(self.folder.clone());
         }
-        self.scm.input.repo = root.clone();
-        self.scm.input.rebase = None;
-        self.scm.input.template.clear();
-        self.scm.input.template_cache = None;
+        let read_only = self.scm_commit_running();
+        let back = root.as_ref().and_then(|r| self.scm.input.kept.remove(r));
+        let (mut editor, rebase, template, template_cache) = match back {
+            Some(k) => (k.editor, k.rebase, k.template, k.template_cache),
+            None => {
+                let value = match &root {
+                    Some(r) => self
+                        .scm
+                        .input
+                        .histories
+                        .get(GIT_PROVIDER_LABEL, r)
+                        .nav
+                        .current()
+                        .to_string(),
+                    None => String::new(),
+                };
+                (input_editor(&value, read_only), None, String::new(), None)
+            }
+        };
+        editor.options.read_only = read_only;
+        let outgoing = self
+            .scm_input()
+            .cloned()
+            .map(|view| view.update(cx, |v, cx| v.swap_editor(editor, cx)));
+        // The repository that goes keeps its input, while its folder is the window's.
+        if same_folder
+            && let (Some(old), Some(editor)) = (self.scm.input.repo.take(), outgoing)
+        {
+            let kept = KeptInput {
+                editor,
+                rebase: self.scm.input.rebase.take(),
+                template: std::mem::take(&mut self.scm.input.template),
+                template_cache: self.scm.input.template_cache.take(),
+            };
+            self.scm.input.kept.insert(old, kept);
+        }
+        self.scm.input.repo = root;
+        self.scm.input.rebase = rebase;
+        self.scm.input.template = template;
+        self.scm.input.template_cache = template_cache;
         self.scm.input.template_task = None;
         self.scm.input.validation = None;
         self.scm.input.validation_shown = false;
         self.scm.input.validation_task = None;
-        let value = match &root {
-            Some(r) => self
-                .scm
-                .input
-                .histories
-                .get(GIT_PROVIDER_LABEL, r)
-                .nav
-                .current()
-                .to_string(),
-            None => String::new(),
-        };
-        let read_only = self.scm_commit_running();
-        if let Some(view) = self.scm_input().cloned() {
-            view.update(cx, |v, cx| {
-                v.set_editor(input_editor(&value, read_only), cx)
-            });
-        }
         self.scm_input_check(cx);
         cx.notify();
     }

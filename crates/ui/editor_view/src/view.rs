@@ -731,7 +731,14 @@ impl EditorView {
     /// scroll, IME state and shaped lines start over. Both editors can be at the same buffer
     /// version, so a shaped row of the old one would otherwise be reused.
     pub fn set_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        self.editor = editor;
+        self.swap_editor(editor, cx);
+    }
+
+    /// [`Self::set_editor`], handing back the editor that was shown (with its text, undo
+    /// stack and selections) so it can be shown again later: the SCM input keeps one per
+    /// repository, as VS Code keeps one text model.
+    pub fn swap_editor(&mut self, editor: Editor, cx: &mut Context<Self>) -> Editor {
+        let old = std::mem::replace(&mut self.editor, editor);
         self.overview_cache = None;
         self.whitespace_cache.clear();
         self.row_text_cache.clear();
@@ -763,6 +770,7 @@ impl EditorView {
             cx.emit(EditorEvent::LargeFileNotice);
         }
         cx.notify();
+        old
     }
 
     /// New text for the view, `map` taking an offset of the old text to the new one: the
