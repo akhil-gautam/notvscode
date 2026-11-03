@@ -253,3 +253,84 @@ fn the_first_and_last_view_positions(cx: &mut TestAppContext) {
         (false, false)
     );
 }
+
+/// A scrolling parent with the editor at its top, 24 px tall (as the Source Control list
+/// holds its input).
+struct Host {
+    editor: Entity<EditorView>,
+    scroll: gpui::ScrollHandle,
+}
+
+impl gpui::Render for Host {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled};
+        gpui::div()
+            .id("host")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(
+                gpui::div()
+                    .h(px(24.))
+                    .w(px(300.))
+                    .child(self.editor.clone()),
+            )
+            .child(gpui::div().h(px(5000.)).w(px(10.)))
+    }
+}
+
+/// After a wheel down over the editor: (the editor's scroll row, the parent's scroll y).
+fn wheel_in_host(cx: &mut TestAppContext, text: &str, simple: bool) -> (f32, f32) {
+    let text = text.to_string();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let editor = gpui::AppContext::new(cx, |cx| {
+            EditorView::new(
+                editor_with(&text, None, EditorOptions::default()),
+                style(simple),
+                window,
+                cx,
+            )
+        });
+        Host {
+            editor,
+            scroll: gpui::ScrollHandle::new(),
+        }
+    });
+    repaint(cx);
+    let editor = host.read_with(cx, |h, _| h.editor.clone());
+    let bounds = editor.read_with(cx, |v, _| v.last_bounds().unwrap());
+    cx.simulate_event(ScrollWheelEvent {
+        position: bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        modifiers: Modifiers::none(),
+        ..Default::default()
+    });
+    repaint(cx);
+    let row = editor.read_with(cx, |v, _| v.scroll_position().0);
+    let parent = host.read_with(cx, |h, _| -f32::from(h.scroll.offset().y));
+    (row, parent)
+}
+
+#[gpui::test]
+fn a_wheel_the_one_line_widget_cannot_use_scrolls_its_parent(cx: &mut TestAppContext) {
+    let (row, parent) = wheel_in_host(cx, "|one line", true);
+    assert_eq!(row, 0.0);
+    assert!(parent > 0.0, "the parent scrolled: {parent}");
+}
+
+#[gpui::test]
+fn a_wheel_the_widget_uses_stays_in_it(cx: &mut TestAppContext) {
+    let (row, parent) = wheel_in_host(cx, &format!("|{}", "line\n".repeat(20)), true);
+    assert!(row > 0.0, "the widget scrolled: {row}");
+    assert_eq!(parent, 0.0, "the parent did not");
+}
+
+#[gpui::test]
+fn a_text_editor_keeps_every_wheel(cx: &mut TestAppContext) {
+    let (row, parent) = wheel_in_host(cx, "|one line", false);
+    assert_eq!((row, parent), (0.0, 0.0), "alwaysConsumeMouseWheel");
+}
