@@ -36,6 +36,8 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "problems.sortOrder",
     "workbench.panel.markers.view",
     "submenu.problems.filter",
+    // The commit input's quick fix menu (scm_input.rs): the id of its disabled problem rows.
+    "scm.input.problem",
     // Terminal actions (terminal_actions.rs): the settings Select Default Profile writes and
     // Open New External Terminal reads.
     "terminal.external.osxExec",
