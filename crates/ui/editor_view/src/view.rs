@@ -1298,6 +1298,14 @@ impl EditorView {
         self.write_context_from(self.focus_parts_in(window, cx), ctx);
     }
 
+    /// [`Self::write_context_in`] for the view a click has just focused, read from
+    /// `window.focus` even while the window is not active yet: gpui takes the click that
+    /// activates a window (`acceptsFirstMouse`) before it marks the window active, which
+    /// happens in a task spawned after the AppKit event.
+    pub fn write_context_after_click(&self, window: &Window, cx: &App, ctx: &mut ContextKeys) {
+        self.write_context_from(self.window_focus_parts(window, cx), ctx);
+    }
+
     fn write_context_from(&self, parts: crate::find_widget::FocusParts, ctx: &mut ContextKeys) {
         let focused = parts.text;
         // The focused widget is its own DOM tree: the text has no focus while it has.

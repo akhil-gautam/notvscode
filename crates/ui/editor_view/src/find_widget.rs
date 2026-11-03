@@ -460,6 +460,11 @@ impl EditorView {
         if !window.is_window_active() {
             return FocusParts::default();
         }
+        self.window_focus_parts(window, cx)
+    }
+
+    /// Which part of the view `window.focus` names, whether or not the window is active yet.
+    pub(crate) fn window_focus_parts(&self, window: &Window, cx: &gpui::App) -> FocusParts {
         let w = &self.find_widget;
         let has = |input: &Entity<TextInput>| {
             gpui::Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx)

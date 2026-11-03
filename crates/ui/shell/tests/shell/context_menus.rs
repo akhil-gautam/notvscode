@@ -158,6 +158,41 @@ fn a_right_click_in_a_document_from_the_explorer_shows_its_editor_menu(cx: &mut 
     has_change_all(&h, cx);
 }
 
+/// F4-m1: the click that activates a window comes before gpui marks it active (the
+/// activation is a spawned task on macOS; the first mouse is accepted), and the menu it
+/// builds still has the clicked editor's keys.
+#[gpui::test]
+fn the_click_that_activates_the_window_shows_the_editor_menu(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    open_a_file(&h, cx, "hello world\n");
+    let at = editor_click_point(&h, cx);
+    VisualTestContext::from_window(h.any, cx).deactivate_window();
+    assert!(
+        !h.window
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap()
+    );
+    right_click(&h, cx, at);
+    has_change_all(&h, cx);
+}
+
+/// F4-m1: the same click in a read-only editor: no Cut and no Paste.
+#[gpui::test]
+fn the_click_that_activates_the_window_in_a_read_only_editor_has_no_cut(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let bin = h.dir.join("latin1.txt");
+    std::fs::write(&bin, b"caf\xe9 au lait\n").unwrap();
+    h.open(cx, &bin);
+    assert!(h.context_true(cx, "editorReadonly"));
+    let at = editor_click_point(&h, cx);
+    VisualTestContext::from_window(h.any, cx).deactivate_window();
+    right_click(&h, cx, at);
+    assert_eq!(
+        menu(&h, cx).expect("a menu opened"),
+        ["Copy ⌘C", "|", "Command Palette... ⇧⌘P"]
+    );
+}
+
 #[gpui::test]
 fn the_editor_menu_opens_below_and_left_aligned_to_the_click(cx: &mut TestAppContext) {
     let h = setup(cx);

@@ -2540,6 +2540,16 @@ impl Workbench {
             self.groups.focus_group(group);
         }
         let mut keys = ContextKeys::new();
+        // The clicked view's own keys, from the focus the click gave it: the click that
+        // activates the window comes before gpui marks it active, and `context_in` sees no
+        // focused editor then (F4-m1).
+        if let Some(view) = self
+            .doc(id)
+            .and_then(|d| d.views().map(|(_, v)| v).find(|v| v.entity_id() == from))
+        {
+            view.read(cx)
+                .write_context_after_click(window, cx, &mut keys);
+        }
         keys.set_bool("editorSimpleInput", false);
         // The anchor VS Code gives a mouse event: a 2x2 box at the click.
         let anchor = pointer_anchor(position);
