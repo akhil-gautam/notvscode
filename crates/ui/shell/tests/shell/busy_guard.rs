@@ -20,6 +20,7 @@ const SAFE: &[&str] = &[
     "update_window_workbench",
     "update_workbench",
     "update_app_when_free",
+    "update_through_a_window_when_free",
     "try_update_app",
     "update_when_free",
     "update_window_when_free",

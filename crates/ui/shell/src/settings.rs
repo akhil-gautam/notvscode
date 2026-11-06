@@ -199,7 +199,7 @@ impl SettingsWatch {
             let windows = cx.default_global::<WorkbenchWindows>().clone();
             cx.spawn(async move |cx| {
                 while rx.next().await.is_some() {
-                    update_app_when_free(&windows, cx, on_change).await;
+                    update_through_a_window_when_free(&windows, cx, on_change).await;
                 }
             })
             .detach();
@@ -252,9 +252,14 @@ pub(crate) fn register_window(window: AnyWindowHandle, cx: &mut App) {
 
 /// Runs `update` through the first open window of `windows`, trying again every
 /// [`busy::BUSY_RETRY`] while the app is busy; closed windows are forgotten. With no window
-/// open (before the first one, after the last) it waits for the next window to open:
-/// `AsyncApp` has no update that fails instead of panicking on a busy app.
-async fn update_app_when_free(windows: &WorkbenchWindows, cx: &mut AsyncApp, update: fn(&mut App)) {
+/// open (before the first one, after the last) it waits for the next window to open and runs
+/// there. Unlike [`busy::update_app_when_free`], which runs as soon as the app is free with or
+/// without a window, a settings change applies only where a workbench can show it.
+async fn update_through_a_window_when_free(
+    windows: &WorkbenchWindows,
+    cx: &mut AsyncApp,
+    update: fn(&mut App),
+) {
     loop {
         // Not borrowed across `update`, which may open a window.
         let first = windows.0.borrow().open.first().copied();
@@ -275,7 +280,7 @@ async fn update_app_when_free(windows: &WorkbenchWindows, cx: &mut AsyncApp, upd
 #[doc(hidden)]
 pub fn simulate_settings_change(cx: &mut App, on_change: fn(&mut App)) {
     let windows = cx.default_global::<WorkbenchWindows>().clone();
-    cx.spawn(async move |cx| update_app_when_free(&windows, cx, on_change).await)
+    cx.spawn(async move |cx| update_through_a_window_when_free(&windows, cx, on_change).await)
         .detach();
 }
 
