@@ -63,6 +63,48 @@ pub async fn update_window_when_free<R>(
     }
 }
 
+/// Runs `update` on the app now, if the app is free (`Err(Busy)` otherwise). For a task with
+/// no window of its own: `AsyncApp` has no fallible update, so this probes with
+/// `update_window` on a window id no window ever has. That fails with `BorrowMutError` while
+/// the app is borrowed and with "window not found" when it is free; then the update runs at
+/// once, on this thread, before anything else can borrow the app.
+pub fn try_update_app<R>(
+    cx: &mut AsyncApp,
+    update: impl FnOnce(&mut App) -> R,
+) -> Result<R, Unavailable> {
+    let nowhere: AnyWindowHandle = gpui::WindowHandle::<Nowhere>::new(u64::MAX.into()).into();
+    match cx.update_window(nowhere, |_, _, _| ()) {
+        Err(err) if err.is::<BorrowMutError>() => Err(Unavailable::Busy),
+        _ => Ok(cx.update(update)),
+    }
+}
+
+/// The root type of the window [`try_update_app`] probes with, which never exists.
+struct Nowhere;
+
+impl gpui::Render for Nowhere {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        gpui::Empty
+    }
+}
+
+/// [`try_update_app`] that waits out a busy app: tries every [`BUSY_RETRY`] until the update
+/// runs. For the tasks that have no window of their own (a later launch's open request, an
+/// open-URL event, the login shell's report).
+pub async fn update_app_when_free<R>(cx: &mut AsyncApp, update: impl FnOnce(&mut App) -> R) -> R {
+    let mut update = Some(update);
+    loop {
+        let result = try_update_app(cx, |cx| {
+            let update = update.take().expect("an update runs once");
+            update(cx)
+        });
+        match result {
+            Ok(result) => return result,
+            Err(_) => cx.background_executor().timer(BUSY_RETRY).await,
+        }
+    }
+}
+
 /// [`try_update`] that waits out a busy app: tries every [`BUSY_RETRY`] until the update
 /// runs (`Some`) or the window or entity is gone (`None`).
 pub async fn update_when_free<T: 'static, R>(

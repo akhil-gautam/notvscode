@@ -105,7 +105,8 @@ pub fn sash(
             d.flex_col().justify_center()
         })
         .cursor(resize_cursor(axis))
-        .on_hover(move |hovered, _, cx| {
+        .on_hover(move |hovered, window, cx| {
+            let window = window.window_handle();
             hover_state.update(cx, |s, cx| {
                 s.epoch += 1;
                 if !*hovered {
@@ -118,13 +119,14 @@ pub fn sash(
                 let epoch = s.epoch;
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(hover_delay).await;
-                    this.update(cx, |s, cx| {
+                    // A busy app shows the border a frame later.
+                    crate::busy::update_when_free(window, &this, cx, |s, cx| {
                         if s.epoch == epoch {
                             s.hovered = true;
                             cx.notify();
                         }
                     })
-                    .ok();
+                    .await;
                 })
                 .detach();
             });

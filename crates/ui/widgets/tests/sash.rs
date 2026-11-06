@@ -171,3 +171,19 @@ fn a_finished_drag_does_not_light_the_sash_in_a_later_drag(cx: &mut TestAppConte
         "an unrelated drag does not light it"
     );
 }
+
+#[gpui::test]
+fn a_hover_delay_that_finds_the_app_busy_shows_the_border_right_after(cx: &mut TestAppContext) {
+    let (mut vcx, _) = setup(cx);
+    vcx.simulate_mouse_move(point(px(102.), px(40.)), None, Modifiers::none());
+    vcx.run_until_parked();
+    // The delay ends inside an update of the app, as in an AppKit nested run loop.
+    vcx.update(|_, cx| {
+        cx.background_executor()
+            .advance_clock(Duration::from_millis(SASH_HOVER_DELAY_MS));
+        cx.background_executor().run_until_parked();
+    });
+    vcx.executor().advance_clock(Duration::from_millis(50));
+    vcx.run_until_parked();
+    assert!(hover_painted(&mut vcx), "shown once the app was free");
+}

@@ -82,3 +82,41 @@ fn a_waiting_update_runs_once_the_app_is_free(cx: &mut TestAppContext) {
         "ran exactly once"
     );
 }
+
+#[gpui::test]
+fn an_app_update_runs_at_once_when_the_app_is_free(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(0));
+    let sink = ran.clone();
+    cx.spawn(async move |mut cx| {
+        busy::update_app_when_free(&mut cx, |_| *sink.borrow_mut() += 1).await;
+    })
+    .detach();
+    cx.run_until_parked();
+    assert_eq!(*ran.borrow(), 1);
+}
+
+#[gpui::test]
+fn an_app_update_that_finds_the_app_busy_runs_once_it_is_free(cx: &mut TestAppContext) {
+    // With a window open, and with none: a nested run loop needs a window, but the update
+    // must not rely on one.
+    for with_window in [true, false] {
+        let window = with_window.then(|| cx.add_window(|_, _| Counter(0)));
+        let ran = Rc::new(RefCell::new(0));
+        let sink = ran.clone();
+        cx.spawn(async move |mut cx| {
+            busy::update_app_when_free(&mut cx, |_| *sink.borrow_mut() += 1).await;
+        })
+        .detach();
+        cx.update(|cx| cx.background_executor().run_until_parked());
+        assert_eq!(*ran.borrow(), 0, "busy: not yet (window: {with_window})");
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        assert_eq!(*ran.borrow(), 1, "ran exactly once (window: {with_window})");
+        if let Some(window) = window {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+}
