@@ -234,7 +234,7 @@ pub fn classify(op: Operation, stdout: &str, stderr: &str) -> Option<GitErrorCod
 }
 
 /// The operation a git command line is: its subcommand, and for a push the force option.
-fn operation(args: &[String]) -> Operation {
+pub(crate) fn operation(args: &[String]) -> Operation {
     match subcommand(args).as_str() {
         "fetch" => Operation::Fetch,
         "pull" => Operation::Pull,

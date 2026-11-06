@@ -194,6 +194,34 @@ pub(crate) fn stream_git(
     p: &mut Progress,
     timeout: Duration,
 ) -> Result<Vec<u8>, ScmError> {
+    let cancel = p.cancel.clone();
+    crate::git::retry_run(
+        || stream_git_once(cwd, args, p, timeout),
+        // A cancel ends the wait: the next try would be cancelled at once.
+        |wait| {
+            let until = Instant::now() + wait;
+            while Instant::now() < until {
+                if cancel.is_cancelled() {
+                    return Err(ScmError::Cancelled {
+                        command: subcommand(args),
+                    });
+                }
+                std::thread::sleep(CANCEL_POLL.min(until - Instant::now()));
+            }
+            Ok(())
+        },
+    )
+}
+
+/// How often a retry's wait looks at the cancel token.
+const CANCEL_POLL: Duration = Duration::from_millis(10);
+
+fn stream_git_once(
+    cwd: &Path,
+    args: &[String],
+    p: &mut Progress,
+    timeout: Duration,
+) -> Result<Vec<u8>, ScmError> {
     let mut cmd = nv_git::command(Some(cwd));
     cmd.args(args);
     let started = Instant::now();

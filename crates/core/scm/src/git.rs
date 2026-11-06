@@ -67,6 +67,48 @@ fn git_message(stdout: &str, stderr: &str) -> String {
     }
 }
 
+/// `retryRun` (GE 549466): how many times a command that failed on a lock is run again.
+const RETRIES: u32 = 10;
+
+/// Whether `retryRun` runs the failed command again: a locked repository always, a ref that
+/// cannot be locked or a rebase onto several branches only for the operations with `retry`
+/// (Fetch, Pull and Sync, whose pull phase is a `git pull`; GE ~428000). A command that
+/// failed on a lock changed nothing, so running it again is running the operation again.
+pub(crate) fn retries(err: &ScmError) -> bool {
+    use crate::{GitErrorCode::*, Operation};
+    let ScmError::Git { args, .. } = err else {
+        return false;
+    };
+    match err.code() {
+        Some(RepositoryIsLocked) => true,
+        Some(CantLockRef | CantRebaseMultipleBranches) => matches!(
+            crate::error_code::operation(args),
+            Operation::Fetch | Operation::Pull
+        ),
+        _ => false,
+    }
+}
+
+/// `retryRun`: `run`, and while it fails on a lock (see [`retries`]) up to [`RETRIES`] more
+/// times, `wait`ing r²·50 ms before try r + 1. `wait` may end the waiting with an error
+/// (a cancelled remote operation).
+pub(crate) fn retry_run<T>(
+    mut run: impl FnMut() -> Result<T, ScmError>,
+    mut wait: impl FnMut(Duration) -> Result<(), ScmError>,
+) -> Result<T, ScmError> {
+    let mut tries = 0u32;
+    loop {
+        tries += 1;
+        match run() {
+            Err(err) if tries <= RETRIES && retries(&err) => {
+                tracing::debug!(%err, tries, "git failed on a lock; trying again");
+                wait(Duration::from_millis(50 * u64::from(tries * tries)))?;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Run `git args` in `cwd`, feeding `input` to stdin; stdout on success.
 pub(crate) fn git<S: AsRef<OsStr>>(
     cwd: &Path,
@@ -112,6 +154,22 @@ pub(crate) fn git_with_timeout<S: AsRef<OsStr>>(
 /// [`git_with_timeout`] for the call of [`Repository::run`] and the free functions alike: the
 /// one place git is run, and so the one place the process-wide log (`log::set`) hears of it.
 fn git_logged<S: AsRef<OsStr>>(
+    cwd: &Path,
+    args: &[S],
+    env: &[(&str, &OsStr)],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Vec<u8>, ScmError> {
+    retry_run(
+        || git_logged_once(cwd, args, env, input, timeout),
+        |wait| {
+            std::thread::sleep(wait);
+            Ok(())
+        },
+    )
+}
+
+fn git_logged_once<S: AsRef<OsStr>>(
     cwd: &Path,
     args: &[S],
     env: &[(&str, &OsStr)],
@@ -340,6 +398,73 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn failed(args: &[&str], stderr: &str) -> ScmError {
+        ScmError::Git {
+            args: args.iter().map(|a| a.to_string()).collect(),
+            code: Some(128),
+            stdout: String::new(),
+            stderr: stderr.into(),
+        }
+    }
+
+    /// FW-3: `retryRun`'s rule, per command.
+    #[test]
+    fn retry_run_retries_locks_always_and_ref_locks_only_with_retry() {
+        let locked = "fatal: Unable to create '/r/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale";
+        let ref_lock =
+            "error: cannot lock ref 'refs/remotes/origin/a/b': 'refs/remotes/origin/a' exists";
+        let multi = "fatal: Cannot rebase onto multiple branches.";
+        assert!(retries(&failed(&["add", "--", "a"], locked)));
+        assert!(retries(&failed(&["checkout", "-q", "-b", "x"], locked)));
+        assert!(retries(&failed(&["pull", "--tags", "origin"], ref_lock)));
+        assert!(retries(&failed(&["pull", "--rebase"], multi)));
+        assert!(!retries(&failed(
+            &["checkout", "-q", "-b", "x/y"],
+            ref_lock
+        )));
+        assert!(!retries(&failed(&["rebase", "a", "b"], multi)));
+        assert!(!retries(&failed(&["push", "origin"], "rejected")));
+        assert!(!retries(&ScmError::GitMissing));
+    }
+
+    #[test]
+    fn retry_run_tries_ten_more_times_after_r_squared_times_50_ms() {
+        let locked = "Another git process seems to be running in this repository";
+        let mut waits = Vec::new();
+        let mut runs = 0;
+        let result: Result<(), ScmError> = retry_run(
+            || {
+                runs += 1;
+                Err(failed(&["add"], locked))
+            },
+            |d| {
+                waits.push(d.as_millis());
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(runs, 11);
+        assert_eq!(
+            waits,
+            [50, 200, 450, 800, 1250, 1800, 2450, 3200, 4050, 5000]
+        );
+        // A wait that ends with an error ends the retries with it.
+        let mut runs = 0;
+        let result: Result<(), ScmError> = retry_run(
+            || {
+                runs += 1;
+                Err(failed(&["fetch"], locked))
+            },
+            |_| {
+                Err(ScmError::Cancelled {
+                    command: "fetch".into(),
+                })
+            },
+        );
+        assert!(matches!(result, Err(ScmError::Cancelled { .. })));
+        assert_eq!(runs, 1);
+    }
     use std::time::Instant;
 
     /// A temp HOME, no system config and an empty global config for the git of these tests.
