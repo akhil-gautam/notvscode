@@ -1194,12 +1194,13 @@ impl Workbench {
             held.push(tx);
             rx
         });
+        let window = self.window;
         self.scm.input.template_task = Some(cx.spawn(async move |this, cx| {
             let cache = read.await;
             if let Some(held) = held {
                 let _ = held.await;
             }
-            let _ = this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, |wb, cx| {
                 wb.scm.input.template_task = None;
                 if wb.scm.generation != generation
                     || wb.scm.input.repo != root
@@ -1210,7 +1211,8 @@ impl Workbench {
                 let template = cache.template().to_string();
                 wb.scm.input.template_cache = Some(cache);
                 wb.scm_input_apply_template(template, cx);
-            });
+            })
+            .await;
         }));
     }
 

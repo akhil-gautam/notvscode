@@ -92,7 +92,12 @@ impl Workbench {
         let window = self.window;
         lsp.watch.flush = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WATCH_DEBOUNCE).await;
-            let Ok(events) = this.update(cx, |wb, _| wb.lsp_take_batch()) else {
+            let Some(events) =
+                crate::documents::update_workbench_app(&this, window, cx, |wb, _| {
+                    wb.lsp_take_batch()
+                })
+                .await
+            else {
                 return;
             };
             // Each path's kind is read from the disk here, not on the UI thread.

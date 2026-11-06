@@ -1217,3 +1217,13 @@ fn another_key_while_a_page_move_waits_drops_it(cx: &mut TestAppContext) {
         "the clicked row keeps the focus"
     );
 }
+
+#[gpui::test]
+fn a_toast_purge_that_finds_the_app_busy_purges_right_after(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    info(&h, cx, "hello");
+    assert_eq!(visible(&h, cx).len(), 1);
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_secs(11));
+    crate::busy_app::next_frame(cx);
+    assert!(visible(&h, cx).is_empty(), "purged once the app was free");
+}

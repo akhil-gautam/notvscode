@@ -236,3 +236,17 @@ fn closing_the_picker_cancels_the_search(cx: &mut TestAppContext) {
             .any(|l| l.starts_with("cancelled "))
     });
 }
+
+#[gpui::test]
+fn a_typing_pause_that_finds_the_app_busy_still_asks_the_servers(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "fn main() {}\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.simulate_input(h.any, "#zzz");
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_millis(200));
+    crate::busy_app::next_frame(cx);
+    until(cx, "the answer", |cx| !rows(&h, cx).is_empty());
+    assert_eq!(rows(&h, cx), [(NO_WORKSPACE_SYMBOLS.to_string(), None)]);
+}

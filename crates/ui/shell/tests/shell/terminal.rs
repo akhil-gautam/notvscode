@@ -1067,3 +1067,39 @@ fn pasting_several_lines_asks_first(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
     assert_eq!(written(&h, cx), b"one\rtwo");
 }
+
+#[gpui::test]
+fn a_paste_answered_while_the_app_is_busy_still_pastes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    cx.simulate_keystrokes(h.any, "ctrl-`");
+    cx.run_until_parked();
+    written(&h, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\ntwo".into()));
+    run(&h, cx, "workbench.action.terminal.paste");
+    cx.simulate_prompt_answer("Paste as one line");
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::ZERO);
+    crate::busy_app::next_frame(cx);
+    assert_eq!(written(&h, cx), b"onetwo");
+}
+
+#[gpui::test]
+fn a_shell_environment_failure_found_while_the_app_is_busy_is_still_reported(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    let probe = reading(cx);
+    probe.finish(Err(ShellEnvError::Timeout));
+    // The poll sees the failure inside an update of the app.
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_millis(100));
+    crate::busy_app::next_frame(cx);
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.status_message())
+            .unwrap()
+            .as_deref(),
+        Some(
+            "Unable to resolve your shell environment in a reasonable time. Please review \
+             your shell configuration and restart."
+        )
+    );
+}

@@ -1256,3 +1256,23 @@ fn our_own_write_rebuilds_the_model_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(read(&h, cx, |e| e.model_sets()), written + 1);
 }
+
+#[gpui::test]
+fn a_search_debounce_that_finds_the_app_busy_still_filters(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    keybindings(&h, cx, "[\n]");
+    let ed = open(&h, cx);
+    let all = read(&h, cx, |e| e.shown_count());
+    h.window
+        .update(cx, |_, _, cx| {
+            let input = ed.read(cx).search_input().clone();
+            input.update(cx, |i, cx| i.set_text("togglePanel", cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_millis(301));
+    crate::busy_app::next_frame(cx);
+    let some = read(&h, cx, |e| e.shown_count());
+    assert!(some > 0 && some < all, "{some} of {all}");
+    assert_eq!(read(&h, cx, |e| e.query().to_string()), "togglePanel");
+}

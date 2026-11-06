@@ -25,7 +25,7 @@ fn workspace(h: &Harness, cx: &mut TestAppContext) -> std::path::PathBuf {
 }
 
 /// Lets `by` pass inside an update of the window, running what becomes due then.
-fn elapse_while_busy(h: &Harness, cx: &mut TestAppContext, by: Duration) {
+pub(crate) fn elapse_while_busy(h: &Harness, cx: &mut TestAppContext, by: Duration) {
     h.window
         .update(cx, |_, _, cx| {
             cx.background_executor().advance_clock(by);
@@ -35,7 +35,7 @@ fn elapse_while_busy(h: &Harness, cx: &mut TestAppContext, by: Duration) {
 }
 
 /// A frame later, when the app is free again.
-fn next_frame(cx: &mut TestAppContext) {
+pub(crate) fn next_frame(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(100));
     cx.run_until_parked();
 }

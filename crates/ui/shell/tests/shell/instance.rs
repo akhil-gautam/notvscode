@@ -265,3 +265,51 @@ fn a_second_launch_hands_its_paths_through_the_socket_to_the_running_instance(
     assert_eq!(names(h.window, cx), ["a.txt"]);
     assert!(plans.borrow().is_empty());
 }
+
+#[gpui::test]
+fn a_second_launch_whose_request_arrives_while_the_app_is_busy_still_opens(
+    cx: &mut TestAppContext,
+) {
+    let h = support::setup(cx);
+    h.file("a.txt", "a\n");
+    let user_data = tempfile::tempdir().unwrap();
+    let first = match claim(user_data.path(), "0.1.0", &request(&h.dir, &[])) {
+        Ok(Claim::Primary(instance)) => instance,
+        _ => panic!("the first launch is the instance"),
+    };
+    cx.executor().allow_parking();
+    let (open, plans) = recorder();
+    cx.update(|cx| serve(first, open, cx));
+    let dir: PathBuf = user_data.path().to_path_buf();
+    let req = request(&h.dir, &["a.txt"]);
+    let second =
+        std::thread::spawn(move || matches!(claim(&dir, "0.1.0", &req), Ok(Claim::Forwarded)));
+    // The request is taken while the app is busy (an update of the window runs).
+    let started = Instant::now();
+    loop {
+        h.window
+            .update(cx, |_, _, cx| cx.background_executor().run_until_parked())
+            .unwrap();
+        if cx.update(|cx| nv_shell::instance::requests_received(cx)) > 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the request never came"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    while !second.is_finished() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the second launch hangs"
+        );
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(second.join().unwrap());
+    settle(cx);
+    assert_eq!(names(h.window, cx), ["a.txt"]);
+    assert!(plans.borrow().is_empty());
+}

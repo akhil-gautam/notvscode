@@ -549,10 +549,11 @@ impl Workbench {
                 })
                 .collect::<Vec<_>>()
         });
-        let diff = diff.clone();
+        let (diff, window) = (diff.clone(), self.window);
         cx.spawn(async move |_, cx| {
             let edits = task.await;
-            cx.update(|cx| {
+            // A busy app moves the panes a frame later.
+            nv_widgets::busy::update_window_when_free(window, cx, |_, cx| {
                 if diff.read(cx).shown != shown {
                     return;
                 }
@@ -570,7 +571,8 @@ impl Workbench {
                     });
                 }
                 set_inline(&diff, inline, align, cx);
-            });
+            })
+            .await;
         })
         .detach();
     }

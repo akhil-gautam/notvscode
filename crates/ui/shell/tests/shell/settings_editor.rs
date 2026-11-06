@@ -1259,3 +1259,14 @@ fn a_value_with_a_line_break_is_never_written_back_folded(cx: &mut TestAppContex
     );
     assert_eq!(read(&path), second, "nothing was written back");
 }
+
+#[gpui::test]
+fn a_search_debounce_that_finds_the_app_busy_still_filters(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, "{\n}\n");
+    open(&h, cx);
+    cx.simulate_input(h.any, "tab size");
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_millis(200));
+    crate::busy_app::next_frame(cx);
+    assert_eq!(state(&h, cx, |e| e.query().to_string()), "tab size");
+}

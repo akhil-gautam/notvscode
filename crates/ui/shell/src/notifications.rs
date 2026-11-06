@@ -687,9 +687,11 @@ impl Workbench {
             return;
         };
         let timer = cx.background_executor().timer(due);
+        let window = self.window;
         self.notif.timer = Some(cx.spawn(async move |this, cx| {
             timer.await;
-            this.update(cx, |wb, cx| wb.purge_toasts(cx)).ok();
+            crate::documents::update_workbench_app(&this, window, cx, |wb, cx| wb.purge_toasts(cx))
+                .await;
         }));
     }
 

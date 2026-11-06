@@ -927,14 +927,20 @@ impl Workbench {
                 let read = cx
                     .background_spawn(async move { read_preview(&reading, &budget) })
                     .await;
+                // A busy app fills the row a frame later.
+                let window = cx.window_handle();
                 match read {
                     Preview::Text(rope) => {
-                        weak.update(cx, |w, cx| w.set_source_text(&path, rope, cx))
-                            .ok();
+                        nv_widgets::busy::update_when_free(window, &weak, cx, |w, cx| {
+                            w.set_source_text(&path, rope, cx)
+                        })
+                        .await;
                     }
                     Preview::TooLarge => {
-                        weak.update(cx, |w, cx| w.set_source_too_large(&path, cx))
-                            .ok();
+                        nv_widgets::busy::update_when_free(window, &weak, cx, |w, cx| {
+                            w.set_source_too_large(&path, cx)
+                        })
+                        .await;
                     }
                     Preview::Unreadable => {}
                 }

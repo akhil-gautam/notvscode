@@ -15,9 +15,9 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    InteractiveText, IntoElement, ListAlignment, ListOffset, ListState, Render, StyledText,
-    Subscription, WeakEntity, Window, deferred, div, list, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, InteractiveText, IntoElement, ListAlignment, ListOffset, ListState, Render,
+    StyledText, Subscription, WeakEntity, Window, deferred, div, list, prelude::*, px,
 };
 use nv_icons::{Icon, icon};
 use nv_settings::{
@@ -384,12 +384,16 @@ impl SettingsEditor {
     ) -> Self {
         let style = input_style(cx);
         let search = cx.new(|cx| TextInput::new(strings::SEARCH_PLACEHOLDER, style, cx));
-        let subscription = cx.subscribe(&search, |ed, input, _: &TextInputEvent, cx| {
-            if !ed.syncing {
-                let text = input.read(cx).text().to_string();
-                ed.search_changed(text, cx);
-            }
-        });
+        let subscription = cx.subscribe_in(
+            &search,
+            window,
+            |ed, input, _: &TextInputEvent, window, cx| {
+                if !ed.syncing {
+                    let text = input.read(cx).text().to_string();
+                    ed.search_changed(text, window.window_handle(), cx);
+                }
+            },
+        );
         let search_focus = search.focus_handle(cx);
         let on_focus = cx.on_focus(&search_focus, window, |ed, _, cx| {
             ed.focus_target = SettingsFocus::Search;
@@ -592,19 +596,20 @@ impl SettingsEditor {
     }
 
     /// The search box changed: apply after the debounce (`SEARCH_DEBOUNCE`).
-    fn search_changed(&mut self, text: String, cx: &mut Context<Self>) {
+    fn search_changed(&mut self, text: String, window: AnyWindowHandle, cx: &mut Context<Self>) {
         self.search_generation += 1;
         let generation = self.search_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(metrics::SEARCH_DEBOUNCE_MS))
                 .await;
-            this.update(cx, |ed, cx| {
+            // A busy app applies the query a frame later.
+            nv_widgets::busy::update_when_free(window, &this, cx, |ed, cx| {
                 if ed.search_generation == generation {
                     ed.apply_query(text, cx);
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }

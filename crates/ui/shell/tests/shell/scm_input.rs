@@ -1900,3 +1900,29 @@ fn a_kept_input_state_goes_with_the_folder(cx: &mut TestAppContext) {
     });
     assert_eq!(kept(&h, cx), 0, "the folder left the workspace");
 }
+
+/// A template read that lands while the app is busy still fills the input, a frame later.
+#[gpui::test]
+fn a_template_read_that_lands_while_the_app_is_busy_still_fills_the_input(cx: &mut TestAppContext) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    h.window
+        .update(cx, |wb, _, _| wb.hold_template_reads_for_test(true))
+        .unwrap();
+    touch_template(&h, "New template\n", 1_000);
+    run(&h, cx, "git.refresh");
+    until(cx, "the held read", |cx| {
+        h.window
+            .update(cx, |wb, _, _| wb.scm_input_template_read_running_for_test())
+            .unwrap()
+    });
+    // The read lands inside an update of the window.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.hold_template_reads_for_test(false);
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    crate::busy_app::next_frame(cx);
+    until(cx, "the new template", |cx| text(&h, cx) == "New template");
+}

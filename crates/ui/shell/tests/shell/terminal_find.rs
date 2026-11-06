@@ -545,3 +545,17 @@ fn a_dense_buffer_keeps_the_current_match_on_its_text(cx: &mut TestAppContext) {
         Some(format!("hit {}", n + 1).as_str())
     );
 }
+
+#[gpui::test]
+fn an_output_refresh_that_finds_the_app_busy_still_searches(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "hit\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "hit");
+    cx.run_until_parked();
+    feed(&h, cx, "hit\r\n");
+    assert_eq!(state(&h, cx).1, 1);
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_millis(250));
+    crate::busy_app::next_frame(cx);
+    assert_eq!(state(&h, cx).1, 2, "searched again once the app was free");
+}

@@ -76,12 +76,13 @@ pub fn use_shell_env(probe: Arc<Probe>, cx: &mut App) {
         }
         if let Some(Err(err)) = probe.result() {
             let text = err.to_string();
-            cx.update(|cx| {
+            nv_widgets::busy::update_app_when_free(cx, |cx| {
                 Workbench::update_active(cx, move |wb, _, cx| {
                     wb.show_error(text);
                     cx.notify();
                 })
-            });
+            })
+            .await;
         }
     })
     .detach();
@@ -965,13 +966,19 @@ impl Workbench {
                     &["Paste", "Paste as one line", "Cancel"],
                     cx,
                 );
+                let (window, view) = (window.window_handle(), view.downgrade());
                 cx.spawn(async move |_, cx| {
                     let text = match answer.await.ok() {
                         Some(0) => ask.text.clone(),
                         Some(1) => ask.as_one_line(),
                         _ => return,
                     };
-                    view.update(cx, |v, cx| v.paste_text(&text, cx));
+                    // The answer lands around AppKit's sheet run loop: a busy app pastes a
+                    // frame later.
+                    nv_widgets::busy::update_when_free(window, &view, cx, |v, cx| {
+                        v.paste_text(&text, cx)
+                    })
+                    .await;
                 })
                 .detach();
             }

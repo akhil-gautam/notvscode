@@ -161,6 +161,18 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Opens the URLs the Dock or Finder hands the app (`on_open_urls`, whose callback runs on
+/// no thread of the app's, so it sends them here) for the rest of the process.
+pub fn serve_urls(urls: async_channel::Receiver<Vec<String>>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Ok(urls) = urls.recv().await {
+            // A busy app opens them a frame later.
+            nv_widgets::busy::update_app_when_free(cx, |cx| open_urls(cx, urls)).await;
+        }
+    })
+    .detach();
+}
+
 /// The Dock or Finder asks the running app to open `urls`: through [`OpenOrigin::DockOrFinder`].
 /// Files go to the window whose folder holds the first, else the last active one (or a new
 /// window when `window.openFilesInNewWindow` says so); a folder follows

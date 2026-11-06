@@ -333,9 +333,10 @@ impl Workbench {
         }
         f.refresh_epoch += 1;
         let epoch = f.refresh_epoch;
+        let window = self.window;
         cx.spawn(async move |wb, cx| {
             cx.background_executor().timer(REFRESH_DELAY).await;
-            wb.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&wb, window, cx, |wb, cx| {
                 if wb
                     .terminal_find(id)
                     .is_some_and(|f| f.visible && f.refresh_epoch == epoch)
@@ -343,7 +344,7 @@ impl Workbench {
                     wb.run_terminal_find(id, Mode::Refresh, cx);
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }

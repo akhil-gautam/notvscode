@@ -313,3 +313,28 @@ fn the_queue_never_holds_more_than_its_bound(cx: &mut TestAppContext) {
     disk_changed(&h, cx, &many);
     assert_eq!(queued(&h, cx), nv_lsp::watch::MAX_QUEUED);
 }
+
+#[gpui::test]
+fn a_watch_batch_that_finds_the_app_busy_is_still_sent(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--register-watch", "**/*.toml"]);
+    let p = h.file("a.rs", "fn a() {}\n");
+    let cargo = h.file("Cargo.toml", "[package]\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the watchers", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let id = wb.active_document().unwrap().id;
+                wb.server_for(id)
+                    .is_some_and(|s| s.server.registrations().watcher_count() > 0)
+            })
+            .unwrap()
+    });
+    disk_changed(&h, cx, std::slice::from_ref(&cargo));
+    assert_eq!(queued(&h, cx), 1);
+    // The debounce ends inside an update of the window.
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_millis(150));
+    crate::busy_app::next_frame(cx);
+    until(cx, "the notification", |cx| !watched(&h, cx).is_empty());
+    assert_eq!(queued(&h, cx), 0);
+}

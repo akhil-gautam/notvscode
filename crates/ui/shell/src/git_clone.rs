@@ -282,14 +282,15 @@ impl Workbench {
             return;
         }
         let executor = cx.background_executor().clone();
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             executor.timer(left).await;
-            this.update(cx, |wb, cx| {
+            crate::documents::update_workbench_app(&this, window, cx, |wb, cx| {
                 wb.notif.model.close(id);
                 wb.pump_notifications(cx);
                 cx.notify();
             })
-            .ok();
+            .await;
         })
         .detach();
     }

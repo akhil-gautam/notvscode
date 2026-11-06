@@ -8,6 +8,7 @@ use nv_workspace::{
     session::{Launch, RestoreSetting, WindowPlan, plan_restore},
 };
 use std::{
+    cell::Cell,
     ffi::OsString,
     path::{Path, PathBuf},
     rc::Rc,
@@ -16,8 +17,9 @@ use std::{
 /// Opens a new window for a plan (the app's own `open_window`).
 pub type OpenWindow = Rc<dyn Fn(&mut App, WindowPlan)>;
 
-/// Keeps the instance (its lock and its listener) for the rest of the process.
-struct Running(#[allow(dead_code)] Instance);
+/// Keeps the instance (its lock and its listener) for the rest of the process, and counts
+/// the requests taken from it (for tests).
+struct Running(#[allow(dead_code)] Instance, Rc<Cell<usize>>);
 
 impl Global for Running {}
 
@@ -28,15 +30,27 @@ pub fn serve(mut instance: Instance, open_window: OpenWindow, cx: &mut App) {
     instance.serve(move |request, reply| {
         let _ = tx.send_blocking((request, reply));
     });
-    cx.set_global(Running(instance));
+    let received = Rc::new(Cell::new(0));
+    cx.set_global(Running(instance, received.clone()));
     cx.spawn(async move |cx| {
         while let Ok((request, reply)) = rx.recv().await {
+            received.set(received.get() + 1);
             let open_window = open_window.clone();
-            cx.update(|cx| open_request(&request, &*open_window, cx));
+            // A busy app opens it a frame later.
+            nv_widgets::busy::update_app_when_free(cx, |cx| {
+                open_request(&request, &*open_window, cx)
+            })
+            .await;
             reply.done();
         }
     })
     .detach();
+}
+
+/// How many later launches' requests this instance has taken from its listener (for tests).
+#[doc(hidden)]
+pub fn requests_received(cx: &App) -> usize {
+    cx.try_global::<Running>().map_or(0, |r| r.1.get())
 }
 
 /// Opens what a later launch asked for, as `code <args>` does with a running instance:

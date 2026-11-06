@@ -550,3 +550,33 @@ fn open_recent_on_a_path_that_is_gone_shows_the_same_dialog(cx: &mut TestAppCont
     assert_eq!(message.as_deref(), Some("Path does not exist"));
     assert!(recent_files(cx).is_empty(), "the entry is dropped");
 }
+
+/// URLs from the Dock that arrive while the app is busy still open, a frame later.
+#[gpui::test]
+fn dock_urls_that_arrive_while_the_app_is_busy_still_open(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "a\n");
+    let (tx, rx) = async_channel::unbounded();
+    cx.update(|cx| nv_shell::open_paths::serve_urls(rx, cx));
+    tx.send_blocking(vec![format!("file://{}", a.display())])
+        .unwrap();
+    // The task takes them inside an update of the window.
+    h.window
+        .update(cx, |_, _, cx| cx.background_executor().run_until_parked())
+        .unwrap();
+    crate::busy_app::next_frame(cx);
+    let open = |cx: &mut TestAppContext| {
+        workbenches(cx).into_iter().any(|w| {
+            w.update(cx, |wb, _, _| {
+                wb.documents.iter().any(|d| d.file_name() == "a.txt")
+            })
+            .unwrap()
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !open(cx) {
+        assert!(std::time::Instant::now() < deadline, "a.txt never opened");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+}

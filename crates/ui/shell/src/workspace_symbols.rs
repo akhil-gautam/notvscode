@@ -290,10 +290,13 @@ impl Workbench {
         self.workspace_symbols.task =
             Some(cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
                 cx.background_executor().timer(TYPING_DELAY).await;
-                let Ok(Some(requests)) = this.update(cx, |wb, _| {
-                    (wb.workspace_symbols.epoch == epoch)
-                        .then(|| wb.workspace_symbol_requests(&query))
-                }) else {
+                let Some(Some(requests)) =
+                    crate::documents::update_workbench_app(&this, window, cx, |wb, _| {
+                        (wb.workspace_symbols.epoch == epoch)
+                            .then(|| wb.workspace_symbol_requests(&query))
+                    })
+                    .await
+                else {
                     return;
                 };
                 let mut found = Vec::new();

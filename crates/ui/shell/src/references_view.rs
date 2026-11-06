@@ -328,6 +328,7 @@ impl Workbench {
             view.select(RefRow::Reference(n));
         }
         cx.notify();
+        let window = self.window;
         for (path, locations) in unopened {
             cx.spawn(async move |this, cx| {
                 let lines = cx
@@ -342,7 +343,7 @@ impl Workbench {
                     })
                     .await;
                 let Some(lines) = lines else { return };
-                this.update(cx, |wb, cx| {
+                crate::documents::update_workbench_app(&this, window, cx, |wb, cx| {
                     let Some(view) = wb.references.as_mut().filter(|v| v.epoch == epoch) else {
                         return;
                     };
@@ -353,7 +354,7 @@ impl Workbench {
                     }
                     cx.notify();
                 })
-                .ok();
+                .await;
             })
             .detach();
         }
