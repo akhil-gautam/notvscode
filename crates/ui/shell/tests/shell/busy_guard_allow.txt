@@ -2,3 +2,6 @@
 # (busy_guard.rs) lets through. One per line: `<crate>/src/<file> | <the trimmed source line> | why`.
 # Every call here must be safe while AppKit's nested run loop has the app borrowed; an entry
 # that matches nothing fails the guard.
+widgets/src/busy.rs | cx.update_window(window, |_, window, cx| update(window, cx)) | the busy primitive itself: try_update_window reports the failed try_borrow as Busy, nothing is lost
+widgets/src/busy.rs | match cx.update_window(nowhere, |_, _, _| ()) { | the busy primitive itself: try_update_app's probe on a window id that never exists
+widgets/src/busy.rs | _ => Ok(cx.update(update)), | the busy primitive itself: runs only after the probe found the app free, on the same thread with no await between

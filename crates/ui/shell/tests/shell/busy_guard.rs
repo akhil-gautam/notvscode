@@ -8,8 +8,12 @@
 //! body those go through the busy helpers (`nv_widgets::busy::*`, the shell's
 //! `update_workbench*`), which wait the busy app out.
 //!
-//! This scans every `crates/ui/*/src` file for those calls inside an `async move` body,
-//! outside the arguments of a busy helper. A justified exception goes in
+//! This scans every `crates/ui/*/src` file for those calls in what runs as a task or with an
+//! async context: async blocks and closures (`move` or not, braced or a bare expression, with
+//! or without a return type), `async fn` bodies, and any `fn` that takes an `AsyncApp` or
+//! `AsyncWindowContext`. Calls are matched across whitespace and line breaks and with a
+//! turbofish. The arguments of a busy helper are not scanned (they run with the app free), but
+//! an async body inside them is, on its own. A justified exception goes in
 //! `busy_guard_allow.txt` (file, the trimmed source line, why); an entry that no longer
 //! matches anything fails too, so the list stays true.
 use std::path::{Path, PathBuf};
@@ -30,27 +34,51 @@ const SAFE: &[&str] = &[
     "update_panel",
 ];
 
-/// The calls that need the app free, as they appear after `cx` or a receiver.
-const FORBIDDEN: &[&str] = &[
-    // `WeakEntity`/`Entity::update` and `read_with` with the task's context: panic.
-    ".update(cx",
-    ".update(&mut cx",
-    ".update(&mut *cx",
-    ".read_with(cx",
-    ".read_with(&cx",
-    ".read_with(&*cx",
-    ".update_entity(",
-    // `AsyncApp::update` and the other borrowing calls on the task's context: panic.
-    "cx.update(",
-    "cx.update_global(",
-    "cx.read_global(",
-    "cx.read_default_global(",
-    "cx.new(",
-    "cx.refresh(",
-    "cx.subscribe(",
-    "cx.open_window(",
-    // `update_in` and `WindowHandle::update`: fail on a busy app, and the work is lost.
-    ".update_in(",
+/// Methods of the task's own context (`cx.<name>(…)`, `AsyncApp` and `AsyncWindowContext` in
+/// the pinned gpui) that borrow the app: they panic while it is busy (`borrow`/`borrow_mut`)
+/// or fail and lose their work (`try_borrow_mut`).
+const CX_METHODS: &[&str] = &[
+    // `AppContext` for both: borrow (panic).
+    "new",
+    "reserve_entity",
+    "insert_entity",
+    "update_entity",
+    "read_entity",
+    "read_window",
+    "read_global",
+    // `AppContext` for both: try_borrow (dropped).
+    "update_window",
+    "with_window",
+    // `AsyncApp`: borrow (panic). `update` is also `AsyncWindowContext::update` (dropped).
+    "update",
+    "refresh",
+    "subscribe",
+    "open_window",
+    "has_global",
+    "try_read_global",
+    "read_default_global",
+    "update_global",
+    // `AsyncApp::on_drop`: its deferred `entity.update(&mut cx, …)` panics when dropped busy.
+    "on_drop",
+    // `AsyncWindowContext` and its `VisualContext`: try_borrow (dropped).
+    "update_root",
+    "on_next_frame",
+    "prompt",
+    "new_window_entity",
+    "update_window_entity",
+    "replace_root_view",
+    "focus",
+];
+
+/// Methods of entities and window handles whose first argument is the task's context
+/// (`this.update(cx, …)`): generic over `AppContext`, so they borrow through it.
+const HANDLE_METHODS: &[&str] = &[
+    "update",
+    "update_in",
+    "read_with",
+    "root",
+    "entity",
+    "write",
 ];
 
 /// The source with comments, string and char literals blanked (offsets kept).
@@ -116,52 +144,8 @@ fn strip(src: &str) -> Vec<u8> {
     out
 }
 
-/// The index of the bracket that closes the one at `open`.
-fn close_of(s: &[u8], open: usize) -> usize {
-    let (o, c) = (s[open], if s[open] == b'(' { b')' } else { b'}' });
-    let mut depth = 0usize;
-    for (k, &ch) in s.iter().enumerate().skip(open) {
-        if ch == o {
-            depth += 1;
-        } else if ch == c {
-            depth -= 1;
-            if depth == 0 {
-                return k;
-            }
-        }
-    }
-    s.len() - 1
-}
-
 fn is_ident(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
-}
-
-/// The `{` that opens each `async move` body (`async move {` or `async move |…| {`).
-fn async_bodies(s: &[u8]) -> Vec<usize> {
-    let mut found = Vec::new();
-    let mut i = 0;
-    while let Some(p) = find(s, b"async", i) {
-        i = p + 5;
-        if p > 0 && is_ident(s[p - 1]) || s.get(p + 5).is_some_and(|&c| is_ident(c)) {
-            continue;
-        }
-        let mut k = skip_ws(s, p + 5);
-        if !s[k..].starts_with(b"move") || s.get(k + 4).is_some_and(|&c| is_ident(c)) {
-            continue;
-        }
-        k = skip_ws(s, k + 4);
-        if s.get(k) == Some(&b'|') {
-            match s[k + 1..].iter().position(|&c| c == b'|') {
-                Some(q) => k = skip_ws(s, k + 1 + q + 1),
-                None => continue,
-            }
-        }
-        if s.get(k) == Some(&b'{') {
-            found.push(k);
-        }
-    }
-    found
 }
 
 fn skip_ws(s: &[u8], mut k: usize) -> usize {
@@ -171,60 +155,276 @@ fn skip_ws(s: &[u8], mut k: usize) -> usize {
     k
 }
 
-fn find(s: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    (from..s.len().saturating_sub(needle.len() - 1)).find(|&k| s[k..].starts_with(needle))
+/// The identifier that starts at `k`, if any.
+fn ident_at(s: &[u8], k: usize) -> Option<&[u8]> {
+    let len = s[k.min(s.len())..]
+        .iter()
+        .take_while(|&&c| is_ident(c))
+        .count();
+    (len > 0 && !s[k].is_ascii_digit()).then(|| &s[k..k + len])
 }
 
-/// Every forbidden call in an async body outside a busy helper: (line, trimmed line).
-fn findings(src: &str) -> Vec<(usize, String)> {
-    let s = strip(src);
-    let lines: Vec<&str> = src.lines().collect();
-    let mut out: Vec<(usize, String)> = Vec::new();
-    for open in async_bodies(&s) {
-        let close = close_of(&s, open);
-        let mut body = s[open..=close].to_vec();
-        // The helpers' arguments.
-        for name in SAFE {
-            let mut k = 0;
-            while let Some(p) = find(&body, name.as_bytes(), k) {
-                k = p + name.len();
-                if p > 0 && is_ident(body[p - 1]) || body.get(k).is_some_and(|&c| is_ident(c)) {
-                    continue;
+/// Whether `word` is at `k` as a whole identifier.
+fn word_at(s: &[u8], k: usize, word: &str) -> bool {
+    (k == 0 || !is_ident(s[k - 1])) && ident_at(s, k) == Some(word.as_bytes())
+}
+
+/// The index of the bracket that closes the one at `open`.
+fn close_of(s: &[u8], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, &ch) in s.iter().enumerate().skip(open) {
+        match ch {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return k;
                 }
-                let q = skip_ws(&body, k);
-                if body.get(q) != Some(&b'(') {
-                    continue;
+            }
+            _ => {}
+        }
+    }
+    s.len() - 1
+}
+
+/// Where an expression that starts at `k` ends (exclusive): at a `,` or `;` outside brackets,
+/// or at the bracket that closes the one around it.
+fn expression_end(s: &[u8], k: usize) -> usize {
+    let mut depth = 0usize;
+    for (j, &ch) in s.iter().enumerate().skip(k) {
+        match ch {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth == 0 => return j,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' | b';' if depth == 0 => return j,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// After `(` or `<` at `k`: the index past the matching `>` of a `::<…>` turbofish (a `->`
+/// inside is not a closer).
+fn turbofish_end(s: &[u8], k: usize) -> usize {
+    let mut depth = 0usize;
+    let mut j = k;
+    while j < s.len() {
+        match s[j] {
+            b'<' => depth += 1,
+            b'>' if j > 0 && s[j - 1] == b'-' => {}
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return j + 1;
                 }
-                let end = close_of(&body, q);
-                for c in &mut body[q..=end] {
-                    if *c != b'\n' {
-                        *c = b' ';
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    s.len()
+}
+
+/// If a call's argument list follows the name that ends at `k` (after optional whitespace
+/// and an optional `::<…>`), the index of its `(`.
+fn call_paren(s: &[u8], k: usize) -> Option<usize> {
+    let mut j = skip_ws(s, k);
+    if s[j..].starts_with(b"::") {
+        j = skip_ws(s, j + 2);
+        if s.get(j) != Some(&b'<') {
+            return None;
+        }
+        j = skip_ws(s, turbofish_end(s, j));
+    }
+    (s.get(j) == Some(&b'(')).then_some(j)
+}
+
+/// The bodies that run as a task, or with an async context: `(start, end)` of what is
+/// scanned, inclusive of its brackets.
+///
+/// - every async block and closure (`async {`, `async move {`, `async |…|`, `async move |…|`,
+///   with a `-> T` return type or none, braced or a bare expression);
+/// - every `async fn` body;
+/// - the body of any other `fn` whose signature takes an `AsyncApp` or `AsyncWindowContext`.
+fn scopes(s: &[u8]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    for k in 0..s.len() {
+        if word_at(s, k, "async") {
+            let mut j = skip_ws(s, k + 5);
+            if word_at(s, j, "fn") {
+                if let Some(body) = fn_body(s, j) {
+                    found.push((body, close_of(s, body)));
+                }
+                continue;
+            }
+            if word_at(s, j, "move") {
+                j = skip_ws(s, j + 4);
+            }
+            if s.get(j) == Some(&b'|') {
+                match s[j + 1..].iter().position(|&c| c == b'|') {
+                    Some(q) => j = skip_ws(s, j + 1 + q + 1),
+                    None => continue,
+                }
+                if s[j..].starts_with(b"->") {
+                    match s[j..].iter().position(|&c| c == b'{') {
+                        Some(q) => j += q,
+                        None => continue,
                     }
                 }
             }
-        }
-        // Nested async bodies are scanned on their own.
-        for nested in async_bodies(&body).into_iter().filter(|&p| p > 0) {
-            let end = close_of(&body, nested);
-            for c in &mut body[nested..=end] {
-                if *c != b'\n' {
-                    *c = b' ';
-                }
+            if s.get(j) == Some(&b'{') {
+                found.push((j, close_of(s, j)));
+            } else if j > k + 5 {
+                // A closure's bare expression.
+                found.push((j, expression_end(s, j).saturating_sub(1).max(j)));
+            }
+        } else if word_at(s, k, "fn")
+            && !preceded_by_async(s, k)
+            && let Some(body) = fn_body(s, k)
+        {
+            let signature = &s[k..body];
+            let takes = |name: &str| {
+                signature
+                    .windows(name.len())
+                    .enumerate()
+                    .any(|(p, w)| w == name.as_bytes() && word_at(signature, p, name))
+            };
+            if takes("AsyncApp") || takes("AsyncWindowContext") {
+                found.push((body, close_of(s, body)));
             }
         }
-        for pattern in FORBIDDEN {
-            let mut k = 0;
-            while let Some(p) = find(&body, pattern.as_bytes(), k) {
-                k = p + 1;
-                // `cx.update(` and the like must be the task's own `cx`, not `foo_cx.`.
-                if pattern.starts_with("cx.") && p > 0 && is_ident(body[p - 1]) {
-                    continue;
-                }
-                let line = s[..open + p].iter().filter(|&&c| c == b'\n').count() + 1;
-                let text = lines[line - 1].trim().to_string();
-                if !out.iter().any(|(l, _)| *l == line) {
-                    out.push((line, text));
-                }
+    }
+    found
+}
+
+fn preceded_by_async(s: &[u8], k: usize) -> bool {
+    let mut j = k;
+    while j > 0 && s[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    j >= 5 && word_at(s, j - 5, "async")
+}
+
+/// The `{` of the body of the `fn` at `k`, or `None` for a declaration without one.
+fn fn_body(s: &[u8], k: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (j, &ch) in s.iter().enumerate().skip(k) {
+        match ch {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'{' if depth == 0 => return Some(j),
+            b';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The argument lists of the busy helpers' calls: `(call start, open paren, close paren)`.
+fn helper_args(s: &[u8]) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for name in SAFE {
+        for k in 0..s.len() {
+            if word_at(s, k, name)
+                && let Some(open) = call_paren(s, k + name.len())
+            {
+                out.push((k, open, close_of(s, open)));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the argument list that opens at `open` starts with the task's context: `cx`,
+/// `&cx`, `&mut cx`, `&*cx`, `&mut *cx`.
+fn first_arg_is_cx(s: &[u8], open: usize) -> bool {
+    let mut j = skip_ws(s, open + 1);
+    if s.get(j) == Some(&b'&') {
+        j = skip_ws(s, j + 1);
+        if word_at(s, j, "mut") {
+            j = skip_ws(s, j + 3);
+        }
+    }
+    if s.get(j) == Some(&b'*') {
+        j = skip_ws(s, j + 1);
+    }
+    if !word_at(s, j, "cx") {
+        return false;
+    }
+    matches!(s.get(skip_ws(s, j + 2)), Some(b',' | b')'))
+}
+
+/// The calls in `body` (blanked outside what the scope itself runs) that borrow the app
+/// through the task's context: the offset of each method name.
+fn forbidden_calls(body: &[u8]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for dot in 0..body.len() {
+        if body[dot] != b'.' || body.get(dot + 1) == Some(&b'.') || dot > 0 && body[dot - 1] == b'.'
+        {
+            continue;
+        }
+        let name_at = skip_ws(body, dot + 1);
+        let Some(name) = ident_at(body, name_at) else {
+            continue;
+        };
+        let name = std::str::from_utf8(name).unwrap();
+        let Some(open) = call_paren(body, name_at + name.len()) else {
+            continue;
+        };
+        // The receiver: the identifier just before the dot.
+        let mut r = dot;
+        while r > 0 && body[r - 1].is_ascii_whitespace() {
+            r -= 1;
+        }
+        let receiver_is_cx = r >= 2
+            && &body[r - 2..r] == b"cx"
+            && (r == 2 || !is_ident(body[r - 3]) && body[r - 3] != b'.');
+        if receiver_is_cx && CX_METHODS.contains(&name)
+            || HANDLE_METHODS.contains(&name) && first_arg_is_cx(body, open)
+        {
+            out.push(name_at);
+        }
+    }
+    out
+}
+
+/// Every app-borrowing call in a task body outside a busy helper: (line, trimmed line).
+fn findings(src: &str) -> Vec<(usize, String)> {
+    let s = strip(src);
+    let lines: Vec<&str> = src.lines().collect();
+    let scopes = scopes(&s);
+    let helpers = helper_args(&s);
+    // Blanks `from..to` of `body`, keeping line breaks.
+    let blank = |body: &mut [u8], from: usize, to: usize| {
+        for c in &mut body[from..to] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    };
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for &(start, end) in &scopes {
+        let mut body = s.clone();
+        // Only this scope ...
+        blank(&mut body, 0, start);
+        let len = body.len();
+        blank(&mut body, (end + 1).min(len), len);
+        // ... without the arguments of the helpers called in it ...
+        for &(call, open, close) in &helpers {
+            if call >= start && call <= end {
+                blank(&mut body, open, close + 1);
+            }
+        }
+        // ... and without the scopes nested in it, which are scanned on their own.
+        for &(s2, e2) in &scopes {
+            if s2 > start && e2 <= end {
+                blank(&mut body, s2, e2 + 1);
+            }
+        }
+        for at in forbidden_calls(&body) {
+            let line = s[..at].iter().filter(|&&c| c == b'\n').count() + 1;
+            if !out.iter().any(|(l, _)| *l == line) {
+                out.push((line, lines[line - 1].trim().to_string()));
             }
         }
     }
@@ -339,4 +539,154 @@ fn f() {
 "#;
     let lines: Vec<usize> = findings(src).into_iter().map(|(l, _)| l).collect();
     assert_eq!(lines, [4, 5, 6, 7]);
+}
+
+/// The lines `findings` reports in `src`.
+fn found(src: &str) -> Vec<usize> {
+    findings(src).into_iter().map(|(l, _)| l).collect()
+}
+
+#[test]
+fn the_guard_scans_an_async_fn_body() {
+    let src = "
+async fn later(this: WeakEntity<W>, cx: &mut AsyncApp) {
+    timer.await;
+    this.update(cx, |_, _| ()).ok();
+}
+";
+    assert_eq!(found(src), [4]);
+}
+
+#[test]
+fn the_guard_scans_a_sync_fn_that_takes_an_async_context() {
+    let src = "
+fn now(window: AnyWindowHandle, cx: &mut AsyncWindowContext) -> bool {
+    cx.update_window(window, |_, _, _| ()).is_ok()
+}
+fn other(cx: &mut App) {
+    cx.update_window(window, |_, _, _| ());
+}
+";
+    assert_eq!(found(src), [3]);
+}
+
+#[test]
+fn the_guard_scans_a_brace_less_async_closure() {
+    let src = "
+fn f() {
+    cx.spawn(async move |this, cx| this.update(cx, |_, _| ()))
+        .detach();
+    cx.update(|_| ());
+}
+";
+    assert_eq!(found(src), [3]);
+}
+
+#[test]
+fn the_guard_scans_an_async_closure_with_a_return_type() {
+    let src = "
+fn f() {
+    cx.spawn(async move |this, cx| -> anyhow::Result<()> {
+        this.update(cx, |_, _| ())?;
+        Ok(())
+    })
+    .detach();
+}
+";
+    assert_eq!(found(src), [4]);
+}
+
+#[test]
+fn the_guard_scans_async_bodies_without_move() {
+    let src = "
+fn f() {
+    cx.spawn(async |cx| {
+        cx.update(|_| ());
+    })
+    .detach();
+    let task = async {
+        view.read_with(cx, |_, _| ())
+    };
+}
+";
+    assert_eq!(found(src), [4, 8]);
+}
+
+#[test]
+fn the_guard_finds_calls_split_over_lines_and_turbofish() {
+    let src = "
+fn f() {
+    cx.spawn(async move |this, cx| {
+        this.update(
+            cx,
+            |_, _| (),
+        )
+        .ok();
+        cx . update_global :: < G , _ > (|_, _| ());
+        cx.read_global::<G, _>(|_, _| ());
+    })
+    .detach();
+}
+";
+    assert_eq!(found(src), [4, 9, 10]);
+}
+
+#[test]
+fn the_guard_finds_every_borrowing_async_context_call() {
+    let calls = [
+        "cx.has_global::<G>()",
+        "cx.try_read_global::<G, _>(|_, _| ())",
+        "cx.read_default_global::<G, _>(|_, _| ())",
+        "cx.read_entity(&e, |_, _| ())",
+        "cx.read_window(&w, |_, _| ())",
+        "cx.update_window(w, |_, _, _| ())",
+        "cx.with_window(id, |_, _| ())",
+        "cx.update_root(|_, _, _| ())",
+        "cx.on_next_frame(|_, _| ())",
+        "cx.prompt(level, msg, None, &[], )",
+        "cx.reserve_entity::<T>()",
+        "cx.insert_entity(r, |_| T)",
+        "cx.update_entity(&e, |_, _| ())",
+        "cx.new(|_| T)",
+        "cx.refresh()",
+        "cx.subscribe(&e, |_, _, _| ())",
+        "cx.open_window(opts, |_, _| v)",
+        "cx.on_drop(&weak, |_, _| ())",
+        "cx.new_window_entity(|_, _| T)",
+        "cx.update_window_entity(&e, |_, _, _| ())",
+        "cx.replace_root_view(|_, _| v)",
+        "cx.focus(&view)",
+        "handle.read_with(cx, |_, _| ())",
+        "handle.root(cx)",
+        "handle.entity(cx)",
+        "handle.update_in(cx, |_, _, _| ())",
+        "entity.write(cx, value)",
+    ];
+    for call in calls {
+        let src =
+            format!("fn f() {{\n    cx.spawn(async move |cx| {{\n        {call};\n    }});\n}}\n");
+        assert_eq!(found(&src), [3], "{call}");
+    }
+}
+
+/// Passes only because the helpers' arguments are masked: the same call is found outside
+/// the helper and not inside it (where `cx` is the `&mut App` of a free app), while an async
+/// body inside a helper's closure (which runs later, not in the helper) is scanned again.
+#[test]
+fn the_guard_masks_exactly_the_busy_helpers_arguments() {
+    let src = "
+fn f() {
+    cx.spawn(async move |this, cx| {
+        busy::update_app_when_free(cx, |cx| cx.read_entity(&e, |_, _| ())).await;
+        update_workbench_app(&this, window, cx, |wb, cx| {
+            wb.update(cx, |_, _| ());
+            cx.spawn(async move |cx| cx.read_entity(&e, |_, _| ())).detach();
+        })
+        .await;
+        cx.read_entity(&e, |_, _| ());
+    })
+    .detach();
+}
+";
+    assert_eq!(found(src), [7, 10]);
 }
