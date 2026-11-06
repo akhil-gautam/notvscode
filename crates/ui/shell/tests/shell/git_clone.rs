@@ -545,23 +545,29 @@ fn the_cancel_command_cancels_a_clone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_second_clone_while_one_runs_is_refused(cx: &mut TestAppContext) {
+fn a_second_clone_while_one_runs_waits_its_turn(cx: &mut TestAppContext) {
     let h = setup(cx);
     let root = scratch();
     let parent = root.path().join("clones");
     std::fs::create_dir(&parent).unwrap();
+    let origin = bare_origin(root.path());
     let server = stalled_server();
     begin_clone(&h, cx, &server.url, &parent);
-    begin_clone(&h, cx, "/nowhere.git", &parent);
-    assert!(
-        notifications(&h, cx)
-            .iter()
-            .any(|m| m == "A git operation is already running."),
-        "{:?}",
+    // FW-4: no refusal (the extension has none): it runs once the first one ends.
+    begin_clone(&h, cx, &origin.display().to_string(), &parent);
+    assert_eq!(
+        notifications(&h, cx).len(),
+        1,
+        "only the first clone's progress: {:?}",
         notifications(&h, cx)
     );
     cancel_and_finish(&h, cx);
     server.closed.recv_timeout(Duration::from_secs(10)).unwrap();
+    cx.run_until_parked();
+    assert!(
+        parent.join("origin").join(".git").exists(),
+        "the second clone ran"
+    );
 }
 
 #[gpui::test]

@@ -370,6 +370,17 @@ impl Repository {
     /// asked about a rebased branch ([`maybe_rebased`](Self::maybe_rebased)) and read the
     /// settings.
     pub fn sync(&self, o: &SyncOptions, p: &mut Progress) -> Result<SyncOutcome, ScmError> {
+        self.sync_with(o, p, || {})
+    }
+
+    /// [`sync`](Self::sync), calling `pulled` when the fetch and pull phase is over (before
+    /// the push): `_sync`'s cancellable notification wraps only that phase (GE 542076).
+    pub fn sync_with(
+        &self,
+        o: &SyncOptions,
+        p: &mut Progress,
+        pulled: impl FnOnce(),
+    ) -> Result<SyncOutcome, ScmError> {
         let git = Self::version();
         self.auto_stashed(o.auto_stash, git, p, |p| {
             let info = self.branch_info()?;
@@ -402,6 +413,7 @@ impl Repository {
                 // Stashed around the whole sync already, so not again.
                 outcome.pulled = self.pull_unstashed(&pull, git, p)?;
             }
+            pulled();
             if let Some(name) = &remote
                 && self
                     .remotes()?

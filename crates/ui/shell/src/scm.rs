@@ -73,6 +73,10 @@ pub struct Scm {
     pub(crate) question: Option<crate::git_remote::Question>,
     /// The network operation in flight (one at a time).
     pub(crate) remote_op: Option<crate::git_remote::RemoteOp>,
+    /// Network operations asked while `remote_op` runs, in order (C3 M-5).
+    pub(crate) queued_remote: std::collections::VecDeque<crate::git_remote::QueuedRemote>,
+    /// Clones asked while `clone_op` runs, in order: (url, parent, recursive).
+    pub(crate) queued_clones: std::collections::VecDeque<(String, PathBuf, bool)>,
     /// The clone in flight (one at a time); it has no repository, so it is not a remote op.
     pub(crate) clone_op: Option<crate::git_clone::CloneOp>,
     /// The checked-out branch and its upstream, and the remotes, from the last refresh (the
@@ -268,6 +272,7 @@ impl Workbench {
     /// must not reach the next repository).
     fn forget_repository_state(&mut self) {
         self.scm.queued_ops.clear();
+        self.scm.queued_remote.clear();
         self.scm.system_config = None;
     }
 

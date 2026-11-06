@@ -941,40 +941,70 @@ fn an_authentication_failure_offers_the_terminal(cx: &mut TestAppContext) {
 
 // ---- one at a time, and cancel ----
 
+fn hold_remote(h: &Harness, cx: &mut TestAppContext, held: Option<(RemoteKind, bool)>) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.hold_remote_op_for_test(held, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn progress_shown(h: &Harness, cx: &mut TestAppContext) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.scm_progress_shown())
+        .unwrap()
+}
+
+/// FW-4 (C3 M-5): an operation asked while another runs waits its turn (the extension's
+/// operations do not refuse), and the view's progress shows for it at once.
 #[gpui::test]
-fn a_second_operation_is_refused_while_one_runs(cx: &mut TestAppContext) {
+fn a_pull_asked_during_a_silent_fetch_runs_after_it(cx: &mut TestAppContext) {
     let h = setup(cx);
     let root = scratch();
     with_origin(&h, cx, root.path());
-    h.window
-        .update(cx, |wb, window, cx| {
-            wb.run_remote(
-                RemoteKind::Fetch,
-                "Fetching",
-                |repo, p| repo.fetch(&Default::default(), p),
-                |_, _, _, _| {},
-                window,
-                cx,
-            );
-            assert!(wb.remote_running());
-            wb.run_remote(
-                RemoteKind::Pull,
-                "Pulling",
-                |repo, p| repo.fetch(&Default::default(), p),
-                |_, _, _, _| {},
-                window,
-                cx,
-            );
-        })
-        .unwrap();
+    // An autofetch runs: silent, so no progress.
+    hold_remote(&h, cx, Some((RemoteKind::Fetch, true)));
+    assert!(!progress_shown(&h, cx));
+    run(&h, cx, "git.pull");
     assert!(
-        notifications(&h, cx)
-            .iter()
-            .any(|m| m == "A git operation is already running."),
+        notifications(&h, cx).is_empty(),
         "{:?}",
         notifications(&h, cx)
     );
-    cx.run_until_parked();
+    assert!(progress_shown(&h, cx), "the pull's progress");
+    assert!(!log_has(&h, cx, "git pull"), "not yet");
+    hold_remote(&h, cx, None);
+    until(&h, cx, "the pull", |h, cx| log_has(h, cx, "git pull"));
+    until(&h, cx, "the pull's end", |h, cx| {
+        !h.window.update(cx, |wb, _, _| wb.remote_running()).unwrap()
+    });
+    assert!(!progress_shown(&h, cx));
+}
+
+/// FW-4: the throttle: a repeat of an operation that already waits is that one.
+#[gpui::test]
+fn fetches_asked_during_a_fetch_run_once_after_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    let fetches = |h: &Harness, cx: &mut TestAppContext| {
+        git_log(h, cx)
+            .iter()
+            .filter(|l| l.contains("git fetch"))
+            .count()
+    };
+    hold_remote(&h, cx, Some((RemoteKind::Fetch, false)));
+    run(&h, cx, "git.fetch");
+    run(&h, cx, "git.fetch");
+    assert!(notifications(&h, cx).is_empty());
+    assert_eq!(fetches(&h, cx), 0);
+    hold_remote(&h, cx, None);
+    until(&h, cx, "the fetch", |h, cx| fetches(h, cx) == 1);
+    until(&h, cx, "the fetch's end", |h, cx| {
+        !h.window.update(cx, |wb, _, _| wb.remote_running()).unwrap()
+    });
+    assert_eq!(fetches(&h, cx), 1, "one fetch for the two asked");
 }
 
 #[gpui::test]
@@ -1255,9 +1285,9 @@ fn sync_with_support_cancellation_shows_the_cancellable_notification(cx: &mut Te
                 window,
                 cx,
             );
-            wb.remote_progress_tick(cx);
         })
         .unwrap();
+    // C2 N-3: at once, not after a delay.
     let shown: Vec<(String, Vec<String>)> = h
         .window
         .update(cx, |wb, _, _| {

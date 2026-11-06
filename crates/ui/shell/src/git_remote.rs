@@ -18,7 +18,7 @@ use crate::{
     scm::{ScmStatus, register},
     workbench::Workbench,
 };
-use gpui::{Context, Global, PromptLevel, Task, Window};
+use gpui::{Context, Global, PromptLevel, Window};
 use nv_command::Registry;
 use nv_keymap::WhenExpr;
 use nv_output::{ChannelId, LogLevel};
@@ -35,7 +35,6 @@ use regex::Regex;
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, OnceLock},
-    time::Duration,
 };
 
 /// The bundle's strings, verbatim.
@@ -68,7 +67,6 @@ pub mod strings {
     pub const PUSHED: &str = "Successfully pushed.";
     pub const SYNC_CANCELLABLE: &str =
         "Syncing. Cancelling may cause serious damages to the repository";
-    pub const ALREADY_RUNNING: &str = "A git operation is already running.";
     pub const ALWAYS_PULL: &str = "Always Pull";
     pub const PULL: &str = "Pull";
     pub const DONT_PULL: &str = "Don't Pull";
@@ -118,10 +116,6 @@ const REPLACE_TAGS_WHEN_PULL: &str = "git.replaceTagsWhenPull";
 /// notification).
 pub const CANCEL_COMMAND: &str = "nv.git.cancelRemoteOperation";
 
-/// How long an operation runs before [`Workbench::remote_progress_tick`] decides whether the
-/// sync notification shows (it only does for a sync with `git.supportCancellation` on).
-pub const PROGRESS_DELAY: Duration = Duration::from_millis(500);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteKind {
     Fetch,
@@ -141,10 +135,21 @@ pub struct RemoteOp {
     /// An autofetch (`{ silent: true }`): the Source Control view shows no progress for it.
     pub silent: bool,
     notification: Option<NotificationId>,
-    /// The first tick has decided whether a notification shows.
+    /// [`Workbench::remote_progress_tick`] has decided whether a notification shows.
     notice_decided: bool,
-    _ticker: Option<Task<()>>,
 }
+
+/// A remote operation asked while another runs (C3 M-5): it runs when the ones before it
+/// have ended, as the extension's operations do (they never refuse).
+pub(crate) struct QueuedRemote {
+    silent: bool,
+    /// The extension's `@throttle` method it is (`fetchDefault`, `pull`, `sync`, ...): a
+    /// repeat of a waiting one is that one.
+    throttle: Option<&'static str>,
+    run: StartRemote,
+}
+
+type StartRemote = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
 
 /// A window that goes with an operation running cancels it: git and its children are killed
 /// (the operation's process group), so nothing outlives the window.
@@ -479,7 +484,9 @@ impl Workbench {
     /// Whether the Source Control view shows its progress bar (`withProgress` with
     /// `ProgressLocation.SourceControl`): a network operation or a checkout or commit runs.
     pub fn scm_progress_shown(&self) -> bool {
-        self.scm.remote_op.as_ref().is_some_and(|op| !op.silent) || self.scm.local_op.is_some()
+        self.scm.remote_op.as_ref().is_some_and(|op| !op.silent)
+            || self.scm.queued_remote.iter().any(|q| !q.silent)
+            || self.scm.local_op.is_some()
     }
 
     /// `operationInProgress`: the repository runs an operation (`!operations.isIdle()`).
@@ -496,6 +503,34 @@ impl Workbench {
         } else {
             self.scm.writes = self.scm.writes.saturating_sub(1);
         }
+    }
+
+    /// Hold a remote operation open without git behind it (`Some((kind, silent))`), or end
+    /// the held one (`None`), for a test that asks a command while one runs.
+    #[doc(hidden)]
+    pub fn hold_remote_op_for_test(
+        &mut self,
+        held: Option<(RemoteKind, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match held {
+            Some((kind, silent)) => {
+                self.scm.remote_op = Some(RemoteOp {
+                    kind,
+                    title: String::new(),
+                    cancel: CancelToken::new(),
+                    silent,
+                    notification: None,
+                    notice_decided: true,
+                })
+            }
+            None => {
+                self.end_remote_op();
+                self.run_queued_remote_ops(window, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Whether a network operation is running.
@@ -518,46 +553,69 @@ impl Workbench {
         }
     }
 
-    /// Run a network operation on the background executor, one at a time per window; a second
-    /// one is refused. `done` gets the result unless it was cancelled; a status refresh follows.
+    /// Run a network operation on the background executor, one at a time per window; one
+    /// asked while another runs waits its turn (FIFO). `throttle` names the extension's
+    /// `@throttle` method it is, if any: a repeat of a waiting one is dropped. `done` gets the
+    /// result unless it was cancelled; a status refresh follows.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_remote_result<T: Send + 'static>(
         &mut self,
         kind: RemoteKind,
         title: String,
+        throttle: Option<&'static str>,
         op: impl FnOnce(&Repository, &mut Progress) -> Result<T, ScmError> + Send + 'static,
         done: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
         + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_remote_op(kind, title, false, op, done, window, cx);
+        self.start_remote_op(kind, title, false, throttle, op, done, window, cx);
     }
 
     /// [`run_remote_result`](Self::run_remote_result); `silent` is the extension's
-    /// `{ silent: true }` (autofetch): no progress in the view and no refusal message, the
-    /// caller waits for the running operation instead.
+    /// `{ silent: true }` (autofetch): no progress in the view (the autofetch loop waits for
+    /// a running operation instead of queueing).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_remote_op<T: Send + 'static>(
         &mut self,
         kind: RemoteKind,
         title: String,
         silent: bool,
+        throttle: Option<&'static str>,
         op: impl FnOnce(&Repository, &mut Progress) -> Result<T, ScmError> + Send + 'static,
         done: impl FnOnce(&mut Workbench, Result<T, ScmError>, &mut Window, &mut Context<Workbench>)
         + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.git_allowed() {
+        if !self.git_allowed() || self.scm.repository().is_none() {
+            return;
+        }
+        if self.scm.remote_op.is_some() {
+            // The throttle (GE 455300): a repeat of a waiting call is that call.
+            if throttle.is_some()
+                && self
+                    .scm
+                    .queued_remote
+                    .iter()
+                    .any(|q| q.throttle == throttle)
+            {
+                return;
+            }
+            self.scm.queued_remote.push_back(QueuedRemote {
+                silent,
+                throttle,
+                run: Box::new(move |wb, window, cx| {
+                    wb.start_remote_op(kind, title, silent, throttle, op, done, window, cx)
+                }),
+            });
+            // A waiting operation shows the view's progress at once.
+            cx.notify();
             return;
         }
         let Some(repo) = self.scm.repository().cloned() else {
             return;
         };
-        if self.scm.remote_op.is_some() {
-            self.notify_warning(strings::ALREADY_RUNNING, cx);
-            return;
-        }
         let cancel = CancelToken::new();
         let scope = self.git_log_scope();
         let progress_cancel = cancel.clone();
@@ -572,14 +630,6 @@ impl Workbench {
                 op(&repo, &mut progress)
             })
         });
-        let ticker = cx.spawn_in(window, async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            executor.timer(PROGRESS_DELAY).await;
-            update_workbench(&this, cx, |wb, _, cx| {
-                wb.remote_progress_tick(cx);
-            })
-            .await;
-        });
         self.scm.remote_op = Some(RemoteOp {
             kind,
             title,
@@ -587,8 +637,9 @@ impl Workbench {
             silent,
             notification: None,
             notice_decided: false,
-            _ticker: Some(ticker),
         });
+        // C2 N-3: the sync's cancellable notification shows at once (GE 542076).
+        self.remote_progress_tick(cx);
         // The Source Control view's progress bar starts.
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -603,11 +654,24 @@ impl Workbench {
                     wb.autofetch_first_good_operation(window, cx);
                 }
                 wb.refresh_scm(window, cx);
+                // `done` may have started the next phase of its own operation (a sync's
+                // pull and push): that one goes first.
+                wb.run_queued_remote_ops(window, cx);
                 cx.notify();
             })
             .await;
         })
         .detach();
+    }
+
+    /// The next waiting remote operations, now that none runs. An entry that starts nothing
+    /// (the repository went, trust was lost) leaves the next one its turn.
+    fn run_queued_remote_ops(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.scm.remote_op.is_none()
+            && let Some(next) = self.scm.queued_remote.pop_front()
+        {
+            (next.run)(self, window, cx);
+        }
     }
 
     /// [`run_remote_result`](Self::run_remote_result) with an error shown the way the
@@ -621,9 +685,25 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_remote_throttled(None, kind, title, op, done, window, cx)
+    }
+
+    /// [`run_remote`](Self::run_remote) for an extension method with `@throttle`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_remote_throttled<T: Send + 'static>(
+        &mut self,
+        throttle: Option<&'static str>,
+        kind: RemoteKind,
+        title: &str,
+        op: impl FnOnce(&Repository, &mut Progress) -> Result<T, ScmError> + Send + 'static,
+        done: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.run_remote_result(
             kind,
             title.to_string(),
+            throttle,
             op,
             move |wb, result, window, cx| match result {
                 Ok(value) => done(wb, value, window, cx),
@@ -634,7 +714,8 @@ impl Workbench {
         );
     }
 
-    /// Decide, once, whether the operation shows a notification. VS Code shows an operation's
+    /// Decide, once, when the operation starts, whether it shows a notification (C2 N-3: at
+    /// once, not after a delay). VS Code shows an operation's
     /// progress in the Source Control view and on the spinning sync item, and raises a
     /// notification only for a sync with `git.supportCancellation` on ("Syncing. Cancelling
     /// may cause serious damages to the repository", with Cancel; `_sync`, bundle offset
@@ -678,6 +759,21 @@ impl Workbench {
             cx.notify();
         }
         changed
+    }
+
+    /// The sync's pull phase is over: its cancellable notification goes (the push that
+    /// follows is not cancellable).
+    fn end_sync_notice(&mut self, cx: &mut Context<Self>) {
+        let Some(op) = self.scm.remote_op.as_mut() else {
+            return;
+        };
+        if op.kind == RemoteKind::Sync
+            && let Some(id) = op.notification.take()
+        {
+            self.notif.model.close(id);
+            self.notif.dirty = true;
+            cx.notify();
+        }
     }
 
     fn end_remote_op(&mut self) {
@@ -889,7 +985,7 @@ impl Workbench {
             RemoteChoice::FetchAll => self.run_fetch(None, true, false, window, cx),
             RemoteChoice::PullRemote(remote) => self.pick_pull_branch(remote, window, cx),
             RemoteChoice::PullBranch { remote, branch } => {
-                self.start_pull(false, Some(remote), Some(branch), None, window, cx)
+                self.start_pull(None, false, Some(remote), Some(branch), None, window, cx)
             }
             RemoteChoice::PushTo {
                 remote,
@@ -924,8 +1020,16 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // `fetchDefault`, `fetchPrune` and `fetchAll` are throttled; `fetch(remote)` is not.
+        let throttle = match (&remote, all, prune) {
+            (None, false, false) => Some("fetchDefault"),
+            (None, false, true) => Some("fetchPrune"),
+            (None, true, _) => Some("fetchAll"),
+            (Some(_), ..) => None,
+        };
         let prune = prune || self.git_settings().prune_on_fetch;
-        self.run_remote(
+        self.run_remote_throttled(
+            throttle,
             RemoteKind::Fetch,
             "Fetching",
             move |repo, p| {
@@ -1010,7 +1114,16 @@ impl Workbench {
                 (Some(_), Some(up)) => (Some(up.remote.clone()), Some(up.name.clone())),
                 _ => (None, None),
             };
-            wb.start_pull(rebase, remote, branch, view.branch.name, window, cx);
+            let throttle = Some(if rebase { "pullWithRebase" } else { "pull" });
+            wb.start_pull(
+                throttle,
+                rebase,
+                remote,
+                branch,
+                view.branch.name,
+                window,
+                cx,
+            );
         });
     }
 
@@ -1085,8 +1198,10 @@ impl Workbench {
 
     /// `Repository.pullFrom`: `fetch --all` when `git.fetchOnPull`, the question about a
     /// branch that looks rebased, then the pull.
+    #[allow(clippy::too_many_arguments)]
     fn start_pull(
         &mut self,
+        throttle: Option<&'static str>,
         rebase: bool,
         remote: Option<String>,
         branch: Option<String>,
@@ -1100,7 +1215,8 @@ impl Workbench {
             settings.prune_on_fetch,
             settings.ignore_rebase_warning,
         );
-        self.run_remote(
+        self.run_remote_throttled(
+            throttle,
             RemoteKind::Pull,
             "Pulling",
             move |repo, p| {
@@ -1257,6 +1373,7 @@ impl Workbench {
         self.run_remote_result(
             RemoteKind::Pull,
             "Pulling".into(),
+            None,
             move |repo, p| {
                 repo.pull(
                     &PullOptions {
@@ -1547,6 +1664,8 @@ impl Workbench {
         self.run_remote_result(
             RemoteKind::Push,
             "Pushing".into(),
+            // `push` is throttled; `pushTo` and the others are not.
+            Some("push"),
             move |repo, p| repo.push(&options, p),
             move |wb, result, window, cx| match result {
                 Ok(()) => {
@@ -1719,7 +1838,8 @@ impl Workbench {
             settings.prune_on_fetch,
             settings.ignore_rebase_warning,
         );
-        self.run_remote(
+        self.run_remote_throttled(
+            Some("sync"),
             RemoteKind::Sync,
             "Syncing",
             move |repo, p| {
@@ -1781,10 +1901,26 @@ impl Workbench {
             skip_pull,
         };
         let retry = (options.clone(), remote);
+        // C2 N-3: the cancellable notification wraps the pull phase only (GE 542076).
+        let (pulled_tx, pulled) = futures::channel::oneshot::channel::<()>();
+        cx.spawn_in(window, async move |this, cx| {
+            // Sent from the operation's thread when its pull is over; dropped unsent when it
+            // never got that far, and then the operation's end closes the notification. The
+            // operation ends after this wake-up, so the notification closed is its own.
+            if pulled.await.is_ok() {
+                update_workbench(&this, cx, |wb, _, cx| wb.end_sync_notice(cx)).await;
+            }
+        })
+        .detach();
         self.run_remote_result(
             RemoteKind::Sync,
             "Syncing".into(),
-            move |repo, p| repo.sync(&options, p),
+            None,
+            move |repo, p| {
+                repo.sync_with(&options, p, move || {
+                    let _ = pulled_tx.send(());
+                })
+            },
             move |wb, result, window, cx| match result {
                 Ok(_) => {}
                 Err(err) if err.code() == Some(GitErrorCode::TagConflict) => {

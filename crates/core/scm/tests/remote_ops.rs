@@ -303,6 +303,27 @@ fn sync_pulls_then_pushes() {
     assert!(a.root.join("b.txt").exists());
 }
 
+/// C2 N-3: the pull phase's end is reported before the push starts.
+#[test]
+fn sync_reports_the_end_of_the_pull_before_the_push() {
+    let (bare, a) = origin_and_repo();
+    other_pushes(bare.path(), "b.txt", "b\n");
+    a.write("l.txt", "l\n");
+    a.commit_all("local");
+    let before = git(bare.path(), &["rev-parse", "main"]);
+    let mut seen = None;
+    let (outcome, _) = run(|p| {
+        open(&a).sync_with(&SyncOptions::default(), p, || {
+            seen = Some((
+                a.root.join("b.txt").exists(),
+                git(bare.path(), &["rev-parse", "main"]),
+            ))
+        })
+    });
+    assert!(outcome.unwrap().pushed);
+    assert_eq!(seen, Some((true, before)), "pulled, not yet pushed");
+}
+
 #[test]
 fn sync_with_nothing_ahead_does_not_push() {
     let (bare, a) = origin_and_repo();

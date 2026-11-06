@@ -693,6 +693,7 @@ impl Workbench {
         self.run_remote_result(
             RemoteKind::DeleteRef,
             "Reading tags".into(),
+            None,
             move |repo, p| repo.remote_tags(&name, p),
             move |wb, result, window, cx| match result {
                 Ok(tags) => {

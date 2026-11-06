@@ -11,9 +11,7 @@
 //! and "Yes" remember the answer; "Ask Me Later" does not).
 //!
 //! Deviations: a setting of `false` still asks (as the bundle does) but "No" writes nothing; a
-//! changed period applies after the wait in progress; the period is at least one second; a
-//! manual remote operation that starts while a silent fetch runs is refused with "A git
-//! operation is already running.".
+//! changed period applies after the wait in progress; the period is at least one second.
 use crate::{documents::update_workbench, git_remote::RemoteKind, workbench::Workbench};
 use gpui::{Context, Task, Window};
 use nv_scm::{Autofetch, FetchOptions, GitErrorCode};
@@ -132,6 +130,8 @@ impl Workbench {
             RemoteKind::Fetch,
             "Fetching".to_string(),
             true,
+            // `fetchDefault({silent: true})` (or `fetchAll`); it never waits in the queue.
+            Some(if all { "fetchAll" } else { "fetchDefault" }),
             move |repo, p| {
                 repo.fetch(
                     &FetchOptions {

@@ -156,7 +156,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.scm.clone_op.is_some() {
-            self.notify_warning(remote_strings::ALREADY_RUNNING, cx);
+            // It waits its turn (the extension refuses nothing; see FW-4).
+            self.scm.queued_clones.push_back((url, parent, recursive));
             return;
         }
         let cancel = CancelToken::new();
@@ -229,6 +230,9 @@ impl Workbench {
                     // The user cancelled: nothing to say.
                     Err(ScmError::Cancelled { .. }) => {}
                     Err(err) => wb.present_git_error(err, window, cx),
+                }
+                if let Some((url, parent, recursive)) = wb.scm.queued_clones.pop_front() {
+                    wb.start_clone(url, parent, recursive, window, cx);
                 }
             })
             .await;
