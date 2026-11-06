@@ -79,6 +79,15 @@ pub struct Storage {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub git_autofetch_informed: bool,
+    /// The git extension's `confirmBranchPublish` (its `globalState`, read with default
+    /// true): `Some(false)` after the publish question's "OK, Don't Ask Again" (GE 675761).
+    /// Read leniently: anything but a boolean is unset.
+    #[serde(
+        rename = "confirmBranchPublish",
+        deserialize_with = "lenient_opt_bool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub git_confirm_branch_publish: Option<bool>,
     /// View state VS Code keeps in WORKSPACE-scope storage as JSON text under a key (the
     /// Outline's `outline/state`, the Explorer panes' collapsed flags), by folder. Read
     /// leniently: an entry that is not text is dropped.
@@ -143,6 +152,13 @@ fn lenient_session<'de, D: serde::Deserializer<'de>>(
 fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_bool().unwrap_or(false))
+}
+
+fn lenient_opt_bool<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool())
 }
 
 /// The string values of an object; anything else is empty.

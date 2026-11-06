@@ -18,7 +18,7 @@ use crate::{
     scm::{ScmStatus, register},
     workbench::Workbench,
 };
-use gpui::{Context, Global, PromptLevel, Window};
+use gpui::{Context, PromptLevel, Window};
 use nv_command::Registry;
 use nv_keymap::WhenExpr;
 use nv_output::{ChannelId, LogLevel};
@@ -175,14 +175,6 @@ const DISMISSED: usize = 2;
 
 /// The commands the question's buttons run, by button index.
 const ANSWER_COMMANDS: [&str; 3] = ["nv.git.answer.0", "nv.git.answer.1", "nv.git.answer.2"];
-
-/// What the app remembers across windows (VS Code's extension `globalState`).
-#[derive(Default)]
-struct GitGlobalState {
-    /// "OK, Don't Ask Again" of the publish question.
-    publish_confirmed_off: bool,
-}
-impl Global for GitGlobalState {}
 
 // ---- the error table ----
 
@@ -1685,7 +1677,11 @@ impl Workbench {
 
     /// A push of a branch without a remote branch: the question, then the publish flow.
     fn offer_publish(&mut self, branch: String, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.default_global::<GitGlobalState>().publish_confirmed_off {
+        // `globalState.get("confirmBranchPublish", true)`.
+        let confirm = crate::folder::storage(cx)
+            .and_then(|s| s.git_confirm_branch_publish)
+            .unwrap_or(true);
+        if !confirm {
             return self.git_publish(window, cx);
         }
         self.ask(
@@ -1696,7 +1692,9 @@ impl Workbench {
             cx,
             |wb, ix, window, cx| {
                 if ix == 1 {
-                    cx.default_global::<GitGlobalState>().publish_confirmed_off = true;
+                    crate::folder::update_storage(cx, |s| {
+                        s.git_confirm_branch_publish = Some(false)
+                    });
                 }
                 if ix <= 1 {
                     wb.git_publish(window, cx);

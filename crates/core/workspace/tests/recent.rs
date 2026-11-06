@@ -118,3 +118,28 @@ fn editor_history_does_not_outlive_the_recent_folders() {
     );
     assert!(s.editor_history_folders() <= MAX_RECENT + 1);
 }
+
+/// FW-11: the git extension's `confirmBranchPublish` round-trips under its own key, and only
+/// a boolean counts.
+#[test]
+fn confirm_branch_publish_is_kept_under_the_extension_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("storage.json");
+    let mut s = Storage::default();
+    s.git_confirm_branch_publish = Some(false);
+    s.save(&path).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"confirmBranchPublish\": false")
+    );
+    assert_eq!(Storage::load(&path), s);
+    std::fs::write(&path, r#"{"confirmBranchPublish": "no"}"#).unwrap();
+    assert_eq!(Storage::load(&path).git_confirm_branch_publish, None);
+    assert!(
+        !Storage::default()
+            .to_json()
+            .unwrap()
+            .contains("confirmBranchPublish")
+    );
+}

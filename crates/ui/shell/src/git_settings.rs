@@ -62,15 +62,14 @@ impl Workbench {
     }
 
     /// Hand the settings that act on every git process to the process-wide code: the askpass
-    /// and editor environment (`git.useIntegratedAskPass`, `git.useEditorAsCommitInput`) and
-    /// `git.commandsToLog` for the process-wide Git log. Called whenever the settings are
-    /// applied.
+    /// and editor environment (`git.useIntegratedAskPass`, `git.useEditorAsCommitInput`).
+    /// Called whenever the settings are applied. (`git.commandsToLog` is per window: each
+    /// window's git calls carry it in their log scope, `git_log_scope`.)
     pub(crate) fn apply_git_settings(&self) {
         let settings = self.git_settings();
         nv_git::askpass::set_enabled(
             settings.use_integrated_ask_pass,
             settings.use_editor_as_commit_input,
         );
-        nv_scm::set_commands_to_log(settings.commands_to_log);
     }
 }

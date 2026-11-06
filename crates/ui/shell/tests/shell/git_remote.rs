@@ -704,6 +704,97 @@ fn push_of_a_branch_without_an_upstream_offers_to_publish(cx: &mut TestAppContex
     });
 }
 
+/// Read `storage.json` from `path`, keeping the harness folder trusted.
+fn load_trusted_storage(h: &Harness, cx: &mut TestAppContext, path: &Path) {
+    let (p, trusted) = (path.to_path_buf(), h.dir.clone());
+    cx.update(|cx| {
+        nv_shell::load_storage(cx, p);
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&[trusted], true)
+        });
+    });
+}
+
+/// FW-11 (C2 M-12, NF-1): "OK, Don't Ask Again" of the publish question is the extension's
+/// `globalState` `confirmBranchPublish` (GE 675761): kept in storage, so a later push of
+/// another unpublished branch publishes without asking, in this session and the next.
+#[gpui::test]
+fn publish_dont_ask_again_is_stored_and_holds_for_the_next_branch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let storage = root.path().join("storage.json");
+    load_trusted_storage(&h, cx, &storage);
+    let bare = with_origin(&h, cx, root.path());
+    git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.push");
+    until(&h, cx, "the offer", |_, cx| cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("OK, Don't Ask Again");
+    until(&h, cx, "published", |_, _| {
+        git(&bare, &["branch", "--list", "topic"]).contains("topic")
+    });
+    until(&h, cx, "stored", |_, _| {
+        std::fs::read_to_string(&storage)
+            .is_ok_and(|t| t.contains("\"confirmBranchPublish\": false"))
+    });
+    git(&h.dir, &["checkout", "-q", "-b", "topic2"]);
+    run(&h, cx, "git.push");
+    until(&h, cx, "published without asking", |_, _| {
+        git(&bare, &["branch", "--list", "topic2"]).contains("topic2")
+    });
+    assert!(cx.pending_prompt().is_none());
+}
+
+/// FW-11: a session that starts with `confirmBranchPublish` false in storage does not ask.
+#[gpui::test]
+fn a_stored_publish_answer_holds_in_a_new_session(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let storage = root.path().join("storage.json");
+    std::fs::write(&storage, r#"{"confirmBranchPublish": false}"#).unwrap();
+    load_trusted_storage(&h, cx, &storage);
+    let bare = with_origin(&h, cx, root.path());
+    git(&h.dir, &["checkout", "-q", "-b", "topic"]);
+    open_folder(&h, cx, &h.dir);
+    run(&h, cx, "git.push");
+    until(&h, cx, "published without asking", |_, _| {
+        git(&bare, &["branch", "--list", "topic"]).contains("topic")
+    });
+    assert!(cx.pending_prompt().is_none());
+}
+
+/// FW-11 (C2 M-12): `git.commandsToLog` end to end: the named commands' stdout follows their
+/// line in Output > Git; the others' does not.
+#[gpui::test]
+fn commands_to_log_puts_their_output_in_the_git_channel(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{"git.commandsToLog": ["symbolic-ref"]}"#).unwrap();
+    let s = settings.clone();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, s));
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    run(&h, cx, "git.refresh");
+    let log = git_log(&h, cx);
+    let after = |command: &str| {
+        log.iter()
+            .position(|l| l.contains(command))
+            .map(|i| log.get(i + 1).cloned().unwrap_or_default())
+    };
+    // `symbolic-ref --short HEAD` prints the branch.
+    assert!(
+        after("> git symbolic-ref").is_some_and(|l| l.ends_with("] main")),
+        "{log:#?}"
+    );
+    // `rev-parse` is not in the list: its stdout (the root) is not logged.
+    let root_name = h.dir.file_name().unwrap().to_string_lossy().to_string();
+    assert!(
+        !log.iter()
+            .any(|l| !l.contains("> git") && l.contains(&root_name)),
+        "{log:#?}"
+    );
+}
+
 #[gpui::test]
 fn sync_confirms_once_and_pulls_then_pushes(cx: &mut TestAppContext) {
     let h = setup(cx);
