@@ -6,6 +6,7 @@ mod activity_bar;
 mod brackets;
 mod breadcrumbs;
 mod busy_app;
+mod busy_guard;
 mod centered_layout;
 mod chat;
 mod chat_documents;

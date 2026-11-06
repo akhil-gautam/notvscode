@@ -1,0 +1,4 @@
+# Updates from a task (an `async move` body in crates/ui/*/src) that the busy guard
+# (busy_guard.rs) lets through. One per line: `<crate>/src/<file> | <the trimmed source line> | why`.
+# Every call here must be safe while AppKit's nested run loop has the app borrowed; an entry
+# that matches nothing fails the guard.
