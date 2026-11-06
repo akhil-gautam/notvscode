@@ -98,12 +98,8 @@ fn main() {
             });
             nv_shell::instance::serve(instance, open, cx);
         }
-        cx.spawn(async move |cx| {
-            while let Ok(urls) = urls_rx.recv().await {
-                cx.update(|cx| nv_shell::open_paths::open_urls(cx, urls));
-            }
-        })
-        .detach();
+        // Opened a frame later when they arrive while the app is busy (a nested run loop).
+        nv_shell::open_paths::serve_urls(urls_rx, cx);
         // Every way out ends here, the OS's too (Dock > Quit, logout, restart), which reach no
         // shutdown of the windows: their unsaved text is backed up and the session kept.
         cx.on_app_quit(|cx| {
