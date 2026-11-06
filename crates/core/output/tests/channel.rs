@@ -368,3 +368,33 @@ fn a_continued_line_stays_cut_and_bounded() {
     hub.append_text(&id, b"fresh\n");
     assert_eq!(texts(&hub, &id), ["fresh"]);
 }
+
+/// FW-6 (C1 N-1): a log line keeps no slack from formatting. Lines of 2^k + 1 bytes are the
+/// worst case for a doubling buffer; each is held at (about) its length, and the channel's
+/// real memory stays within the bound's small multiple.
+#[test]
+fn log_lines_hold_their_length_not_formattings_slack() {
+    let (mut hub, id) = hub_with("log");
+    // "2024-01-01 00:00:00.000 [info] " is 31 bytes.
+    let prefix = nv_output::format_log_line_at(0, 0, LogLevel::Info, "").len();
+    for k in 5..14 {
+        let message = "m".repeat((1usize << k) + 1 - prefix);
+        for _ in 0..(MAX_CHANNEL_BYTES >> k) {
+            hub.append_log(&id, LogLevel::Info, &message, 0);
+        }
+        let ch = hub.get(&id).unwrap();
+        for line in ch.lines() {
+            let len = line.text.len();
+            assert!(
+                line.text.capacity() <= len + len / 8,
+                "a {len}-byte line holds {}",
+                line.text.capacity()
+            );
+        }
+        assert!(
+            ch.heap_bytes() <= 2 * MAX_CHANNEL_BYTES,
+            "{}",
+            ch.heap_bytes()
+        );
+    }
+}

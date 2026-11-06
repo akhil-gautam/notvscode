@@ -1,5 +1,6 @@
 //! The log channel's line: `YYYY-MM-DD HH:MM:SS.mmm [level] message`, in local time.
 use crate::LogLevel;
+use std::fmt::Write;
 
 /// The shape of a log line, pinned here in one place. VS Code formats it in the log channel's
 /// model (main process), not in wb.js; compare with a real "Git" channel before shipping and
@@ -39,13 +40,18 @@ pub fn format_log_line_at(
     let days = secs.div_euclid(86_400);
     let tod = secs.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{ms:03} [{}] {message}",
+    // Sized exactly (C1 N-1): the line is kept as it is, and `format!`'s doubling would leave
+    // up to its length again unused. "YYYY-MM-DD HH:MM:SS.mmm [" is 25 bytes, "] " 2.
+    let tag = level.tag();
+    let mut line = String::with_capacity(27 + tag.len() + message.len());
+    let _ = write!(
+        line,
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{ms:03} [{tag}] {message}",
         tod / 3600,
         tod % 3600 / 60,
         tod % 60,
-        level.tag()
-    )
+    );
+    line
 }
 
 /// Days since 1970-01-01 to (year, month, day), proleptic Gregorian (Hinnant's algorithm).
