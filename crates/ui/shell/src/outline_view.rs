@@ -865,11 +865,12 @@ impl Workbench {
             let timer = cx.background_executor().timer(OPEN_DELAY);
             cx.spawn_in(window, async move |this, cx| {
                 timer.await;
-                let _ = this.update_in(cx, |wb, window, cx| {
+                crate::documents::update_workbench(&this, cx, |wb, window, cx| {
                     if wb.outline.open_epoch == epoch {
                         wb.outline_reveal(&path, false, window, cx);
                     }
-                });
+                })
+                .await;
             })
             .detach();
         }

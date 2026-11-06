@@ -910,3 +910,55 @@ fn a_second_untrusted_files_request_shares_the_dialog(cx: &mut TestAppContext) {
         [OpenFilesTrust::NewWindow, OpenFilesTrust::NewWindow]
     );
 }
+
+/// B-3: an untrusted-files answer that lands while the app is busy still completes the
+/// request, so a later open asks again instead of waiting forever.
+#[gpui::test]
+fn an_untrusted_files_answer_that_finds_the_app_busy_still_completes(cx: &mut TestAppContext) {
+    let (h, env) = window(cx, "{}");
+    git::open_folder(&h, cx, &h.dir);
+    let loose = untrusted_file(&env);
+    let ask = |h: &Harness, cx: &mut TestAppContext| {
+        let answers: Rc<RefCell<Vec<OpenFilesTrust>>> = Rc::default();
+        let paths = vec![loose.clone()];
+        let task = h
+            .window
+            .update(cx, |wb, window, cx| {
+                wb.request_open_files_trust(paths, window, cx)
+            })
+            .unwrap();
+        let out = answers.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                let answer = task.await;
+                out.borrow_mut().push(answer);
+            })
+            .detach()
+        });
+        cx.run_until_parked();
+        answers
+    };
+    let first = ask(&h, cx);
+    assert!(dialog_open(&h, cx));
+    // The answer is sent when the key's update flushes, and reaches its task inside an
+    // update of the window.
+    for key in ["tab", "enter"] {
+        h.any
+            .update(cx, |_, window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            })
+            .unwrap();
+    }
+    h.any
+        .update(cx, |_, _, cx| cx.background_executor().run_until_parked())
+        .unwrap();
+    crate::busy_app::next_frame(cx);
+    assert_eq!(*first.borrow(), [OpenFilesTrust::NewWindow]);
+    let second = ask(&h, cx);
+    assert!(
+        dialog_open(&h, cx),
+        "a new dialog, not a wait behind the old one"
+    );
+    press(&h, cx, "tab enter");
+    assert_eq!(*second.borrow(), [OpenFilesTrust::NewWindow]);
+}

@@ -639,3 +639,55 @@ fn application_scope_keys_are_refused_in_the_workspace_file(cx: &mut TestAppCont
     );
     let _ = Path::new("");
 }
+
+/// B-3: a write whose settings.json is dirty in another window has that window save it
+/// first; a busy app delays the save, it does not drop the change.
+#[gpui::test]
+fn a_save_in_another_window_that_finds_the_app_busy_still_writes(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = user_settings(cx, &h, "{\n}\n");
+    let other = cx
+        .update(|cx| nv_shell::window::open_new_window(cx, None))
+        .unwrap();
+    cx.run_until_parked();
+    let p = path.clone();
+    other
+        .update(cx, |wb, window, cx| wb.open_path(p, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    other
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "// unsaved\n".into(),
+                    }])
+                    .unwrap()
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // The write's task asks the other window to save while the app is busy.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.write_setting(
+                Scope::User,
+                &Change::Set("editor.tabSize".into(), json!(2)),
+                DirtyPolicy::Save,
+                window,
+                cx,
+            )
+            .unwrap();
+            cx.background_executor().run_until_parked();
+        })
+        .unwrap();
+    crate::busy_app::next_frame(cx);
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after.starts_with("// unsaved\n") && after.contains("\"editor.tabSize\": 2"),
+        "{after}"
+    );
+}

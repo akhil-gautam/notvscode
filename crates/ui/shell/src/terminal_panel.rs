@@ -1049,9 +1049,10 @@ impl Workbench {
                     cx,
                 )
                 .ok();
+                // In the same update: a separate one could find the app busy and be dropped.
+                cx.open_url(&url);
             })
             .await;
-            let _ = cx.update(|_, cx| cx.open_url(&url));
         })
         .detach();
     }

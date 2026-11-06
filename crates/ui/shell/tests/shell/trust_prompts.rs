@@ -478,3 +478,83 @@ fn a_folder_name_cannot_break_out_of_the_code_span() {
     assert_eq!(detail("/a/b\n\n# heading"), "`/a/b  # heading`");
     assert!(!startup_dialog_spec(Path::new("/a/b\nc"), "x").details[2].contains('\n'));
 }
+
+/// Presses `keys`, then lets the dialog's answer reach its waiting task inside an update of
+/// the window (the answer lands in AppKit's sheet and animation run loops, while the app is
+/// borrowed), then lets a frame pass.
+fn press_while_busy(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    for key in keys.split(' ') {
+        // The answer is sent when this update's effects flush; nothing runs it yet.
+        h.any
+            .update(cx, |_, window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            })
+            .unwrap();
+    }
+    h.any
+        .update(cx, |_, _, cx| cx.background_executor().run_until_parked())
+        .unwrap();
+    crate::busy_app::next_frame(cx);
+}
+
+/// B-3: a trust answer that lands while the app is busy still finishes the request, so the
+/// waiters are answered and a later request gets a dialog of its own.
+#[gpui::test]
+fn a_workspace_trust_answer_that_finds_the_app_busy_still_finishes(cx: &mut TestAppContext) {
+    let d = Dirs::new();
+    let (h, _) = untrusted(cx, &d);
+    let slot = request(&h, cx, TrustRequest::default());
+    assert!(dialog_open(&h, cx));
+    press_while_busy(&h, cx, "escape");
+    assert_eq!(*slot.borrow(), Some(false), "the waiter was answered");
+    let again = request(&h, cx, TrustRequest::default());
+    assert!(
+        dialog_open(&h, cx),
+        "a new dialog, not a queue behind the old one"
+    );
+    press(&h, cx, "enter");
+    assert_eq!(*again.borrow(), Some(true));
+}
+
+#[gpui::test]
+fn a_resource_trust_answer_that_finds_the_app_busy_still_finishes(cx: &mut TestAppContext) {
+    let d = Dirs::new();
+    let (h, _) = untrusted(cx, &d);
+    let other = d.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let path = other.clone();
+    let task = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.request_resource_trust(path, None, window, cx)
+        })
+        .unwrap();
+    let slot = watch(cx, task);
+    assert!(dialog_open(&h, cx));
+    press_while_busy(&h, cx, "enter");
+    assert_eq!(*slot.borrow(), Some(true));
+    assert!(
+        Storage::load(&d.storage_path())
+            .workspace_trust
+            .is_path_trusted(&other)
+    );
+}
+
+#[gpui::test]
+fn a_startup_trust_answer_that_finds_the_app_busy_still_finishes(cx: &mut TestAppContext) {
+    let d = Dirs::new();
+    let (h, ws) = untrusted(cx, &d);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.show_startup_trust_dialog(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    press_while_busy(&h, cx, "enter");
+    assert!(trusted(&h, cx));
+    assert!(
+        Storage::load(&d.storage_path())
+            .workspace_trust
+            .is_path_trusted(&ws)
+    );
+}

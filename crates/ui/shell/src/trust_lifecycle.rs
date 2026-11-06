@@ -157,10 +157,10 @@ impl Workbench {
             let answer = self.show_dialog(open_files_dialog_spec(empty_window), window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let answer = answer.await;
-                this.update_in(cx, |wb, window, cx| {
+                crate::documents::update_workbench(&this, cx, |wb, window, cx| {
                     wb.complete_open_files_trust(&answer, window, cx)
                 })
-                .ok();
+                .await;
             })
             .detach();
         }

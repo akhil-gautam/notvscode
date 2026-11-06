@@ -532,3 +532,14 @@ fn a_document_remembers_what_was_folded_when_it_is_shown_again(cx: &mut TestAppC
     h.open(cx, &a);
     fake::until(cx, "folded rows again", |cx| names(&h, cx).len() == 2);
 }
+
+/// B-3: a single click whose reveal finds the app busy still moves the cursor, a frame later.
+#[gpui::test]
+fn a_single_click_whose_reveal_finds_the_app_busy_still_moves_the_cursor(cx: &mut TestAppContext) {
+    let h = open_outline(cx);
+    let start = TEXT.find("gamma").unwrap();
+    h.click(cx, "outline-label-2");
+    crate::busy_app::elapse_while_busy(&h, cx, std::time::Duration::from_millis(200));
+    crate::busy_app::next_frame(cx);
+    assert_eq!(selection(&h, cx), start..start);
+}

@@ -55,6 +55,8 @@ pub(crate) struct WindowState {
     pub quitting: bool,
     /// View state waiting for its file's text.
     pending_views: Vec<PendingView>,
+    /// How many scheduled saves have run (for tests).
+    saves_run: usize,
 }
 
 struct PendingView {
@@ -70,6 +72,7 @@ impl WindowState {
             save_scheduled: false,
             quitting: false,
             pending_views: Vec::new(),
+            saves_run: 0,
         }
     }
 }
@@ -620,16 +623,22 @@ impl Workbench {
         let handle = self.window;
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            if let Some(handle) = handle.downcast::<Workbench>() {
-                handle
-                    .update(cx, |wb, window, cx| {
-                        wb.session.save_scheduled = false;
-                        wb.save_session_entry(window, cx);
-                    })
-                    .ok();
-            }
+            // Not dropped when the app is busy: `save_scheduled` would stay set and no later
+            // change would be saved.
+            crate::documents::update_window_workbench(handle, cx, |wb, window, cx| {
+                wb.session.save_scheduled = false;
+                wb.session.saves_run += 1;
+                wb.save_session_entry(window, cx);
+            })
+            .await;
         })
         .detach();
+    }
+
+    /// How many of the saves [`Self::note_session_dirty`] schedules have run (for tests).
+    #[doc(hidden)]
+    pub fn session_saves_for_test(&self) -> usize {
+        self.session.saves_run
     }
 
     /// Write this window's entry (or take it out, when there is nothing to remember).

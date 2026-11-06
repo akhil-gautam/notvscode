@@ -981,10 +981,11 @@ impl Workbench {
                 let answer = answer.await;
                 let kind = request_outcome(&req, &answer);
                 // The window may be gone: the waiters are dropped with it and read "false".
-                this.update_in(cx, |wb, window, cx| {
+                // A busy app finishes it a frame later; dropped, the waiters would wait for good.
+                crate::documents::update_workbench(&this, cx, |wb, window, cx| {
                     wb.finish_workspace_request(kind, window, cx)
                 })
-                .ok();
+                .await;
             })
             .detach();
         }
@@ -1030,10 +1031,10 @@ impl Workbench {
                 self.show_dialog(resource_dialog_spec(&path, message.as_deref()), window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let answer = answer.await;
-                this.update_in(cx, |wb, window, cx| {
+                crate::documents::update_workbench(&this, cx, |wb, window, cx| {
                     wb.finish_resource_request(path, answer.button == Some(0), window, cx)
                 })
-                .ok();
+                .await;
             })
             .detach();
         }
@@ -1077,10 +1078,10 @@ impl Workbench {
         let answer = self.show_dialog(startup_dialog_spec(&folder, strings::APP_NAME), window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
-            this.update_in(cx, |wb, window, cx| {
+            crate::documents::update_workbench(&this, cx, |wb, window, cx| {
                 wb.finish_startup_dialog(&folder, &answer, window, cx)
             })
-            .ok();
+            .await;
         })
         .detach();
     }

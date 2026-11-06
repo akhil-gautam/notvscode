@@ -3203,6 +3203,21 @@ pub(crate) async fn update_workbench_app<R>(
     nv_widgets::busy::update_when_free(window, this, cx, update).await
 }
 
+/// [`update_workbench`] for the workbench of `window`, from a task that has only that
+/// window's handle (another window's save, a timer started without a window context).
+pub(crate) async fn update_window_workbench<R>(
+    window: gpui::AnyWindowHandle,
+    cx: &mut gpui::AsyncApp,
+    update: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
+) -> Option<R> {
+    nv_widgets::busy::update_window_when_free(window, cx, |window, cx| {
+        let wb = window.root::<Workbench>().flatten()?;
+        Some(wb.update(cx, |wb, cx| update(wb, window, cx)))
+    })
+    .await
+    .flatten()
+}
+
 impl Workbench {
     /// [`Self::busy_update_probe_for_test`] for [`update_workbench`] (a task with its own
     /// window: the revert, the scroll timer, loads and writes).

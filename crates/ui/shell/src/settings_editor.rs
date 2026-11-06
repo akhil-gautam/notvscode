@@ -871,12 +871,16 @@ impl SettingsEditor {
             cx.background_executor()
                 .timer(Duration::from_millis(metrics::SLOW_UPDATE_DEBOUNCE_MS))
                 .await;
-            this.update_in(cx, |ed, window, cx| {
-                if ed.edit_generation == generation {
-                    ed.write_to(scope, folder, Change::Set(key, value), window, cx);
-                }
+            // A busy app writes it a frame later; it is never dropped.
+            let window = cx.window_handle();
+            nv_widgets::busy::update_window_when_free(window, cx, |window, cx| {
+                this.update(cx, |ed, cx| {
+                    if ed.edit_generation == generation {
+                        ed.write_to(scope, folder, Change::Set(key, value), window, cx);
+                    }
+                })
             })
-            .ok();
+            .await;
         })
         .detach();
         cx.notify();

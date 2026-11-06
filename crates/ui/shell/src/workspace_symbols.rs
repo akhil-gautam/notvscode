@@ -364,14 +364,15 @@ impl Workbench {
                     None
                 }
             };
-            let _ = this.update_in(cx, |wb, window, cx| match range {
+            crate::documents::update_workbench(&this, cx, |wb, window, cx| match range {
                 // `Range.collapseToStart`.
                 Some(r) => {
                     let at = lsp::Range::new(r.start, r.start);
                     wb.reveal_lsp_range(path, at, true, window, cx);
                 }
                 None => wb.open_path(path, window, cx),
-            });
+            })
+            .await;
         }));
     }
 

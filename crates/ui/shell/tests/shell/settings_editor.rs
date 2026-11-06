@@ -1270,3 +1270,27 @@ fn a_search_debounce_that_finds_the_app_busy_still_filters(cx: &mut TestAppConte
     crate::busy_app::next_frame(cx);
     assert_eq!(state(&h, cx, |e| e.query().to_string()), "tab size");
 }
+
+/// B-3: the debounced write of a typed value is not lost to a busy app.
+#[gpui::test]
+fn a_typed_value_whose_write_finds_the_app_busy_is_still_written(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = user_settings(cx, &h, FILE);
+    open(&h, cx);
+    query(&h, cx, "@id:editor.fontSize");
+    h.bounds(cx, "settings-tree");
+    let input = state(&h, cx, |e| e.setting_input("editor.fontSize")).expect("the input is drawn");
+    h.window
+        .update(cx, |_, _, cx| {
+            input.update(cx, |i, cx| i.set_text("20", cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    crate::busy_app::elapse_while_busy(&h, cx, Duration::from_millis(1001));
+    crate::busy_app::next_frame(cx);
+    assert!(
+        read(&path).contains("\"editor.fontSize\": 20"),
+        "{}",
+        read(&path)
+    );
+}

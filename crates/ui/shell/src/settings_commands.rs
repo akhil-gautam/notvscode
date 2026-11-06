@@ -529,12 +529,15 @@ impl Workbench {
                             (Some(saved), _) => saved,
                             // Saved by the window that has it open.
                             (None, Some(owner)) => {
-                                let save = owner.update(cx, |wb, window, cx| {
-                                    wb.save_document(id, false, window, cx)
-                                });
+                                let save = crate::documents::update_window_workbench(
+                                    owner.into(),
+                                    cx,
+                                    |wb, window, cx| wb.save_document(id, false, window, cx),
+                                )
+                                .await;
                                 match save {
-                                    Ok(saved) => saved,
-                                    Err(_) => return,
+                                    Some(saved) => saved,
+                                    None => return,
                                 }
                             }
                             (None, None) => return,

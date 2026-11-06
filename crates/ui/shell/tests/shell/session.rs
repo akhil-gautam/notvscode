@@ -1167,3 +1167,29 @@ fn an_old_layout_session_changes_no_size_or_position(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(before, after);
 }
+
+/// B-3: a session save that finds the app busy runs a frame later, and later changes are
+/// saved again (a dropped save left `save_scheduled` set: nothing was saved after it).
+#[gpui::test]
+fn a_session_save_that_finds_the_app_busy_runs_and_later_changes_save_again(
+    cx: &mut TestAppContext,
+) {
+    let h = support::setup(cx);
+    let saves = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.session_saves_for_test())
+            .unwrap()
+    };
+    h.window
+        .update(cx, |wb, _, cx| wb.note_session_dirty(cx))
+        .unwrap();
+    crate::busy_app::elapse_while_busy(&h, cx, nv_shell::session::SAVE_DELAY);
+    crate::busy_app::next_frame(cx);
+    assert_eq!(saves(cx), 1, "the busy save ran once the app was free");
+    h.window
+        .update(cx, |wb, _, cx| wb.note_session_dirty(cx))
+        .unwrap();
+    cx.executor().advance_clock(nv_shell::session::SAVE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(saves(cx), 2, "a later change is saved too");
+}
