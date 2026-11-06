@@ -213,7 +213,10 @@ impl AgentPanel {
         );
         cx.spawn(async move |this, cx| {
             if answer.await.ok() == Some(0) {
-                let _ = this.update(cx, |this, cx| this.review(ReviewDecision::UndoAll, cx));
+                crate::panel::update_panel(&this, cx, |this, cx| {
+                    this.review(ReviewDecision::UndoAll, cx)
+                })
+                .await;
             }
         })
         .detach();

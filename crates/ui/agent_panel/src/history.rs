@@ -90,10 +90,11 @@ impl AgentPanel {
         let task = cx.background_spawn(async move { store.list() });
         cx.spawn(async move |this, cx| {
             let list = task.await;
-            let _ = this.update(cx, |this, cx| {
+            crate::panel::update_panel(&this, cx, |this, cx| {
                 this.history = Some(list);
                 cx.notify();
-            });
+            })
+            .await;
         })
         .detach();
     }

@@ -292,7 +292,7 @@ impl AgentPanel {
         let thread = self.thread().id.clone();
         cx.spawn(async move |this, cx| {
             if answer.await.ok() == Some(0) {
-                let _ = this.update(cx, |this, cx| {
+                crate::panel::update_panel(&this, cx, |this, cx| {
                     if this.thread().id != thread {
                         return;
                     }
@@ -301,7 +301,8 @@ impl AgentPanel {
                         s.set_mode(&option);
                     }
                     cx.notify();
-                });
+                })
+                .await;
             }
         })
         .detach();

@@ -820,3 +820,40 @@ fn session_keys_exist_only_while_focus_is_in_the_chat(cx: &mut TestAppContext) {
     }
     assert!(h.read(|p, _| p.is_busy()), "the turn keeps running");
 }
+
+/// FW-B2: the agent's stream and the busy ticker that find the app busy (an AppKit nested
+/// run loop) do not panic; the turn goes on once the app is free.
+#[gpui::test]
+fn a_turn_whose_stream_and_ticker_find_the_app_busy_goes_on(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "text", "text": "Hello "},
+            {"do": "sleep", "ms": 100},
+            {"do": "text", "text": "there."}
+        ])),
+    );
+    h.type_text("Say hi");
+    h.keys("enter");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        // The ticker's 500 ms and whatever the agent sent meanwhile land inside an update of
+        // the window; then a frame passes with the app free.
+        h.cx.update(|_, cx| {
+            cx.background_executor()
+                .advance_clock(std::time::Duration::from_millis(500));
+            cx.background_executor().run_until_parked();
+        });
+        h.cx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        h.cx.run_until_parked();
+        if h.read(|p, _| !p.is_busy() && said(p) == "Hello there.") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the turn did not go on"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}

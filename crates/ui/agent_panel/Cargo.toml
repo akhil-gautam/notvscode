@@ -19,6 +19,7 @@ nv_review.workspace = true
 nv_text.workspace = true
 nv_theme.workspace = true
 nv_threads.workspace = true
+nv_widgets.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

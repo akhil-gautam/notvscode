@@ -3825,6 +3825,7 @@ dependencies = [
  "nv_text",
  "nv_theme",
  "nv_threads",
+ "nv_widgets",
  "serde_json",
  "tempfile",
  "tracing",

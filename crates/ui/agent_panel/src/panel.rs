@@ -270,6 +270,17 @@ pub(crate) fn input_style(c: &ChatColors) -> ChatInputStyle {
     }
 }
 
+/// `this.update` from one of the panel's tasks. A task can resume while AppKit runs a
+/// nested run loop with the app borrowed, where `WeakEntity::update` panics; this waits the
+/// busy app out (a frame) instead. `None` when the panel is gone.
+pub(crate) async fn update_panel<R>(
+    this: &WeakEntity<AgentPanel>,
+    cx: &mut gpui::AsyncApp,
+    update: impl FnOnce(&mut AgentPanel, &mut Context<AgentPanel>) -> R,
+) -> Option<R> {
+    nv_widgets::busy::update_app_when_free(cx, |cx| this.update(cx, update).ok()).await
+}
+
 impl AgentPanel {
     pub fn new(
         colors: ChatColors,
@@ -365,14 +376,14 @@ impl AgentPanel {
         });
         cx.spawn(async move |this, cx| {
             let (agents, late) = task.await;
-            let _ = this.update(cx, |this, cx| this.set_agents(agents, cx));
+            update_panel(&this, cx, |this, cx| this.set_agents(agents, cx)).await;
             if late {
                 let again = cx
                     .background_spawn(async move { Agents::detect_after_capture(&again) })
                     .await;
-                let _ = this.update(cx, |this, cx| this.set_agents(again, cx));
+                update_panel(&this, cx, |this, cx| this.set_agents(again, cx)).await;
             }
-            let _ = this.update(cx, |this, _| this.detecting = false);
+            update_panel(&this, cx, |this, _| this.detecting = false).await;
         })
         .detach();
     }
@@ -390,14 +401,15 @@ impl AgentPanel {
         let task = cx.background_spawn(async move { nv_agent_host::worktree_available(&checked) });
         cx.spawn(async move |this, cx| {
             let available = task.await;
-            let _ = this.update(cx, |this, cx| {
+            update_panel(&this, cx, |this, cx| {
                 // The folder may have changed meanwhile; its own check decides then.
                 if this.cwd == cwd {
                     this.worktrees = available;
                     this.worktrees_checked = true;
                     cx.notify();
                 }
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -953,9 +965,10 @@ impl AgentPanel {
         });
         cx.spawn(async move |this, cx| {
             let (thread, result) = task.await;
-            let _ = this.update(cx, |this, cx| {
+            update_panel(&this, cx, |this, cx| {
                 this.worktree_ready(generation, thread, result, cx)
-            });
+            })
+            .await;
         })
         .detach();
     }
@@ -1021,9 +1034,9 @@ impl AgentPanel {
     fn pump(&self, rx: async_channel::Receiver<Input>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Ok(input) = rx.recv().await {
-                if this
-                    .update(cx, |this, cx| this.handle_input(input, cx))
-                    .is_err()
+                if update_panel(&this, cx, |this, cx| this.handle_input(input, cx))
+                    .await
+                    .is_none()
                 {
                     break;
                 }
@@ -1035,13 +1048,13 @@ impl AgentPanel {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                let alive = this
-                    .update(cx, |this, cx| {
-                        if this.is_busy() {
-                            cx.notify();
-                        }
-                    })
-                    .is_ok();
+                let alive = update_panel(&this, cx, |this, cx| {
+                    if this.is_busy() {
+                        cx.notify();
+                    }
+                })
+                .await
+                .is_some();
                 if !alive {
                     break;
                 }
