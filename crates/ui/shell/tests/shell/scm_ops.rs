@@ -302,7 +302,7 @@ fn nothing_to_commit_offers_an_empty_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn git_errors_show_in_the_status_bar(cx: &mut TestAppContext) {
+fn a_commit_error_shows_the_bundles_modal(cx: &mut TestAppContext) {
     let h = setup(cx);
     changed_repo(&h, cx);
     // A pre-commit hook that refuses.
@@ -319,7 +319,14 @@ fn git_errors_show_in_the_status_bar(cx: &mut TestAppContext) {
     cx.simulate_input(h.any, "Blocked");
     cx.simulate_keystrokes(h.any, "cmd-enter");
     cx.run_until_parked();
-    assert_eq!(h.status_message(cx).as_deref(), Some("Git: hook says no"));
+    // FW-1: VS Code's createCommand table, a modal with the log and the command's output.
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Git: hook says no".into())
+    );
+    assert!(h.status_message(cx).is_none(), "not a status-bar message");
+    cx.simulate_prompt_answer("Open Git Log");
+    cx.run_until_parked();
     assert_eq!(last_commit(&h), "first");
     // The title bar's Refresh runs git.refresh.
     h.click(cx, "scm-title-refresh");

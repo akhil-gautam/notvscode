@@ -168,12 +168,12 @@ impl Workbench {
                 repo.stage_content(&path, &bytes)?;
                 Ok(true)
             },
-            |wb, result, _window, cx| match result {
+            |wb, result, window, cx| match result {
                 Ok(true) => {}
                 Ok(false) => {
                     wb.notify_info(NO_CHANGES, cx);
                 }
-                Err(err) => wb.show_error(err.to_string()),
+                Err(err) => wb.present_git_error(err, window, cx),
             },
             window,
             cx,
@@ -371,12 +371,12 @@ impl Workbench {
                 repo.stage_content(&path, content.as_bytes())?;
                 Ok(true)
             },
-            |wb, result, _window, cx| match result {
+            |wb, result, window, cx| match result {
                 Ok(true) => {}
                 Ok(false) => {
                     wb.notify_info(NO_CHANGES, cx);
                 }
-                Err(err) => wb.show_error(err.to_string()),
+                Err(err) => wb.present_git_error(err, window, cx),
             },
             window,
             cx,

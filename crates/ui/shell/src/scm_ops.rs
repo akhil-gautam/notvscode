@@ -116,7 +116,7 @@ impl Workbench {
                     window: &mut Window,
                     cx: &mut Context<Workbench>| match result {
             Ok(()) => done(wb, window, cx),
-            Err(err) => wb.show_error(err.to_string()),
+            Err(err) => wb.present_git_error(err, window, cx),
         };
         if local.is_none() {
             // Stage, unstage, discard and the like: they write the index.
@@ -643,7 +643,7 @@ impl Workbench {
                     }
                     wb.commit_scm_saved(mode, window, cx);
                 }
-                Err(err) => wb.show_error(err.to_string()),
+                Err(err) => wb.present_git_error(err, window, cx),
             })
             .await;
         })
@@ -862,7 +862,7 @@ impl Workbench {
         generation: u64,
     ) -> impl FnOnce(&mut Self, Result<Option<String>, ScmError>, &mut Window, &mut Context<Self>)
     + 'static {
-        move |wb, result, _, cx| match result {
+        move |wb, result, window, cx| match result {
             Ok(_) if wb.scm.generation != generation => {}
             Ok(Some(template)) => {
                 wb.scm_input_set_value(&template, false, crate::scm_input::SetReason::Other, cx);
@@ -873,7 +873,7 @@ impl Workbench {
                 wb.scm.input.template_generation += 1;
             }
             Ok(None) => {}
-            Err(err) => wb.show_error(err.to_string()),
+            Err(err) => wb.present_git_error(err, window, cx),
         }
     }
 

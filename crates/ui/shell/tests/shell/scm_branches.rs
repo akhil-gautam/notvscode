@@ -407,7 +407,7 @@ fn the_branch_name_box_stays_open_when_focus_leaves(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_refused_checkout_shows_gits_reason(cx: &mut TestAppContext) {
+fn a_refused_checkout_shows_the_bundles_modal(cx: &mut TestAppContext) {
     let h = setup(cx);
     repo(&h, cx);
     git(&h.dir, &["checkout", "-q", "feature"]);
@@ -421,8 +421,22 @@ fn a_refused_checkout_shows_gits_reason(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(h.any, "enter");
     cx.run_until_parked();
     assert_eq!(head(&h), "main");
+    // FW-1: VS Code's createCommand table, a modal with the log and the command's output.
     assert_eq!(
-        h.status_message(cx).as_deref(),
-        Some("Git: Your local changes to the following files would be overwritten by checkout:")
+        cx.pending_prompt().map(|p| p.0),
+        Some("Please clean your repository working tree before checkout.".into())
+    );
+    cx.simulate_prompt_answer("Show Command Output");
+    cx.run_until_parked();
+    let text = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().map(|v| v.read(cx).editor().text())
+        })
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        text.contains("> git checkout") && text.contains("would be overwritten by checkout"),
+        "{text}"
     );
 }

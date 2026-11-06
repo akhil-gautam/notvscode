@@ -412,7 +412,7 @@ impl Workbench {
                     };
                     wb.show_quick(placeholder, QuickKind::Branch(pick), window, cx);
                 }
-                Err(err) => wb.show_error(err.to_string()),
+                Err(err) => wb.present_git_error(err, window, cx),
             })
             .await;
         })

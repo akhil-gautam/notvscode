@@ -474,7 +474,7 @@ impl Workbench {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
                 if let Err(err) = result {
-                    wb.show_error(err.to_string());
+                    wb.present_git_error(err, window, cx);
                 }
                 wb.discover_repository(window, cx);
                 cx.notify();
