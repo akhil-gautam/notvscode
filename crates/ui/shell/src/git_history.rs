@@ -687,14 +687,23 @@ impl Workbench {
         });
     }
 
-    /// `getRemoteRefs(remote, {tags: true})` and the tag picker over it.
+    /// `getRemoteRefs(remote, {tags: true})` and the tag picker over it. `GetRemoteRefs` is a
+    /// read (GE 428925: `readOnly`, no progress): it runs beside a remote operation, shows no
+    /// progress and refreshes nothing.
     fn pick_remote_tag(&mut self, remote: String, window: &mut Window, cx: &mut Context<Self>) {
         let name = remote.clone();
-        self.run_remote_result(
-            RemoteKind::DeleteRef,
-            "Reading tags".into(),
-            None,
-            move |repo, p| repo.remote_tags(&name, p),
+        self.run_git_read(
+            move |repo| {
+                // Its stderr lines go to the Git log only, and nothing cancels it.
+                let mut on_line = |_: &str| {};
+                repo.remote_tags(
+                    &name,
+                    &mut nv_scm::Progress {
+                        cancel: nv_process::CancelToken::new(),
+                        on_line: &mut on_line,
+                    },
+                )
+            },
             move |wb, result, window, cx| match result {
                 Ok(tags) => {
                     let mut items: Vec<PickItem> = tags

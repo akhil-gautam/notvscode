@@ -670,6 +670,45 @@ fn remote_tags_and_branches_are_deleted_from_a_local_bare_repository(cx: &mut Te
     });
 }
 
+/// FW-12 (C3 M-8): reading a remote's tags is `GetRemoteRefs`, a read (GE 428925): no
+/// progress, no wait behind a running operation, and no status refresh after it.
+#[gpui::test]
+fn reading_remote_tags_is_a_read_that_runs_beside_a_fetch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    with_origin(&h, cx);
+    git(&h.dir, &["tag", "v1"]);
+    git(&h.dir, &["push", "-q", "origin", "v1"]);
+    refresh(&h, cx);
+    // An autofetch runs (silent: no progress).
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.hold_remote_op_for_test(
+                Some((nv_shell::git_remote::RemoteKind::Fetch, true)),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    let refreshes = h.window.update(cx, |wb, _, _| wb.scm_refreshes()).unwrap();
+    run(&h, cx, "git.deleteRemoteTag");
+    until(&h, cx, "the tag picker", |h, cx| {
+        h.window.update(cx, |wb, _, _| wb.quick.is_some()).unwrap()
+    });
+    assert_eq!(labels(&picker(&h, cx).1), ["$(tag) v1"]);
+    let (progress, after) = h
+        .window
+        .update(cx, |wb, _, _| (wb.scm_progress_shown(), wb.scm_refreshes()))
+        .unwrap();
+    assert!(!progress, "no progress for a read");
+    assert_eq!(after, refreshes, "no refresh after a read");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.hold_remote_op_for_test(None, window, cx)
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn delete_remote_tag_without_remotes_is_an_error(cx: &mut TestAppContext) {
     let h = setup(cx);
