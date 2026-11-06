@@ -511,10 +511,14 @@ impl EditorView {
         this.sync_display_options();
         this.start_syntax_poll(cx);
         if this.editor.is_large_file() {
-            // Nobody has subscribed yet: say it once the creating update is over.
+            // Nobody has subscribed yet: say it once the creating update is over (a frame
+            // later when that finds the app busy).
+            let window = this.window;
             cx.spawn(async move |this, cx| {
-                this.update(cx, |_, cx| cx.emit(EditorEvent::LargeFileNotice))
-                    .ok();
+                busy::update_when_free(window, &this, cx, |_, cx| {
+                    cx.emit(EditorEvent::LargeFileNotice)
+                })
+                .await;
             })
             .detach();
         }
@@ -1099,12 +1103,13 @@ impl EditorView {
     }
 
     fn start_minimap_hide_timer(&mut self, cx: &mut Context<Self>) {
-        let epoch = self.minimap_hide_epoch;
+        let (epoch, window) = (self.minimap_hide_epoch, self.window);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(crate::style::MINIMAP_HIDE_DELAY)
                 .await;
-            this.update(cx, |this, cx| {
+            // A busy app hides the minimap a frame later.
+            busy::update_when_free(window, &this, cx, |this, cx| {
                 if this.minimap_hide_epoch != epoch || !this.minimap_active {
                     return;
                 }
@@ -1115,7 +1120,7 @@ impl EditorView {
                     cx.notify();
                 }
             })
-            .ok();
+            .await;
         })
         .detach();
     }
@@ -1142,22 +1147,25 @@ impl EditorView {
             return;
         }
         self.syntax_poll_active = true;
+        let window = self.window;
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(SYNTAX_POLL_INTERVAL).await;
-                let more = this
-                    .update(cx, |this, cx| {
-                        if this.editor.poll_syntax() {
-                            // The shaped rows carry the old tree's highlights.
-                            this.forget_rows();
-                            this.cache.clear();
-                            cx.notify();
-                        }
-                        let more = this.editor.syntax_parsing();
-                        this.syntax_poll_active = more;
-                        more
-                    })
-                    .unwrap_or(false);
+                // A busy app (a reparse runs while typing, when the window may be activating
+                // or animating) delays this tick by a frame.
+                let more = busy::update_when_free(window, &this, cx, |this, cx| {
+                    if this.editor.poll_syntax() {
+                        // The shaped rows carry the old tree's highlights.
+                        this.forget_rows();
+                        this.cache.clear();
+                        cx.notify();
+                    }
+                    let more = this.editor.syntax_parsing();
+                    this.syntax_poll_active = more;
+                    more
+                })
+                .await
+                .unwrap_or(false);
                 if !more {
                     break;
                 }

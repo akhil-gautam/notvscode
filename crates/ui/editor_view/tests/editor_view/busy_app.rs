@@ -97,3 +97,97 @@ fn a_drag_autoscroll_tick_that_finds_the_app_busy_is_skipped(cx: &mut TestAppCon
     assert!(scroll(cx) > before, "{} after {before}", scroll(cx));
     cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
 }
+
+#[gpui::test]
+fn a_minimap_hide_that_finds_the_app_busy_hides_right_after(cx: &mut TestAppContext) {
+    use nv_editor_view::minimap::MinimapAutohide;
+    let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+    style.minimap.as_mut().unwrap().autohide = MinimapAutohide::Scroll;
+    let text = format!("|{}", "line\n".repeat(300));
+    let (view, cx) =
+        cx.add_window_view(move |window, cx| EditorView::new(editor(&text), style, window, cx));
+    cx.simulate_mouse_move(point(px(-20.), px(-20.)), None, Modifiers::default());
+    cx.run_until_parked();
+    let visible = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.minimap_visible());
+    view.update(cx, |v, cx| v.set_scroll_position((5.0, 0.0), cx));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(visible(cx));
+    elapse_while_busy(cx, 500);
+    assert!(visible(cx), "the hide could not run yet");
+    wait(cx, 50);
+    assert!(!visible(cx), "the hide ran once the app was free");
+}
+
+#[gpui::test]
+fn a_syntax_poll_that_finds_the_app_busy_goes_on_polling(cx: &mut TestAppContext) {
+    use nv_editor::{EditorOptions, testing::editor_with};
+    use nv_editor_view::SYNTAX_POLL_INTERVAL;
+    let src =
+        "fn f(a: u32) -> u32 { let x = [1, 2, 3]; if a > 2 { return a; } x[0] }\n".repeat(17_500);
+    let ed = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(ed, EditorStyle::from_theme(&Theme::dark_2026()), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.syntax_poll_active()));
+    // A poll tick lands while the app is busy.
+    elapse_while_busy(cx, SYNTAX_POLL_INTERVAL.as_millis() as u64);
+    // The poll goes on once the app is free, and ends when the parse does (it runs on a
+    // thread in real time).
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while view.read_with(cx, |v, _| v.syntax_poll_active()) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the poll stopped hearing the parse"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        wait(cx, SYNTAX_POLL_INTERVAL.as_millis() as u64);
+    }
+    assert!(!view.read_with(cx, |v, _| v.editor().syntax_parsing()));
+}
+
+#[gpui::test]
+fn a_large_file_notice_that_finds_the_app_busy_is_still_told(cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    use nv_editor::{Editor, EditorOptions};
+    use nv_editor_view::EditorEvent;
+    use std::{cell::Cell, rc::Rc};
+    let (_root, cx) = open(cx, "|x\n");
+    let big = Editor::new(
+        nv_text::Buffer::new(&format!(
+            "fn a() {{\n    x;\n}}\n{}",
+            "aaaa\n".repeat(300_000)
+        )),
+        nv_syntax::LanguageRegistry::builtin().by_id("rust"),
+        EditorOptions {
+            large_file_optimizations: true,
+            ..EditorOptions::default()
+        },
+    );
+    let seen = Rc::new(Cell::new(0));
+    let counter = seen.clone();
+    // Created and subscribed to in one update, and the notice's task runs while the app is
+    // still busy.
+    let (view, sub) = cx.update(|window, cx| {
+        let view = cx.new(|cx| {
+            EditorView::new(
+                big,
+                EditorStyle::from_theme(&Theme::dark_2026()),
+                window,
+                cx,
+            )
+        });
+        let sub = cx.subscribe(&view, move |_, ev: &EditorEvent, _| {
+            if *ev == EditorEvent::LargeFileNotice {
+                counter.set(counter.get() + 1);
+            }
+        });
+        cx.background_executor().run_until_parked();
+        (view, sub)
+    });
+    assert_eq!(seen.get(), 0, "the notice could not be told yet");
+    wait(cx, 50);
+    assert_eq!(seen.get(), 1, "told once the app was free");
+    drop((view, sub));
+}
