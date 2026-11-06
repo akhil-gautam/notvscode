@@ -769,3 +769,42 @@ fn a_buffer_edit_refreshes_only_its_own_diffs_after_the_typing_stops_and_reads_n
         "the HEAD blob was not read again"
     );
 }
+
+/// G1F1 M-1: a pane whose text changed is moved through the edit by a task that may find
+/// the app busy (a nested AppKit loop); it moves a frame later instead of panicking.
+#[gpui::test]
+fn a_pane_moved_through_an_edit_while_the_app_is_busy_moves_a_frame_later(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    h.click(cx, "scm-row-3");
+    let pane = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb.active_document().unwrap().diff.as_ref().unwrap();
+            d.editor.read(cx).modified.clone()
+        })
+        .unwrap();
+    h.window
+        .update(cx, |_, _, cx| {
+            pane.update(cx, |v, cx| v.update_editor(cx, |e| e.go_to_offset(2)))
+        })
+        .unwrap();
+    // Inline, the modified pane's text changes: its edit is found in the background ...
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("toggle.diff.renderSideBySide", window, cx)
+        })
+        .unwrap();
+    assert_eq!(diff(&h, cx).2, "two\n", "not moved yet");
+    // ... and comes back while the app is busy.
+    h.any
+        .update(cx, |_, _, cx| cx.background_executor().run_until_parked())
+        .unwrap();
+    crate::busy_app::next_frame(cx);
+    assert_eq!(diff(&h, cx).2, "one\ntwo\n");
+    assert_eq!(
+        view_state(&h, cx, false).0.primary().head,
+        6,
+        "still in \"two\""
+    );
+}

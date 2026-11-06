@@ -670,3 +670,41 @@ fn closing_the_peek_removes_its_zone_from_the_split_it_is_in(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(zone_count(&h, cx), 0);
 }
+
+/// G1F1 M-1: a file that is not open is read in the background, and its row may be filled
+/// while the app is busy (a nested AppKit loop): it fills a frame later instead of panicking.
+#[gpui::test]
+fn a_preview_read_that_finds_the_app_busy_fills_its_row_a_frame_later(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--scan-siblings"]);
+    let b = h.file("b.rs", "use foo\n");
+    let a = h.file("a.rs", "fn foo\nfoo\n");
+    h.file("c.rs", "x foo\n");
+    h.open(cx, &b);
+    h.open(cx, &a);
+    ready(&h, cx);
+    cursor_at(&h, cx, 8);
+    keys(&h, cx, "shift-f12");
+    until(cx, "the peek", |cx| is_open(&h, cx));
+    assert_eq!(peek(&h, cx).0, "References (4)");
+    // F4 to b.rs, open in a tab: the peek opens there at once and reads c.rs again ...
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.peek_next_reference(true, window, cx)
+        })
+        .unwrap();
+    assert!(is_open(&h, cx));
+    let row = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.peek_widget().unwrap().read(cx).row_preview(3).0
+            })
+            .unwrap()
+    };
+    assert_eq!(row(&h, cx), "", "c.rs is not read yet");
+    // ... and the read comes back while the app is busy.
+    h.any
+        .update(cx, |_, _, cx| cx.background_executor().run_until_parked())
+        .unwrap();
+    crate::busy_app::next_frame(cx);
+    assert_eq!(row(&h, cx), "x foo");
+}
