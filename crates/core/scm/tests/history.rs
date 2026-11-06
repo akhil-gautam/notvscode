@@ -342,11 +342,11 @@ fn undo_reports_a_merge_commit() {
 #[test]
 fn amend_changes_the_message_and_no_edit_keeps_it() {
     let (t, r) = base();
-    r.amend(Some("reworded"), false, false).unwrap();
+    r.amend(Some("reworded"), false, false, true).unwrap();
     assert_eq!(t.git(&["log", "-1", "--format=%s"]).trim(), "reworded");
     t.write("b.txt", "b\n");
     t.git(&["add", "b.txt"]);
-    r.amend(None, false, false).unwrap();
+    r.amend(None, false, false, true).unwrap();
     assert_eq!(t.git(&["log", "-1", "--format=%s"]).trim(), "reworded");
     assert_eq!(
         t.git(&["rev-list", "--count", "HEAD"]).trim(),
@@ -357,7 +357,7 @@ fn amend_changes_the_message_and_no_edit_keeps_it() {
         t.git(&["show", "--name-only", "--format="])
             .contains("b.txt")
     );
-    r.amend(Some("signed"), true, false).unwrap();
+    r.amend(Some("signed"), true, false, true).unwrap();
     assert!(
         t.git(&["log", "-1", "--format=%B"])
             .contains("Signed-off-by: Test")
@@ -377,10 +377,10 @@ fn amend_no_verify_skips_the_commit_hooks() {
     }
     t.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
     assert!(
-        r.amend(Some("blocked"), false, false).is_err(),
+        r.amend(Some("blocked"), false, false, true).is_err(),
         "the hook refuses"
     );
-    r.amend(Some("forced"), false, true).unwrap();
+    r.amend(Some("forced"), false, true, true).unwrap();
     assert_eq!(t.git(&["log", "-1", "--format=%s"]).trim(), "forced");
 }
 

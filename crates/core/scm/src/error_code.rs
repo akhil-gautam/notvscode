@@ -65,6 +65,7 @@ pub enum Operation {
     Merge,
     Rebase,
     CherryPick,
+    Commit,
     Other,
 }
 
@@ -224,6 +225,9 @@ pub fn classify(op: Operation, stdout: &str, stderr: &str) -> Option<GitErrorCod
         } else {
             CherryPickConflict
         }),
+        // `handleCommitError`: no `user.name` / `user.email` (with `user.useConfigOnly`,
+        // git's "Please tell me who you are").
+        Operation::Commit => first(&[(&WHO_ARE_YOU, NoUserNameConfigured)], stderr),
         Operation::Other => None,
     };
     specific.or_else(|| generic(stderr))
@@ -238,6 +242,7 @@ fn operation(args: &[String]) -> Operation {
         "merge" => Operation::Merge,
         "rebase" => Operation::Rebase,
         "cherry-pick" => Operation::CherryPick,
+        "commit" => Operation::Commit,
         "push" => {
             let has = |flag: &str| args.iter().any(|a| a == flag);
             let force = if args.iter().any(|a| a.starts_with("--force-with-lease")) {
@@ -393,6 +398,22 @@ mod tests {
             f("fatal: Authentication failed"),
             Some(AuthenticationFailed)
         );
+    }
+
+    /// FW-2: a commit run with `-c user.useConfigOnly=true` is still a commit, and git's
+    /// refusal to guess an identity is `NoUserNameConfigured` (`handleCommitError`).
+    #[test]
+    fn a_commit_without_an_identity_is_no_user_name_configured() {
+        let args: Vec<String> = ["-c", "user.useConfigOnly=true", "commit", "--quiet"]
+            .map(String::from)
+            .to_vec();
+        let err = ScmError::Git {
+            args,
+            code: Some(128),
+            stdout: String::new(),
+            stderr: "\n*** Please tell me who you are.\n\nRun\n\n  git config --global user.email \"you@example.com\"\n".into(),
+        };
+        assert_eq!(err.code(), Some(NoUserNameConfigured));
     }
 
     #[test]

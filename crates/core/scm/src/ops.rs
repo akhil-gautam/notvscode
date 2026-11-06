@@ -238,18 +238,26 @@ impl Repository {
     }
 
     /// `git.commit`: `git commit --quiet --allow-empty-message --file -` with the message on
-    /// stdin; `all` commits every tracked change (smart commit, `--all`).
-    pub fn commit(&self, message: &str, all: bool) -> Result<(), ScmError> {
+    /// stdin; `all` commits every tracked change (smart commit, `--all`). With
+    /// `require_user_config` (`git.requireGitUserConfig`) git is told not to guess an
+    /// identity.
+    pub fn commit(
+        &self,
+        message: &str,
+        all: bool,
+        require_user_config: bool,
+    ) -> Result<(), ScmError> {
         let mut args = vec!["commit", "--quiet", "--allow-empty-message", "--file", "-"];
         if all {
             args.push("--all");
         }
-        self.git_commit(&args, message.as_bytes()).map(|_| ())
+        self.git_commit(&args, message.as_bytes(), require_user_config)
+            .map(|_| ())
     }
 
     /// `git.commit` with nothing to commit, answered "Create Empty Commit":
     /// `--allow-empty`.
-    pub fn commit_empty(&self, message: &str) -> Result<(), ScmError> {
+    pub fn commit_empty(&self, message: &str, require_user_config: bool) -> Result<(), ScmError> {
         let args = [
             "commit",
             "--quiet",
@@ -258,7 +266,8 @@ impl Repository {
             "--file",
             "-",
         ];
-        self.git_commit(&args, message.as_bytes()).map(|_| ())
+        self.git_commit(&args, message.as_bytes(), require_user_config)
+            .map(|_| ())
     }
 
     /// Branches, remote branches and tags, most recently committed first

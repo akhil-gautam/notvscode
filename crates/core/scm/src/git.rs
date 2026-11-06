@@ -282,9 +282,21 @@ impl Repository {
         nv_git::output(Some(&self.root), args, &[], None, GIT_TIMEOUT)
     }
 
-    /// A commit: `input` on stdin, and the hooks' longer timeout.
-    pub(crate) fn git_commit(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, ScmError> {
-        self.run(args, Some(input), COMMIT_TIMEOUT)
+    /// A commit: `input` on stdin, and the hooks' longer timeout. With `require_user_config`
+    /// git runs as `git -c user.useConfigOnly=true commit ...`, as the extension's
+    /// `commit` does while `git.requireGitUserConfig` is on (GE 387900).
+    pub(crate) fn git_commit(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        require_user_config: bool,
+    ) -> Result<Vec<u8>, ScmError> {
+        let mut all = Vec::with_capacity(args.len() + 2);
+        if require_user_config {
+            all.extend(["-c", "user.useConfigOnly=true"]);
+        }
+        all.extend_from_slice(args);
+        self.run(&all, Some(input), COMMIT_TIMEOUT)
     }
 
     /// HEAD: the branch (`symbolic-ref --short HEAD`, unborn before the first commit) or a

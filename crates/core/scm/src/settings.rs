@@ -100,6 +100,9 @@ pub struct GitSettings {
     pub use_editor_as_commit_input: bool,
     /// `git.supportCancellation`: sync shows a notification with a Cancel button.
     pub support_cancellation: bool,
+    /// `git.requireGitUserConfig`: commits run with `-c user.useConfigOnly=true`, so git
+    /// refuses rather than guess an identity.
+    pub require_git_user_config: bool,
     pub blame: BlameSettings,
 }
 
@@ -148,6 +151,7 @@ impl GitSettings {
             use_integrated_ask_pass: flag("useIntegratedAskPass", true),
             use_editor_as_commit_input: flag("useEditorAsCommitInput", true),
             support_cancellation: flag("supportCancellation", false),
+            require_git_user_config: flag("requireGitUserConfig", true),
             blame: BlameSettings::read(src),
         }
     }
@@ -217,6 +221,7 @@ mod tests {
                 use_integrated_ask_pass: true,
                 use_editor_as_commit_input: true,
                 support_cancellation: false,
+                require_git_user_config: true,
                 blame: BlameSettings {
                     status_bar_enabled: true,
                     status_bar_template: "${authorName} (${authorDateAgo})".into(),

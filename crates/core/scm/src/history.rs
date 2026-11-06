@@ -286,12 +286,13 @@ impl Repository {
     }
 
     /// `git commit --amend`: with `message` it replaces the message (stdin), without it
-    /// `--no-edit` keeps it.
+    /// `--no-edit` keeps it. `require_user_config` as for [`commit`](Self::commit).
     pub fn amend(
         &self,
         message: Option<&str>,
         signoff: bool,
         no_verify: bool,
+        require_user_config: bool,
     ) -> Result<(), ScmError> {
         let mut args = vec!["commit", "--quiet"];
         if message.is_some() {
@@ -308,7 +309,7 @@ impl Repository {
         if no_verify {
             args.push("--no-verify");
         }
-        self.git_commit(&args, message.unwrap_or("").as_bytes())
+        self.git_commit(&args, message.unwrap_or("").as_bytes(), require_user_config)
             .map(|_| ())
     }
 

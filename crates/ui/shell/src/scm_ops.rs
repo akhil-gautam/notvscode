@@ -712,13 +712,14 @@ impl Workbench {
         };
         let text = self.scm_input_text(cx);
         let message = (!text.trim().is_empty()).then_some(text);
+        let require_user_config = self.git_settings().require_git_user_config;
         self.run_git_result(
             Some(crate::scm_sync::LocalOp::Commit),
             move |r| {
                 if !paths.is_empty() {
                     r.stage(&paths)?;
                 }
-                r.amend(message.as_deref(), false, false)?;
+                r.amend(message.as_deref(), false, false, require_user_config)?;
                 // `commitOperationCleanup`: with a message, the input takes the template.
                 Ok(message.is_some().then(|| r.input_template()))
             },
@@ -813,6 +814,7 @@ impl Workbench {
         } else {
             Vec::new()
         };
+        let require_user_config = self.git_settings().require_git_user_config;
         self.run_git_result(
             Some(crate::scm_sync::LocalOp::Commit),
             move |r| {
@@ -820,9 +822,9 @@ impl Workbench {
                     r.stage(&untracked)?;
                 }
                 if empty {
-                    r.commit_empty(&message)?;
+                    r.commit_empty(&message, require_user_config)?;
                 } else {
-                    r.commit(&message, all)?;
+                    r.commit(&message, all, require_user_config)?;
                 }
                 // `commitOperationCleanup`: the template, now (the status updates read it
                 // again only when its files changed).

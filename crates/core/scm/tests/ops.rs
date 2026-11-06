@@ -20,7 +20,7 @@ fn stage_unstage_and_commit() {
     assert!(s.index.is_empty());
     assert_eq!(s.working_tree[0].status, Status::Untracked);
     r.stage(std::slice::from_ref(&a)).unwrap();
-    r.commit("first\n\nbody", false).unwrap();
+    r.commit("first\n\nbody", false, true).unwrap();
     assert_eq!(repo.git(&["log", "-1", "--format=%B"]), "first\n\nbody\n\n");
     // After it, unstaging resets to HEAD.
     repo.write("a.txt", "two\n");
@@ -29,7 +29,7 @@ fn stage_unstage_and_commit() {
     r.unstage(std::slice::from_ref(&a)).unwrap();
     assert_eq!(r.state().unwrap().working_tree[0].status, Status::Modified);
     // Commit all takes tracked changes without staging.
-    r.commit("second", true).unwrap();
+    r.commit("second", true, true).unwrap();
     assert!(r.state().unwrap().working_tree.is_empty());
     assert_eq!(
         r.show(Rev::Head, &a).unwrap().as_deref(),
@@ -39,11 +39,11 @@ fn stage_unstage_and_commit() {
     let dash = repo.write("-n.txt", "dash\n");
     r.stage(std::slice::from_ref(&dash)).unwrap();
     assert_eq!(r.state().unwrap().index[0].status, Status::IndexAdded);
-    r.commit("third", false).unwrap();
+    r.commit("third", false, true).unwrap();
     // An empty commit needs asking for.
-    let err = r.commit("nothing", false).unwrap_err();
+    let err = r.commit("nothing", false, true).unwrap_err();
     assert!(err.to_string().starts_with("Git: "), "{err}");
-    r.commit_empty("nothing").unwrap();
+    r.commit_empty("nothing", true).unwrap();
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "nothing\n");
     // A path outside the repository is an error, not a silent success.
     let err = r.stage(&["/definitely/elsewhere.txt".into()]).unwrap_err();
@@ -426,7 +426,7 @@ fn a_hook_that_leaves_a_process_running_does_not_freeze_the_view() {
     let a = repo.write("a.txt", "one\n");
     r.stage(std::slice::from_ref(&a)).unwrap();
     let started = std::time::Instant::now();
-    r.commit("first", false).unwrap();
+    r.commit("first", false, true).unwrap();
     let state = r.state().unwrap();
     assert!(state.index.is_empty() && state.working_tree.is_empty());
     assert!(

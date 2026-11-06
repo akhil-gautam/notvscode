@@ -453,3 +453,29 @@ fn the_setting_chooses_which_unsaved_files_matter(cx: &mut TestAppContext) {
     assert!(cx.pending_prompt().is_none());
     assert_eq!(last_commit(&h), "Never");
 }
+
+/// FW-2: `git.requireGitUserConfig` (default on) commits with `-c user.useConfigOnly=true`:
+/// with no identity configured git refuses instead of guessing one, and the bundle's modal
+/// says what to configure.
+#[gpui::test]
+fn a_commit_without_a_configured_identity_is_refused(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    git(&h.dir, &["config", "--unset", "user.name"]);
+    git(&h.dir, &["config", "--unset", "user.email"]);
+    let count = || {
+        git(&h.dir, &["rev-list", "--count", "HEAD"])
+            .trim()
+            .to_string()
+    };
+    assert_eq!(count(), "1");
+    cx.simulate_input(h.any, "Anonymous");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(count(), "1", "no commit under a guessed identity");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Make sure you configure your \"user.name\" and \"user.email\" in git.".into())
+    );
+    cx.simulate_prompt_answer("Learn More");
+}
