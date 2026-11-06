@@ -68,6 +68,10 @@ pub async fn update_window_when_free<R>(
 /// `update_window` on a window id no window ever has. That fails with `BorrowMutError` while
 /// the app is borrowed and with "window not found" when it is free; then the update runs at
 /// once, on this thread, before anything else can borrow the app.
+///
+/// Every other probe failure counts as free too, so the update runs as `AsyncApp::update`
+/// would: a quitting app ("app is quitting") still runs it, as `AsyncApp::update` never
+/// looks at `quitting`; a released app cannot get here (its executor no longer polls tasks).
 pub fn try_update_app<R>(
     cx: &mut AsyncApp,
     update: impl FnOnce(&mut App) -> R,
@@ -75,6 +79,7 @@ pub fn try_update_app<R>(
     let nowhere: AnyWindowHandle = gpui::WindowHandle::<Nowhere>::new(u64::MAX.into()).into();
     match cx.update_window(nowhere, |_, _, _| ()) {
         Err(err) if err.is::<BorrowMutError>() => Err(Unavailable::Busy),
+        // "window not found" (free), or "app is quitting" (run it, as `AsyncApp::update` does).
         _ => Ok(cx.update(update)),
     }
 }
