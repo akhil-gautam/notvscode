@@ -199,6 +199,12 @@ impl EditorView {
         self.lens.cells.len()
     }
 
+    /// How many injected texts (inlay hints, blame) the view's editor holds (a test counter).
+    #[doc(hidden)]
+    pub fn injection_count(&self) -> usize {
+        self.editor().injections().len()
+    }
+
     /// Each visible lens zone's text, drawn over the zone.
     pub(crate) fn render_lenses(&self) -> Vec<AnyElement> {
         let (Some(style), Some(l)) = (&self.lens.style, &self.layout) else {

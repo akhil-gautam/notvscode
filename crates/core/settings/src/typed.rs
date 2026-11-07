@@ -824,6 +824,17 @@ fn hover_settings(r: &mut Reader) -> HoverSettings {
     }
 }
 
+thread_local! {
+    static SCOPED_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many typed [`Settings`] this thread has built from layers (each reads every key). For
+/// tests that bound the work of an interaction.
+#[doc(hidden)]
+pub fn scoped_builds() -> u64 {
+    SCOPED_BUILDS.with(|n| n.get())
+}
+
 impl Settings {
     /// Typed settings from `layers` (lowest precedence first), with every layer's
     /// `[language]` overrides on top when `language` is given.
@@ -839,6 +850,7 @@ impl Settings {
         language: Option<&str>,
         application_layers: &[&Layer],
     ) -> Settings {
+        SCOPED_BUILDS.with(|n| n.set(n.get() + 1));
         let mut app = Reader {
             layers: application_layers,
             language: None,

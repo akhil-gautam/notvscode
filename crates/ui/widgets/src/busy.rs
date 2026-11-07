@@ -10,6 +10,28 @@ use std::{cell::BorrowMutError, time::Duration};
 /// not a frame callback, so it also runs for a window macOS is not presenting.
 pub const BUSY_RETRY: Duration = Duration::from_millis(16);
 
+thread_local! {
+    static UPDATES_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static BUSY_RETRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many updates the `_when_free` helpers ran on this thread: every task or timer wakeup
+/// that reached the app through them. For tests that bound idle and per-keystroke work.
+#[doc(hidden)]
+pub fn updates_run() -> u64 {
+    UPDATES_RUN.with(|n| n.get())
+}
+
+/// How many times the `_when_free` helpers found the app busy and waited (a test counter).
+#[doc(hidden)]
+pub fn busy_retries() -> u64 {
+    BUSY_RETRIES.with(|n| n.get())
+}
+
+fn count(cell: &'static std::thread::LocalKey<std::cell::Cell<u64>>) {
+    cell.with(|n| n.set(n.get() + 1));
+}
+
 /// Why an update from a task did not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unavailable {
@@ -56,9 +78,15 @@ pub async fn update_window_when_free<R>(
             update(window, cx)
         });
         match result {
-            Ok(result) => return Some(result),
+            Ok(result) => {
+                count(&UPDATES_RUN);
+                return Some(result);
+            }
             Err(Unavailable::Gone) => return None,
-            Err(Unavailable::Busy) => cx.background_executor().timer(BUSY_RETRY).await,
+            Err(Unavailable::Busy) => {
+                count(&BUSY_RETRIES);
+                cx.background_executor().timer(BUSY_RETRY).await
+            }
         }
     }
 }
@@ -104,8 +132,14 @@ pub async fn update_app_when_free<R>(cx: &mut AsyncApp, update: impl FnOnce(&mut
             update(cx)
         });
         match result {
-            Ok(result) => return result,
-            Err(_) => cx.background_executor().timer(BUSY_RETRY).await,
+            Ok(result) => {
+                count(&UPDATES_RUN);
+                return result;
+            }
+            Err(_) => {
+                count(&BUSY_RETRIES);
+                cx.background_executor().timer(BUSY_RETRY).await
+            }
         }
     }
 }

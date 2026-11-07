@@ -12,6 +12,7 @@ mod chat;
 mod chat_documents;
 mod code_actions;
 mod code_lens;
+mod combined_cost;
 mod compare_commands;
 mod context;
 mod context_menus;

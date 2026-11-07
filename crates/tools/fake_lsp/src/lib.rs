@@ -23,7 +23,8 @@
 //!   `NAME(` that is not a definition a parameter hint `arg:` (a string label, `kind` 2,
 //!   `paddingRight`). Every request is logged as `inlayHint SL:SC-EL:EC` and every resolve as
 //!   `inlayHint/resolve LABEL`. The command `fake.refreshInlayHints` sends
-//!   `workspace/inlayHint/refresh`;
+//!   `workspace/inlayHint/refresh`, and `fake.renameHints [LINE...]` (run directly; not
+//!   advertised) labels the type hints on those lines `Num2` and sends it too;
 //! - code lenses: one unresolved lens (data `{name, uri}`, no command) on the name of every
 //!   `fn`; `codeLens/resolve` gives it the command `N references` (`fake.applyEdit`; for a
 //!   function named `bad` the command `no.such.command`, for `plain` a title with no command
@@ -252,6 +253,7 @@ pub fn serve(
         pending: HashMap::new(),
         result_id: 0,
         stall_full: false,
+        renamed_hint_lines: Default::default(),
         semantic: HashMap::new(),
     };
     let mut input = input;
@@ -336,6 +338,8 @@ struct Server<W: Write> {
     semantic: HashMap<String, (String, Vec<SemanticToken>)>,
     /// A bad delta was sent: the next full request waits.
     stall_full: bool,
+    /// `fake.renameHints [LINE...]`: the type hints on these lines are labelled `Num2`.
+    renamed_hint_lines: std::collections::BTreeSet<u32>,
 }
 
 impl<W: Write> Server<W> {
@@ -695,6 +699,23 @@ impl<W: Write> Server<W> {
             self.reply(id, Value::Null)?;
             return Ok(Flow::Continue);
         }
+        // `fake.renameHints [LINE...]` (not advertised; tests run it directly): the type hints
+        // on those lines change their label, and the server asks for a refresh.
+        if params["command"] == "fake.renameHints" {
+            self.renamed_hint_lines = params["arguments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_u64().map(|l| l as u32))
+                .collect();
+            self.request(
+                "workspace/inlayHint/refresh",
+                Value::Null,
+                Pending::Registration,
+            )?;
+            self.reply(id, Value::Null)?;
+            return Ok(Flow::Continue);
+        }
         if params["command"] == "fake.refreshInlayHints" {
             self.request(
                 "workspace/inlayHint/refresh",
@@ -1010,7 +1031,7 @@ impl<W: Write> Server<W> {
                     r["end"]["character"]
                 ));
                 let range: Option<Range> = serde_json::from_value(r.clone()).ok();
-                js(&inlay_hints(&uri, &text, range))
+                js(&inlay_hints(&uri, &text, range, &self.renamed_hint_lines))
             }
             "textDocument/codeLens" => {
                 let _ = self.log("codeLens".to_string());
@@ -1482,21 +1503,31 @@ fn resolve_link(mut link: Value) -> Value {
 }
 
 /// The inlay hints inside `range` (the whole text when `None`).
-fn inlay_hints(uri: &str, text: &str, range: Option<Range>) -> Vec<Value> {
+fn inlay_hints(
+    uri: &str,
+    text: &str,
+    range: Option<Range>,
+    renamed: &std::collections::BTreeSet<u32>,
+) -> Vec<Value> {
     let ws = words(text);
     let mut out = Vec::new();
     for (ix, (w, r)) in ws.iter().enumerate() {
         let before = ix.checked_sub(1).map(|i| ws[i].0.as_str());
         if before == Some("let") {
             let at = position(text, r.end);
+            let ty = if renamed.contains(&at.line) {
+                "Num2"
+            } else {
+                "Num"
+            };
             out.push((
                 at,
                 json!({
                     "position": at,
-                    "label": [{"value": ": "}, {"value": "Num"}],
+                    "label": [{"value": ": "}, {"value": ty}],
                     "kind": 1,
                     "paddingLeft": false,
-                    "textEdits": [{"range": {"start": at, "end": at}, "newText": ": Num"}],
+                    "textEdits": [{"range": {"start": at, "end": at}, "newText": format!(": {ty}")}],
                     "data": {"name": w, "uri": uri},
                 }),
             ));

@@ -30,7 +30,7 @@ pub use typed::{
     NewWindowDimensions, OnOffDefault, ParameterHintsSettings, PromptToSave, RenderWhitespace,
     RestoreWindows, SaveConflictResolution, SearchSettings, SecuritySettings, SemanticHighlighting,
     Settings, StartupEditor, StartupPrompt, SuggestSettings, UntrustedFiles, WindowSettings,
-    WordWrap, WorkbenchSettings,
+    WordWrap, WorkbenchSettings, scoped_builds,
 };
 
 use serde_json::Value;
