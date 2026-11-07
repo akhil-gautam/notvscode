@@ -9,6 +9,7 @@ use crate::Terminal;
 use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Boundary, Column, Direction, Point, Side},
+    selection::{Selection, SelectionType},
     term::search::{Match as GridMatch, RegexIter, RegexSearch},
 };
 
@@ -303,6 +304,18 @@ impl Terminal {
             }
             let want = (rows / 2 - start).clamp(0, history);
             term.scroll_display(Scroll::Delta(want - offset));
+        });
+    }
+
+    /// Make match `m` the selection, as xterm's search addon does with a result
+    /// (`_selectResult`, ASAR 25792116: `terminal.select(col, row, size)`), so Copy copies it.
+    pub fn select_match(&mut self, m: Match) {
+        self.with_term_mut(|term| {
+            let history = term.history_size();
+            let mut selection =
+                Selection::new(SelectionType::Simple, m.start.point(history), Side::Left);
+            selection.update(m.end.point(history), Side::Right);
+            term.selection = Some(selection);
         });
     }
 }

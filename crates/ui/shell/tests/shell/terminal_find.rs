@@ -559,3 +559,61 @@ fn an_output_refresh_that_finds_the_app_busy_still_searches(cx: &mut TestAppCont
     crate::busy_app::next_frame(cx);
     assert_eq!(state(&h, cx).1, 2, "searched again once the app was free");
 }
+
+fn selection(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.terminals
+                .active()
+                .unwrap()
+                .view
+                .read(cx)
+                .selection_text()
+        })
+        .unwrap()
+}
+
+/// FW-5 (C4 ruling 11): the current match is the terminal's selection, as xterm's
+/// `_selectResult` makes it (ASAR 25792116), so Cmd+C copies it; a search with no match
+/// clears the selection; an output refresh leaves it alone.
+#[gpui::test]
+fn the_current_match_is_selected_and_no_match_clears_the_selection(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "alpha beta\r\ngamma beta delta\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "beta");
+    cx.run_until_parked();
+    assert_eq!(selection(&h, cx).as_deref(), Some("beta"), "typing selects");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("1 of 2"));
+    assert_eq!(selection(&h, cx).as_deref(), Some("beta"));
+    // The selection is the current match's cells (the first row's beta now).
+    let row = h
+        .window
+        .update(cx, |wb, _, _| {
+            let id = wb.terminals.active().unwrap().id;
+            wb.terminal_find(id).unwrap().current().unwrap().start.line
+        })
+        .unwrap();
+    assert_eq!(row, 0, "the first row's beta");
+    // An output refresh keeps what the user may have selected since.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.terminals.active().unwrap().view.clone();
+            view.update(cx, |v, cx| v.update_terminal(cx, |t| t.clear_selection()));
+        })
+        .unwrap();
+    feed(&h, cx, "more beta\r\n");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(selection(&h, cx), None, "a refresh selects nothing");
+    // No match: the selection goes.
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert!(selection(&h, cx).is_some());
+    cx.simulate_input(h.any, "zzz");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("No results"));
+    assert_eq!(selection(&h, cx), None, "cleared");
+}
