@@ -525,7 +525,8 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Whether a network operation is running.
+    /// Whether a network operation is running (a test hook, like the others here).
+    #[doc(hidden)]
     pub fn remote_running(&self) -> bool {
         self.scm.remote_op.is_some()
     }
