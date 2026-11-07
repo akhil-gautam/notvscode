@@ -172,15 +172,27 @@ pub fn output_streaming_capped(
                 }
             }
         }
+        // C1 N-2: through the TERM grace the pipes are still read (into the captures), so a
+        // command that writes on its way out finishes its cleanup instead of blocking.
+        let mut drain = |d: Duration| match rx.recv_timeout(d) {
+            Ok(Msg::Out(b)) => stdout.push(&b),
+            Ok(Msg::Err(b)) => {
+                stderr.push(&b);
+                splitter.feed(&b, on_stderr);
+            }
+            Ok(Msg::Closed) | Err(RecvTimeoutError::Timeout) => {}
+            // Both pipes are closed: nothing to read, wait the slice out.
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(d),
+        };
         if cancel.is_cancelled() {
-            stop(&mut child);
+            stop(&mut child, &mut drain);
             break StreamEnd::Cancelled;
         }
         match status {
             Some(s) if open == 0 => break StreamEnd::Exited(s),
             Some(s) if Instant::now() >= drain_until => break StreamEnd::Exited(s),
             None if Instant::now() >= deadline => {
-                stop(&mut child);
+                stop(&mut child, &mut drain);
                 break StreamEnd::TimedOut;
             }
             _ => {}
@@ -197,13 +209,15 @@ pub fn output_streaming_capped(
 }
 
 /// Ask the command's group to stop (SIGTERM), give it [`TERM_GRACE`], then kill what is left.
-pub(crate) fn stop(child: &mut GroupChild) {
+/// While it winds down, `idle(d)` waits up to `d` between looks (sleeping, or reading the
+/// command's pipes so a command that writes on its way out is not blocked on them).
+pub(crate) fn stop(child: &mut GroupChild, mut idle: impl FnMut(Duration)) {
     child.terminate_group();
     let deadline = Instant::now() + TERM_GRACE;
     while Instant::now() < deadline {
         match child.try_wait() {
             Ok(Some(_)) | Err(_) => return,
-            Ok(None) => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => idle(Duration::from_millis(5)),
         }
     }
     child.kill_and_wait();

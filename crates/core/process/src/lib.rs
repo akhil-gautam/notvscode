@@ -275,7 +275,7 @@ pub fn output_with_input(
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
                 // Asked to stop first, so git can remove its lock files.
-                stream::stop(&mut child);
+                stream::stop(&mut child, thread::sleep);
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("still running after {timeout:?}; killed"),

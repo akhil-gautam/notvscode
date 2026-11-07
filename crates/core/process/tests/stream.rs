@@ -334,3 +334,33 @@ fn captures_are_bounded_and_keep_what_classification_needs() {
     .unwrap();
     assert!(!r.truncated);
 }
+
+/// FW-7 (C1 N-2): the pipes are read while a cancelled command cleans up, so one that writes
+/// more than the pipe and the queue hold on its way out still finishes before the grace ends
+/// (and is not killed half way, which would leave a git lock behind).
+#[test]
+fn the_pipes_are_drained_while_a_cancelled_command_cleans_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("cleaned");
+    let pidfile = dir.path().join("pid");
+    let script = format!(
+        "trap 'head -c 700000 /dev/zero | tr \"\\0\" x >&2; touch {mark}; exit 0' TERM; \
+         sleep 30 & echo $! > {pid}; wait",
+        mark = mark.display(),
+        pid = pidfile.display()
+    );
+    let token = CancelToken::new();
+    let t = token.clone();
+    let started = pidfile.clone();
+    thread::spawn(move || {
+        // Cancel once the script waits.
+        while !started.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(100));
+        t.cancel();
+    });
+    let r = output_streaming(sh(&script), None, LONG, &token, &mut |_| {}).unwrap();
+    assert!(matches!(r.end, StreamEnd::Cancelled), "{:?}", r.end);
+    assert!(mark.exists(), "killed before it finished cleaning up");
+}
