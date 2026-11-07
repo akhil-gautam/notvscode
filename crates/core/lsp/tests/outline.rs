@@ -306,3 +306,19 @@ fn state_round_trips_through_json_with_the_wb_defaults() {
     );
     assert!(OutlineState::from_json(r#"{"sortBy": 1}"#).filter_on_type);
 }
+
+#[test]
+fn an_exact_marker_hit_takes_no_step_back() {
+    // WB 3050506 `_updateMarker`: the binary search's exact hit starts the claim there; only a
+    // miss steps back to an earlier marker that reaches in. Marker A starts before the symbol
+    // and reaches into it, marker B's range is the symbol's own.
+    let tree = vec![sym("f", SymbolKind::Function, 10..20, vec![])];
+    let map = problems_by_path(
+        &tree,
+        &[(5..15, Severity::Warning), (10..20, Severity::Error)],
+    );
+    assert_eq!(count_and_top(&map, &[0]), Some((1, Severity::Error)));
+    // A miss still steps back: without B, A is claimed.
+    let map = problems_by_path(&tree, &[(5..15, Severity::Warning)]);
+    assert_eq!(count_and_top(&map, &[0]), Some((1, Severity::Warning)));
+}

@@ -352,11 +352,12 @@ fn claim(
     path: &mut Vec<usize>,
     out: &mut HashMap<Vec<usize>, Problems>,
 ) {
-    // The first marker not before the symbol (by start, then end), one back when that one
-    // reaches into it.
+    // The first marker not before the symbol (by start, then end); on a miss, one back when
+    // that one reaches into it. An exact hit starts there (WB 3050506 `_updateMarker`).
     let key = (s.range.start, s.range.end);
     let mut n = left.partition_point(|(r, _)| (r.start, r.end) < key);
-    if n > 0 && intersects(&s.range, &left[n - 1].0) {
+    let hit = left.get(n).is_some_and(|(r, _)| (r.start, r.end) == key);
+    if !hit && n > 0 && intersects(&s.range, &left[n - 1].0) {
         n -= 1;
     }
     let mut end = n;
