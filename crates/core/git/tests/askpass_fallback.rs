@@ -29,9 +29,11 @@ fn without_install_the_fallback_still_never_prompts() {
 }
 
 /// git's own prompt path: a credential request for a host with no stored credentials asks
-/// the askpass program for a username and a password. The empty askpass answers both with
-/// nothing at once (without one, `GIT_TERMINAL_PROMPT=0` would make git fail instead).
-/// No network is touched: `credential fill` never connects.
+/// the askpass program for a username and a password. In this binary nothing installs the
+/// scripts, so the askpass is the fallback `true`, which answers both with nothing at once
+/// (without one, `GIT_TERMINAL_PROMPT=0` would make git fail instead). The installed
+/// `askpass-empty.sh` is checked the same way in `askpass_env.rs`. No network is touched:
+/// `credential fill` never connects.
 #[test]
 fn git_asking_for_a_credential_gets_an_empty_answer_at_once() {
     support::isolate();

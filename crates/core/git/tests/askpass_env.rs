@@ -66,4 +66,28 @@ fn every_git_process_gets_the_empty_askpass_whatever_the_login_shell_exports() {
             "/tmp/agent.sock".to_string(),
         ]
     );
+
+    // FW-8 (C1 N-4): git's prompt path through the installed script: a credential request
+    // for a host with no stored credentials asks `askpass-empty.sh` for a username and a
+    // password, and it answers both with nothing at once. No network: `credential fill`
+    // never connects.
+    let started = std::time::Instant::now();
+    let out = nv_git::output(
+        Some(dir.path()),
+        &["-c", "credential.helper=", "credential", "fill"],
+        &[],
+        Some(b"protocol=https\nhost=example.invalid\n\n"),
+        Duration::from_secs(20),
+    )
+    .expect("git finished instead of waiting for input");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "protocol=https\nhost=example.invalid\nusername=\npassword=\n"
+    );
 }
