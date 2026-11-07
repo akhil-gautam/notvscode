@@ -442,11 +442,27 @@ impl Workbench {
                     diagnostics,
                     ..
                 } => {
+                    // WB 17318472 `currentResourceGotAddedToMarkersData`: the active file
+                    // had no problems listed and now has some.
+                    let active = self
+                        .active_document()
+                        .is_some_and(|d| d.path.as_deref() == Some(path.as_path()));
+                    let listed = |wb: &Self| {
+                        wb.diagnostics().is_some_and(|d| {
+                            d.markers(&path)
+                                .iter()
+                                .any(|m| m.severity != nv_lsp::Severity::Hint)
+                        })
+                    };
+                    let had = active && listed(self);
                     if let Some(lsp) = &mut self.lsp {
                         lsp.diagnostics.set(&path, &owner(server_id), &diagnostics);
                     }
                     self.show_diagnostics(&path, cx);
                     self.markers_changed(cx);
+                    if active && !had && listed(self) {
+                        self.problems_auto_reveal(&path);
+                    }
                 }
                 HubEvent::Stopped { server_id } => {
                     let changed = match &mut self.lsp {
