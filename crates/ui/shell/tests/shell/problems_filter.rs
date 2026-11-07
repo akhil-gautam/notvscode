@@ -411,5 +411,8 @@ fn auto_reveal_follows_the_first_problems_of_the_active_file(cx: &mut TestAppCon
     fold(&h, cx, &c);
     support::fake::set_text(&h, cx, "an error\nsome warning here\n");
     until(cx, "c.rs's warning", |cx| counts(&h, cx).total() == 5);
-    assert!(collapsed(&h, cx, &c), "a file that had problems is not revealed again");
+    assert!(
+        collapsed(&h, cx, &c),
+        "a file that had problems is not revealed again"
+    );
 }
