@@ -186,11 +186,14 @@ fn parse_config_remotes(text: &str) -> Vec<Remote> {
                 current = Some(at);
             }
         } else if let (Some(at), Some((key, value))) = (current, line.split_once('=')) {
-            let value = config_value(value);
-            match key.trim().to_ascii_lowercase().as_str() {
-                "url" => remotes[at].fetch_url = Some(value),
-                "pushurl" => remotes[at].push_url = Some(value),
-                _ => {}
+            // The first value of a key wins, as in the extension (GE ~372000).
+            let slot = match key.trim().to_ascii_lowercase().as_str() {
+                "url" => &mut remotes[at].fetch_url,
+                "pushurl" => &mut remotes[at].push_url,
+                _ => continue,
+            };
+            if slot.is_none() {
+                *slot = Some(config_value(value));
             }
         }
     }
@@ -302,6 +305,17 @@ mod tests {
         assert!(!remotes[0].is_read_only);
         assert!(remotes[1].is_read_only);
         assert!(remotes[2].is_read_only && remotes[2].fetch_url.is_none());
+    }
+
+    /// FW-9 (C1 N-5): the extension keeps the first value of a key (GE ~372000:
+    /// `!Object.keys(r.properties).includes(a[1]) && (r.properties[a[1]] = a[2])`).
+    #[test]
+    fn config_remotes_keep_the_first_url_and_pushurl() {
+        let text =
+            "[remote \"origin\"]\n\turl = first\n\turl = second\n\tpushurl = p1\n\tpushurl = p2\n";
+        let remotes = parse_config_remotes(text);
+        assert_eq!(remotes[0].fetch_url.as_deref(), Some("first"));
+        assert_eq!(remotes[0].push_url.as_deref(), Some("p1"));
     }
 
     #[test]
