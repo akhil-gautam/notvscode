@@ -199,6 +199,7 @@ impl Workbench {
                 if local.is_some() {
                     wb.scm.local_op = None;
                     wb.scm_input_sync_enabled(cx);
+                    wb.wake_autofetch();
                 }
                 then(wb, result, window, cx);
                 wb.refresh_scm(window, cx);
@@ -269,6 +270,9 @@ impl Workbench {
     ) {
         self.scm.local_op = op;
         self.scm_input_sync_enabled(cx);
+        if op.is_none() {
+            self.wake_autofetch();
+        }
     }
 
     /// End the pretended operation as a real one ends: the queued ones run.
@@ -276,6 +280,7 @@ impl Workbench {
     pub fn release_local_op_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scm.local_op = None;
         self.scm_input_sync_enabled(cx);
+        self.wake_autofetch();
         self.run_queued_git_ops(window, cx);
     }
 

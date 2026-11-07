@@ -774,6 +774,7 @@ impl Workbench {
             self.notif.model.close(id);
             self.notif.dirty = true;
         }
+        self.wake_autofetch();
     }
 
     // ---- errors ----

@@ -4,7 +4,6 @@ use crate::support;
 
 use gpui::TestAppContext;
 use nv_output::ChannelId;
-use nv_shell::git_autofetch::IDLE_POLL;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -236,7 +235,6 @@ fn turning_it_off_stops_the_loop(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     wait(cx, Duration::from_secs(600));
-    wait(cx, IDLE_POLL);
     assert_eq!(fetches(&h, cx), 1);
 }
 
@@ -485,7 +483,6 @@ fn an_authentication_failure_stops_it_until_the_setting_changes(cx: &mut TestApp
         r#"{ "git.autofetch": true, "git.autofetchPeriod": 60, "editor.fontSize": 15 }"#,
     );
     wait(cx, Duration::from_secs(1000));
-    wait(cx, IDLE_POLL);
     assert_eq!(fetches(&h, cx), 1, "stopped by the refusal");
     // `git.autofetch` itself changing starts it again.
     apply_settings_file(&h, cx, root.path(), r#"{ "git.autofetch": false }"#);
@@ -547,7 +544,60 @@ fn it_waits_while_a_local_operation_runs(cx: &mut TestAppContext) {
     h.window
         .update(cx, |wb, _, cx| wb.hold_local_op_for_test(None, cx))
         .unwrap();
-    wait(cx, IDLE_POLL);
+    until(&h, cx, "the fetch once idle", |h, cx| fetches(h, cx) == 2);
+}
+
+fn steps(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, _| wb.autofetch_steps_for_test())
+        .unwrap()
+}
+
+/// FW-17 (`whenIdleAndFocused`): a window that is not focused is not looked at again on a
+/// timer; focusing it starts the fetch.
+#[gpui::test]
+fn an_unfocused_window_waits_for_focus_without_waking(cx: &mut TestAppContext) {
+    let (h, _root, _bare) = window(
+        cx,
+        r#"{ "git.autofetch": true, "git.autofetchPeriod": 60 }"#,
+    );
+    gpui::VisualTestContext::from_window(h.any, cx).deactivate_window();
+    open_folder(&h, cx, &h.dir);
+    cx.run_until_parked();
+    wait(cx, Duration::from_secs(10));
+    assert!(steps(&h, cx) <= 1, "{} steps", steps(&h, cx));
+    assert_eq!(fetches(&h, cx), 0, "not focused");
+    h.window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    until(&h, cx, "the fetch once focused", |h, cx| {
+        fetches(h, cx) == 1
+    });
+}
+
+/// FW-17: while an operation runs the loop sleeps until it ends, not on a timer.
+#[gpui::test]
+fn a_busy_repository_is_not_looked_at_until_the_operation_ends(cx: &mut TestAppContext) {
+    let (h, _root, _bare) = window(
+        cx,
+        r#"{ "git.autofetch": true, "git.autofetchPeriod": 60 }"#,
+    );
+    open_folder(&h, cx, &h.dir);
+    until(&h, cx, "the first fetch", |h, cx| fetches(h, cx) == 1);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.hold_local_op_for_test(Some(nv_shell::scm_sync::LocalOp::History), cx)
+        })
+        .unwrap();
+    // The period ends while the operation runs: one look, then sleep.
+    wait(cx, Duration::from_secs(60));
+    let busy = steps(&h, cx);
+    wait(cx, Duration::from_secs(10));
+    assert_eq!(steps(&h, cx), busy, "no wakeup while busy");
+    assert_eq!(fetches(&h, cx), 1);
+    h.window
+        .update(cx, |wb, _, cx| wb.hold_local_op_for_test(None, cx))
+        .unwrap();
     until(&h, cx, "the fetch once idle", |h, cx| fetches(h, cx) == 2);
 }
 

@@ -73,7 +73,13 @@ pub struct LspState {
     pub(crate) watch: crate::lsp_files::WatchState,
     _pump: Task<()>,
     _idle: Task<()>,
-    _logs: Task<()>,
+    /// The log poll, which runs only while a server does (see
+    /// [`Workbench::lsp_pull_logs`]): no timer wakes a window that has no server.
+    pub(crate) logs: Option<Task<()>>,
+    /// Whether `logs` still polls (it ends itself when the last server has gone).
+    pub(crate) log_polling: bool,
+    /// How many times the log poll has looked at the servers' logs.
+    pub(crate) log_polls: usize,
 }
 
 impl Drop for LspState {
@@ -123,18 +129,6 @@ impl LspState {
                 }
             }
         });
-        // What the servers log goes to their Output channels.
-        let logs = cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(crate::lsp_files::LOG_POLL)
-                    .await;
-                let live = update_workbench(&this, cx, |wb, _, cx| wb.lsp_pull_logs(cx)).await;
-                if live.is_none() {
-                    break;
-                }
-            }
-        });
         Some(Self {
             hub,
             root_trust,
@@ -146,7 +140,9 @@ impl LspState {
             watch: Default::default(),
             _pump: pump,
             _idle: idle,
-            _logs: logs,
+            logs: None,
+            log_polling: false,
+            log_polls: 0,
         })
     }
 }

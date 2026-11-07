@@ -1,7 +1,9 @@
 //! `git.autofetch` and `git.autofetchPeriod` (git ext 1.141.0 `AutoFetcher`,
 //! `extensions/git/dist/main.js` offset 451175): while `git.autofetch` is `true` or `"all"`, a
 //! silent `git fetch` (`fetch --all` for `"all"`) runs when the window is focused and no git
-//! operation runs, then waits `git.autofetchPeriod` seconds (default 180). An authentication
+//! operation runs (an unfocused window or a busy repository is looked at again when the focus
+//! changes or the operation ends, never on a timer), then waits `git.autofetchPeriod` seconds
+//! (default 180). An authentication
 //! failure stops it until `git.autofetch` itself changes (`AutoFetcher.disable`); a status
 //! refresh, another setting or a focus change does not start it again. Off by default.
 //!
@@ -26,9 +28,6 @@ pub mod strings {
     pub const ASK_ME_LATER: &str = "Ask Me Later";
 }
 
-/// How often a window that is not focused, or a repository that is busy, is looked at again.
-pub const IDLE_POLL: Duration = Duration::from_secs(1);
-
 /// The default `git.autofetchPeriod` is 180 seconds; below one second it is one.
 pub fn period(secs: u64) -> Duration {
     Duration::from_secs(secs.max(1))
@@ -43,8 +42,9 @@ pub struct AutofetchRun {
 enum Step {
     /// Autofetch is off or there is no repository: the loop ends.
     Stop,
-    /// Not focused or busy: look again in [`IDLE_POLL`].
-    Wait,
+    /// Not focused or busy: look again when the receiver fires (the window's focus changes or
+    /// an operation ends; see [`Workbench::wake_autofetch`]), not on a timer.
+    Wait(futures::channel::oneshot::Receiver<()>),
     /// A fetch started; the receiver fires when it ends (with whether git refused the login).
     Fetching(futures::channel::oneshot::Receiver<bool>),
 }
@@ -72,7 +72,10 @@ impl Workbench {
                         .await;
                 match step {
                     None | Some(Step::Stop) => return,
-                    Some(Step::Wait) => executor.timer(IDLE_POLL).await,
+                    // Woken (or the sender replaced) either way: look again.
+                    Some(Step::Wait(wake)) => {
+                        let _ = wake.await;
+                    }
                     Some(Step::Fetching(done)) => {
                         // Cancelled (the sender dropped) counts as finished.
                         if done.await == Ok(true) {
@@ -107,6 +110,7 @@ impl Workbench {
     }
 
     fn autofetch_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Step {
+        self.scm.autofetch_steps += 1;
         let settings = self.git_settings();
         if settings.autofetch == Autofetch::Off
             || !self.git_allowed()
@@ -121,7 +125,9 @@ impl Workbench {
             || self.scm.local_op.is_some()
             || self.scm.clone_op.is_some()
         {
-            return Step::Wait;
+            let (tx, rx) = futures::channel::oneshot::channel();
+            self.scm.autofetch_wake = Some(tx);
+            return Step::Wait(rx);
         }
         let all = settings.autofetch == Autofetch::All;
         let prune = settings.prune_on_fetch;
@@ -152,6 +158,20 @@ impl Workbench {
             cx,
         );
         Step::Fetching(rx)
+    }
+
+    /// `whenIdleAndFocused`'s events (`onDidFocus`, `onDidRunOperation`): the window's focus
+    /// changed or an operation ended, so a waiting autofetch loop looks again.
+    pub(crate) fn wake_autofetch(&mut self) {
+        if let Some(tx) = self.scm.autofetch_wake.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    /// How many times the autofetch loop has looked at the window and the repository.
+    #[doc(hidden)]
+    pub fn autofetch_steps_for_test(&self) -> usize {
+        self.scm.autofetch_steps
     }
 
     /// `onFirstGoodRemoteOperation`: a remote operation succeeded.

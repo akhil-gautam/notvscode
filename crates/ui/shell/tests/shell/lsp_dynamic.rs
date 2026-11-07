@@ -91,6 +91,39 @@ fn poll(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+fn log_polls(h: &support::Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, _| wb.lsp_log_polls_for_test())
+        .unwrap()
+}
+
+/// FW-17: no timer wakes the window to read logs while no server runs; once one runs its
+/// log is polled.
+#[gpui::test]
+fn the_log_poll_sleeps_while_no_server_runs(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--stderr", "booting up"]);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(log_polls(&h, cx), 0, "no server, no poll");
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    let before = log_polls(&h, cx);
+    poll(cx);
+    poll(cx);
+    assert!(
+        log_polls(&h, cx) >= before + 2,
+        "a running server's log is polled"
+    );
+    until(cx, "the boot line", |cx| {
+        poll(cx);
+        channel_text(&h, cx, "lsp:Fake")
+            .iter()
+            .any(|(_, t)| t.ends_with("[error] booting up"))
+    });
+}
+
 #[gpui::test]
 fn each_server_has_an_output_channel_with_its_stderr_and_log_messages(cx: &mut TestAppContext) {
     let h = setup(cx, &["--stderr", "booting up"]);

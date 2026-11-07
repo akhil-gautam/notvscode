@@ -420,6 +420,8 @@ impl Workbench {
             if wb.notif.window_active {
                 wb.purge_toasts(cx);
             }
+            // `git.autofetch` waits for focus (`whenIdleAndFocused`).
+            wb.wake_autofetch();
             if !window.is_window_active() {
                 crate::keys::clear_pending_chord(cx);
                 // A menu goes away when the window loses focus.

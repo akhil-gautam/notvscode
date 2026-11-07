@@ -147,6 +147,25 @@ impl Workbench {
             .map(|s| s.server.name().to_string())
             .collect();
         let logs = lsp.hub.take_logs();
+        // A server runs: its log is polled until none does. A starting server's lines wait
+        // for its `initialized` event, which reaches here through `lsp_drain`.
+        if !names.is_empty() && !lsp.log_polling {
+            lsp.log_polling = true;
+            let window = self.window;
+            lsp.logs = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(LOG_POLL).await;
+                    let polling =
+                        crate::documents::update_workbench_app(&this, window, cx, |wb, cx| {
+                            wb.lsp_log_tick(cx)
+                        })
+                        .await;
+                    if polling != Some(true) {
+                        break;
+                    }
+                }
+            }));
+        }
         if names.is_empty() && logs.is_empty() {
             return;
         }
@@ -176,6 +195,26 @@ impl Workbench {
 }
 
 impl Workbench {
+    /// One turn of the log poll: copy the logs; `false` (the poll ends) when no server runs.
+    fn lsp_log_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(lsp) = &mut self.lsp else {
+            return false;
+        };
+        lsp.log_polls += 1;
+        self.lsp_pull_logs(cx);
+        let Some(lsp) = &mut self.lsp else {
+            return false;
+        };
+        lsp.log_polling = !lsp.hub.servers().is_empty();
+        lsp.log_polling
+    }
+
+    /// How many times the log poll has looked at the servers' logs.
+    #[doc(hidden)]
+    pub fn lsp_log_polls_for_test(&self) -> usize {
+        self.lsp.as_ref().map_or(0, |l| l.log_polls)
+    }
+
     /// Disk changes queued for the servers and not yet sent (a test hook).
     pub fn lsp_watch_queued(&self) -> usize {
         self.lsp.as_ref().map_or(0, |l| l.watch.queue.len())

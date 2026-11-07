@@ -99,6 +99,10 @@ pub struct Scm {
     pub(crate) autofetch_auth_stopped: bool,
     /// `git.autofetch` as the last settings left it.
     pub(crate) autofetch_seen: Option<nv_scm::Autofetch>,
+    /// How many times the autofetch loop looked at the window and the repository.
+    pub(crate) autofetch_steps: usize,
+    /// Wakes the autofetch loop that waits for focus or for an operation to end.
+    pub(crate) autofetch_wake: Option<futures::channel::oneshot::Sender<()>>,
     /// The commit input's value, history and checks.
     pub(crate) input: crate::scm_input::ScmInputState,
     /// The system git config the template reads stamp, asked once per repository open

@@ -278,6 +278,7 @@ impl Workbench {
         let Some(op) = self.scm.clone_op.take() else {
             return;
         };
+        self.wake_autofetch();
         let Some(id) = op.notification else { return };
         let left = NOTIFICATION_MIN.saturating_sub(op.started.elapsed());
         if left.is_zero() {
