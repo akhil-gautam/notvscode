@@ -556,6 +556,15 @@ fn content_selector(id: &str) -> String {
     .to_string()
 }
 
+/// An icon's codicon id and whether it turns: `sync~spin` is `("sync", true)`
+/// (`.codicon-modifier-spin`); another modifier draws the icon still.
+pub(crate) fn icon_modifier(name: &str) -> (&str, bool) {
+    match name.split_once('~') {
+        Some((base, modifier)) => (base, modifier == "spin"),
+        None => (name, false),
+    }
+}
+
 /// The `debug_selector` of an icon in an entry's text.
 fn icon_selector(name: &str) -> String {
     match name {
@@ -595,18 +604,28 @@ impl Workbench {
                     .into_iter()
                     .map(|part| match part {
                         TextPart::Text(text) => SharedString::from(text).into_any_element(),
-                        // `$(sync~spin)`: the icon without its spin (it is not animated).
-                        TextPart::Icon(name) => match Icon::by_name(
-                            name.split_once('~').map_or(name.as_str(), |(base, _)| base),
-                        ) {
-                            Some(i) => {
-                                let selector = icon_selector(&name);
-                                icon(i, px(l::STATUS_ICON), fg)
+                        // `$(sync~spin)` turns (`.codicon-modifier-spin`).
+                        TextPart::Icon(name) => {
+                            let (base, spin) = icon_modifier(&name);
+                            match Icon::by_name(base) {
+                                Some(i) => {
+                                    let selector = icon_selector(&name);
+                                    spin.then(|| {
+                                        nv_icons::spinning_icon(
+                                            i,
+                                            px(l::STATUS_ICON),
+                                            fg,
+                                            SharedString::from(format!("{selector}-spin")),
+                                        )
+                                    })
+                                    .flatten()
+                                    .unwrap_or_else(|| icon(i, px(l::STATUS_ICON), fg))
                                     .debug_selector(move || selector.clone())
                                     .into_any_element()
+                                }
+                                None => SharedString::from(format!("$({name})")).into_any_element(),
                             }
-                            None => SharedString::from(format!("$({name})")).into_any_element(),
-                        },
+                        }
                     }),
             );
         let hover = palette.hover;

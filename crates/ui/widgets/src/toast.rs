@@ -5,12 +5,11 @@
 //! the notification model: the shell maps `nv_workspace::notifications` onto these mirrors
 //! and passes every colour in, so the crate holds no colour keys.
 use gpui::{
-    Animation, AnimationExt, AnyView, App, Corners, ElementId, Hsla, InteractiveText, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, StyledText, Window, div, prelude::*,
-    px, relative,
+    AnyView, App, Corners, ElementId, Hsla, InteractiveText, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, Styled, StyledText, Window, div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
-use std::{ops::Range, rc::Rc, time::Duration};
+use std::{ops::Range, rc::Rc};
 
 /// `MAX_WIDTH` of `NotificationsToasts`.
 pub const TOAST_MAX_WIDTH: f32 = 450.;
@@ -382,19 +381,12 @@ impl RenderOnce for ToastRow {
                             .debug_selector(|| "toast-progress-bar".into()),
                     )
                 }
-                ToastProgress::Infinite => track.child(
-                    div()
-                        .absolute()
-                        .h_full()
-                        .w(relative(0.2))
-                        .bg(colors.progress_bar)
-                        .debug_selector(|| "toast-progress-bar".into())
-                        .with_animation(
-                            ("toast-progress-run", key),
-                            Animation::new(Duration::from_millis(2400)).repeat(),
-                            |bar, delta| bar.left(relative(delta * 1.2 - 0.2)),
-                        ),
-                ),
+                // The notification's bar is the workbench's `ProgressBar`.
+                ToastProgress::Infinite => track.child(crate::progress::infinite_bit(
+                    ("toast-progress-run", key),
+                    colors.progress_bar,
+                    "toast-progress-bar",
+                )),
             }
         });
 

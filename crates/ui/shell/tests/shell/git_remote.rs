@@ -1047,6 +1047,87 @@ fn progress_shown(h: &Harness, cx: &mut TestAppContext) -> bool {
         .unwrap()
 }
 
+/// How many next-frame callbacks a fresh frame leaves: an animation asks for the next frame.
+fn frames_asked(h: &Harness, cx: &mut TestAppContext) -> usize {
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx)
+    })
+}
+
+/// FW-18: the Source Control view's bar runs (`.monaco-progress-container.infinite
+/// .progress-bit`, 4 s linear; 1.143.0 workbench CSS 152195, 152491) while an operation does,
+/// and once it ends nothing is left asking for frames.
+#[gpui::test]
+fn the_scm_progress_bar_moves_while_an_operation_runs(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+    assert_eq!(frames_asked(&h, cx), 0, "idle: nothing animates");
+    hold_remote(&h, cx, Some((RemoteKind::Fetch, false)));
+    let first = h
+        .bounds(cx, "scm-progress-bit")
+        .expect("the bar's bit is drawn");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let now = h.bounds(cx, "scm-progress-bit").expect("still drawn");
+        if now != first {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the bit never moved from {first:?}"
+        );
+    }
+    assert!(frames_asked(&h, cx) > 0, "it asks for frames while it runs");
+    hold_remote(&h, cx, None);
+    assert!(h.bounds(cx, "scm-progress").is_none());
+    assert_eq!(frames_asked(&h, cx), 0, "nothing animates once it ends");
+}
+
+/// FW-18: `$(sync~spin)` turns (`animation: codicon-spin 1.5s steps(30) infinite`, 1.143.0
+/// workbench CSS 67724) while a sync runs, and stops with it.
+#[gpui::test]
+fn the_sync_icon_turns_while_a_sync_runs(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    cx.run_until_parked();
+    hold_remote(&h, cx, Some((RemoteKind::Sync, false)));
+    assert!(h.bounds(cx, "status-icon-sync~spin").is_some());
+    let first = nv_icons::take_spin_for_test().expect("the icon is drawn turning");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.bounds(cx, "status-icon-sync~spin").expect("still drawn");
+        let now = nv_icons::take_spin_for_test().expect("still turning");
+        if now != first {
+            assert_eq!(
+                (now * 30.).fract(),
+                0.,
+                "steps(30): a 30th of a turn at a time"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the icon never turned from {first}"
+        );
+    }
+    hold_remote(&h, cx, None);
+    assert!(h.bounds(cx, "status-icon-sync").is_some());
+    nv_icons::take_spin_for_test();
+    h.bounds(cx, "status-icon-sync");
+    assert_eq!(nv_icons::take_spin_for_test(), None, "no spin once it ends");
+    assert_eq!(frames_asked(&h, cx), 0, "nothing animates once it ends");
+}
+
 /// FW-4 (C3 M-5): an operation asked while another runs waits its turn (the extension's
 /// operations do not refuse), and the view's progress shows for it at once.
 #[gpui::test]

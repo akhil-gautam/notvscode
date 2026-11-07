@@ -1,7 +1,10 @@
 //! VS Code's Codicons, bundled as a font. [`Icon`] names the glyphs the workbench uses; the
 //! codepoints are the ones VS Code 1.139.1 registers (`codiconsLibrary`).
-use gpui::{App, Div, Hsla, ParentElement, Pixels, SharedString, Styled, div};
-use std::borrow::Cow;
+use gpui::{
+    Animation, AnimationExt, App, Div, ElementId, Hsla, ParentElement, Pixels, SharedString,
+    Styled, Transformation, div, percentage, svg,
+};
+use std::{borrow::Cow, time::Duration};
 
 /// The font family name inside `codicon.ttf`.
 pub const FONT_FAMILY: &str = "codicon";
@@ -207,4 +210,63 @@ pub fn icon(icon: Icon, size: Pixels, color: impl Into<Hsla>) -> Div {
         .line_height(size)
         .text_color(color.into())
         .child(SharedString::from(icon.glyph().to_string()))
+}
+
+/// `codicon-sync` as an SVG drawn from its outline in the upstream font
+/// (`python3 tools/codicon-svg.py sync 0xEA77`): a glyph cannot turn, an SVG can.
+const SYNC_SVG: &[u8] = include_bytes!("../../../../assets/fonts/codicon-sync.svg");
+
+/// `@keyframes codicon-spin` takes 1.5 s a turn ...
+pub const SPIN_PERIOD: Duration = Duration::from_millis(1500);
+/// ... in 30 steps (`animation: codicon-spin 1.5s steps(30) infinite`, VS Code 1.143.0
+/// workbench CSS offset 67724).
+pub const SPIN_STEPS: f32 = 30.;
+
+/// The turn `steps(30)` gives at `t` of the period: the last step reached (`jump-end`).
+pub fn spin_turn(t: f32) -> f32 {
+    (t * SPIN_STEPS).floor() / SPIN_STEPS
+}
+
+/// `$(icon~spin)` (`.codicon-modifier-spin`): `icon` at `size`, turning, when it is one the
+/// codicons CSS turns and there is an outline for it (`sync`, the one the workbench spins);
+/// `None` otherwise (draw it still with [`icon`]). It asks for a frame only per step (20 a
+/// second), and only while it is drawn.
+pub fn spinning_icon(
+    icon: Icon,
+    size: Pixels,
+    color: impl Into<Hsla>,
+    id: impl Into<ElementId>,
+) -> Option<Div> {
+    let data = match icon {
+        Icon::Sync => SYNC_SVG,
+        _ => return None,
+    };
+    let turning = svg()
+        .data(data)
+        .size(size)
+        .text_color(color.into())
+        .with_animation(
+            id,
+            Animation::new(SPIN_PERIOD)
+                .repeat()
+                .with_easing(spin_turn)
+                .with_max_fps(SPIN_STEPS / SPIN_PERIOD.as_secs_f32()),
+            |svg, turn| {
+                SPIN_DRAWN.with(|s| s.set(Some(turn)));
+                svg.with_transformation(Transformation::rotate(percentage(turn)))
+            },
+        );
+    Some(div().flex_none().size(size).child(turning))
+}
+
+thread_local! {
+    /// The turn (0 to 1) the last spinning icon drawn on this thread was given.
+    static SPIN_DRAWN: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The turn the last spinning icon drawn on this thread was given, and forget it: `None` when
+/// none was drawn since the last call. For tests.
+#[doc(hidden)]
+pub fn take_spin_for_test() -> Option<f32> {
+    SPIN_DRAWN.with(|s| s.take())
 }

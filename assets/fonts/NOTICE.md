@@ -2,6 +2,8 @@
 
 `codicon.ttf` is a modified version of that font, derived from it by `tools/patch-codicon.py` and licensed under the same CC-BY-4.0 terms. Modification: one empty glyph (no outline, 300-unit advance) is added and U+006D ('m') is mapped to it in every Unicode `cmap` subtable, with the OS/2 first-character index updated to match, because gpui refuses to load a font without an 'm' glyph. Every icon glyph, codepoint and metric is unchanged.
 
+`codicon-sync.svg` is the `sync` glyph (U+EA77) of `codicon.upstream.ttf` drawn as an SVG path by `python3 tools/codicon-svg.py sync 0xEA77` (the outline unchanged, the y axis flipped into the font's 300-unit em box), so that `$(sync~spin)` can turn; it is licensed under the same CC-BY-4.0 terms.
+
 ## Disclaimer of warranties
 
 Both fonts are provided under CC-BY-4.0, whose Section 5 disclaims all warranties and limits liability. Quoted verbatim from the licence (Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/legalcode):

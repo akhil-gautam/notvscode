@@ -453,7 +453,7 @@ impl Workbench {
             .children(input)
             .children(button)
             .child(list)
-            // `withProgress({location: SourceControl})`: a thin bar along the top of the view
+            // `withProgress({location: SourceControl})`: the view's infinite bar along its top
             // while an operation runs.
             .when(self.scm_progress_shown(), |d| {
                 d.child(
@@ -464,7 +464,12 @@ impl Workbench {
                         .left_0()
                         .w_full()
                         .h(px(2.))
-                        .bg(color(t, "progressBar.background")),
+                        .overflow_hidden()
+                        .child(nv_widgets::progress::infinite_bit(
+                            "scm-progress-run",
+                            color(t, "progressBar.background"),
+                            "scm-progress-bit",
+                        )),
                 )
             })
             .into_any_element()
@@ -592,10 +597,20 @@ impl Workbench {
                     SharedString::from(text.trim().to_string()).into_any_element()
                 }
                 TextPart::Icon(name) => {
-                    // `$(sync~spin)`: the icon without its spin.
-                    let base = name.split_once('~').map_or(name.as_str(), |(b, _)| b);
+                    let (base, spin) = crate::statusbar::icon_modifier(&name);
                     match Icon::by_name(base) {
-                        Some(i) => icon(i, px(l::TOOLBAR_ICON), fg).into_any_element(),
+                        Some(i) => spin
+                            .then(|| {
+                                nv_icons::spinning_icon(
+                                    i,
+                                    px(l::TOOLBAR_ICON),
+                                    fg,
+                                    SharedString::from(format!("scm-action-spin-{name}")),
+                                )
+                            })
+                            .flatten()
+                            .unwrap_or_else(|| icon(i, px(l::TOOLBAR_ICON), fg))
+                            .into_any_element(),
                         None => SharedString::from(format!("$({name})")).into_any_element(),
                     }
                 }
