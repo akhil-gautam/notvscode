@@ -662,9 +662,13 @@ fn remove_entry(path: &Path) -> Result<(), OpError> {
 }
 
 /// `moveFileToTrash`. On macOS through `NSFileManager.trashItemAtURL` (no Finder
-/// automation prompt, no sound). Never the workspace folder.
+/// automation prompt, no sound). Never the workspace folder. Under the test fuse
+/// (`NV_TEST_NO_REAL_TRASH=1`, see [`crate::trash_fuse`]) the real Trash is never called.
 pub fn move_to_trash(path: &Path, workspace: &Path) -> Result<(), OpError> {
     guard_root(path, workspace)?;
+    if crate::trash_fuse::trash_fuse_armed() {
+        return crate::trash_fuse::divert(path);
+    }
     #[allow(unused_mut)]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]
