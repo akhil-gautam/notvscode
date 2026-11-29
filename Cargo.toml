@@ -55,6 +55,8 @@ tree-sitter-json = "0.24"
 tree-sitter-md = "0.5"
 tree-sitter-python = "0.25"
 tree-sitter-toml-ng = "0.7"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
 tree-sitter-yaml = "0.7"
 tree-sitter-bash = "0.25"
 tree-sitter-xml = "0.7"
@@ -141,6 +143,8 @@ tree-sitter-json = { opt-level = 3 }
 tree-sitter-md = { opt-level = 3 }
 tree-sitter-python = { opt-level = 3 }
 tree-sitter-toml-ng = { opt-level = 3 }
+tree-sitter-go = { opt-level = 3 }
+tree-sitter-java = { opt-level = 3 }
 tree-sitter-yaml = { opt-level = 3 }
 tree-sitter-bash = { opt-level = 3 }
 tree-sitter-xml = { opt-level = 3 }

@@ -889,3 +889,317 @@ fn compose_files_colour_like_yaml() {
     let compose = names(YAML_SRC, "dockercompose");
     assert_eq!(yaml.spans, compose.spans);
 }
+
+const GO_SRC: &str = "package main\n\nimport \"fmt\"\n\n// c\ntype S struct { A int `json:\"a\"` }\n\nfunc (s *S) M(x string) (int, error) {\n\tfmt.Println(\"hi\\n\", 42, 'c', nil, true)\n\tfor i := 0; i < 3; i++ {\n\t\tif x != \"\" { return 1, nil }\n\t}\n\treturn 0, nil\n}\n";
+
+#[test]
+fn go_tokens_get_dark_plus_names() {
+    let spans = names(GO_SRC, "go");
+    for (text, name) in [
+        ("// c", "comment"),
+        ("package", "keyword"),
+        ("func", "keyword"),
+        ("struct", "keyword"),
+        ("import", "keyword.control"),
+        ("for", "keyword.control"),
+        ("if", "keyword.control"),
+        ("return", "keyword.control"),
+        ("42", "number"),
+        ("main", "type"),
+        ("S", "type"),
+        ("int", "type"),
+        ("nil", "constant.builtin"),
+        ("s", "variable.parameter"),
+        ("x", "variable.parameter"),
+        ("A", "property"),
+    ] {
+        assert!(has(&spans, text, name), "{text} {name}: {spans:?}");
+    }
+    assert!(has_prefix(&spans, "Println", "function"), "{spans:?}");
+    assert!(has_prefix(&spans, "M", "function"), "{spans:?}");
+    assert!(
+        spans
+            .spans
+            .iter()
+            .any(|(r, n)| *n == "string" && GO_SRC[r.clone()].contains("hi")),
+        "{spans:?}"
+    );
+    let spans = names(
+        "const (\n\tA = iota\n)\ntype I interface { Do() }\nfunc f(xs ...int) { go g(); defer h() }\n",
+        "go",
+    );
+    for (text, name) in [
+        ("A", "constant"),
+        ("iota", "constant.builtin"),
+        ("Do", "function.method"),
+        ("xs", "variable.parameter"),
+        ("go", "keyword.control"),
+        ("defer", "keyword.control"),
+    ] {
+        assert!(has(&spans, text, name), "{text} {name}: {spans:?}");
+    }
+}
+
+#[test]
+fn go_colours_match_vs_code_in_both_dark_themes() {
+    colour_golden(
+        "go",
+        GO_SRC,
+        &[
+            ("package", "#569CD6", "#FF7B72"),    // keyword.package.go
+            ("main", "#4EC9B0", "#4EC9B0"),       // entity.name.type.package.go
+            ("import", "#C586C0", "#C586C0"),     // keyword.control.import.go
+            ("\"", "#CE9178", "#A5D6FF"),         // punctuation.definition.string.begin.go
+            ("fmt", "#CE9178", "#FFA657"),        // entity.name.import.go
+            ("\"", "#CE9178", "#A5D6FF"),         // punctuation.definition.string.end.go
+            ("//", "#6A9955", "#8B949E"),         // punctuation.definition.comment.go
+            ("c", "#6A9955", "#8B949E"),          // comment.line.double-slash.go
+            ("type", "#569CD6", "#FF7B72"),       // keyword.type.go
+            ("S", "#4EC9B0", "#4EC9B0"),          // entity.name.type.go
+            ("struct", "#569CD6", "#FF7B72"),     // keyword.struct.go
+            ("{", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.curly.go
+            ("A", "#9CDCFE", "#C9D1D9"),          // variable.other.property.go
+            ("int", "#4EC9B0", "#4EC9B0"),        // storage.type.numeric.go
+            ("`", "#CE9178", "#A5D6FF"),          // punctuation.definition.string.begin.go
+            ("json:\"a\"", "#CE9178", "#A5D6FF"), // string.quoted.raw.go
+            ("`", "#CE9178", "#A5D6FF"),          // punctuation.definition.string.end.go
+            ("}", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.curly.go
+            ("func", "#569CD6", "#FF7B72"),       // keyword.function.go
+            ("(", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.round.go
+            ("s ", "#9CDCFE", "#FFA657"),         // variable.parameter.go
+            ("*", "#D4D4D4", "#D4D4D4"),          // keyword.operator.address.go
+            ("S", "#4EC9B0", "#4EC9B0"),          // entity.name.type.go
+            (")", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.round.go
+            ("M", "#DCDCAA", "#D2A8FF"),          // entity.name.function.go
+            ("(", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.round.go
+            ("x", "#9CDCFE", "#FFA657"),          // variable.parameter.go
+            ("string", "#4EC9B0", "#4EC9B0"),     // storage.type.string.go
+            (")", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.round.go
+            ("(", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.round.go
+            ("int", "#4EC9B0", "#4EC9B0"),        // storage.type.numeric.go
+            (",", "#CCCCCC", "#BBBEBF"),          // punctuation.other.comma.go
+            ("error", "#4EC9B0", "#4EC9B0"),      // storage.type.error.go
+            (")", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.round.go
+            ("{", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.curly.go
+            ("fmt", "#9CDCFE", "#C9D1D9"),        // variable.other.go
+            (".", "#CCCCCC", "#BBBEBF"),          // punctuation.other.period.go
+            ("Println", "#DCDCAA", "#D2A8FF"),    // entity.name.function.support.go
+            ("(", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.round.go
+            ("\"", "#CE9178", "#A5D6FF"),         // punctuation.definition.string.begin.go
+            ("hi", "#CE9178", "#A5D6FF"),         // string.quoted.double.go
+            ("\\n", "#D7BA7D", "#D7BA7D"),        // constant.character.escape.go
+            ("\"", "#CE9178", "#A5D6FF"),         // punctuation.definition.string.end.go
+            (",", "#CCCCCC", "#BBBEBF"),          // punctuation.other.comma.go
+            ("42", "#B5CEA8", "#B5CEA8"),         // constant.numeric.decimal.go
+            (",", "#CCCCCC", "#BBBEBF"),          // punctuation.other.comma.go
+            ("'", "#CE9178", "#A5D6FF"),          // punctuation.definition.string.begin.go
+            ("c", "#CE9178", "#79C0FF"),          // constant.other.rune.go
+            ("'", "#CE9178", "#A5D6FF"),          // punctuation.definition.string.end.go
+            (",", "#CCCCCC", "#BBBEBF"),          // punctuation.other.comma.go
+            ("nil", "#569CD6", "#569CD6"),        // constant.language.null.go
+            (",", "#CCCCCC", "#BBBEBF"),          // punctuation.other.comma.go
+            ("true", "#569CD6", "#569CD6"),       // constant.language.boolean.go
+            (")", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.round.go
+            ("for", "#C586C0", "#C586C0"),        // keyword.control.go
+            ("i", "#9CDCFE", "#C9D1D9"),          // variable.other.assignment.go
+            (":=", "#D4D4D4", "#D4D4D4"),         // keyword.operator.assignment.go
+            ("0", "#B5CEA8", "#B5CEA8"),          // constant.numeric.decimal.go
+            (";", "#CCCCCC", "#BBBEBF"),          // punctuation.terminator.go
+            ("i", "#9CDCFE", "#C9D1D9"),          // variable.other.go
+            ("<", "#D4D4D4", "#D4D4D4"),          // keyword.operator.comparison.go
+            ("3", "#B5CEA8", "#B5CEA8"),          // constant.numeric.decimal.go
+            (";", "#CCCCCC", "#BBBEBF"),          // punctuation.terminator.go
+            ("i", "#9CDCFE", "#C9D1D9"),          // variable.other.go
+            ("++", "#D4D4D4", "#D4D4D4"),         // keyword.operator.increment.go
+            ("{", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.curly.go
+            ("if", "#C586C0", "#C586C0"),         // keyword.control.go
+            ("x", "#9CDCFE", "#C9D1D9"),          // variable.other.go
+            ("!=", "#D4D4D4", "#D4D4D4"),         // keyword.operator.comparison.go
+            ("\"", "#CE9178", "#A5D6FF"),         // punctuation.definition.string.begin.go
+            ("\"", "#CE9178", "#A5D6FF"),         // punctuation.definition.string.end.go
+            ("{", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.begin.bracket.curly.go
+            ("return", "#C586C0", "#C586C0"),     // keyword.control.go
+            ("1", "#B5CEA8", "#B5CEA8"),          // constant.numeric.decimal.go
+            (",", "#CCCCCC", "#BBBEBF"),          // punctuation.other.comma.go
+            ("nil", "#569CD6", "#569CD6"),        // constant.language.null.go
+            ("}", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.curly.go
+            ("}", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.curly.go
+            ("return", "#C586C0", "#C586C0"),     // keyword.control.go
+            ("0", "#B5CEA8", "#B5CEA8"),          // constant.numeric.decimal.go
+            (",", "#CCCCCC", "#BBBEBF"),          // punctuation.other.comma.go
+            ("nil", "#569CD6", "#569CD6"),        // constant.language.null.go
+            ("}", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.end.bracket.curly.go
+        ],
+        &[
+            (
+                "fmt",
+                0,
+                "#CE9178",
+                "#A5D6FF",
+                "Dark 2026 colours an import path `entity.name.import.go`; tree-sitter-go has no \
+                 node for a string's contents",
+            ),
+            (
+                "c",
+                1,
+                "#CE9178",
+                "#A5D6FF",
+                "Dark 2026 colours a rune's character `constant.other.rune.go`; the rune literal \
+                 is one node",
+            ),
+        ],
+    );
+}
+
+const JAVA_SRC: &str = "package a.b;\nimport java.util.List;\n/** doc */\n@Override\npublic class A<T> extends B implements C {\n  private static final int X = 1;\n  public void m(String s) { if (s == null) { throw new IllegalStateException(\"x\"); } System.out.println('c' + 1.5); }\n}\n";
+
+#[test]
+fn java_tokens_get_dark_plus_names() {
+    let spans = names(JAVA_SRC, "java");
+    for (text, name) in [
+        ("package", "keyword"),
+        ("import", "keyword"),
+        ("class", "keyword.storage.modifier"),
+        ("public", "keyword.storage.modifier"),
+        ("extends", "keyword.storage.modifier"),
+        ("final", "keyword.storage.modifier"),
+        ("if", "keyword.control"),
+        ("throw", "keyword.control"),
+        ("new", "keyword.control"),
+        ("int", "type.builtin"),
+        ("void", "type.builtin"),
+        ("A", "type"),
+        ("T", "type"),
+        ("Override", "type"),
+        ("1.5", "number"),
+        ("\"x\"", "string"),
+        ("null", "constant.builtin"),
+        ("s", "variable.parameter"),
+        ("IllegalStateException", "function"),
+        ("System", "variable"),
+    ] {
+        assert!(has(&spans, text, name), "{text} {name}: {spans:?}");
+    }
+    assert!(has_prefix(&spans, "/** doc */", "comment"), "{spans:?}");
+    // These two pin `last_pattern_wins`: in the crate's order they are `variable`.
+    assert!(has_prefix(&spans, "println", "function"), "{spans:?}");
+    assert!(has_prefix(&spans, "m", "function"), "{spans:?}");
+}
+
+#[test]
+fn java_colours_match_vs_code_in_both_dark_themes() {
+    colour_golden(
+        "java",
+        JAVA_SRC,
+        &[
+            ("package", "#569CD6", "#FF7B72"),    // keyword.other.package.java
+            ("a", "#D4D4D4", "#D4D4D4"),          // storage.modifier.package.java
+            (".", "#D4D4D4", "#D4D4D4"),          // punctuation.separator.java
+            ("b", "#D4D4D4", "#D4D4D4"),          // storage.modifier.package.java
+            (";", "#CCCCCC", "#BBBEBF"),          // punctuation.terminator.java
+            ("import", "#569CD6", "#FF7B72"),     // keyword.other.import.java
+            ("java", "#D4D4D4", "#D4D4D4"),       // storage.modifier.import.java
+            (".", "#D4D4D4", "#D4D4D4"),          // punctuation.separator.java
+            ("util", "#D4D4D4", "#D4D4D4"),       // storage.modifier.import.java
+            (".", "#D4D4D4", "#D4D4D4"),          // punctuation.separator.java
+            ("List", "#D4D4D4", "#D4D4D4"),       // storage.modifier.import.java
+            (";", "#CCCCCC", "#BBBEBF"),          // punctuation.terminator.java
+            ("/**", "#6A9955", "#8B949E"),        // punctuation.definition.comment.java
+            ("doc ", "#6A9955", "#8B949E"),       // comment.block.javadoc.java
+            ("*/", "#6A9955", "#8B949E"),         // punctuation.definition.comment.java
+            ("@", "#CCCCCC", "#BBBEBF"),          // punctuation.definition.annotation.java
+            ("Override", "#4EC9B0", "#4EC9B0"),   // storage.type.annotation.java
+            ("public", "#569CD6", "#569CD6"),     // storage.modifier.java
+            ("class", "#569CD6", "#569CD6"),      // storage.modifier.java
+            ("A", "#4EC9B0", "#4EC9B0"),          // entity.name.type.class.java
+            ("<", "#CCCCCC", "#BBBEBF"),          // punctuation.bracket.angle.java
+            ("T", "#4EC9B0", "#4EC9B0"),          // storage.type.generic.java
+            (">", "#CCCCCC", "#BBBEBF"),          // punctuation.bracket.angle.java
+            ("extends", "#569CD6", "#569CD6"),    // storage.modifier.extends.java
+            ("B", "#4EC9B0", "#4EC9B0"),          // entity.other.inherited-class.java
+            ("implements", "#569CD6", "#569CD6"), // storage.modifier.implements.java
+            ("C", "#4EC9B0", "#4EC9B0"),          // entity.other.inherited-class.java
+            ("{", "#CCCCCC", "#BBBEBF"), // punctuation.section.class.begin.bracket.curly.java
+            ("private", "#569CD6", "#569CD6"), // storage.modifier.java
+            ("static", "#569CD6", "#569CD6"), // storage.modifier.java
+            ("final", "#569CD6", "#569CD6"), // storage.modifier.java
+            ("int", "#4EC9B0", "#4EC9B0"), // storage.type.primitive.java
+            ("X", "#9CDCFE", "#C9D1D9"), // variable.other.definition.java
+            ("=", "#D4D4D4", "#D4D4D4"), // keyword.operator.assignment.java
+            ("1", "#B5CEA8", "#B5CEA8"), // constant.numeric.decimal.java
+            (";", "#CCCCCC", "#BBBEBF"), // punctuation.terminator.java
+            ("public", "#569CD6", "#569CD6"), // storage.modifier.java
+            ("void", "#4EC9B0", "#4EC9B0"), // storage.type.primitive.java
+            ("m", "#DCDCAA", "#D2A8FF"), // entity.name.function.java
+            ("(", "#CCCCCC", "#BBBEBF"), // punctuation.definition.parameters.begin.bracket.round.java
+            ("String", "#4EC9B0", "#C9D1D9"), // storage.type.java
+            ("s", "#9CDCFE", "#FFA657"), // variable.parameter.java
+            (")", "#CCCCCC", "#BBBEBF"), // punctuation.definition.parameters.end.bracket.round.java
+            ("{", "#CCCCCC", "#BBBEBF"), // punctuation.section.method.begin.bracket.curly.java
+            ("if", "#C586C0", "#C586C0"), // keyword.control.java
+            ("(", "#CCCCCC", "#BBBEBF"), // punctuation.bracket.round.java
+            ("s ", "#CCCCCC", "#BBBEBF"), // meta.method.body.java
+            ("==", "#D4D4D4", "#D4D4D4"), // keyword.operator.comparison.java
+            ("null", "#569CD6", "#569CD6"), // constant.language.java
+            (")", "#CCCCCC", "#BBBEBF"), // punctuation.bracket.round.java
+            ("{", "#CCCCCC", "#BBBEBF"), // punctuation.section.block.begin.bracket.curly.java
+            ("throw", "#C586C0", "#C586C0"), // keyword.control.throw.java
+            ("new", "#C586C0", "#C586C0"), // keyword.control.new.java
+            ("IllegalStateException", "#DCDCAA", "#D2A8FF"), // entity.name.function.java
+            ("(", "#CCCCCC", "#BBBEBF"), // punctuation.definition.parameters.begin.bracket.round.java
+            ("\"", "#CE9178", "#A5D6FF"), // punctuation.definition.string.begin.java
+            ("x", "#CE9178", "#A5D6FF"), // string.quoted.double.java
+            ("\"", "#CE9178", "#A5D6FF"), // punctuation.definition.string.end.java
+            (")", "#CCCCCC", "#BBBEBF"), // punctuation.definition.parameters.end.bracket.round.java
+            (";", "#CCCCCC", "#BBBEBF"), // punctuation.terminator.java
+            ("}", "#CCCCCC", "#BBBEBF"), // punctuation.section.block.end.bracket.curly.java
+            ("System", "#9CDCFE", "#C9D1D9"), // variable.other.object.java
+            (".", "#CCCCCC", "#BBBEBF"), // punctuation.separator.period.java
+            ("out", "#9CDCFE", "#C9D1D9"), // variable.other.object.property.java
+            (".", "#CCCCCC", "#BBBEBF"), // punctuation.separator.period.java
+            ("println", "#DCDCAA", "#D2A8FF"), // entity.name.function.java
+            ("(", "#CCCCCC", "#BBBEBF"), // punctuation.definition.parameters.begin.bracket.round.java
+            ("'", "#CE9178", "#A5D6FF"), // punctuation.definition.string.begin.java
+            ("c", "#CE9178", "#A5D6FF"), // string.quoted.single.java
+            ("'", "#CE9178", "#A5D6FF"), // punctuation.definition.string.end.java
+            ("+", "#D4D4D4", "#D4D4D4"), // keyword.operator.arithmetic.java
+            ("1.5", "#B5CEA8", "#B5CEA8"), // constant.numeric.decimal.java
+            (")", "#CCCCCC", "#BBBEBF"), // punctuation.definition.parameters.end.bracket.round.java
+            (";", "#CCCCCC", "#BBBEBF"), // punctuation.terminator.java
+            ("}", "#CCCCCC", "#BBBEBF"), // punctuation.section.method.end.bracket.curly.java
+            ("}", "#CCCCCC", "#BBBEBF"), // punctuation.section.class.end.bracket.curly.java
+        ],
+        &[
+            (
+                "String",
+                0,
+                "#4EC9B0",
+                "#4EC9B0",
+                "Dark 2026 colours a declared type `storage.type.java` (#C9D1D9) and a class name \
+                 #4EC9B0; the app colours every type reference `type`",
+            ),
+            (
+                "s ",
+                0,
+                "#9CDCFE",
+                "#C9D1D9",
+                "VS Code's Java grammar leaves a bare local in an expression uncoloured; \
+                 tree-sitter-java's query colours every identifier `variable`",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn go_and_java_resolve_and_report_their_abi() {
+    let reg = LanguageRegistry::builtin();
+    let id = |p: &str| reg.for_path(Path::new(p)).map(|l| l.config.id);
+    assert_eq!(id("main.go"), Some("go"));
+    assert_eq!(id("A.java"), Some("java"));
+    assert_eq!(id("b.JAV"), Some("java"));
+    let abi = |id: &str| reg.by_id(id).unwrap().ts_language().abi_version();
+    assert_eq!(abi("go"), 15);
+    assert_eq!(abi("java"), 14);
+    assert!(reg.by_id("java").unwrap().config.last_pattern_wins);
+    assert!(!reg.by_id("go").unwrap().config.last_pattern_wins);
+}

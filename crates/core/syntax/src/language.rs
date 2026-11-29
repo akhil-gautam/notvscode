@@ -142,7 +142,7 @@ impl LanguageRegistry {
     }
 
     /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML, HTML, CSS, YAML,
-    /// Compose, Shell Script, XML.
+    /// Compose, Shell Script, XML, Go, Java.
     pub fn builtin() -> Self {
         let mut reg = Self::new();
         for config in crate::language::builtin_configs() {
@@ -487,6 +487,48 @@ const XML_EXTRA: &str = r#"["<" ">" "</" "/>" "<?" "?>"] @punctuation.tag
 (CDSect "]]>" @string)
 "#;
 
+/// VS Code's Go grammar: `keyword.control.go` for the control words and
+/// `keyword.control.import.go` for `import` (#C586C0); the package name is
+/// `entity.name.type.package.go`; parameters `variable.parameter.go`; constants
+/// `variable.other.constant.go`; interface methods `entity.name.function`.
+const GO_EXTRA: &str = r#"["if" "else" "for" "switch" "case" "default" "return" "break" "continue" "goto" "fallthrough" "range" "select" "defer" "go" "import"] @keyword.control
+(package_clause (package_identifier) @type)
+(parameter_declaration (identifier) @variable.parameter)
+(variadic_parameter_declaration (identifier) @variable.parameter)
+(const_spec (identifier) @constant)
+(method_elem (field_identifier) @function.method)
+"#;
+/// Appended: the Java query is reversed (`last_pattern_wins`), so these come first. VS Code's
+/// Java grammar: control words and `new` are `keyword.control` (#C586C0); modifiers, `class`,
+/// `interface`, `enum`, `record`, `extends`, `implements` and `throws` are `storage.modifier`
+/// (#569CD6 in both themes); parameters `variable.parameter`; annotation names
+/// `storage.type.annotation` (a type) with an uncoloured `@`; `super` `variable.language`;
+/// the class after `new` `entity.name.function`; an object before `.field`
+/// `variable.other.object`; operators `keyword.operator` (the crate query has none, and `<`
+/// `>` of type arguments stay punctuation); package and import paths
+/// `storage.modifier.package/import.java`. Primitive types stay the crate's `type.builtin`
+/// (`storage.type.primitive.java` is #4EC9B0).
+const JAVA_EXTRA: &str = r#"
+["if" "else" "for" "while" "do" "switch" "case" "default" "return" "break" "continue" "throw" "try" "catch" "finally" "assert" "yield" "new"] @keyword.control
+["public" "private" "protected" "static" "final" "abstract" "synchronized" "transient" "volatile" "native" "strictfp" "class" "interface" "enum" "record" "extends" "implements" "throws"] @keyword.storage.modifier
+(formal_parameter name: (identifier) @variable.parameter)
+(catch_formal_parameter name: (identifier) @variable.parameter)
+(spread_parameter (variable_declarator name: (identifier) @variable.parameter))
+(marker_annotation "@" @punctuation)
+(annotation "@" @punctuation)
+(marker_annotation name: (identifier) @type)
+(annotation name: (identifier) @type)
+(super) @variable.builtin
+(object_creation_expression type: (type_identifier) @function)
+(field_access object: (identifier) @variable)
+(binary_expression operator: _ @operator)
+(assignment_expression operator: _ @operator)
+(unary_expression operator: _ @operator)
+(update_expression ["++" "--"] @operator)
+(variable_declarator "=" @operator)
+(scoped_identifier [(identifier) "."] @module.import)
+"#;
+
 fn rust_highlights() -> String {
     format!("{RUST_EXTRA}{}", tree_sitter_rust::HIGHLIGHTS_QUERY)
 }
@@ -541,6 +583,12 @@ fn shell_highlights() -> String {
 }
 fn xml_highlights() -> String {
     format!("{XML_EXTRA}{}", tree_sitter_xml::XML_HIGHLIGHT_QUERY)
+}
+fn go_highlights() -> String {
+    format!("{GO_EXTRA}{}", tree_sitter_go::HIGHLIGHTS_QUERY)
+}
+fn java_highlights() -> String {
+    format!("{}{JAVA_EXTRA}", tree_sitter_java::HIGHLIGHTS_QUERY)
 }
 
 fn builtin_configs() -> Vec<LanguageConfig> {
@@ -874,6 +922,35 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: Some(r"(<\?xml.*)|(<svg)|(<!doctype\s+svg)"),
+        },
+        // extensions/go/package.json, language-configuration.json
+        LanguageConfig {
+            id: "go",
+            name: "Go",
+            extensions: &["go"],
+            filenames: &[],
+            line_comment: Some("//"),
+            grammar: || tree_sitter_go::LANGUAGE.into(),
+            highlights: go_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
+        },
+        // extensions/java/package.json, language-configuration.json. The crate query opens
+        // with `(identifier) @variable`, so its later, more specific patterns must win.
+        LanguageConfig {
+            id: "java",
+            name: "Java",
+            extensions: &["java", "jav"],
+            filenames: &[],
+            line_comment: Some("//"),
+            grammar: || tree_sitter_java::LANGUAGE.into(),
+            highlights: java_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: true,
+            filename_patterns: &[],
+            first_line: None,
         },
     ]
 }

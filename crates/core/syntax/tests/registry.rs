@@ -14,7 +14,8 @@ fn capture_names_map_by_longest_prefix() {
     assert_eq!(id("_private"), None);
     assert_eq!(id("spell"), None);
     assert_eq!(HighlightId(9999).name(), "");
-    assert_eq!(HIGHLIGHT_NAMES.len(), 49);
+    assert_eq!(HIGHLIGHT_NAMES.len(), 50);
+    assert_eq!(id("module.import"), Some("module.import"));
     assert_eq!(id("constant.option"), Some("constant.option"));
     assert_eq!(id("function.command"), Some("function.command"));
     assert_eq!(id("selector.keyframe"), Some("selector.keyframe"));

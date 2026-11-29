@@ -584,6 +584,23 @@ pub const FOLD_LANGUAGES: &[FoldLanguage] = &[
         )),
         block_comment_start: Some("<!--"),
     },
+    // extensions/go/language-configuration.json
+    FoldLanguage {
+        id: "go",
+        off_side: false,
+        markers: Some((r"^\s*//\s*#?region\b", r"^\s*//\s*#?endregion\b")),
+        block_comment_start: Some("/*"),
+    },
+    // extensions/java/language-configuration.json
+    FoldLanguage {
+        id: "java",
+        off_side: false,
+        markers: Some((
+            r"^\s*//\s*(?:(?:#?region\b)|(?:<editor-fold\b))",
+            r"^\s*//\s*(?:(?:#?endregion\b)|(?:</editor-fold>))",
+        )),
+        block_comment_start: Some("/*"),
+    },
 ];
 
 const fn yaml(id: &'static str) -> FoldLanguage {

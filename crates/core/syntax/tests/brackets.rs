@@ -200,3 +200,17 @@ fn xml_start_tag_angles_are_brackets() {
     assert_eq!(skip, ["\"x\""]);
     assert_eq!(angles, [0, 8]);
 }
+
+#[test]
+fn go_runes_strings_raw_strings_and_comments_are_skipped() {
+    let src = "x := '(' + \"[\" + `{`  // )\n";
+    let (skip, _) = regions(src, "go", 0..src.len(), &[]);
+    assert_eq!(skip, ["'('", "\"[\"", "`{`", "// )"]);
+}
+
+#[test]
+fn java_chars_strings_and_comments_are_skipped() {
+    let src = "char c = '('; String s = \"[\"; // )\n";
+    let (skip, _) = regions(src, "java", 0..src.len(), &[]);
+    assert_eq!(skip, ["'('", "\"[\"", "// )"]);
+}

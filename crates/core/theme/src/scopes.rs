@@ -70,10 +70,13 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
         "function.command",
         &["entity.name.command", "entity.name.function.call"],
     ),
+    // Java package and import paths: `storage.modifier.import.java` (#D4D4D4 in both dark
+    // themes).
+    ("module.import", &["storage.modifier.import.java"]),
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
-pub const CAPTURE_COUNT: usize = 49;
+pub const CAPTURE_COUNT: usize = 50;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {

@@ -383,6 +383,58 @@ static XML: BracketConfig = BracketConfig {
     off_side: false,
 };
 
+/// extensions/go/language-configuration.json (`` ` `` and `"` `notIn` string, `'` `notIn`
+/// string and comment).
+static GO: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("`", "`"),
+        not_in_string("\"", "\""),
+        not_in_string_or_comment("'", "'"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/java/language-configuration.json (the quotes and `/**` → ` */` `notIn` string;
+/// `<>` surrounds).
+static JAVA: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+        not_in_string("'", "'"),
+        not_in_string("/**", " */"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('<', '>'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
 /// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in
 /// extension), so it gets plain text's.
 pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
@@ -398,6 +450,8 @@ pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
         "yaml" | "dockercompose" => &YAML,
         "shellscript" => &SHELL,
         "xml" => &XML,
+        "go" => &GO,
+        "java" => &JAVA,
         _ => &PLAIN_TEXT_BRACKETS,
     }
 }

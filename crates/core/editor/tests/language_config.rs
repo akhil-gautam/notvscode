@@ -88,6 +88,8 @@ fn every_fold_marker_compiles_and_matches_a_region_comment() {
         ("dockercompose", "#region", "# endregion"),
         ("shellscript", "##region a", "# #endregion"),
         ("xml", "  <!-- #region a -->", "<!-- #endregion -->"),
+        ("go", "//region a", "// #endregion"),
+        ("java", "// <editor-fold desc=\"a\">", "// </editor-fold>"),
     ];
     for row in FOLD_LANGUAGES {
         let Some((start, end)) = row.markers else {
@@ -172,5 +174,48 @@ fn yaml_shell_and_xml_fold_rows_match_the_bundle() {
             r"^\s*<!--\s*#endregion\b.*-->",
         )),
         Some("<!--"),
+    );
+}
+
+#[test]
+fn go_config_matches_the_bundle() {
+    let c = bracket_config("go");
+    let tick = pair("go", "`");
+    assert!(tick.not_in_string && !tick.not_in_comment, "{tick:?}");
+    assert!(pair("go", "\"").not_in_string && !pair("go", "\"").not_in_comment);
+    let quote = pair("go", "'");
+    assert!(quote.not_in_string && quote.not_in_comment, "{quote:?}");
+    assert_eq!(c.surround_close('`'), Some('`'));
+    assert_eq!(c.surround_close('<'), None);
+    assert_eq!(c.colorized, None);
+}
+
+#[test]
+fn java_config_matches_the_bundle() {
+    let c = bracket_config("java");
+    let doc = pair("java", "/**");
+    assert_eq!(doc.close, " */");
+    assert!(doc.not_in_string && !doc.not_in_comment, "{doc:?}");
+    assert!(pair("java", "'").not_in_string);
+    assert_eq!(c.surround_close('<'), Some('>'));
+    assert_eq!(c.brackets, &[("{", "}"), ("[", "]"), ("(", ")")]);
+}
+
+#[test]
+fn go_and_java_fold_rows_match_the_bundle() {
+    assert_fold_row(
+        "go",
+        false,
+        Some((r"^\s*//\s*#?region\b", r"^\s*//\s*#?endregion\b")),
+        Some("/*"),
+    );
+    assert_fold_row(
+        "java",
+        false,
+        Some((
+            r"^\s*//\s*(?:(?:#?region\b)|(?:<editor-fold\b))",
+            r"^\s*//\s*(?:(?:#?endregion\b)|(?:</editor-fold>))",
+        )),
+        Some("/*"),
     );
 }

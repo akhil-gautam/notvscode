@@ -248,9 +248,8 @@ pub fn document_symbols(state: &mut SyntaxState) -> Vec<Symbol> {
         "toml" => toml_symbols(&cx, root, &mut out),
         "markdown" => markdown_symbols(&cx, root, &mut out),
         "css" => css_symbols(&cx, root, &mut out),
-        "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python" => {
-            walk(&cx, root, None, 0, &mut out)
-        }
+        "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python"
+        | "go" | "java" => walk(&cx, root, None, 0, &mut out),
         _ => {}
     }
     out
@@ -360,6 +359,8 @@ fn walk(cx: &Cx, node: Node, parent: Option<SymbolKind>, depth: usize, out: &mut
         let found = match cx.id {
             "rust" => rust_symbol(cx, child, parent),
             "python" => python_symbol(cx, child, parent),
+            "go" => go_symbol(cx, child),
+            "java" => java_symbol(cx, child),
             _ => js_symbol(cx, child, parent, depth),
         };
         match found {
@@ -411,6 +412,120 @@ fn rust_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found>
         _ => None,
     };
     s.map(Found::Symbol)
+}
+
+/// Go, shaped like gopls: types (struct fields and interface methods as children), functions,
+/// methods named `(Receiver).Name`, and every const and var name. Function bodies are not
+/// walked (gopls lists no locals).
+fn go_symbol(cx: &Cx, node: Node) -> Option<Found> {
+    use SymbolKind::*;
+    let names = |kind: SymbolKind, name_kind: &str| {
+        let mut cursor = node.walk();
+        let many: Vec<Symbol> = node
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() == name_kind)
+            .map(|n| symbol(kind, cx.text(n), node, n))
+            .collect();
+        Some(Found::Many(many))
+    };
+    match node.kind() {
+        "type_spec" | "type_alias" => {
+            let kind = match node.child_by_field_name("type").map(|t| t.kind()) {
+                Some("struct_type") => Struct,
+                Some("interface_type") => Interface,
+                _ => Class,
+            };
+            named(cx, kind, node, "name").map(Found::Symbol)
+        }
+        "field_declaration" => names(Field, "field_identifier"),
+        "method_elem" => named(cx, Method, node, "name").map(|s| Found::Many(vec![s])),
+        "function_declaration" => named(cx, Function, node, "name").map(|s| Found::Many(vec![s])),
+        "method_declaration" => {
+            let name = node.child_by_field_name("name")?;
+            let receiver = node
+                .child_by_field_name("receiver")?
+                .named_children(&mut node.walk())
+                .find(|n| n.kind() == "parameter_declaration")
+                .and_then(|p| p.child_by_field_name("type"))
+                .map(|t| cx.text(t))
+                .unwrap_or_default();
+            let label = format!("({receiver}).{}", cx.text(name));
+            Some(Found::Many(vec![symbol(Method, label, node, name)]))
+        }
+        "const_spec" => names(Constant, "identifier"),
+        "var_spec" => names(Variable, "identifier"),
+        // Local declarations stay out of the outline.
+        "block" => Some(Found::Many(Vec::new())),
+        _ => None,
+    }
+}
+
+/// Java, shaped like jdtls: types nest; fields one per declarator; methods and constructors
+/// named with their parameter types (`m(String, int[])`, `v(String...)`); bodies not walked.
+fn java_symbol(cx: &Cx, node: Node) -> Option<Found> {
+    use SymbolKind::*;
+    let callable = |kind: SymbolKind| {
+        let name = node.child_by_field_name("name")?;
+        let mut types = Vec::new();
+        if let Some(params) = node.child_by_field_name("parameters") {
+            let mut cursor = params.walk();
+            for p in params.named_children(&mut cursor) {
+                match p.kind() {
+                    "formal_parameter" | "receiver_parameter" => {
+                        if let Some(t) = p.child_by_field_name("type") {
+                            types.push(java_param_type(cx, p, t));
+                        }
+                    }
+                    "spread_parameter" => {
+                        let mut c = p.walk();
+                        if let Some(t) = p
+                            .named_children(&mut c)
+                            .find(|n| n.kind() != "modifiers" && n.kind() != "variable_declarator")
+                        {
+                            types.push(format!("{}...", cx.text(t)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let label = format!("{}({})", cx.text(name), types.join(", "));
+        Some(Found::Many(vec![symbol(kind, label, node, name)]))
+    };
+    match node.kind() {
+        "class_declaration" => named(cx, Class, node, "name").map(Found::Symbol),
+        "record_declaration" => named(cx, Struct, node, "name").map(Found::Symbol),
+        "interface_declaration" | "annotation_type_declaration" => {
+            named(cx, Interface, node, "name").map(Found::Symbol)
+        }
+        "enum_declaration" => named(cx, Enum, node, "name").map(Found::Symbol),
+        "enum_constant" => named(cx, EnumMember, node, "name").map(|s| Found::Many(vec![s])),
+        "field_declaration" | "constant_declaration" => {
+            let mut cursor = node.walk();
+            let many = node
+                .children_by_field_name("declarator", &mut cursor)
+                .filter_map(|d| {
+                    let name = d.child_by_field_name("name")?;
+                    Some(symbol(Field, cx.text(name), node, name))
+                })
+                .collect();
+            Some(Found::Many(many))
+        }
+        "method_declaration" | "annotation_type_element_declaration" => callable(Method),
+        "constructor_declaration" | "compact_constructor_declaration" => callable(Constructor),
+        "block" | "constructor_body" => Some(Found::Many(Vec::new())),
+        _ => None,
+    }
+}
+
+/// A parameter's type as written, with C-style array brackets on the name (`int n[]`) moved
+/// onto the type.
+fn java_param_type(cx: &Cx, param: Node, ty: Node) -> String {
+    let dims = param
+        .child_by_field_name("dimensions")
+        .map(|d| cx.text(d))
+        .unwrap_or_default();
+    format!("{}{}", cx.text(ty), dims)
 }
 
 fn python_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {

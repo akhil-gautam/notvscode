@@ -50,6 +50,7 @@ pub const HIGHLIGHT_NAMES: &[&str] = &[
     "selector.keyframe",
     "constant.option",
     "function.command",
+    "module.import",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
