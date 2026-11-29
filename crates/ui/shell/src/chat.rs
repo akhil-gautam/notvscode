@@ -103,6 +103,11 @@ pub(crate) fn new_panel(
         nv_agent_panel::AgentPanelEvent::ContextChanged => {}
     })
     .detach();
+    let wb_entity = cx.entity();
+    let panel_for_inline = panel.clone();
+    window.defer(cx, move |window, cx| {
+        crate::inline_review::attach(&wb_entity, &panel_for_inline, window, cx);
+    });
     panel
 }
 
@@ -239,7 +244,9 @@ impl WorkbenchDocuments {
             }
             cx.notify();
             Ok(())
-        })
+        })?;
+        crate::inline_review::refresh_soon(&wb, cx);
+        Ok(())
     }
 }
 
@@ -337,12 +344,14 @@ impl Documents for WorkbenchDocuments {
                 }
             }
         });
+        crate::inline_review::refresh_soon(&wb, cx);
     }
 
     /// Files the agent changed on disk take their new text in clean editors, as edits to
     /// the editor they have (one undo step), and the language servers open them again, as for
     /// every text replaced from disk.
     fn reload(&self, paths: &[PathBuf], cx: &mut App) {
+        let mut touched = None;
         for path in paths {
             let Some((wb, ix)) = self.find(path, cx) else {
                 continue;
@@ -356,6 +365,10 @@ impl Documents for WorkbenchDocuments {
             }
             let id = doc.id;
             wb.update(cx, |wb, cx| reload_clean(wb, id, path, cx));
+            touched = Some(wb);
+        }
+        if let Some(wb) = touched {
+            crate::inline_review::refresh_soon(&wb, cx);
         }
     }
 

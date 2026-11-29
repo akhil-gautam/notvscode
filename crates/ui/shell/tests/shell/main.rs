@@ -56,6 +56,7 @@ mod hover;
 mod icon_theme_picker;
 mod icons;
 mod inlay_hints;
+mod inline_review;
 mod instance;
 mod keybindings_commands;
 mod keybindings_editor;

@@ -934,6 +934,7 @@ impl Workbench {
                 "markersNavigationVisible",
                 self.markers_navigation_visible_in(focused),
             );
+            crate::inline_review::write_context(self, doc, focused, &mut view, cx);
         } else if let Some(input) = self.scm_input()
             && editor_focused(window, input, cx)
         {

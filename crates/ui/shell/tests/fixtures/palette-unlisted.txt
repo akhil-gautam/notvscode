@@ -12,6 +12,13 @@ cancelSelection
 changeEditorIndentation
 chatEditing.acceptAllFiles
 chatEditing.discardAllFiles
+chatEditor.action.accept
+chatEditor.action.acceptHunk
+chatEditor.action.navigateNext
+chatEditor.action.navigatePrevious
+chatEditor.action.reject
+chatEditor.action.toggleDiff
+chatEditor.action.undoHunk
 closeFindWidget
 closeMarkersNavigation
 closeParameterHints
