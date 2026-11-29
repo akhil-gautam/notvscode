@@ -50,6 +50,20 @@ fn html_and_css_captures_get_dark_plus_colours() {
     }
 }
 
+/// A C/C++ macro name is `entity.name.function.preprocessor`: #569CD6 in both dark themes
+/// (Dark Modern's `entity.name.function.preprocessor` rule; Dark 2026 inherits it).
+#[test]
+fn macro_names_colour_like_vs_code_preprocessor_functions() {
+    for t in [Theme::dark_modern(), Theme::dark_2026()] {
+        assert_eq!(
+            fg(&t, "function.preprocessor"),
+            Rgba::parse("#569CD6"),
+            "{}",
+            t.name
+        );
+    }
+}
+
 /// VS Code's grammars scope ordinary identifiers `variable.other.*` (`variable.other.readwrite.js`,
 /// `variable.other.go`, …): Dark 2026 colours `variable` #FFA657 but `variable.other`
 /// #C9D1D9, and Dark Modern colours both #9CDCFE (7A2 pre-audit G-03, checked with VS Code
@@ -65,7 +79,7 @@ fn variables_colour_like_vs_code_readwrite_identifiers() {
 
 #[test]
 fn every_capture_has_scopes_and_unknown_is_empty() {
-    assert_eq!(known_captures().count(), 51);
+    assert_eq!(known_captures().count(), 52);
     for c in known_captures() {
         assert!(!scopes_for_capture(c).is_empty(), "{c}");
     }

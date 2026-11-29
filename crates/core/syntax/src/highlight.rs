@@ -52,6 +52,7 @@ pub const HIGHLIGHT_NAMES: &[&str] = &[
     "function.command",
     "module.import",
     "variable.local",
+    "function.preprocessor",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

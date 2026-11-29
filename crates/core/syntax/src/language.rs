@@ -551,8 +551,11 @@ const JAVA_EXTRA: &str = r#"
 /// `extern`, `volatile`, `inline`, `register` `storage.modifier` (#569CD6 in both themes);
 /// built-in types `storage.type.built-in.primitive` (#569CD6 / #FF7B72); character and
 /// `<…>` include literals strings; `NULL`, `true`, `false` `constant.language`; parameters
-/// `variable.parameter`; `->` uncoloured punctuation.
+/// `variable.parameter`; `->` uncoloured punctuation; a macro's name, object-like or
+/// function-like, `entity.name.function.preprocessor` (#569CD6 in both themes).
 const C_EXTRA: &str = r##"
+(preproc_def name: (identifier) @function.preprocessor)
+(preproc_function_def name: (identifier) @function.preprocessor)
 ["if" "else" "for" "while" "do" "switch" "case" "default" "return" "break" "continue" "goto"] @keyword.control
 ["#include" "#define" "#if" "#ifdef" "#ifndef" "#else" "#elif" "#elifdef" "#elifndef" "#endif" (preproc_directive)] @keyword.control
 ["static" "const" "extern" "volatile" "inline" "register"] @keyword.storage.modifier

@@ -1276,10 +1276,27 @@ fn c_tokens_get_dark_plus_names() {
     assert!(has_prefix(&spans, "s", "type"), "{spans:?}");
 }
 
+/// VS Code's C and C++ grammars scope both an object-like and a function-like macro's name
+/// `entity.name.function.preprocessor` (#569CD6 in both dark themes; checked with VS Code
+/// 1.143.0's tokenizer on this source), where tree-sitter-c gives an all-caps name `constant`
+/// and a function-like one `function.special`.
+#[test]
+fn c_and_cpp_macro_names_are_preprocessor_functions() {
+    let src = "#define N 10\n#define F(x) ((x) + 1)\nint y = F(N);\n";
+    for lang in ["c", "cpp"] {
+        let spans = names(src, lang);
+        for text in ["N", "F"] {
+            assert_eq!(
+                names_of(&spans, text).next(),
+                Some("function.preprocessor"),
+                "{lang} {text}: {spans:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn c_colours_match_vs_code_in_both_dark_themes() {
-    const MACRO: &str = "VS Code colours a #define name entity.name.function.preprocessor \
-                         (#569CD6); tree-sitter-c's query gives an all-caps name `constant`";
     // Pre-audit T5-05.
     const PREPROC_ARG: &str = "a macro body is one opaque preproc_arg node";
     const PLACEHOLDER: &str = "VS Code colours a printf placeholder constant.other.placeholder; \
@@ -1362,7 +1379,6 @@ fn c_colours_match_vs_code_in_both_dark_themes() {
             ("}", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.end.bracket.curly.c
         ],
         &[
-            ("N", 0, "#4FC1FF", "#79C0FF", MACRO),
             ("10", 0, "#CCCCCC", "#BBBEBF", PREPROC_ARG),
             ("s ", 0, "#4EC9B0", "#4EC9B0", PLAIN),
             ("{", 0, "#CCCCCC", "#BBBEBF", META),
