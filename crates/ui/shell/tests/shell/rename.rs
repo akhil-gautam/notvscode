@@ -363,6 +363,50 @@ fn an_edit_while_the_box_is_open_closes_it(cx: &mut TestAppContext) {
     assert_eq!(h.text(cx), "// x\nfn apple() {}\napple();\n");
 }
 
+/// The same through the document's other view (a split): the other view's `Changed` reaches
+/// the box after `catch_up_views` moved the box's view to the new text (the views share one
+/// buffer, so the version the box was opened at is gone), and the box closes.
+#[gpui::test]
+fn an_edit_through_the_documents_other_view_closes_the_box(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    run(&h, cx, "workbench.action.splitEditor");
+    cursor_at(&h, cx, 16..16);
+    open_box(&h, cx);
+    cx.simulate_input(h.any, "pear");
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let shown = wb.active_view().unwrap().entity_id();
+            let doc = wb.active_document().unwrap();
+            let other = doc
+                .views()
+                .map(|(_, v)| v.clone())
+                .find(|v| v.entity_id() != shown)
+                .expect("the split's other view");
+            other.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "// x\n".into(),
+                    }])
+                    .unwrap()
+                })
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(input(&h, cx), None, "the box closed");
+    h.window
+        .update(cx, |wb, window, cx| wb.rename_accept(window, cx))
+        .unwrap();
+    server_runs(&h, cx, "fake.args", serde_json::json!([]));
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "// x\nfn apple() {}\napple();\n");
+}
+
 #[gpui::test]
 fn moving_the_cursor_inside_the_prepared_range_keeps_the_rename(cx: &mut TestAppContext) {
     // `--wide-prepare`: the server's range is `apple();`, wider than the word. The token's
