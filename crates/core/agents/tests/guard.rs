@@ -474,3 +474,20 @@ fn a_harmless_terminal_request_or_an_agent_name_elsewhere_is_not_flagged() {
     // "claude" outside a terminal request is another matter (the agent id of a spec).
     assert!(t(r#"let spec = registry.get("claude"); panel_view: "terminal".into()"#).is_empty());
 }
+
+#[test]
+fn json_fixtures_and_scripts_under_tests_are_read() {
+    let acp_tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../acp/tests");
+    let mut found = Vec::new();
+    sources(&acp_tests, TEST_TEXT, &mut found);
+    assert!(
+        found
+            .iter()
+            .any(|p| p.ends_with("fixtures/opencode-edit.jsonl")),
+        "{found:?}"
+    );
+    assert!(found.iter().any(|p| p.ends_with("terminals.rs")));
+    for ext in ["json", "sh"] {
+        assert!(TEST_TEXT.contains(&ext), "{ext}");
+    }
+}
