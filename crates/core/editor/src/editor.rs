@@ -47,10 +47,6 @@ pub struct EditorOptions {
     /// `files.trimTrailingWhitespaceInRegexAndStrings` (language-overridden): Trim Trailing
     /// Whitespace also trims whitespace that ends a line inside a string or regex.
     pub trim_in_regex_and_strings: bool,
-    /// `editor.smartSelect.selectLeadingAndTrailingWhitespace`.
-    pub smart_select_leading_trailing_whitespace: bool,
-    /// `editor.smartSelect.selectSubwords`.
-    pub smart_select_subwords: bool,
     /// `editor.columnSelection`.
     pub column_selection: bool,
     /// `editor.multiCursorLimit`.
@@ -72,8 +68,6 @@ impl Default for EditorOptions {
             comments_insert_space: true,
             comments_ignore_empty_lines: true,
             trim_in_regex_and_strings: true,
-            smart_select_leading_trailing_whitespace: true,
-            smart_select_subwords: true,
             column_selection: false,
             multi_cursor_limit: 10_000,
         }
@@ -270,10 +264,6 @@ pub struct Editor {
     pub(crate) word_wrap_setting: bool,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
-    /// Smart select walk state (kept while version and selections still match).
-    pub(crate) smart_select: Option<crate::smart_select::SmartSelectState>,
-    /// External selection ranges (e.g. from LSP `textDocument/selectionRange`) valid at `version`.
-    pub(crate) external_selection_ranges: Option<(u64, Vec<Vec<Range<usize>>>)>,
     /// Column selection state (kept while version and selections still match).
     pub(crate) column_select: Option<crate::column_select::ColumnSelectState>,
     /// Selection anchor byte offset (7A-2 Task 18), mapped through edits via `Assoc::After` (T18-07).
@@ -392,8 +382,6 @@ impl Editor {
             word_wrap_override: None,
             word_wrap_setting: false,
             snippet: None,
-            smart_select: None,
-            external_selection_ranges: None,
             column_select: None,
             selection_anchor: None,
         }

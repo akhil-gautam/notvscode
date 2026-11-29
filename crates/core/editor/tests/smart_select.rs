@@ -175,194 +175,107 @@ fn every_range_holds_the_position_and_nests_with_blank_lines_about() {
     }
 }
 
-fn expand(ed: &mut nv_editor::Editor) -> String {
-    nv_editor::testing::exec(ed, "editor.action.smartSelect.expand");
-    nv_editor::testing::marked(ed)
-}
-
-fn shrink(ed: &mut nv_editor::Editor) -> String {
-    nv_editor::testing::exec(ed, "editor.action.smartSelect.shrink");
-    nv_editor::testing::marked(ed)
+fn walk_plain(text: &str, pos: usize, opts: Options) -> Vec<std::ops::Range<usize>> {
+    use nv_editor::smart_select::chain_for_language;
+    let mut ed = nv_editor::Editor::new(
+        nv_text::Buffer::new(text),
+        None,
+        nv_editor::EditorOptions::default(),
+    );
+    let extra = ed.bracket_ranges(pos);
+    let rope = ed.rope();
+    let ranges = chain_for_language(&rope, pos, &extra, "plaintext", opts);
+    let mut w = Walker::new(pos..pos, ranges);
+    let mut steps = Vec::new();
+    loop {
+        let prev = w.current();
+        w.step(true);
+        let next = w.current();
+        if next == prev {
+            break;
+        }
+        steps.push(next);
+    }
+    steps
 }
 
 #[test]
 fn word_chain_in_plain_text() {
-    use nv_editor::EditorOptions;
-    use nv_editor::testing::{editor, editor_with, exec, marked};
-
-    let mut ed = editor("fooB|arBaz qux");
-    assert_eq!(expand(&mut ed), "foo«Bar|»Baz qux");
-    assert_eq!(expand(&mut ed), "«fooBarBaz|» qux");
-    assert_eq!(expand(&mut ed), "«fooBarBaz qux|»");
-    assert_eq!(expand(&mut ed), "«fooBarBaz qux|»");
-    assert_eq!(shrink(&mut ed), "«fooBarBaz|» qux");
-    assert_eq!(shrink(&mut ed), "foo«Bar|»Baz qux");
-    assert_eq!(shrink(&mut ed), "fooB|arBaz qux");
-    assert_eq!(shrink(&mut ed), "fooB|arBaz qux");
-
-    // `grow` is an alias of `expand`.
-    let mut ed = editor("fooB|arBaz qux");
-    exec(&mut ed, "editor.action.smartSelect.grow");
-    assert_eq!(marked(&ed), "foo«Bar|»Baz qux");
-
-    // `smart_select_subwords: false`.
-    let opts = EditorOptions {
-        smart_select_subwords: false,
-        ..EditorOptions::default()
+    // Subwords -> word -> document.
+    assert_eq!(
+        walk_plain("fooBarBaz qux", 4, Options::default()),
+        vec![3..6, 0..9, 0..13]
+    );
+    // `select_subwords: false`.
+    let no_sub = Options {
+        select_subwords: false,
+        ..Options::default()
     };
-    let mut ed = editor_with("fooB|arBaz qux", None, opts);
-    assert_eq!(expand(&mut ed), "«fooBarBaz|» qux");
-
-    let mut ed = editor("snake_ca|se_word");
-    assert_eq!(expand(&mut ed), "snake_«case|»_word");
-    assert_eq!(expand(&mut ed), "«snake_case_word|»");
-
+    assert_eq!(walk_plain("fooBarBaz qux", 4, no_sub), vec![0..9, 0..13]);
+    assert_eq!(
+        walk_plain("snake_case_word", 8, Options::default()),
+        vec![6..10, 0..15]
+    );
     // Plain text uses DEFAULT_WORD_REGEXP (G-02), where `-` is a separator.
-    let mut ed = editor("foo-ba|r baz");
-    assert_eq!(expand(&mut ed), "foo-«bar|» baz");
-    assert_eq!(expand(&mut ed), "«foo-bar baz|»");
-
+    assert_eq!(
+        walk_plain("foo-bar baz", 6, Options::default()),
+        vec![4..7, 0..11]
+    );
     // A cursor touching no word expands straight to the document.
-    let mut ed = editor("a |  b");
-    assert_eq!(expand(&mut ed), "«a   b|»");
-
-    // Reversed selection loses its direction when shrinking back.
-    let mut ed = editor("«|ab» cd");
-    assert_eq!(expand(&mut ed), "«ab cd|»");
-    assert_eq!(shrink(&mut ed), "«ab|» cd");
+    assert_eq!(walk_plain("a   b", 2, Options::default()), vec![0..5]);
 }
 
 #[test]
 fn brackets_join_the_chain_without_a_server() {
-    use nv_editor::testing::editor;
-
-    let mut ed = editor("f(a, b|c)");
-    assert_eq!(expand(&mut ed), "f(a, «bc|»)");
-    assert_eq!(expand(&mut ed), "f(«a, bc|»)");
-    assert_eq!(expand(&mut ed), "f«(a, bc)|»");
-    assert_eq!(expand(&mut ed), "«f(a, bc)|»");
-    assert_eq!(shrink(&mut ed), "f«(a, bc)|»");
-    assert_eq!(shrink(&mut ed), "f(«a, bc|»)");
-    assert_eq!(shrink(&mut ed), "f(a, «bc|»)");
-    assert_eq!(shrink(&mut ed), "f(a, b|c)");
-
-    let mut ed = editor("((a|)");
-    assert_eq!(expand(&mut ed), "((«a|»)");
-    assert_eq!(expand(&mut ed), "(«(a)|»");
-    assert_eq!(expand(&mut ed), "«((a)|»");
-
-    let mut ed = editor("{\n  x|\n}");
-    assert_eq!(expand(&mut ed), "{\n  «x|»\n}");
-    assert_eq!(expand(&mut ed), "{\n«  x|»\n}");
-    assert_eq!(expand(&mut ed), "{«\n  x\n|»}");
-    assert_eq!(expand(&mut ed), "«{\n  x\n}|»");
-
-    let mut ed = editor("if (a)\n{\n  x|\n}");
-    assert_eq!(expand(&mut ed), "if (a)\n{\n  «x|»\n}");
-    assert_eq!(expand(&mut ed), "if (a)\n{\n«  x|»\n}");
-    assert_eq!(expand(&mut ed), "if (a)\n{«\n  x\n|»}");
-    assert_eq!(expand(&mut ed), "if (a)\n«{\n  x\n}|»");
-    assert_eq!(expand(&mut ed), "«if (a)\n{\n  x\n}|»");
+    assert_eq!(
+        walk_plain("f(a, bc)", 6, Options::default()),
+        vec![5..7, 2..7, 1..8, 0..8]
+    );
+    assert_eq!(
+        walk_plain("((a)", 3, Options::default()),
+        vec![2..3, 1..4, 0..4]
+    );
+    assert_eq!(
+        walk_plain("{\n  x\n}", 5, Options::default()),
+        vec![4..5, 2..5, 1..6, 0..7]
+    );
+    assert_eq!(
+        walk_plain("if (a)\n{\n  x\n}", 12, Options::default()),
+        vec![11..12, 9..12, 8..13, 7..14, 0..14]
+    );
 }
 
 #[test]
 fn whitespace_lines_and_blank_lines() {
-    use nv_editor::testing::editor;
-
-    let mut ed = editor("a\n  |\nb");
-    assert_eq!(expand(&mut ed), "a\n«  |»\nb");
-    assert_eq!(expand(&mut ed), "«a\n  \nb|»");
-
-    let mut ed = editor("a\n|\nb");
-    assert_eq!(expand(&mut ed), "«a\n\nb|»");
-}
-
-#[test]
-fn syntax_tree_ancestors_are_a_provider_and_suppress_brackets() {
-    use nv_editor::EditorOptions;
-    use nv_editor::testing::editor_with;
-
-    let mut ed = editor_with(
-        "fn f() { let a = 12|3; }",
-        Some("rust"),
-        EditorOptions::default(),
+    assert_eq!(
+        walk_plain("a\n  \nb", 4, Options::default()),
+        vec![2..4, 0..6]
     );
-    assert_eq!(expand(&mut ed), "fn f() { let a = «123|»; }");
-    assert_eq!(expand(&mut ed), "fn f() { «let a = 123;|» }");
-    let step3 = expand(&mut ed);
-    assert_eq!(step3, "fn f() «{ let a = 123; }|»");
-    let sel = ed.selections().primary().range();
-    assert!(ed.text()[sel].starts_with('{'));
-    assert_eq!(expand(&mut ed), "«fn f() { let a = 123; }|»");
-}
-
-#[test]
-fn external_ranges_count_as_a_provider() {
-    use nv_editor::testing::editor;
-
-    let mut ed = editor("f(a, b|c)");
-    let v = ed.version();
-    ed.set_external_selection_ranges(v, vec![vec![5..7, 0..9]]);
-    assert_eq!(expand(&mut ed), "f(a, «bc|»)");
-    assert_eq!(expand(&mut ed), "«f(a, bc)|»");
-
-    // A chain that does not contain the head is dropped, so brackets answer.
-    let mut ed = editor("f(a, b|c)");
-    let v = ed.version();
-    ed.set_external_selection_ranges(v, vec![vec![0..2]]);
-    assert_eq!(expand(&mut ed), "f(a, «bc|»)");
-    assert_eq!(expand(&mut ed), "f(«a, bc|»)");
-
-    // A stale version is ignored.
-    let mut ed = editor("f(a, b|c)");
-    let v = ed.version();
-    ed.set_external_selection_ranges(v + 1, vec![vec![5..7, 0..9]]);
-    assert_eq!(expand(&mut ed), "f(a, «bc|»)");
-    assert_eq!(expand(&mut ed), "f(«a, bc|»)");
-}
-
-#[test]
-fn state_is_dropped_when_the_selection_changes_elsewhere() {
-    use nv_editor::testing::{editor, exec, marked};
-
-    let mut ed = editor("fooB|arBaz qux");
-    assert_eq!(expand(&mut ed), "foo«Bar|»Baz qux");
-    exec(&mut ed, "cursorRight");
-    assert_eq!(marked(&ed), "fooBar|Baz qux");
-    assert_eq!(shrink(&mut ed), "fooBar|Baz qux");
-    assert_eq!(expand(&mut ed), "fooBar«Baz|» qux");
-}
-
-#[test]
-fn each_selection_has_its_own_chain() {
-    use nv_editor::testing::editor;
-
-    let mut ed = editor("ab|c cd|e");
-    assert_eq!(expand(&mut ed), "«abc|» «cde|»");
-    assert_eq!(expand(&mut ed), "«abc cde|»");
+    assert_eq!(walk_plain("a\n\nb", 2, Options::default()), vec![0..4]);
 }
 
 #[test]
 fn smart_select_on_one_huge_line_is_bounded() {
     use nv_editor::brackets::{MAX_LOOKAHEAD, MAX_LOOKBACK};
-    use nv_editor::testing::{bracket_work, exec};
+    use nv_editor::smart_select::chain_for_language;
+    use nv_editor::testing::bracket_work;
     use nv_editor::{Editor, EditorOptions};
-    use nv_text::{Buffer, SelRange, Selections};
+    use nv_text::Buffer;
     use std::time::Instant;
 
     let text = "word ".repeat(600_000);
     let len = text.len();
     let mut ed = Editor::new(Buffer::new(&text), None, EditorOptions::default());
-    ed.set_selections(Selections::from_ranges(
-        vec![SelRange::cursor(1_500_002)],
-        0,
-    ));
     let work_before = bracket_work(&ed);
     let t0 = Instant::now();
-    exec(&mut ed, "editor.action.smartSelect.expand");
-    assert_eq!(ed.selections().primary().range(), 1_500_000..1_500_004);
-    exec(&mut ed, "editor.action.smartSelect.expand");
-    assert_eq!(ed.selections().primary().range(), 0..len);
+    let extra = ed.bracket_ranges(1_500_002);
+    let rope = ed.rope();
+    let ranges = chain_for_language(&rope, 1_500_002, &extra, "plaintext", Options::default());
+    let mut w = Walker::new(1_500_002..1_500_002, ranges);
+    w.step(true);
+    assert_eq!(w.current(), 1_500_000..1_500_004);
+    w.step(true);
+    assert_eq!(w.current(), 0..len);
     assert!(t0.elapsed().as_millis() < 500, "took {:?}", t0.elapsed());
     let work = bracket_work(&ed) - work_before;
     assert!(
@@ -374,11 +287,14 @@ fn smart_select_on_one_huge_line_is_bounded() {
     // truncating a longer run to that 1000-unit slice, then the document.
     let ones = "a".repeat(1_000_000);
     let mut ed = Editor::new(Buffer::new(&ones), None, EditorOptions::default());
-    ed.set_selections(Selections::from_ranges(vec![SelRange::cursor(500_000)], 0));
-    exec(&mut ed, "editor.action.smartSelect.expand");
-    let first = ed.selections().primary().range();
+    let extra = ed.bracket_ranges(500_000);
+    let rope = ed.rope();
+    let ranges = chain_for_language(&rope, 500_000, &extra, "plaintext", Options::default());
+    let mut w = Walker::new(500_000..500_000, ranges);
+    w.step(true);
+    let first = w.current();
     assert_eq!(first.len(), 1000);
     assert!(first.start <= 500_000 && 500_000 <= first.end);
-    exec(&mut ed, "editor.action.smartSelect.expand");
-    assert_eq!(ed.selections().primary().range(), 0..1_000_000);
+    w.step(true);
+    assert_eq!(w.current(), 0..1_000_000);
 }

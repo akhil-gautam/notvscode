@@ -216,9 +216,6 @@ pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
         .chain(nv_editor::DISPLAY_COMMANDS)
     {
         let id = cmd.meta.id.0;
-        if reg.contains(id) {
-            continue;
-        }
         reg.register(
             cmd.meta,
             Rc::new(move |args: &Args, _window, cx| {

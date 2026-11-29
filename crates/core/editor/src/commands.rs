@@ -2,7 +2,7 @@
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
     Editor, EditorError, bracket_match, column_select, comments, editing, find, history,
-    indentation_actions, line_keys, line_ops, lines, movement, multi, multi_extras, smart_select,
+    indentation_actions, line_keys, line_ops, lines, movement, multi, multi_extras,
     snippet_session, transform_case, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
@@ -696,25 +696,6 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Remove Brackets",
         Edit,
         bracket_match::remove_brackets,
-    ),
-    // 7A-2 Task 13
-    cmd(
-        "editor.action.smartSelect.expand",
-        "Expand Selection",
-        Movement,
-        smart_select::expand,
-    ),
-    cmd(
-        "editor.action.smartSelect.shrink",
-        "Shrink Selection",
-        Movement,
-        smart_select::shrink,
-    ),
-    cmd(
-        "editor.action.smartSelect.grow",
-        "Expand Selection",
-        Movement,
-        smart_select::expand,
     ),
     // 7A-2 Task 14
     cmd(

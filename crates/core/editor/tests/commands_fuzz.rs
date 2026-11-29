@@ -58,10 +58,6 @@ const SELECTION_COMMANDS: &[&str] = &[
     // 7A-2 Task 12
     "editor.action.jumpToBracket",
     "editor.action.selectToBracket",
-    // 7A-2 Task 13
-    "editor.action.smartSelect.expand",
-    "editor.action.smartSelect.shrink",
-    "editor.action.smartSelect.grow",
     // 7A-2 Task 14
     "cursorColumnSelectLeft",
     "cursorColumnSelectRight",
