@@ -378,7 +378,7 @@ fn block_fallback_ops(
         let inner_start = ed.line_start(n) + ci + st.len();
         let inner_end = ed.line_start(r) + li;
         return (
-            remove_block_ops(inner_start, inner_end, st.len(), en.len()),
+            remove_block_ops(ed, inner_start, inner_end, st.len(), en.len()),
             false,
         );
     }
@@ -397,22 +397,35 @@ fn block_fallback_ops(
 }
 
 /// `_createRemoveBlockCommentOperations`: `inner` is the text between the tokens (and the
-/// spaces removed with them).
+/// spaces removed with them). `Range` (`J`, WB 474695) swaps reversed ends when the tokens
+/// overlap, and the model validates each delete within its own line (`validateRange`).
 fn remove_block_ops(
+    ed: &Editor,
     inner_start: usize,
     inner_end: usize,
     start_len: usize,
     end_len: usize,
 ) -> Vec<(Range<usize>, String)> {
-    if inner_start >= inner_end {
+    let (s, e) = if inner_start <= inner_end {
+        (inner_start, inner_end)
+    } else {
+        (inner_end, inner_start)
+    };
+    let s_line = ed.line_range(ed.row_of(s));
+    let e_line = ed.line_range(ed.row_of(e));
+    if s == e {
         vec![(
-            inner_start - start_len..inner_start + end_len,
+            s.saturating_sub(start_len).max(s_line.start)
+                ..e.saturating_add(end_len).min(e_line.end),
             String::new(),
         )]
     } else {
         vec![
-            (inner_start - start_len..inner_start, String::new()),
-            (inner_end..inner_end + end_len, String::new()),
+            (
+                s.saturating_sub(start_len).max(s_line.start)..s,
+                String::new(),
+            ),
+            (e..e.saturating_add(end_len).min(e_line.end), String::new()),
         ]
     }
 }
@@ -499,14 +512,8 @@ fn block_comment_ops(
         }
         let inner_start = ed.line_start(a) + gi + st.len();
         let inner_end = ed.line_start(l) + fi;
-        // A reversed inner range (tokens overlapping) is treated as empty, as a `Range`
-        // normalizes it.
-        return remove_block_ops(
-            inner_start.min(inner_end.max(inner_start)),
-            inner_end.max(inner_start),
-            st.len(),
-            en.len(),
-        );
+        // `Range` (`J`, WB 474695) swaps reversed ends when the tokens overlap.
+        return remove_block_ops(ed, inner_start, inner_end, st.len(), en.len());
     }
     add_block_ops(sel.range(), start, end, insert_space)
 }

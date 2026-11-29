@@ -191,6 +191,19 @@ fn block_comment_details_pinned_by_the_pre_audit() {
 }
 
 #[test]
+fn overlapping_block_comment_tokens_stay_inside_their_line() {
+    // VS Code 1.143.0 `Range` (`J`, WB 474695) swaps reversed ends, and each delete is
+    // clamped to its own line (`validateRange`), so overlapping tokens never eat the line
+    // break or the next line.
+    assert_eq!(run_in("<!-->|\nab", Some("html"), COMMENT), "--|\nab");
+    assert_eq!(run_in("<!--->|\nab", Some("html"), COMMENT), "-|\nab");
+    assert_eq!(
+        run_in("x src/*/|\nnext", Some("rust"), BLOCK),
+        "x sr«*|»\nnext"
+    );
+}
+
+#[test]
 fn overlapping_block_comments_drop_the_later_selection() {
     // Two selections whose tokens are found around the same comment: both remove the same
     // tokens, the operations overlap, and `executeCommands` drops the later one (pre-audit
