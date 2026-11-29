@@ -250,3 +250,43 @@ fn a_zone_above_a_line_stays_with_it_when_a_line_break_is_typed_before_it() {
     );
     assert!(!ed.zones()[0].above_first);
 }
+
+#[test]
+fn injected_text_does_not_rebuild_the_zone_index() {
+    // Rows never depend on injections (wrapping ignores them, B-4): a hint reply or the
+    // blame annotation moving with the cursor keeps the index of 400 lens zones.
+    use nv_display::{InjectSide, InjectStyle, Injection};
+    let text: String = (0..400).map(|i| format!("l{i}\n")).collect();
+    let mut ed = editor(&format!("|{text}"));
+    for i in 0..400 {
+        let at = ed.rope().line_to_byte(i);
+        ed.add_zone_above(at, 1.0);
+    }
+    let _ = ed.layout_row(10);
+    assert_eq!(ed.zone_indexes_built(), 1);
+    let at = ed.rope().line_to_byte(3) + 1;
+    ed.set_injections(
+        nv_editor::InjectOwner::INLAY_HINTS,
+        vec![Injection {
+            offset: at,
+            text: ": i32".into(),
+            side: InjectSide::After,
+            style: InjectStyle::Plain,
+            id: 1,
+        }],
+    );
+    let _ = ed.layout_row(10);
+    assert_eq!(ed.zone_indexes_built(), 1, "an injection keeps the index");
+    // A lens reply sets every kept zone to the height it has.
+    let ids: Vec<_> = ed.zones().iter().map(|z| z.id).collect();
+    for id in ids {
+        ed.set_zone_rows_unsettled(id, 1.0);
+    }
+    ed.settle_zones();
+    let _ = ed.layout_row(10);
+    assert_eq!(
+        ed.zone_indexes_built(),
+        1,
+        "the same heights keep the index"
+    );
+}

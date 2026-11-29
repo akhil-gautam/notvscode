@@ -11,7 +11,7 @@ use nv_editor_view::EditorView;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use support::{
     Harness,
-    fake::{fake_config, server_log, server_runs, until},
+    fake::{fake_config, server_log, server_runs},
     git::{git, init_repo, open_folder},
 };
 
@@ -111,6 +111,28 @@ fn run(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
     cx.run_until_parked();
 }
 
+/// `support::fake::until` with a minute's deadline: each poll here draws two views of a
+/// 3,000-line file, which a loaded machine (the whole suite in parallel) can make slower than
+/// the usual 10 s allow for the scenario's settle. Only the wait is longer; no bound changes.
+fn until_slow(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn wait(cx: &mut TestAppContext, ms: u64) {
     cx.executor().advance_clock(Duration::from_millis(ms));
     cx.run_until_parked();
@@ -205,7 +227,7 @@ impl Scenario {
     pub(crate) fn settle(&self, cx: &mut TestAppContext) {
         let h = &self.h;
         let mut quiet = 0;
-        until(cx, "the scenario to settle", |cx| {
+        until_slow(cx, "the scenario to settle", |cx| {
             draw(h, cx);
             wait(cx, 100);
             let (idle, outline, blame) = h
@@ -471,8 +493,9 @@ fn p1_cursor_moves(s: &Scenario, cx: &mut TestAppContext) {
         assert!(d.a.shaped_rows <= 2, "P1 shaped_rows (A) {d:#?}");
         assert!(d.a.row_builds <= 1, "P1 row_builds (A) {d:#?}");
         assert_eq!(d.b.row_builds, 0, "P1 row_builds (B) {d:#?}");
-        assert!(
-            d.a.zone_indexes_built <= 1,
+        // After B-10: the blame annotation moving with the cursor keeps the zone index.
+        assert_eq!(
+            d.a.zone_indexes_built, 0,
             "P1 zone_indexes_built (A) {d:#?}"
         );
         assert!(d.a.whitespace_builds <= 1, "P1 whitespace_builds {d:#?}");
@@ -595,6 +618,12 @@ fn p3_smooth_scroll(s: &Scenario, cx: &mut TestAppContext) -> Vec<(u64, u64)> {
         ));
         assert_eq!(total.outline, 0, "P3 outline {total:#?}");
         assert_eq!(total.blame, 0, "P3 blame {total:#?}");
+        // After B-10: a hint reply landing during the scroll keeps the zone index.
+        assert_eq!(
+            total.a.zone_indexes_built + total.b.zone_indexes_built,
+            0,
+            "P3 zone_indexes_built {total:#?}"
+        );
         let mut prev = start.v(which).visible.clone();
         for (n, f) in frames.iter().enumerate() {
             let v = match which {
@@ -648,7 +677,7 @@ fn p4_hint_reply(s: &Scenario, cx: &mut TestAppContext) {
     let hints_before = s.hint_ranges(cx).len();
     // Lines 1 and 11 hold `let`s on the first screen.
     server_runs(&s.h, cx, "fake.renameHints", serde_json::json!([1, 11]));
-    until(cx, "the refreshed hints", |cx| {
+    until_slow(cx, "the refreshed hints", |cx| {
         draw(&s.h, cx);
         wait(cx, 50);
         s.hint_ranges(cx).len() > hints_before
@@ -669,12 +698,13 @@ fn p4_hint_reply(s: &Scenario, cx: &mut TestAppContext) {
     eprintln!("T-1 P4 one hint reply: {d:#?}");
     assert!(d.a.shaped_rows <= 2, "P4 shaped_rows (A) {d:#?}");
     assert!(d.b.shaped_rows <= 2, "P4 shaped_rows (B) {d:#?}");
-    assert!(
-        d.a.zone_indexes_built <= 1,
+    // After B-10: a hint reply keeps the zone index.
+    assert_eq!(
+        d.a.zone_indexes_built, 0,
         "P4 zone_indexes_built (A) {d:#?}"
     );
-    assert!(
-        d.b.zone_indexes_built <= 1,
+    assert_eq!(
+        d.b.zone_indexes_built, 0,
         "P4 zone_indexes_built (B) {d:#?}"
     );
 }
@@ -904,20 +934,6 @@ fn combined_cost_a_smooth_scroll_is_heard_twice_at_most(cx: &mut TestAppContext)
     assert!(
         heard.iter().all(|&(n, _)| n <= 2),
         "P3 heard per burst: {heard:?}"
-    );
-}
-
-/// T-1 P3's zone-index row (no zone index built during a scroll), on its own until B-10:
-/// a hint reply that lands during the scroll changes the injections, which the zone index
-/// keys on.
-#[gpui::test]
-#[ignore = "B-10"]
-fn combined_cost_a_scroll_builds_no_zone_index(cx: &mut TestAppContext) {
-    let s = Scenario::new(cx);
-    let heard = p3_smooth_scroll(&s, cx);
-    assert!(
-        heard.iter().all(|&(_, zones)| zones == 0),
-        "P3 zone indexes per burst: {heard:?}"
     );
 }
 

@@ -29,10 +29,10 @@ pub(crate) struct Zone {
 }
 
 /// The zones in layout order with the zone rows before each, built once per change of what
-/// it depends on (zone edits, text edits, the display rows): a lookup is a bisection, not a
-/// walk over every zone and its display row.
+/// it depends on (zone edits, text edits, the display rows; not injected text): a lookup is a
+/// bisection, not a walk over every zone and its display row.
 pub(crate) struct ZoneIndex {
-    key: (u64, u64, u64),
+    key: (u64, u64),
     /// Where each zone follows (a display row, -1 above the first row) and its place in
     /// `Editor::zones`, by (row, id).
     order: Vec<(i64, usize)>,
@@ -94,12 +94,11 @@ impl Editor {
         id
     }
 
-    fn zone_key(&self) -> (u64, u64, u64) {
-        (
-            self.zone_rev,
-            self.display_generation(),
-            self.injection_generation,
-        )
+    /// A zone's row is its anchor's display row, which injected text never changes: wrapping
+    /// ignores injections (final review B-4, handed on). If wrapping ever counts injected
+    /// text, `injection_generation` belongs in this key again.
+    fn zone_key(&self) -> (u64, u64) {
+        (self.zone_rev, self.display_generation())
     }
 
     fn with_zone_index<R>(&self, f: impl FnOnce(&ZoneIndex) -> R) -> R {
@@ -139,10 +138,14 @@ impl Editor {
 
     /// [`Self::set_zone_rows`] without keeping the scroll position in range: for a caller
     /// that changes many zones and then calls [`Self::settle_zones`] once.
+    /// The same height again changes nothing (a lens reply resizes every zone it keeps).
     pub fn set_zone_rows_unsettled(&mut self, id: ZoneId, rows: f32) {
-        self.zone_rev += 1;
-        if let Some(z) = self.zones.iter_mut().find(|z| z.id == id) {
-            z.rows = rows.max(0.0);
+        let rows = rows.max(0.0);
+        if let Some(z) = self.zones.iter_mut().find(|z| z.id == id)
+            && z.rows != rows
+        {
+            z.rows = rows;
+            self.zone_rev += 1;
         }
     }
 
