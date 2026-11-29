@@ -3,25 +3,109 @@
 //! `client/registerCapability` (`nv_lsp::dynamic`).
 use crate::definition::GotoKind;
 use crate::documents::DocId;
-use crate::lsp::{PROVIDER_KEYS, provider_keys};
+use crate::lsp::{one_of, provider_keys};
 use crate::workbench::Workbench;
-use nv_lsp::lsp::{ServerCapabilities, Uri};
+use nv_lsp::lsp::{
+    CodeActionProviderCapability as CodeAction, DeclarationCapability as Declaration,
+    ImplementationProviderCapability as Implementation, ServerCapabilities,
+    TypeDefinitionProviderCapability as TypeDefinition, Uri,
+};
 
-/// The registration methods behind each of [`PROVIDER_KEYS`], in that order.
-pub const PROVIDER_METHODS: [&[&str]; 13] = [
-    &["textDocument/codeAction"],
-    &["textDocument/completion"],
-    &["textDocument/definition"],
-    &["textDocument/formatting", "textDocument/rangeFormatting"],
-    &["textDocument/rangeFormatting"],
-    &["textDocument/implementation"],
-    &["textDocument/references"],
-    &["textDocument/rename"],
-    &["textDocument/signatureHelp"],
-    &["textDocument/declaration"],
-    &["textDocument/typeDefinition"],
-    &["textDocument/inlayHint"],
-    &["textDocument/codeLens"],
+/// One `editorHas*Provider` key: whether a server's static capabilities (the `initialize`
+/// answer) turn it on, and the registration methods that turn it on at run time.
+pub struct Provider {
+    pub key: &'static str,
+    pub methods: &'static [&'static str],
+    pub has: fn(&ServerCapabilities) -> bool,
+}
+
+/// Every `editorHas*Provider` key with what turns it on: one table, so a key cannot pair
+/// with another key's methods (final review R-9).
+pub const PROVIDERS: [Provider; 13] = [
+    Provider {
+        key: "editorHasCodeActionsProvider",
+        methods: &["textDocument/codeAction"],
+        has: |c| match &c.code_action_provider {
+            Some(CodeAction::Simple(b)) => *b,
+            Some(CodeAction::Options(_)) => true,
+            None => false,
+        },
+    },
+    Provider {
+        key: "editorHasCompletionItemProvider",
+        methods: &["textDocument/completion"],
+        has: |c| c.completion_provider.is_some(),
+    },
+    Provider {
+        key: "editorHasDefinitionProvider",
+        methods: &["textDocument/definition"],
+        has: |c| one_of(&c.definition_provider),
+    },
+    // VS Code: a document or a range formatter formats the document.
+    Provider {
+        key: "editorHasDocumentFormattingProvider",
+        methods: &["textDocument/formatting", "textDocument/rangeFormatting"],
+        has: |c| {
+            one_of(&c.document_formatting_provider) || one_of(&c.document_range_formatting_provider)
+        },
+    },
+    Provider {
+        key: "editorHasDocumentSelectionFormattingProvider",
+        methods: &["textDocument/rangeFormatting"],
+        has: |c| one_of(&c.document_range_formatting_provider),
+    },
+    Provider {
+        key: "editorHasImplementationProvider",
+        methods: &["textDocument/implementation"],
+        has: |c| match &c.implementation_provider {
+            Some(Implementation::Simple(b)) => *b,
+            Some(_) => true,
+            None => false,
+        },
+    },
+    Provider {
+        key: "editorHasReferenceProvider",
+        methods: &["textDocument/references"],
+        has: |c| one_of(&c.references_provider),
+    },
+    Provider {
+        key: "editorHasRenameProvider",
+        methods: &["textDocument/rename"],
+        has: |c| one_of(&c.rename_provider),
+    },
+    Provider {
+        key: "editorHasSignatureHelpProvider",
+        methods: &["textDocument/signatureHelp"],
+        has: |c| c.signature_help_provider.is_some(),
+    },
+    Provider {
+        key: "editorHasDeclarationProvider",
+        methods: &["textDocument/declaration"],
+        has: |c| match &c.declaration_provider {
+            Some(Declaration::Simple(b)) => *b,
+            Some(_) => true,
+            None => false,
+        },
+    },
+    Provider {
+        key: "editorHasTypeDefinitionProvider",
+        methods: &["textDocument/typeDefinition"],
+        has: |c| match &c.type_definition_provider {
+            Some(TypeDefinition::Simple(b)) => *b,
+            Some(_) => true,
+            None => false,
+        },
+    },
+    Provider {
+        key: "editorHasInlayHintsProvider",
+        methods: &["textDocument/inlayHint"],
+        has: crate::inlay_hints::provider_in,
+    },
+    Provider {
+        key: "editorHasCodeLensProvider",
+        methods: &["textDocument/codeLens"],
+        has: |c| c.code_lens_provider.is_some(),
+    },
 ];
 
 /// [`provider_keys`] with every key also on when `registered(method)` holds for one of its
@@ -31,9 +115,8 @@ pub fn provider_keys_with(
     registered: impl Fn(&str) -> bool,
 ) -> [(&'static str, bool); 13] {
     let mut keys = provider_keys(caps);
-    debug_assert_eq!(keys.len(), PROVIDER_KEYS.len());
-    for (key, methods) in keys.iter_mut().zip(PROVIDER_METHODS) {
-        key.1 = key.1 || methods.iter().any(|m| registered(m));
+    for (key, p) in keys.iter_mut().zip(&PROVIDERS) {
+        key.1 = key.1 || p.methods.iter().any(|m| registered(m));
     }
     keys
 }

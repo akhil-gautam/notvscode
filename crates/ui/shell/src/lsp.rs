@@ -38,22 +38,17 @@ pub fn enable_language_servers(cx: &mut App) {
     }));
 }
 
-/// The `editorHas*Provider` keys the default keymap reads, from the focused editor's server.
-pub const PROVIDER_KEYS: [&str; 13] = [
-    "editorHasCodeActionsProvider",
-    "editorHasCompletionItemProvider",
-    "editorHasDefinitionProvider",
-    "editorHasDocumentFormattingProvider",
-    "editorHasDocumentSelectionFormattingProvider",
-    "editorHasImplementationProvider",
-    "editorHasReferenceProvider",
-    "editorHasRenameProvider",
-    "editorHasSignatureHelpProvider",
-    "editorHasDeclarationProvider",
-    "editorHasTypeDefinitionProvider",
-    "editorHasInlayHintsProvider",
-    "editorHasCodeLensProvider",
-];
+/// The `editorHas*Provider` keys the default keymap reads, from the focused editor's server:
+/// the keys of [`crate::lsp_providers::PROVIDERS`], in its order.
+pub const PROVIDER_KEYS: [&str; 13] = {
+    let mut keys = [""; 13];
+    let mut i = 0;
+    while i < keys.len() {
+        keys[i] = crate::lsp_providers::PROVIDERS[i].key;
+        i += 1;
+    }
+    keys
+};
 
 /// A window's language servers and the problems they reported.
 pub struct LspState {
@@ -169,7 +164,7 @@ fn severity(s: nv_lsp::Severity) -> nv_editor::Severity {
     }
 }
 
-fn one_of<T>(c: &Option<lsp::OneOf<bool, T>>) -> bool {
+pub(crate) fn one_of<T>(c: &Option<lsp::OneOf<bool, T>>) -> bool {
     match c {
         Some(lsp::OneOf::Left(b)) => *b,
         Some(lsp::OneOf::Right(_)) => true,
@@ -179,61 +174,9 @@ fn one_of<T>(c: &Option<lsp::OneOf<bool, T>>) -> bool {
 
 /// VS Code's providers for a server's capabilities, by `editorHas*Provider` key.
 pub fn provider_keys(caps: Option<&ServerCapabilities>) -> [(&'static str, bool); 13] {
-    use lsp::{
-        CodeActionProviderCapability as CodeAction,
-        ImplementationProviderCapability as Implementation,
-    };
-    let Some(c) = caps else {
-        return PROVIDER_KEYS.map(|k| (k, false));
-    };
-    let range_formatting = one_of(&c.document_range_formatting_provider);
-    [
-        (
-            PROVIDER_KEYS[0],
-            match &c.code_action_provider {
-                Some(CodeAction::Simple(b)) => *b,
-                Some(CodeAction::Options(_)) => true,
-                None => false,
-            },
-        ),
-        (PROVIDER_KEYS[1], c.completion_provider.is_some()),
-        (PROVIDER_KEYS[2], one_of(&c.definition_provider)),
-        // VS Code: a document or a range formatter formats the document.
-        (
-            PROVIDER_KEYS[3],
-            one_of(&c.document_formatting_provider) || range_formatting,
-        ),
-        (PROVIDER_KEYS[4], range_formatting),
-        (
-            PROVIDER_KEYS[5],
-            match &c.implementation_provider {
-                Some(Implementation::Simple(b)) => *b,
-                Some(_) => true,
-                None => false,
-            },
-        ),
-        (PROVIDER_KEYS[6], one_of(&c.references_provider)),
-        (PROVIDER_KEYS[7], one_of(&c.rename_provider)),
-        (PROVIDER_KEYS[8], c.signature_help_provider.is_some()),
-        (
-            PROVIDER_KEYS[9],
-            match &c.declaration_provider {
-                Some(lsp::DeclarationCapability::Simple(b)) => *b,
-                Some(_) => true,
-                None => false,
-            },
-        ),
-        (
-            PROVIDER_KEYS[10],
-            match &c.type_definition_provider {
-                Some(lsp::TypeDefinitionProviderCapability::Simple(b)) => *b,
-                Some(_) => true,
-                None => false,
-            },
-        ),
-        (PROVIDER_KEYS[11], crate::inlay_hints::provider_in(c)),
-        (PROVIDER_KEYS[12], c.code_lens_provider.is_some()),
-    ]
+    crate::lsp_providers::PROVIDERS
+        .each_ref()
+        .map(|p| (p.key, caps.is_some_and(|c| (p.has)(c))))
 }
 
 impl Workbench {

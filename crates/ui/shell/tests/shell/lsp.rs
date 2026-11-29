@@ -675,3 +675,87 @@ fn an_explorer_rename_reopens_the_document_at_the_new_uri(cx: &mut TestAppContex
         server_text(&h, cx, &new).as_deref() == Some("more\n")
     });
 }
+
+/// Each `editorHas*Provider` key pairs with its own provider (final review R-9): its row has
+/// the registration methods of that provider, and a server that offers only that provider,
+/// in its capabilities or by registration, turns the key on.
+#[test]
+fn each_provider_key_pairs_with_its_own_capability_and_methods() {
+    use nv_lsp::lsp::ServerCapabilities;
+    use nv_shell::lsp_providers::{PROVIDERS, provider_keys_with};
+    let expected: [(&str, &[&str]); 13] = [
+        ("editorHasCodeActionsProvider", &["textDocument/codeAction"]),
+        (
+            "editorHasCompletionItemProvider",
+            &["textDocument/completion"],
+        ),
+        ("editorHasDefinitionProvider", &["textDocument/definition"]),
+        (
+            "editorHasDocumentFormattingProvider",
+            &["textDocument/formatting", "textDocument/rangeFormatting"],
+        ),
+        (
+            "editorHasDocumentSelectionFormattingProvider",
+            &["textDocument/rangeFormatting"],
+        ),
+        (
+            "editorHasImplementationProvider",
+            &["textDocument/implementation"],
+        ),
+        ("editorHasReferenceProvider", &["textDocument/references"]),
+        ("editorHasRenameProvider", &["textDocument/rename"]),
+        (
+            "editorHasSignatureHelpProvider",
+            &["textDocument/signatureHelp"],
+        ),
+        (
+            "editorHasDeclarationProvider",
+            &["textDocument/declaration"],
+        ),
+        (
+            "editorHasTypeDefinitionProvider",
+            &["textDocument/typeDefinition"],
+        ),
+        ("editorHasInlayHintsProvider", &["textDocument/inlayHint"]),
+        ("editorHasCodeLensProvider", &["textDocument/codeLens"]),
+    ];
+    // The server capability of each method (LSP 3.17).
+    let capability = |method: &str| match method {
+        "textDocument/codeAction" => ("codeActionProvider", serde_json::json!(true)),
+        "textDocument/completion" => ("completionProvider", serde_json::json!({})),
+        "textDocument/definition" => ("definitionProvider", serde_json::json!(true)),
+        "textDocument/formatting" => ("documentFormattingProvider", serde_json::json!(true)),
+        "textDocument/rangeFormatting" => {
+            ("documentRangeFormattingProvider", serde_json::json!(true))
+        }
+        "textDocument/implementation" => ("implementationProvider", serde_json::json!(true)),
+        "textDocument/references" => ("referencesProvider", serde_json::json!(true)),
+        "textDocument/rename" => ("renameProvider", serde_json::json!(true)),
+        "textDocument/signatureHelp" => ("signatureHelpProvider", serde_json::json!({})),
+        "textDocument/declaration" => ("declarationProvider", serde_json::json!(true)),
+        "textDocument/typeDefinition" => ("typeDefinitionProvider", serde_json::json!(true)),
+        "textDocument/inlayHint" => ("inlayHintProvider", serde_json::json!(true)),
+        "textDocument/codeLens" => ("codeLensProvider", serde_json::json!({})),
+        other => panic!("no capability for {other}"),
+    };
+    assert_eq!(PROVIDERS.len(), expected.len());
+    assert_eq!(nv_shell::lsp::PROVIDER_KEYS, expected.map(|(k, _)| k));
+    for (p, (key, methods)) in PROVIDERS.iter().zip(expected) {
+        assert_eq!((p.key, p.methods), (key, methods));
+        for method in methods {
+            let (name, value) = capability(method);
+            let caps: ServerCapabilities =
+                serde_json::from_value(serde_json::json!({ name: value })).unwrap();
+            assert!((p.has)(&caps), "{key} from {name}");
+            let on = |keys: [(&'static str, bool); 13]| keys.iter().any(|&(k, v)| k == key && v);
+            assert!(
+                on(provider_keys_with(Some(&caps), |_| false)),
+                "{key} from {name}"
+            );
+            assert!(
+                on(provider_keys_with(None, |m| m == *method)),
+                "{key} from a registration of {method}"
+            );
+        }
+    }
+}
