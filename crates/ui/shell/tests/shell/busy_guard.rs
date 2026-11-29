@@ -46,6 +46,8 @@ const CX_METHODS: &[&str] = &[
     "read_entity",
     "read_window",
     "read_global",
+    // `AppContext::as_mut`: borrow_mut (panic).
+    "as_mut",
     // `AppContext` for both: try_borrow (dropped).
     "update_window",
     "with_window",
@@ -239,30 +241,85 @@ fn call_paren(s: &[u8], k: usize) -> Option<usize> {
     (s.get(j) == Some(&b'(')).then_some(j)
 }
 
-/// The bodies that run as a task, or with an async context: `(start, end)` of what is
-/// scanned, inclusive of its brackets.
+/// A body that runs as a task, or with an async context: `start..=end` is what is scanned
+/// (its brackets included), and `names` the identifiers its parameters bind (the context is
+/// one of them, whatever it is called).
+struct Scope {
+    start: usize,
+    end: usize,
+    names: Vec<String>,
+}
+
+/// The identifiers a parameter list binds: each parameter's pattern, before its `: Type`
+/// (`mut`, `ref` and `_` left out).
+fn bound_names(params: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut depth = 0usize;
+    let mut in_type = false;
+    let mut k = 0;
+    while k < params.len() {
+        match params[k] {
+            b'(' | b'[' | b'{' | b'<' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'>' if k > 0 && params[k - 1] != b'-' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => in_type = false,
+            b':' if depth == 0
+                && params.get(k + 1) != Some(&b':')
+                && (k == 0 || params[k - 1] != b':') =>
+            {
+                in_type = true
+            }
+            _ => {}
+        }
+        if !in_type
+            && (k == 0 || !is_ident(params[k - 1]))
+            && let Some(id) = ident_at(params, k)
+        {
+            let id = std::str::from_utf8(id).unwrap();
+            if !matches!(id, "mut" | "ref" | "_") {
+                names.push(id.to_string());
+            }
+            k += id.len();
+            continue;
+        }
+        k += 1;
+    }
+    names
+}
+
+/// The bodies that run as a task, or with an async context:
 ///
 /// - every async block and closure (`async {`, `async move {`, `async |…|`, `async move |…|`,
 ///   with a `-> T` return type or none, braced or a bare expression);
 /// - every `async fn` body;
 /// - the body of any other `fn` whose signature takes an `AsyncApp` or `AsyncWindowContext`.
-fn scopes(s: &[u8]) -> Vec<(usize, usize)> {
-    let mut found = Vec::new();
+///
+/// A scope's context names are what its parameters bind, what the scopes around it bind
+/// (an async block uses the closure's `cx`), and `cx`.
+fn scopes(s: &[u8]) -> Vec<Scope> {
+    let mut found: Vec<Scope> = Vec::new();
+    let mut push = |found: &mut Vec<Scope>, start: usize, end: usize, names: Vec<String>| {
+        found.push(Scope { start, end, names });
+    };
     for k in 0..s.len() {
         if word_at(s, k, "async") {
             let mut j = skip_ws(s, k + 5);
             if word_at(s, j, "fn") {
                 if let Some(body) = fn_body(s, j) {
-                    found.push((body, close_of(s, body)));
+                    push(&mut found, body, close_of(s, body), fn_params(s, j, body));
                 }
                 continue;
             }
             if word_at(s, j, "move") {
                 j = skip_ws(s, j + 4);
             }
+            let mut names = Vec::new();
             if s.get(j) == Some(&b'|') {
                 match s[j + 1..].iter().position(|&c| c == b'|') {
-                    Some(q) => j = skip_ws(s, j + 1 + q + 1),
+                    Some(q) => {
+                        names = bound_names(&s[j + 1..j + 1 + q]);
+                        j = skip_ws(s, j + 1 + q + 1)
+                    }
                     None => continue,
                 }
                 if s[j..].starts_with(b"->") {
@@ -273,10 +330,11 @@ fn scopes(s: &[u8]) -> Vec<(usize, usize)> {
                 }
             }
             if s.get(j) == Some(&b'{') {
-                found.push((j, close_of(s, j)));
+                push(&mut found, j, close_of(s, j), names);
             } else if j > k + 5 {
                 // A closure's bare expression.
-                found.push((j, expression_end(s, j).saturating_sub(1).max(j)));
+                let end = expression_end(s, j).saturating_sub(1).max(j);
+                push(&mut found, j, end, names);
             }
         } else if word_at(s, k, "fn")
             && !preceded_by_async(s, k)
@@ -290,11 +348,37 @@ fn scopes(s: &[u8]) -> Vec<(usize, usize)> {
                     .any(|(p, w)| w == name.as_bytes() && word_at(signature, p, name))
             };
             if takes("AsyncApp") || takes("AsyncWindowContext") {
-                found.push((body, close_of(s, body)));
+                push(&mut found, body, close_of(s, body), fn_params(s, k, body));
             }
         }
     }
+    // What the scopes around a scope bind is in it too.
+    let outer: Vec<Vec<String>> = found
+        .iter()
+        .map(|inner| {
+            found
+                .iter()
+                .filter(|o| o.start < inner.start && o.end >= inner.end)
+                .flat_map(|o| o.names.iter().cloned())
+                .collect()
+        })
+        .collect();
+    for (scope, outer) in found.iter_mut().zip(outer) {
+        scope.names.extend(outer);
+        scope.names.push("cx".into());
+        scope.names.sort();
+        scope.names.dedup();
+    }
     found
+}
+
+/// The names the parameters of the `fn` at `k` (body at `body`) bind.
+fn fn_params(s: &[u8], k: usize, body: usize) -> Vec<String> {
+    let Some(open) = s[k..body].iter().position(|&c| c == b'(').map(|p| k + p) else {
+        return Vec::new();
+    };
+    let close = close_of(s, open);
+    bound_names(&s[open + 1..close])
 }
 
 fn preceded_by_async(s: &[u8], k: usize) -> bool {
@@ -335,9 +419,9 @@ fn helper_args(s: &[u8]) -> Vec<(usize, usize, usize)> {
     out
 }
 
-/// Whether the argument list that opens at `open` starts with the task's context: `cx`,
-/// `&cx`, `&mut cx`, `&*cx`, `&mut *cx`.
-fn first_arg_is_cx(s: &[u8], open: usize) -> bool {
+/// Whether the argument list that opens at `open` starts with the task's context (one of
+/// `names`): `cx`, `&cx`, `&mut cx`, `&*cx`, `&mut *cx`.
+fn first_arg_is_cx(s: &[u8], open: usize, names: &[String]) -> bool {
     let mut j = skip_ws(s, open + 1);
     if s.get(j) == Some(&b'&') {
         j = skip_ws(s, j + 1);
@@ -348,15 +432,16 @@ fn first_arg_is_cx(s: &[u8], open: usize) -> bool {
     if s.get(j) == Some(&b'*') {
         j = skip_ws(s, j + 1);
     }
-    if !word_at(s, j, "cx") {
+    let Some(name) = ident_at(s, j).filter(|_| j == 0 || !is_ident(s[j - 1])) else {
         return false;
-    }
-    matches!(s.get(skip_ws(s, j + 2)), Some(b',' | b')'))
+    };
+    names.iter().any(|n| n.as_bytes() == name)
+        && matches!(s.get(skip_ws(s, j + name.len())), Some(b',' | b')'))
 }
 
 /// The calls in `body` (blanked outside what the scope itself runs) that borrow the app
-/// through the task's context: the offset of each method name.
-fn forbidden_calls(body: &[u8]) -> Vec<usize> {
+/// through the task's context (named one of `names`): the offset of each method name.
+fn forbidden_calls(body: &[u8], names: &[String]) -> Vec<usize> {
     let mut out = Vec::new();
     for dot in 0..body.len() {
         if body[dot] != b'.' || body.get(dot + 1) == Some(&b'.') || dot > 0 && body[dot - 1] == b'.'
@@ -376,11 +461,15 @@ fn forbidden_calls(body: &[u8]) -> Vec<usize> {
         while r > 0 && body[r - 1].is_ascii_whitespace() {
             r -= 1;
         }
-        let receiver_is_cx = r >= 2
-            && &body[r - 2..r] == b"cx"
-            && (r == 2 || !is_ident(body[r - 3]) && body[r - 3] != b'.');
+        let mut q = r;
+        while q > 0 && is_ident(body[q - 1]) {
+            q -= 1;
+        }
+        let receiver_is_cx = q < r
+            && (q == 0 || body[q - 1] != b'.')
+            && names.iter().any(|n| n.as_bytes() == &body[q..r]);
         if receiver_is_cx && CX_METHODS.contains(&name)
-            || HANDLE_METHODS.contains(&name) && first_arg_is_cx(body, open)
+            || HANDLE_METHODS.contains(&name) && first_arg_is_cx(body, open, names)
         {
             out.push(name_at);
         }
@@ -403,7 +492,8 @@ fn findings(src: &str) -> Vec<(usize, String)> {
         }
     };
     let mut out: Vec<(usize, String)> = Vec::new();
-    for &(start, end) in &scopes {
+    for scope in &scopes {
+        let (start, end) = (scope.start, scope.end);
         let mut body = s.clone();
         // Only this scope ...
         blank(&mut body, 0, start);
@@ -416,12 +506,12 @@ fn findings(src: &str) -> Vec<(usize, String)> {
             }
         }
         // ... and without the scopes nested in it, which are scanned on their own.
-        for &(s2, e2) in &scopes {
-            if s2 > start && e2 <= end {
-                blank(&mut body, s2, e2 + 1);
+        for inner in &scopes {
+            if inner.start > start && inner.end <= end {
+                blank(&mut body, inner.start, inner.end + 1);
             }
         }
-        for at in forbidden_calls(&body) {
+        for at in forbidden_calls(&body, &scope.names) {
             let line = s[..at].iter().filter(|&&c| c == b'\n').count() + 1;
             if !out.iter().any(|(l, _)| *l == line) {
                 out.push((line, lines[line - 1].trim().to_string()));
@@ -482,7 +572,8 @@ fn no_task_updates_the_app_without_the_busy_helpers() {
     }
     assert!(files.len() > 100, "the scan found the sources");
     let allowed = allowlist();
-    let mut used = vec![false; allowed.len()];
+    // Each entry stands for exactly one finding: a second identical line needs its own.
+    let mut used = vec![0usize; allowed.len()];
     let mut bad = Vec::new();
     for path in &files {
         let rel = path
@@ -492,8 +583,14 @@ fn no_task_updates_the_app_without_the_busy_helpers() {
             .replace('\\', "/");
         let src = std::fs::read_to_string(path).unwrap();
         for (line, text) in findings(&src) {
-            match allowed.iter().position(|(f, l)| *f == rel && *l == text) {
-                Some(i) => used[i] = true,
+            let entries: Vec<usize> = allowed
+                .iter()
+                .enumerate()
+                .filter(|(_, (f, l))| *f == rel && *l == text)
+                .map(|(i, _)| i)
+                .collect();
+            match entries.iter().find(|&&i| used[i] == 0) {
+                Some(&i) => used[i] += 1,
                 None => bad.push(format!("crates/ui/{rel}:{line}: {text}")),
             }
         }
@@ -508,7 +605,7 @@ fn no_task_updates_the_app_without_the_busy_helpers() {
     let stale: Vec<_> = allowed
         .iter()
         .zip(&used)
-        .filter(|(_, used)| !**used)
+        .filter(|(_, used)| **used == 0)
         .map(|((f, l), _)| format!("{f} | {l}"))
         .collect();
     assert!(
@@ -631,6 +728,30 @@ fn f() {
     assert_eq!(found(src), [4, 9, 10]);
 }
 
+/// G2F1 M-10: the context is found by what the closure or fn binds, whatever its name.
+#[test]
+fn the_guard_finds_a_context_with_another_name() {
+    let src = "
+fn f() {
+    cx.spawn(async move |this, acx| {
+        acx.update(|_| ());
+        this.update(acx, |_, _| ()).ok();
+        async move { acx.refresh() }.await;
+        update_workbench(&this, acx, |_, _, _| ()).await;
+        other.update(|_| ());
+    })
+    .detach();
+}
+async fn later(handle: WeakEntity<W>, async_cx: &mut AsyncApp) {
+    handle.read_with(&mut *async_cx, |_, _| ()).ok();
+}
+fn now(app: &mut AsyncWindowContext) {
+    app.as_mut();
+}
+";
+    assert_eq!(found(src), [4, 5, 6, 13, 16]);
+}
+
 #[test]
 fn the_guard_finds_every_borrowing_async_context_call() {
     let calls = [
@@ -656,6 +777,7 @@ fn the_guard_finds_every_borrowing_async_context_call() {
         "cx.update_window_entity(&e, |_, _, _| ())",
         "cx.replace_root_view(|_, _| v)",
         "cx.focus(&view)",
+        "cx.as_mut()",
         "handle.read_with(cx, |_, _| ())",
         "handle.root(cx)",
         "handle.entity(cx)",
