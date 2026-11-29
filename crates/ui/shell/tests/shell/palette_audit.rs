@@ -178,6 +178,24 @@ fn is_git_extension(id: &str) -> bool {
     nv_shell::git_remote::is_git_extension_command(id)
 }
 
+/// Expected palette label for `id`: VS Code's label, with `productService.applicationName`
+/// (`'code'`) substituted by ours (`'notvscode'`) for the commands whose VS Code title
+/// interpolates `eo.applicationName` (1.143.0 `workbench.desktop.main.js` ~19859420,
+/// nls 27348 / 27352).
+fn expected_label(id: &str, vs_code_label: &str) -> String {
+    if matches!(
+        id,
+        nv_shell::shell_command::INSTALL | nv_shell::shell_command::UNINSTALL
+    ) {
+        vs_code_label.replace(
+            "'code'",
+            &format!("'{}'", nv_shell::shell_command::APPLICATION_NAME),
+        )
+    } else {
+        vs_code_label.to_string()
+    }
+}
+
 /// Everything the palette lists is something VS Code lists, under VS Code's label.
 #[gpui::test]
 fn the_palette_lists_only_what_vs_code_lists(cx: &mut TestAppContext) {
@@ -200,10 +218,14 @@ fn the_palette_lists_only_what_vs_code_lists(cx: &mut TestAppContext) {
             {
                 None
             }
-            Some(r) if &r.label != label => {
-                Some(format!("{id}: {label:?}, VS Code shows {:?}", r.label))
+            Some(r) => {
+                let expected = expected_label(id, &r.label);
+                if label != &expected {
+                    Some(format!("{id}: {label:?}, VS Code shows {expected:?}"))
+                } else {
+                    None
+                }
             }
-            Some(_) => None,
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");

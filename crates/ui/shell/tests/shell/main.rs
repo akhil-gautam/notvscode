@@ -113,6 +113,7 @@ mod session;
 mod settings;
 mod settings_commands;
 mod settings_editor;
+mod shell_command;
 mod smart_select;
 mod snippets;
 mod split_display;

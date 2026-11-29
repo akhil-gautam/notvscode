@@ -103,6 +103,7 @@ pub mod session;
 pub mod settings;
 pub mod settings_commands;
 pub mod settings_editor;
+pub mod shell_command;
 pub mod smart_select;
 pub mod statusbar;
 pub mod suggest;
@@ -414,6 +415,7 @@ pub fn init(cx: &mut App) {
     commands::register_workbench_commands(&mut reg);
     editor_commands::register_editor_commands(&mut reg);
     chat::register_chat_commands(&mut reg);
+    shell_command::register(&mut reg);
     let mut keymap = Keymap::new();
     let report = keymap.load_layer(Layer::Default, Keymap::default_macos_json(), &|id| {
         reg.contains(id)

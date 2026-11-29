@@ -9,10 +9,27 @@
 # Needs Screen Recording permission for the terminal (System Settings > Privacy & Security).
 # Usage: scripts/parity-shot.sh [out.png]
 set -eu
+check_non_tmp_dir() {
+    _tmp_lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$_tmp_lower/" in
+        /|/tmp/*|/private/tmp/*|/system/volumes/data/tmp/*|/system/volumes/data/private/tmp/*)
+            return 1
+            ;;
+    esac
+    return 0
+}
+TMP_BASE="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)}"
+if [ -n "$TMP_BASE" ]; then
+    TMP_BASE="$(cd -P -- "$TMP_BASE" 2>/dev/null && /bin/pwd -P || true)"
+fi
+if ! check_non_tmp_dir "$TMP_BASE"; then
+    echo "parity-shot: TMPDIR must be set to an existing non-/tmp directory" >&2
+    exit 2
+fi
 out=${1:-target/parity/notvscode-file.png}
 mkdir -p "$(dirname "$out")"
 cargo build -q -p notvscode -p nv_parity_diff
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "$TMP_BASE/notvscode-parity.XXXXXX")
 ws=$tmp/ws
 mkdir -p "$ws"
 printf 'fn main() {\n    println!("hello");\n}\n' > "$ws/main.rs"
