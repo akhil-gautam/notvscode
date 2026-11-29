@@ -204,6 +204,16 @@ fn overlapping_block_comment_tokens_stay_inside_their_line() {
 }
 
 #[test]
+fn line_comment_command_majors_follow_document_order() {
+    // VS Code 1.143.0 `TSt.run` (WB 2944765) sorts selections in document order before
+    // pushing commands, so when two commands' operations overlap the document-earlier
+    // selection wins even when the document-later selection is the primary.
+    let mut ed = lang("«<!-- a\n<|»«!-- b -->\nc‖»", "html");
+    assert_eq!(exec(&mut ed, COMMENT), "«a\n<|»!-- b\nc");
+    assert_eq!(ed.selections().len(), 1);
+}
+
+#[test]
 fn overlapping_block_comments_drop_the_later_selection() {
     // Two selections whose tokens are found around the same comment: both remove the same
     // tokens, the operations overlap, and `executeCommands` drops the later one (pre-audit

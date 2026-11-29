@@ -121,7 +121,7 @@ fn line_comments(ed: &mut Editor, kind: Kind) -> R {
             (insert_space, ignore_empty, indent),
         ));
     }
-    apply(ed, cmds)
+    apply(ed, cmds, true)
 }
 
 /// `LineCommentCommand.getEditOperations` for one selection.
@@ -470,7 +470,7 @@ pub fn toggle_block_comment(ed: &mut Editor, _: &Args) -> R {
             }
         })
         .collect();
-    apply(ed, cmds)
+    apply(ed, cmds, false)
 }
 
 /// `BZ._createOperationsForBlockComment`.
@@ -520,12 +520,18 @@ fn block_comment_ops(
 
 /// `executeCommands` for the per-selection commands, then each command's
 /// `computeCursorState`; one undo step (`pushUndoStop` before and after).
-fn apply(ed: &mut Editor, cmds: Vec<Cmd>) -> R {
+/// `doc_order` is true for line-comment actions (`TSt.run`, WB 2944765, pushes commands in
+/// document order) and false for `blockComment` (`n9i.run`, `getSelections()` order).
+fn apply(ed: &mut Editor, cmds: Vec<Cmd>, doc_order: bool) -> R {
     let primary = ed.selections.primary_index();
     let mut ops = Vec::new();
     let mut majors = Vec::new();
     for (i, cmd) in cmds.iter().enumerate() {
-        let major = multi_edit::vs_index(i, primary);
+        let major = if doc_order {
+            i
+        } else {
+            multi_edit::vs_index(i, primary)
+        };
         majors.push(Some(major));
         for (minor, (range, text)) in cmd.ops.iter().enumerate() {
             ops.push(Op {
