@@ -113,7 +113,7 @@ impl LanguageRegistry {
         Self::default()
     }
 
-    /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML.
+    /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML, HTML, CSS.
     pub fn builtin() -> Self {
         let mut reg = Self::new();
         for config in crate::language::builtin_configs() {
@@ -293,6 +293,45 @@ const PY_EXTRA: &str = r#"["def" "class" "lambda"] @keyword.storage.type
 ["if" "elif" "else" "for" "in" "while" "return" "break" "continue" "try" "except" "finally" "raise" "with" "yield" "await" "import" "from" "pass"] @keyword.control
 "#;
 
+/// tree-sitter-html gives tag delimiters `punctuation.bracket`; VS Code scopes them
+/// `punctuation.definition.tag` (#808080). A doctype is `<!` + tag + attribute colours in VS
+/// Code; the crate's whole-node `@constant` is replaced by the attribute colour for its
+/// unparsed tail. Quoted attribute values are strings with their quotes, and a character
+/// reference is `constant.character.entity` (keyword colours in the dark themes).
+const HTML_EXTRA: &str = r#"["<" ">" "</" "/>" "<!"] @punctuation.tag
+(doctype) @attribute
+(doctype "doctype" @tag)
+(quoted_attribute_value) @string
+(entity) @constant.character
+"#;
+/// VS Code's CSS grammar: selectors (and their `.` `#` `:` `::`) #D7BA7D, property names
+/// `support.type.property-name`, plain values `support.constant.property-value`, colours
+/// `constant.other.color`, units `keyword.other.unit`, at-rules `keyword.control.at-rule`,
+/// functions `support.function`, keyframe offsets `entity.other.keyframe-offset`. A keyframes
+/// name (`variable.parameter.keyframe-list`, #9CDCFE in both dark themes) takes the
+/// attribute colour, which is the same.
+const CSS_EXTRA: &str = r##"(tag_name) @selector.tag
+(class_name) @selector.class
+(id_name) @selector.class
+(class_selector "." @selector.class)
+(id_selector "#" @selector.class)
+(pseudo_class_selector ":" @selector.class)
+(pseudo_element_selector "::" @selector.class)
+(property_name) @property.name
+(feature_name) @property.name
+(plain_value) @constant.value
+(color_value) @constant.value
+(color_value "#" @constant.value)
+(from) @selector.keyframe
+(to) @selector.keyframe
+(unit) @number.unit
+(integer_value) @number
+(float_value) @number
+(function_name) @function.builtin
+(keyframes_name) @attribute
+["@media" "@import" "@charset" "@namespace" "@supports" "@keyframes" (at_keyword)] @keyword.control
+"##;
+
 fn rust_highlights() -> String {
     format!("{RUST_EXTRA}{}", tree_sitter_rust::HIGHLIGHTS_QUERY)
 }
@@ -330,6 +369,13 @@ fn python_highlights() -> String {
 }
 fn toml_highlights() -> String {
     tree_sitter_toml_ng::HIGHLIGHTS_QUERY.to_string()
+}
+
+fn html_highlights() -> String {
+    format!("{HTML_EXTRA}{}", tree_sitter_html::HIGHLIGHTS_QUERY)
+}
+fn css_highlights() -> String {
+    format!("{CSS_EXTRA}{}", tree_sitter_css::HIGHLIGHTS_QUERY)
 }
 
 fn builtin_configs() -> Vec<LanguageConfig> {
@@ -431,6 +477,33 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             grammar: || tree_sitter_toml_ng::LANGUAGE.into(),
             highlights: toml_highlights,
             block_comment: None,
+            last_pattern_wins: false,
+        },
+        // extensions/html/package.json, language-configuration.json
+        LanguageConfig {
+            id: "html",
+            name: "HTML",
+            extensions: &[
+                "html", "htm", "shtml", "xhtml", "xht", "mdoc", "jsp", "asp", "aspx", "jshtm",
+                "volt", "ejs", "rhtml",
+            ],
+            filenames: &[],
+            line_comment: None,
+            grammar: || tree_sitter_html::LANGUAGE.into(),
+            highlights: html_highlights,
+            block_comment: Some(("<!--", "-->")),
+            last_pattern_wins: false,
+        },
+        // extensions/css/package.json, language-configuration.json
+        LanguageConfig {
+            id: "css",
+            name: "CSS",
+            extensions: &["css"],
+            filenames: &[],
+            line_comment: None,
+            grammar: || tree_sitter_css::LANGUAGE.into(),
+            highlights: css_highlights,
+            block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
         },
     ]

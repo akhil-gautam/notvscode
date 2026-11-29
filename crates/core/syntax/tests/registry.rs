@@ -14,7 +14,10 @@ fn capture_names_map_by_longest_prefix() {
     assert_eq!(id("_private"), None);
     assert_eq!(id("spell"), None);
     assert_eq!(HighlightId(9999).name(), "");
-    assert_eq!(HIGHLIGHT_NAMES.len(), 44);
+    assert_eq!(HIGHLIGHT_NAMES.len(), 47);
+    assert_eq!(id("selector.keyframe"), Some("selector.keyframe"));
+    assert_eq!(id("property.name"), Some("property.name"));
+    assert_eq!(id("constant.character"), Some("constant.character"));
     assert_eq!(id("punctuation.tag"), Some("punctuation.tag"));
     assert_eq!(id("selector.class.pseudo"), Some("selector.class"));
     assert_eq!(id("constant.value"), Some("constant.value"));

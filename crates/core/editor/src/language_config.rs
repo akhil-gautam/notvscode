@@ -269,6 +269,49 @@ static PYTHON: BracketConfig = BracketConfig {
     off_side: true,
 };
 
+/// extensions/html/language-configuration.json (plain quotes; `<!--` is not in strings or
+/// comments; `colorizedBracketPairs: []`).
+static HTML: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        pair("'", "'"),
+        pair("\"", "\""),
+        not_in_string_or_comment("<!--", "-->"),
+    ],
+    surrounding_pairs: &[
+        ('\'', '\''),
+        ('"', '"'),
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('<', '>'),
+    ],
+    auto_close_before: None,
+    brackets: &[("<!--", "-->"), ("{", "}"), ("(", ")")],
+    colorized: Some(&[]),
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/css/language-configuration.json (every pair `notIn` string and comment).
+static CSS: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        not_in_string_or_comment("{", "}"),
+        not_in_string_or_comment("[", "]"),
+        not_in_string_or_comment("(", ")"),
+        not_in_string_or_comment("\"", "\""),
+        not_in_string_or_comment("'", "'"),
+    ],
+    surrounding_pairs: &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"'), ('\'', '\'')],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
 /// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in
 /// extension), so it gets plain text's.
 pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
@@ -279,6 +322,8 @@ pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
         "json" => &JSON,
         "markdown" => &MARKDOWN,
         "python" => &PYTHON,
+        "html" => &HTML,
+        "css" => &CSS,
         _ => &PLAIN_TEXT_BRACKETS,
     }
 }

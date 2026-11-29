@@ -67,3 +67,25 @@ fn any_offset_on_any_line_is_safe() {
         let _ = word_at(line, col, "rust");
     }
 }
+
+/// Expected words from VS Code 1.143.0's `getWordAtText` run on the same lines
+/// (notvscode-work/scratch/7a2-c1/wordcheck.js).
+#[test]
+fn css_words_keep_hyphens_hashes_units_and_pseudo_classes() {
+    assert_eq!(word("  margin-top: 10px;", 4, "css"), Some("margin-top"));
+    assert_eq!(word("color: #fff;", 9, "css"), Some("#fff"));
+    assert_eq!(word(".a:hover {", 4, "css"), Some(":hover"));
+    assert_eq!(word(".a:hover {", 1, "css"), Some(".a"));
+    assert_eq!(word("width: .5em", 8, "css"), Some(".5em"));
+    assert_eq!(word("@media screen", 2, "css"), Some("@media"));
+    // `:hover` is a word only before a `{` or `,` (the look-ahead).
+    assert_eq!(word("a:hover;", 3, "css"), Some("hover"));
+}
+
+#[test]
+fn html_words_keep_hyphens_hashes_and_percent() {
+    assert_eq!(word("<div class=\"a-b\">", 13, "html"), Some("a-b"));
+    assert_eq!(word("x &amp; #id 50%", 4, "html"), Some("amp"));
+    assert_eq!(word("x &amp; #id 50%", 10, "html"), Some("#id"));
+    assert_eq!(word("x &amp; #id 50%", 13, "html"), Some("50%"));
+}

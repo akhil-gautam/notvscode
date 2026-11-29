@@ -36,7 +36,7 @@ const fn def(ids: &'static [&'static str], source: &'static str) -> WordDef {
 }
 
 /// `wordPattern` of the bundle's language configurations, verbatim (JS syntax).
-static WORD_DEFS: [WordDef; 3] = [
+static WORD_DEFS: [WordDef; 5] = [
     def(&[], DEFAULT_WORD_PATTERN),
     // extensions/typescript-basics/language-configuration.json and
     // extensions/javascript/javascript-language-configuration.json (`$` and `#` are word
@@ -54,6 +54,17 @@ static WORD_DEFS: [WordDef; 3] = [
     def(
         &["markdown"],
         r"(\p{Alphabetic}|\p{Number}|\p{Nonspacing_Mark})(((\p{Alphabetic}|\p{Number}|\p{Nonspacing_Mark})|[_])?(\p{Alphabetic}|\p{Number}|\p{Nonspacing_Mark}))*",
+    ),
+    // extensions/html/language-configuration.json (`#`, `%`, `-` and `?` are word chars).
+    def(
+        &["html"],
+        r#"(-?\d*\.\d\w*)|([^\`\~\!\@\$\^\&\*\(\)\=\+\[\{\]\}\\\|\;\:\'\"\,\.\<\>\/\s]+)"#,
+    ),
+    // extensions/css/language-configuration.json: `#fff`, `.5em`, `margin-top`, `.class`,
+    // `@media` and a `:hover` before a `{` or `,` are single words.
+    def(
+        &["css"],
+        r"(#?-?\d*\.\d\w*%?)|(::?[\w-]*(?=[^,{;]*[,{]))|(([@#.!])?[\w-?]+%?|[@#!.])",
     ),
 ];
 

@@ -544,6 +544,26 @@ pub const FOLD_LANGUAGES: &[FoldLanguage] = &[
         )),
         block_comment_start: Some("<!--"),
     },
+    // extensions/html/language-configuration.json
+    FoldLanguage {
+        id: "html",
+        off_side: false,
+        markers: Some((
+            r"^\s*<!--\s*#region\b.*-->",
+            r"^\s*<!--\s*#endregion\b.*-->",
+        )),
+        block_comment_start: Some("<!--"),
+    },
+    // extensions/css/language-configuration.json
+    FoldLanguage {
+        id: "css",
+        off_side: false,
+        markers: Some((
+            r"^\s*\/\*\s*#region\b\s*(.*?)\s*\*\/",
+            r"^\s*\/\*\s*#endregion\b.*\*\/",
+        )),
+        block_comment_start: Some("/*"),
+    },
 ];
 
 /// TOML, plain text and anything unlisted.
