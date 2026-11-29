@@ -1,8 +1,9 @@
-//! Inlay hints over the fake server: the hints of the lines on screen (and 30 either side)
-//! are asked for once the server is ready, again when the editor scrolls or is edited, and
-//! when the server asks for a refresh; a reply for text that has changed is dropped; the
-//! hints move with edits until replaced; `editor.inlayHints.*` and Ctrl+Alt decide what
-//! shows; cmd+click and a double click on a hint act on it.
+//! Inlay hints over the fake server: the hints of the lines on screen (with a viewport and 30
+//! lines more either side, without collapsed regions) are asked for once the server is
+//! ready, again when the editor scrolls or is edited, and when the server asks for a refresh;
+//! a reply for text that has changed is dropped; the hints move with edits until replaced;
+//! `editor.inlayHints.*` and Ctrl+Alt decide what shows; cmd+click and a double click on a
+//! hint act on it.
 use crate::support;
 
 use gpui::{
@@ -87,11 +88,14 @@ fn hints_appear_for_the_visible_range_only(cx: &mut TestAppContext) {
     draw(&h, cx);
     wait(cx, 700);
     until(cx, "the first range", |cx| !requests(&h, cx).is_empty());
-    // Only the first screen and 30 lines below it: far fewer lines than the file has.
+    // Only the first screen, a viewport below it and 30 lines more (`_getHintsRanges` over
+    // `getVisibleRangesPlusViewportAboveBelow`): far fewer lines than the file has.
     let log = requests(&h, cx);
     let (start, end) = lines_of(log.last().unwrap());
     assert_eq!(start, 0);
-    assert!((30..120).contains(&end), "{log:?}");
+    let (lines, rows) = view_lines(&h, cx);
+    assert_eq!(end, lines.end - 1 + rows.max(20) + 30, "{log:?}");
+    assert!(end < 300, "{log:?}");
     // One hint per `let`, labelled as the server answered: `: ` and `Num` parts.
     let shown = hints(&h, cx);
     assert!(shown.len() >= 2 * (end as usize - 5), "{}", shown.len());
@@ -149,9 +153,12 @@ fn scrolling_requests_the_new_range(cx: &mut TestAppContext) {
     until(cx, "a request for the new lines", |cx| {
         requests(&h, cx).len() > before
     });
+    // The screen from line 400, a viewport above and below it, and 30 lines more each way.
     let (start, end) = lines_of(requests(&h, cx).last().unwrap());
-    assert!((360..=400).contains(&start), "{start}");
-    assert!(end > 400 && end < 520, "{end}");
+    let (lines, rows) = view_lines(&h, cx);
+    assert_eq!(lines.start, 400);
+    assert_eq!(start, 400 - rows.max(20) - 30, "{start}");
+    assert_eq!(end, lines.end - 1 + rows.max(20) + 30, "{end}");
     until(cx, "hints for them", |cx| {
         hints(&h, cx).iter().any(|(o, _)| *o > 400 * 13)
     });
@@ -1001,5 +1008,96 @@ fn resting_on_a_hint_in_a_problem_shows_the_problem_first(cx: &mut TestAppContex
             "Num type"
         ],
         "{rows:?}"
+    );
+}
+
+/// The view's display rows and lines, and the viewport's height in rows.
+fn view_lines(h: &Harness, cx: &mut TestAppContext) -> (std::ops::Range<u32>, u32) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            (v.visible_lines(), v.editor().viewport_rows())
+        })
+        .unwrap()
+}
+
+/// The hints are asked for a viewport above and below the lines on screen, then 30 lines
+/// more (`getVisibleRangesPlusViewportAboveBelow`, WB 1752589; `_getHintsRanges`,
+/// WB 2898752): a page down finds its hints there.
+#[gpui::test]
+fn the_request_reaches_a_viewport_below_the_screen(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", &lets(2_000));
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    settle_requests(&h, cx);
+    let (lines, rows) = view_lines(&h, cx);
+    let (start, end) = lines_of(requests(&h, cx).last().unwrap());
+    assert_eq!(start, 0);
+    // The last line on screen is `lines.end - 1`; a viewport (at least 20 rows) and 30 more.
+    assert_eq!(
+        end,
+        lines.end - 1 + rows.max(20) + 30,
+        "{lines:?}, {rows} rows"
+    );
+}
+
+/// A collapsed region on screen is not asked for: the ranges split at it, so its hints
+/// neither cost a request nor count against the 1,500 kept.
+#[gpui::test]
+fn a_collapsed_region_is_not_requested(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    user_settings(&h, cx, r#"{"editor.foldingStrategy": "indentation"}"#);
+    // Line 49 opens a block of 1,450 indented lines (50 to 1,499).
+    let mut text = lets(49);
+    text.push_str("fn big() {\n");
+    for i in 0..1_450 {
+        text.push_str(&format!("    let b{i} = 1;\n"));
+    }
+    text.push_str("}\n");
+    text.push_str(&lets(500));
+    let p = h.file("a.rs", &text);
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the first hints", |cx| !hints(&h, cx).is_empty());
+    draw(&h, cx);
+    wait(cx, 700);
+    settle_requests(&h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    let ix = e.folding().region_at_line(49).expect("the block folds");
+                    e.fold_set_collapsed(&[ix], true);
+                });
+                v.set_scroll_position((30.0, 0.0), cx);
+            })
+        })
+        .unwrap();
+    let before = requests(&h, cx).len();
+    draw(&h, cx);
+    wait(cx, 700);
+    until(cx, "a request for the folded screen", |cx| {
+        requests(&h, cx).len() > before
+    });
+    settle_requests(&h, cx);
+    let (lines, _) = view_lines(&h, cx);
+    assert!(lines.contains(&49) && lines.end > 1_510, "{lines:?}");
+    let asked: Vec<(u32, u32)> = requests(&h, cx)[before..]
+        .iter()
+        .map(|r| lines_of(r))
+        .collect();
+    assert!(
+        asked.iter().all(|&(a, b)| !(a..=b).contains(&800)),
+        "nothing inside the fold: {asked:?}"
+    );
+    // Both sides of it are.
+    assert!(asked.iter().any(|&(a, b)| a <= 49 && 49 <= b), "{asked:?}");
+    assert!(
+        asked.iter().any(|&(a, b)| a <= 1_501 && 1_501 <= b),
+        "{asked:?}"
     );
 }

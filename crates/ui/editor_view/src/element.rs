@@ -842,6 +842,7 @@ impl Element for EditorElement {
                 map.buffer_row_of(&rope, visible.start)
                     ..map.buffer_row_of(&rope, visible.end - 1) + 1
             };
+            view.visible_rows = visible.clone();
             if shown != view.visible_lines {
                 view.visible_lines = shown;
                 cx.emit(crate::EditorEvent::Scrolled);

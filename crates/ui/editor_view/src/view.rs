@@ -342,6 +342,8 @@ pub struct EditorView {
     pub(crate) inline_active: Option<(u64, bool)>,
     /// The buffer lines the last layout showed (partly visible ones included).
     pub(crate) visible_lines: std::ops::Range<u32>,
+    /// The display rows the last layout showed (partly visible ones included).
+    pub(crate) visible_rows: std::ops::Range<u32>,
     /// The pointer is over the gutter: expanded folding controls show.
     pub(crate) fold_hover: bool,
     /// The fold control under the pointer, whose cell has a tooltip.
@@ -448,6 +450,7 @@ impl EditorView {
             inline_hover: None,
             inline_active: None,
             visible_lines: 0..0,
+            visible_rows: 0..0,
             fold_hover: false,
             fold_tooltip: None,
             fold_press: None,
@@ -826,6 +829,58 @@ impl EditorView {
     /// The buffer lines the last layout showed, partly visible ones included.
     pub fn visible_lines(&self) -> std::ops::Range<u32> {
         self.visible_lines.clone()
+    }
+
+    /// The buffer lines the last layout showed, split at collapsed regions (VS Code
+    /// `getVisibleRanges` through `_toModelVisibleRanges`, WB 1753004): what a feature that
+    /// works on the lines in view asks for. Empty before a layout.
+    pub fn visible_ranges(&self) -> Vec<std::ops::Range<u32>> {
+        self.buffer_ranges(self.visible_rows.clone())
+    }
+
+    /// [`Self::visible_ranges`] with a viewport's rows (at least 20) above and below, as
+    /// `getVisibleRangesPlusViewportAboveBelow` (WB 1752589), which the inlay hints ask for:
+    /// a page up or down finds its hints already there, and a collapsed region asks for none.
+    pub fn visible_ranges_plus_viewport(&self) -> Vec<std::ops::Range<u32>> {
+        let rows = &self.visible_rows;
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let extra = self.editor.viewport_rows().max(20);
+        let total = self.editor.display_row_count();
+        self.buffer_ranges(
+            rows.start.saturating_sub(extra)..rows.end.saturating_add(extra).min(total),
+        )
+    }
+
+    /// The buffer lines of display rows `rows`, without the lines collapsed regions hide.
+    fn buffer_ranges(&self, rows: std::ops::Range<u32>) -> Vec<std::ops::Range<u32>> {
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let map = self.editor.display_map();
+        let rope = self.editor.rope();
+        let (mut start, end) = (
+            map.buffer_row_of(&rope, rows.start),
+            map.buffer_row_of(&rope, rows.end - 1) + 1,
+        );
+        let mut out = Vec::new();
+        for hidden in map.hidden() {
+            if hidden.end <= start {
+                continue;
+            }
+            if hidden.start >= end {
+                break;
+            }
+            if start < hidden.start {
+                out.push(start..hidden.start);
+            }
+            start = hidden.end;
+        }
+        if start < end {
+            out.push(start..end);
+        }
+        out
     }
 
     /// Rows scrolled from the top (fractional while pixel-scrolling) and pixels from the left.

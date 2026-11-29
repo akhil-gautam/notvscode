@@ -528,20 +528,21 @@ impl Workbench {
         .detach();
     }
 
-    /// The buffer lines document `id`'s views show (the first screen before a layout).
+    /// The buffer lines document `id`'s views show (the first screen before a layout), without
+    /// collapsed regions: a lens is resolved only while its zone is visible
+    /// (`computeIfNecessary`, WB 2499845).
     fn code_lens_visible(&self, id: DocId, cx: &Context<Self>) -> Vec<std::ops::Range<u32>> {
         let Some(doc) = self.doc(id) else {
             return Vec::new();
         };
         doc.views()
-            .map(|(_, v)| {
+            .flat_map(|(_, v)| {
                 let v = v.read(cx);
-                let lines = v.visible_lines();
-                if lines.is_empty() {
-                    0..v.editor().viewport_rows().max(40)
-                } else {
-                    lines
+                let mut ranges = v.visible_ranges();
+                if ranges.is_empty() {
+                    ranges.push(0..v.editor().viewport_rows().max(40));
                 }
+                ranges
             })
             .collect()
     }
