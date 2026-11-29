@@ -1,8 +1,8 @@
 //! VS Code's Codicons, bundled as a font. [`Icon`] names the glyphs the workbench uses; the
 //! codepoints are the ones VS Code 1.139.1 registers (`codiconsLibrary`).
 use gpui::{
-    Animation, AnimationExt, App, Div, ElementId, Hsla, ParentElement, Pixels, SharedString,
-    Styled, Transformation, div, percentage, svg,
+    Animation, AnimationExt, App, Bounds, Div, ElementId, Hsla, ParentElement, Pixels, Radians,
+    SharedString, Styled, TransformationMatrix, Window, canvas, div, percentage,
 };
 use std::{borrow::Cow, time::Duration};
 
@@ -18,7 +18,8 @@ pub const FONT: &[u8] = include_bytes!("../../../../assets/fonts/codicon.ttf");
 pub const NOTICE: &str = "Codicons font © Microsoft Corporation \
 (https://github.com/microsoft/vscode-codicons), licensed under CC-BY-4.0 \
 (https://creativecommons.org/licenses/by/4.0/) and provided as is, without warranties. \
-This copy is modified: an empty \"m\" glyph is added.";
+This copy is modified: an empty \"m\" glyph is added. The turning sync icon is that \
+font's sync glyph drawn as an SVG, under the same terms.";
 
 macro_rules! icons {
     ($($variant:ident = $name:literal, $cp:literal;)*) => {
@@ -215,6 +216,9 @@ pub fn icon(icon: Icon, size: Pixels, color: impl Into<Hsla>) -> Div {
 /// `codicon-sync` as an SVG drawn from its outline in the upstream font
 /// (`python3 tools/codicon-svg.py sync 0xEA77`): a glyph cannot turn, an SVG can.
 const SYNC_SVG: &[u8] = include_bytes!("../../../../assets/fonts/codicon-sync.svg");
+/// The key the window's sprite atlas keeps the drawn SVG under: a static name, so a frame
+/// neither hashes nor copies the SVG nor formats a key (gpui's `svg().data()` does all three).
+const SYNC_SVG_KEY: &str = "nv-icons/codicon-sync.svg";
 
 /// `@keyframes codicon-spin` takes 1.5 s a turn ...
 pub const SPIN_PERIOD: Duration = Duration::from_millis(1500);
@@ -237,26 +241,62 @@ pub fn spinning_icon(
     color: impl Into<Hsla>,
     id: impl Into<ElementId>,
 ) -> Option<Div> {
-    let data = match icon {
-        Icon::Sync => SYNC_SVG,
+    let (data, key) = match icon {
+        Icon::Sync => (SYNC_SVG, SYNC_SVG_KEY),
         _ => return None,
     };
-    let turning = svg()
-        .data(data)
-        .size(size)
-        .text_color(color.into())
-        .with_animation(
-            id,
-            Animation::new(SPIN_PERIOD)
-                .repeat()
-                .with_easing(spin_turn)
-                .with_max_fps(SPIN_STEPS / SPIN_PERIOD.as_secs_f32()),
-            |svg, turn| {
-                SPIN_DRAWN.with(|s| s.set(Some(turn)));
-                svg.with_transformation(Transformation::rotate(percentage(turn)))
-            },
-        );
+    let color = color.into();
+    let turning = div().size(size).with_animation(
+        id,
+        Animation::new(SPIN_PERIOD)
+            .repeat()
+            .with_easing(spin_turn)
+            .with_max_fps(SPIN_STEPS / SPIN_PERIOD.as_secs_f32()),
+        move |frame, turn| {
+            SPIN_DRAWN.with(|s| s.set(Some(turn)));
+            let angle: Radians = percentage(turn).into();
+            frame.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        paint_turned(bounds, data, key, angle, color, window, cx)
+                    },
+                )
+                .size_full(),
+            )
+        },
+    );
     Some(div().flex_none().size(size).child(turning))
+}
+
+/// The SVG `data`, kept in the atlas under `key`, in `bounds`, turned by `angle` about its
+/// centre (what `svg().with_transformation(Transformation::rotate(..))` paints).
+fn paint_turned(
+    bounds: Bounds<Pixels>,
+    data: &'static [u8],
+    key: &'static str,
+    angle: Radians,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = window.scale_factor();
+    let center = bounds.center();
+    let matrix = TransformationMatrix::unit()
+        .translate(center.scale(scale))
+        .rotate(angle)
+        .translate(center.scale(-scale));
+    // A failed draw (an atlas that is full) leaves the icon out of this frame only.
+    window
+        .paint_svg(
+            bounds,
+            SharedString::new_static(key),
+            Some(data),
+            matrix,
+            color,
+            cx,
+        )
+        .ok();
 }
 
 thread_local! {
