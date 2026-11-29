@@ -1360,6 +1360,48 @@ fn cancel_and_finish(h: &Harness, cx: &mut TestAppContext) {
     canceller.join().unwrap();
 }
 
+/// G2F1 M-3: the queue drains at the running operation's own end, not only through the test
+/// hook: a pull asked during a stalled fetch runs once that fetch ends (here, cancelled).
+#[gpui::test]
+fn a_pull_asked_during_a_fetch_runs_when_the_fetch_really_ends(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    slow_origin(&h, cx, root.path());
+    // Both asked without parking (parking would run the stalled fetch inline), through the
+    // runner `git.fetch` and `git.pull` end in (the commands read the remotes first).
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            wb.run_remote(
+                RemoteKind::Pull,
+                "Pulling",
+                |repo, p| repo.pull(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    assert!(!log_has(&h, cx, "git pull"), "the pull waits");
+    // Only the running fetch stalls: the pull, once it starts, reads the origin at once.
+    git(
+        &h.dir,
+        &["config", "remote.origin.uploadpack", "git upload-pack"],
+    );
+    cancel_and_finish(&h, cx);
+    until(&h, cx, "the waiting pull", |h, cx| log_has(h, cx, "> git pull"));
+    until(&h, cx, "the pull's end", |h, cx| {
+        !h.window.update(cx, |wb, _, _| wb.remote_running()).unwrap()
+    });
+}
+
 #[gpui::test]
 fn a_slow_fetch_shows_no_progress_notification(cx: &mut TestAppContext) {
     let h = setup(cx);
