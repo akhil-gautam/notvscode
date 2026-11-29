@@ -575,7 +575,8 @@ fn selection(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
 
 /// FW-5 (C4 ruling 11): the current match is the terminal's selection, as xterm's
 /// `_selectResult` makes it (ASAR 25792116), so Cmd+C copies it; a search with no match
-/// clears the selection; an output refresh leaves it alone.
+/// clears the selection; an output refresh with the selection gone (a click) selects the last
+/// match, as xterm's `findPreviousWithSelection` starts from the bottom (G2F1 M-1, fix 2).
 #[gpui::test]
 fn the_current_match_is_selected_and_no_match_clears_the_selection(cx: &mut TestAppContext) {
     let h = open_terminal(cx);
@@ -597,7 +598,7 @@ fn the_current_match_is_selected_and_no_match_clears_the_selection(cx: &mut Test
         })
         .unwrap();
     assert_eq!(row, 0, "the first row's beta");
-    // An output refresh keeps what the user may have selected since.
+    // An output refresh with no selection: the last match (xterm's `_updateMatches`).
     h.window
         .update(cx, |wb, _, cx| {
             let view = wb.terminals.active().unwrap().view.clone();
@@ -607,7 +608,14 @@ fn the_current_match_is_selected_and_no_match_clears_the_selection(cx: &mut Test
     feed(&h, cx, "more beta\r\n");
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(selection(&h, cx), None, "a refresh selects nothing");
+    assert_eq!(selection(&h, cx).as_deref(), Some("beta"), "selected again");
+    let (cells, current, _, _) = selection_state(&h, cx);
+    assert_eq!(cells, current, "the current match's cells");
+    assert_eq!(
+        current.map(|m| m.start.line),
+        Some(2),
+        "the last match: `more beta`"
+    );
     // No match: the selection goes.
     cx.simulate_keystrokes(h.any, "enter");
     cx.run_until_parked();
@@ -616,4 +624,168 @@ fn the_current_match_is_selected_and_no_match_clears_the_selection(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(state(&h, cx).0.as_deref(), Some("No results"));
     assert_eq!(selection(&h, cx), None, "cleared");
+}
+
+/// The selection's cells, the current match, the scrollback's length and how far the view is
+/// scrolled up.
+fn selection_state(
+    h: &Harness,
+    cx: &mut TestAppContext,
+) -> (
+    Option<nv_terminal::search::Match>,
+    Option<nv_terminal::search::Match>,
+    usize,
+    usize,
+) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let t = wb.terminals.active().unwrap();
+            let current = wb.terminal_find(t.id).and_then(|f| f.current());
+            let view = t.view.read(cx);
+            let term = view.terminal();
+            (
+                term.selection_cells(),
+                current,
+                term.history_size(),
+                term.display_offset(),
+            )
+        })
+        .unwrap()
+}
+
+fn row_text(h: &Harness, cx: &mut TestAppContext, line: i32) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let t = wb.terminals.active().unwrap();
+            t.view.read(cx).terminal().buffer_row_text(line)
+        })
+        .unwrap()
+}
+
+/// G2F1 M-1: with scrollback (so a buffer row is not a screen row) and a wide-character row,
+/// the selection is exactly the current match's cells; an output refresh starts from the
+/// selection and selects without scrolling (`findPrevious(term, {incremental}, {noScroll:
+/// true})`, ASAR 25789396, then `findPreviousWithSelection`, ASAR 25781709): the selected
+/// match stays, and with the selection gone the last match is taken; once no match is left the
+/// refresh clears the selection.
+#[gpui::test]
+fn the_selection_is_the_current_matchs_cells_in_scrollback_and_refresh_keeps_it(
+    cx: &mut TestAppContext,
+) {
+    let h = open_terminal(cx);
+    let mut text = String::from("\u{65e5}\u{672c} beta\r\n");
+    for n in 0..60 {
+        text.push_str(&format!("filler {n}\r\n"));
+    }
+    text.push_str("plain beta at the end\r\n");
+    feed(&h, cx, &text);
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "beta");
+    cx.run_until_parked();
+    // Typing selects the last match (on the screen): `plain beta at the end`.
+    let (cells, current, history, _) = selection_state(&h, cx);
+    assert!(history > 0, "the first rows are in the scrollback");
+    let last = current.expect("a current match");
+    assert_eq!(cells, Some(last));
+    assert_eq!(
+        row_text(&h, cx, last.start.line)
+            .as_deref()
+            .map(str::trim_end),
+        Some("plain beta at the end")
+    );
+    assert_eq!((last.start.column, last.end.column), (6, 9));
+    // Enter wraps to the first match, up in the scrollback: `日本` covers four cells.
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    let (cells, current, _, offset) = selection_state(&h, cx);
+    let first = current.expect("a current match");
+    assert_eq!(first.start.line, 0, "the oldest row");
+    assert_eq!(
+        row_text(&h, cx, first.start.line)
+            .as_deref()
+            .map(str::trim_end),
+        Some("\u{65e5}\u{672c} beta")
+    );
+    assert_eq!((first.start.column, first.end.column), (5, 8));
+    assert_eq!(cells, Some(first), "the selection is those cells");
+    assert_eq!(selection(&h, cx).as_deref(), Some("beta"));
+    assert!(offset > 0, "scrolled up to it");
+    // Back at the bottom with the selection kept: output keeps the selected match (now one row
+    // further from the bottom, the same row of the buffer) and the view stays where it is.
+    let terminal = |h: &Harness, cx: &mut TestAppContext, f: fn(&mut nv_terminal::Terminal)| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let view = wb.terminals.active().unwrap().view.clone();
+                view.update(cx, |v, cx| v.update_terminal(cx, f));
+            })
+            .unwrap();
+    };
+    terminal(&h, cx, |t| t.scroll_to_bottom());
+    feed(&h, cx, "more output\r\n");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let (cells, current, _, offset) = selection_state(&h, cx);
+    assert_eq!(current, Some(first), "still the first match");
+    assert_eq!(cells, Some(first), "selected again");
+    assert_eq!(offset, 0, "no scroll");
+    // With the selection gone (a click), the refresh starts from the bottom: the last match.
+    terminal(&h, cx, |t| t.clear_selection());
+    feed(&h, cx, "more output\r\n");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let (cells, current, _, offset) = selection_state(&h, cx);
+    let last = current.expect("a current match");
+    assert_eq!(
+        row_text(&h, cx, last.start.line)
+            .as_deref()
+            .map(str::trim_end),
+        Some("plain beta at the end")
+    );
+    assert_eq!(cells, Some(last), "selected");
+    assert_eq!(offset, 0, "no scroll");
+    // The scrollback and the screen cleared: no match is left, the selection goes.
+    feed(&h, cx, "\x1b[2J\x1b[3J\x1b[H");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("No results"));
+    let (cells, current, _, _) = selection_state(&h, cx);
+    assert_eq!((cells, current), (None, None), "cleared");
+}
+
+/// G2F1 fix 2 (m-2): the selected match's text is overwritten while other matches remain: the
+/// refresh takes the match before the selection, as `findPreviousWithSelection` does (forward
+/// on the selection's row, then back from its end, then the rows above), not the last one and
+/// not none.
+#[gpui::test]
+fn a_refresh_after_the_selected_match_is_overwritten_takes_the_one_before(cx: &mut TestAppContext) {
+    let h = open_terminal(cx);
+    feed(&h, cx, "one beta\r\ntwo beta\r\nthree beta\r\n");
+    cx.simulate_keystrokes(h.any, "cmd-f");
+    cx.simulate_input(h.any, "beta");
+    cx.run_until_parked();
+    // Typing takes the last; Enter (Find Previous) the second.
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx).0.as_deref(), Some("2 of 3"));
+    let (cells, current, history, _) = selection_state(&h, cx);
+    assert_eq!(history, 0);
+    let second = current.expect("a current match");
+    assert_eq!(second.start.line, 1);
+    assert_eq!(cells, Some(second));
+    // The second row's text written over in place (no erase, so the selection stays).
+    feed(&h, cx, "\x1b[2;1Htwo gone\x1b[4;1H");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(
+        row_text(&h, cx, 1).as_deref().map(str::trim_end),
+        Some("two gone")
+    );
+    assert_eq!(state(&h, cx).0.as_deref(), Some("1 of 2"));
+    let (cells, current, _, _) = selection_state(&h, cx);
+    let now = current.expect("a current match");
+    assert_eq!(
+        now.start.line, 0,
+        "`one beta`, the match before the selection"
+    );
+    assert_eq!(cells, Some(now), "selected");
 }

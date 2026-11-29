@@ -117,8 +117,29 @@ enum Mode {
     Incremental,
     Next,
     Previous,
-    /// New output: the matches again, the current one kept, nothing scrolled.
+    /// New output: the matches again, and the current one found from the terminal's
+    /// selection as xterm's `findPreviousWithSelection` does (ASAR 25781709): the first match
+    /// at or after the selection's start on its row, else the one before it, wrapping; with no
+    /// selection the last one. It is selected, nothing scrolled; with none the selection goes.
     Refresh,
+}
+
+/// The match `findPreviousWithSelection` takes from `anchor`: the first of `list` at or after
+/// its start on its row, else `previous(anchor)` (the one before it, wrapping); with no anchor
+/// `previous(None)`, the last one.
+fn from_anchor(
+    list: &[nv_terminal::search::Match],
+    anchor: Option<nv_terminal::search::Match>,
+    previous: impl FnOnce(Option<nv_terminal::search::Match>) -> Option<nv_terminal::search::Match>,
+) -> Option<nv_terminal::search::Match> {
+    match anchor {
+        None => previous(None),
+        Some(a) => list
+            .iter()
+            .find(|m| m.start >= a.start && m.start.line == a.start.line)
+            .copied()
+            .or_else(|| previous(Some(a))),
+    }
 }
 
 fn input_style(cx: &gpui::App, s: &FindStyle) -> TextInputStyle {
@@ -390,29 +411,33 @@ impl Workbench {
             let current = match mode {
                 Mode::Next => terminal.find_next(&query, held),
                 Mode::Previous => terminal.find_previous(&query, held),
-                Mode::Refresh => held,
-                Mode::Incremental => match f.current {
-                    None => terminal.find_previous(&query, None),
-                    Some(prev) => list
-                        .iter()
-                        .find(|m| m.start >= prev.start && m.start.line == prev.start.line)
-                        .copied()
-                        .or_else(|| terminal.find_previous(&query, Some(prev))),
-                },
+                // xterm 1.143.0's `_updateMatches` (ASAR 25789396) clears the cached term
+                // and runs `findPrevious(term, {incremental}, {noScroll: true})`, so
+                // `findPreviousWithSelection` starts from the selection, not the match it held
+                // (G2F1 fix 2, m-2): a match whose text is gone gives way to the one before it,
+                // and with the selection gone (a click) the search starts from the bottom.
+                Mode::Refresh => {
+                    let anchor = terminal.selection_cells();
+                    from_anchor(&list, anchor, |a| terminal.find_previous(&query, a))
+                }
+                Mode::Incremental => {
+                    from_anchor(&list, f.current, |a| terminal.find_previous(&query, a))
+                }
             };
             let row = current.and_then(|m| terminal.buffer_row_text(m.start.line));
             // C4 ruling 11 (FW-5): the current match is the selection (xterm's
-            // `_selectResult`); with none the selection goes. A refresh after output leaves
-            // whatever the user selected since.
-            if mode != Mode::Refresh {
-                v.update_terminal(cx, |t| match current {
-                    Some(m) => {
+            // `_selectResult`); with none the selection goes. A refresh after output does the
+            // same without scrolling: xterm 1.143.0's `_updateMatches` (ASAR 25789396) runs
+            // `findPrevious(term, {incremental}, {noScroll: true})` (G2F1 M-1).
+            v.update_terminal(cx, |t| match current {
+                Some(m) => {
+                    if mode != Mode::Refresh {
                         t.scroll_to(m);
-                        t.select_match(m);
                     }
-                    None => t.clear_selection(),
-                });
-            }
+                    t.select_match(m);
+                }
+                None => t.clear_selection(),
+            });
             (matches, current, row)
         });
         let f = self
