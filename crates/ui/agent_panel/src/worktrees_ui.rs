@@ -204,13 +204,13 @@ impl AgentPanel {
             // A new window, as VS Code opens a worktree: this window's chats keep running.
             RowAction::Open => self.docs().open_folder(&w.path, window, cx),
             RowAction::MergeBack => {
-                if self.refuse_if_live(&w.thread_id, true, cx) {
+                if self.refuse_if_worktree_in_use(&w.thread_id, cx) {
                     return;
                 }
                 self.worktree_page.confirm = Some((index, Confirm::MergeBack));
             }
             RowAction::Delete => {
-                if self.refuse_if_live(&w.thread_id, true, cx) {
+                if self.refuse_if_worktree_in_use(&w.thread_id, cx) {
                     return;
                 }
                 self.worktree_page.confirm = Some((index, Confirm::Delete { force: false }));
@@ -231,7 +231,7 @@ impl AgentPanel {
         let Some(w) = self.worktree_rows().and_then(|r| r.get(index)).cloned() else {
             return;
         };
-        if self.refuse_if_live(&w.thread_id, true, cx) {
+        if self.refuse_if_worktree_in_use(&w.thread_id, cx) {
             return;
         }
         self.worktree_page.working = true;

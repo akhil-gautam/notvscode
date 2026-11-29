@@ -10,6 +10,9 @@ use nv_threads::ThreadSummary;
 /// Deleting a chat whose agent runs in the background (ours).
 pub const STILL_RUNNING: &str =
     "This chat is still running in the background. Open it and stop it before deleting it.";
+/// The notice when a worktree is merged or deleted while its chat has edits to review (ours:
+/// VS Code has no session worktrees).
+pub const EDITS_TO_REVIEW: &str = "This chat has edits to review in its worktree. Keep or undo them before merging or deleting the worktree.";
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
@@ -159,6 +162,28 @@ impl AgentPanel {
         self.notices.push(crate::panel::PanelNotice {
             level: nv_threads::NoticeLevel::Error,
             text: STILL_RUNNING.to_string(),
+        });
+        cx.notify();
+        true
+    }
+
+    /// Refuse merging or deleting `id`'s worktree while a chat uses it: one that runs
+    /// ([`Self::refuse_if_live`]), or one kept with edits to review, whose Keep or Undo would
+    /// then reach a tree that is gone ([`EDITS_TO_REVIEW`]). Deleting the chat itself is
+    /// [`Self::delete_thread`]'s decision, which takes its pending edits with it.
+    pub(crate) fn refuse_if_worktree_in_use(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.refuse_if_live(id, true, cx) {
+            return true;
+        }
+        let kept = std::iter::once(&self.current)
+            .chain(&self.background)
+            .any(|c| c.thread().id == id && c.has_pending_review());
+        if !kept {
+            return false;
+        }
+        self.notices.push(crate::panel::PanelNotice {
+            level: nv_threads::NoticeLevel::Error,
+            text: EDITS_TO_REVIEW.to_string(),
         });
         cx.notify();
         true

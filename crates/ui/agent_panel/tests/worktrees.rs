@@ -446,3 +446,51 @@ fn live_background_chat_worktree_refuses_merge_and_delete(cx: &mut TestAppContex
     );
     assert!(wt.exists());
 }
+
+#[gpui::test]
+fn kept_chat_worktree_refuses_merge_and_delete(cx: &mut TestAppContext) {
+    let mut h = repo_panel(cx, Rc::new(Recording::default()));
+    let (cwd, id) = h.read(|p, _| (p.cwd().to_path_buf(), p.thread().id.clone()));
+    let root = cwd.canonicalize().unwrap();
+    let wt = root
+        .parent()
+        .unwrap()
+        .join(".notvscode-worktrees/repo")
+        .join(&id);
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        steps(json!([
+            {"do": "write", "path": wt.join("README.md"), "content": "edited\n"},
+            {"do": "text", "text": "hi"}
+        ])),
+    );
+    h.focus_input();
+    h.type_text("one");
+    h.keys("enter");
+    h.until("the edit is reviewable", |p, _| {
+        !p.is_busy()
+            && p.session()
+                .is_some_and(|s| s.review().pending().count() == 1)
+    });
+    assert_eq!(h.read(|p, _| p.thread().worktree.clone().unwrap().path), wt);
+    // Left with its edits to review: kept, its agent stopped (not live).
+    let panel = h.panel.clone();
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.new_chat(w, cx)));
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|p, _| p.background_chats()), 1);
+
+    show(&mut h);
+    let row = row_of(&mut h, &wt);
+    for action in [RowAction::MergeBack, RowAction::Delete] {
+        act(&mut h, row, action);
+        assert!(
+            h.read(|p, _| p.worktree_confirmation()).is_none(),
+            "confirmation opened for a kept chat's worktree"
+        );
+        assert_eq!(
+            last_notice(&mut h).as_deref(),
+            Some(nv_agent_panel::history::EDITS_TO_REVIEW)
+        );
+        assert!(wt.exists());
+    }
+}
