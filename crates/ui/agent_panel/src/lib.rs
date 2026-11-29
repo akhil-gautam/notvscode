@@ -21,7 +21,9 @@ mod view;
 pub mod worktrees_ui;
 
 pub use attach_ui::{MentionItem, MentionState};
-pub use chats::{ChatId, ChatRow, ChatStatus, MAX_LIVE_CHATS, TOO_MANY_CHATS};
+pub use chats::{
+    ChatId, ChatRow, ChatStatus, MAX_KEPT_CHATS, MAX_LIVE_CHATS, TOO_MANY_CHATS, TOO_MANY_KEPT,
+};
 pub use colors::ChatColors;
 pub use input::{ChatInput, ChatInputEvent, ChatInputStyle};
 pub use launcher::{Agents, Detection, Launcher, ProcessLauncher};

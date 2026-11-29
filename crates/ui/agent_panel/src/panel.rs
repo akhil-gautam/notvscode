@@ -5,7 +5,7 @@
 use crate::{
     chats::{
         Chat, ChatId, ChatRow, ChatStatus, Conversation, Finished, MAX_FINISHED_CHATS,
-        MAX_LIVE_CHATS, Queued, TOO_MANY_CHATS,
+        MAX_KEPT_CHATS, MAX_LIVE_CHATS, Queued, TOO_MANY_CHATS, TOO_MANY_KEPT,
     },
     colors::ChatColors,
     input::{ChatInput, ChatInputEvent, ChatInputStyle},
@@ -939,18 +939,29 @@ impl AgentPanel {
     }
 
     /// Move away from the current chat: park it when its agent is working (or waits on the
-    /// user, or has a message queued), else stop it. False, with a notice, when parking it
-    /// would run more than [`MAX_LIVE_CHATS`] chats: nothing changes then.
+    /// user, or has a message queued); keep it, its agent shut down, while its edits wait for
+    /// Keep / Undo (its review is never dropped silently, as a finished background chat's);
+    /// else stop it. False, with a notice, when parking it would run more than
+    /// [`MAX_LIVE_CHATS`] chats, or keeping it would keep more than [`MAX_KEPT_CHATS`]:
+    /// nothing changes then.
     fn park_or_stop(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.current.should_park() {
+        let park = self.current.should_park();
+        let keep = !park && self.current.has_pending_review();
+        if !park && !keep {
             self.stop_session();
             return true;
         }
-        if self.background.len() + 1 >= MAX_LIVE_CHATS {
-            if !self.notices.iter().any(|n| n.text == TOO_MANY_CHATS) {
+        let live = self.background.iter().filter(|c| c.is_live()).count();
+        let full = if park {
+            (live + 1 >= MAX_LIVE_CHATS).then_some(TOO_MANY_CHATS)
+        } else {
+            (self.background.len() - live >= MAX_KEPT_CHATS).then_some(TOO_MANY_KEPT)
+        };
+        if let Some(text) = full {
+            if !self.notices.iter().any(|n| n.text == text) {
                 self.notices.push(PanelNotice {
                     level: NoticeLevel::Error,
-                    text: TOO_MANY_CHATS.to_string(),
+                    text: text.to_string(),
                 });
             }
             cx.notify();
@@ -965,6 +976,12 @@ impl AgentPanel {
         chat.ticker = None;
         chat.notices = std::mem::take(&mut self.notices);
         chat.failed = false;
+        if keep {
+            if let Some(s) = chat.session_mut() {
+                s.shutdown();
+            }
+            chat.outcome = Some(ChatStatus::Completed);
+        }
         self.background.push(chat);
         true
     }
@@ -1015,7 +1032,8 @@ impl AgentPanel {
     /// in its place.
     pub(crate) fn swap_in(&mut self, ix: usize, cx: &mut Context<Self>) {
         let chat = self.background.remove(ix);
-        // One left the background, so parking the current chat cannot exceed the cap.
+        // A kept chat coming forward frees no running slot: parking a busy current chat can
+        // still be refused (the notice says so), and the chat goes back.
         if !self.park_or_stop(cx) {
             self.background.insert(ix, chat);
             return;

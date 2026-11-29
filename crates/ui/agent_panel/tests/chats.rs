@@ -88,7 +88,9 @@ fn a_stale_pump_does_not_touch_the_new_chat(cx: &mut TestAppContext) {
 
 // ---- concurrent chats (Task 10) ---------------------------------------------------------
 
-use nv_agent_panel::{AgentPanel, ChatStatus, MAX_LIVE_CHATS, TOO_MANY_CHATS};
+use nv_agent_panel::{
+    AgentPanel, ChatStatus, MAX_KEPT_CHATS, MAX_LIVE_CHATS, TOO_MANY_CHATS, TOO_MANY_KEPT,
+};
 use nv_fake_agent::{Script, Turn};
 use nv_threads::ThreadStore;
 
@@ -584,6 +586,170 @@ fn swapping_chats_clears_the_render_caches(cx: &mut TestAppContext) {
     });
     assert_eq!(left, 0, "B's markdown is kept for A");
     assert_eq!(thread_id(&mut h), a);
+}
+
+/// The foreground chat's edits waiting for Keep / Undo.
+fn pending(h: &mut Harness) -> usize {
+    h.read(|p, _| {
+        p.session()
+            .map(|s| s.review().pending().count())
+            .unwrap_or(0)
+    })
+}
+
+/// A turn that writes `content` to `file` after `ms`.
+fn writes(file: &std::path::Path, content: &str, ms: u64) -> serde_json::Value {
+    json!([
+        {"do": "sleep", "ms": ms},
+        {"do": "write", "path": file, "content": content},
+        {"do": "text", "text": "edited"}
+    ])
+}
+
+/// Send `prompt` in the current chat, wait for its turn to end with one edit to review, and
+/// leave it with New Chat; returns its thread id.
+fn edit_and_leave(h: &mut Harness, prompt: &str) -> String {
+    send(h, prompt);
+    h.until("the edit is reviewable", |p, _| {
+        !p.is_busy()
+            && p.session()
+                .is_some_and(|s| s.review().pending().count() == 1)
+    });
+    let id = thread_id(h);
+    new_chat(h);
+    id
+}
+
+#[gpui::test]
+fn leaving_an_opened_kept_chat_keeps_its_review(cx: &mut TestAppContext) {
+    let mut h = with_store(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[
+            ("alpha", writes(&file, "ONE\n", 300)),
+            ("beta", json!([{"do": "text", "text": "B done"}])),
+        ]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    send(&mut h, "beta");
+    h.until("B ends", |p, _| !p.is_busy() && said(p) == "B done");
+    let b = thread_id(&mut h);
+    h.until("A is kept for its review", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::Completed) && p.live_sessions() == 1
+    });
+
+    // Opened to look at the edits, then left with New Chat.
+    open(&mut h, &a);
+    assert_eq!(pending(&mut h), 1, "A's edit is not reviewable");
+    new_chat(&mut h);
+    assert_ne!(thread_id(&mut h), a);
+    assert_eq!(
+        h.read(|p, _| p.background_chats()),
+        1,
+        "New Chat dropped A's pending review"
+    );
+    assert_eq!(h.read(|p, _| p.status_of(&a)), Some(ChatStatus::Completed));
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0, "an agent runs");
+    open(&mut h, &a);
+    assert_eq!(pending(&mut h), 1, "A's review was lost by New Chat");
+
+    // Opened again, then left for another chat from the history.
+    open(&mut h, &b);
+    assert_eq!(thread_id(&mut h), b);
+    assert_eq!(
+        h.read(|p, _| p.background_chats()),
+        1,
+        "opening B dropped A's pending review"
+    );
+    assert_eq!(h.read(|p, _| p.status_of(&a)), Some(ChatStatus::Completed));
+    open(&mut h, &a);
+    assert_eq!(pending(&mut h), 1, "A's review was lost by opening B");
+}
+
+#[gpui::test]
+fn leaving_an_idle_chat_with_edits_to_review_keeps_it(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[("alpha", writes(&file, "ONE\n", 0))]),
+    );
+    let a = edit_and_leave(&mut h, "alpha");
+    assert_eq!(
+        h.read(|p, _| p.background_chats()),
+        1,
+        "New Chat dropped A's pending review"
+    );
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0, "A's agent still runs");
+    assert_eq!(h.read(|p, _| p.status_of(&a)), Some(ChatStatus::Completed));
+    open(&mut h, &a);
+    assert_eq!(pending(&mut h), 1, "A's review was lost");
+}
+
+#[gpui::test]
+fn kept_chats_do_not_count_against_the_running_cap(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    let dir = h.read(|p, _| p.cwd().to_path_buf());
+    let words = ["first", "second", "third"];
+    let mut list: Vec<(&str, serde_json::Value)> = words
+        .iter()
+        .map(|w| {
+            let file = dir.join(format!("{w}.txt"));
+            std::fs::write(&file, "one\n").unwrap();
+            (*w, writes(&file, "ONE\n", 0))
+        })
+        .collect();
+    list.push(("ask", asking()));
+    h.launcher
+        .scripts
+        .borrow_mut()
+        .insert("fake".into(), turns(&list));
+    for w in words {
+        edit_and_leave(&mut h, w);
+    }
+    assert_eq!(h.read(|p, _| p.background_chats()), MAX_LIVE_CHATS - 1);
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0);
+    let running = start_busy(&mut h, "ask");
+    new_chat(&mut h);
+    assert_ne!(thread_id(&mut h), running, "parking was refused");
+    assert_eq!(h.read(|p, _| p.background_chats()), MAX_LIVE_CHATS);
+    assert!(
+        h.read(|p, _| p.notices().iter().all(|n| n.text != TOO_MANY_CHATS)),
+        "kept chats were counted as running"
+    );
+    h.until("the parked chat asks", |p, _| {
+        p.status_of(&running) == Some(ChatStatus::NeedsInput)
+    });
+}
+
+#[gpui::test]
+fn at_the_kept_bound_leaving_a_chat_with_edits_is_refused(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[
+            ("odd", writes(&file, "ODD\n", 0)),
+            ("even", writes(&file, "EVEN\n", 0)),
+        ]),
+    );
+    for i in 0..MAX_KEPT_CHATS {
+        edit_and_leave(&mut h, if i % 2 == 0 { "odd" } else { "even" });
+    }
+    assert_eq!(h.read(|p, _| p.background_chats()), MAX_KEPT_CHATS);
+    let last = edit_and_leave(&mut h, "odd");
+    assert_eq!(thread_id(&mut h), last, "the chat was left");
+    assert_eq!(pending(&mut h), 1, "its review was dropped");
+    assert_eq!(h.read(|p, _| p.background_chats()), MAX_KEPT_CHATS);
+    assert_eq!(
+        h.read(|p, _| p.notices().last().map(|n| n.text.clone())),
+        Some(TOO_MANY_KEPT.to_string())
+    );
 }
 
 #[allow(dead_code)]

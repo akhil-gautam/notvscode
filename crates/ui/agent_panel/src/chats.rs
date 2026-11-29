@@ -13,6 +13,12 @@ pub const MAX_LIVE_CHATS: usize = 4;
 pub const MAX_FINISHED_CHATS: usize = 32;
 /// The notice when a switch would park one chat too many (ours).
 pub const TOO_MANY_CHATS: &str = "Too many chats are running (4). Stop one to start another.";
+/// Chats kept, their agent shut down, for their pending Keep / Undo (ours; VS Code keeps every
+/// session's edits). They run nothing, so they do not count against [`MAX_LIVE_CHATS`].
+pub const MAX_KEPT_CHATS: usize = 32;
+/// The notice when leaving a chat would keep one chat too many for its review (ours).
+pub const TOO_MANY_KEPT: &str =
+    "Too many chats have edits to review (32). Keep or undo the edits of one to start another.";
 
 /// A chat's state as VS Code's agent sessions list names it (`agentSessionsViewer`, function
 /// `AMi` in 1.143.0, `uCi` in 1.141.0: status 3 needs input, 2 in progress, 0 failed, the rest
