@@ -125,6 +125,10 @@ const EXPECTED: &[&str] = &[
     "editor.action.jumpToBracket",
     "editor.action.selectToBracket",
     "editor.action.removeBrackets",
+    // 7A-2 Task 13
+    "editor.action.smartSelect.expand",
+    "editor.action.smartSelect.shrink",
+    "editor.action.smartSelect.grow",
 ];
 
 #[test]
@@ -165,6 +169,7 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.transformToPascalcase",
     "editor.action.transformToKebabcase",
     "editor.action.selectToBracket",
+    "editor.action.smartSelect.grow",
 ];
 
 #[test]

@@ -47,6 +47,10 @@ pub struct EditorOptions {
     /// `files.trimTrailingWhitespaceInRegexAndStrings` (language-overridden): Trim Trailing
     /// Whitespace also trims whitespace that ends a line inside a string or regex.
     pub trim_in_regex_and_strings: bool,
+    /// `editor.smartSelect.selectLeadingAndTrailingWhitespace`.
+    pub smart_select_leading_trailing_whitespace: bool,
+    /// `editor.smartSelect.selectSubwords`.
+    pub smart_select_subwords: bool,
 }
 
 impl Default for EditorOptions {
@@ -64,6 +68,8 @@ impl Default for EditorOptions {
             comments_insert_space: true,
             comments_ignore_empty_lines: true,
             trim_in_regex_and_strings: true,
+            smart_select_leading_trailing_whitespace: true,
+            smart_select_subwords: true,
         }
     }
 }
@@ -258,6 +264,10 @@ pub struct Editor {
     pub(crate) word_wrap_setting: bool,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
+    /// Smart select walk state (kept while version and selections still match).
+    pub(crate) smart_select: Option<crate::smart_select::SmartSelectState>,
+    /// External selection ranges (e.g. from LSP `textDocument/selectionRange`) valid at `version`.
+    pub(crate) external_selection_ranges: Option<(u64, Vec<Vec<Range<usize>>>)>,
 }
 
 impl Editor {
@@ -372,6 +382,8 @@ impl Editor {
             word_wrap_override: None,
             word_wrap_setting: false,
             snippet: None,
+            smart_select: None,
+            external_selection_ranges: None,
         }
     }
 
@@ -796,7 +808,13 @@ impl Editor {
 
     /// Scroll so the primary cursor's row is visible.
     pub fn reveal_primary(&mut self) {
-        let row = self.layout_row(self.cursor_display_point().row);
+        let head = self.selections.primary();
+        let display_row = if head.affinity == nv_text::Affinity::Before {
+            self.cursor_display_point().row
+        } else {
+            self.display_row(head.head)
+        };
+        let row = self.layout_row(display_row);
         let rows = self.viewport_rows as f32;
         if row < self.scroll_row {
             self.set_scroll_row(row);

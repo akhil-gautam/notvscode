@@ -7,7 +7,7 @@
 //! selections that have changed since is dropped.
 use crate::{documents::DocId, workbench::Workbench};
 use gpui::{Context, Window};
-use nv_editor::smart_select::{Options, Walker, chain};
+use nv_editor::smart_select::{Options, Walker, chain_for_language};
 use nv_lsp::{
     lsp::{self, TextDocumentIdentifier},
     selection_range,
@@ -170,10 +170,7 @@ impl Workbench {
             select_subwords: editor_settings.smart_select_subwords,
             select_leading_and_trailing_whitespace: editor_settings.smart_select_whitespace,
         };
-        let (rope, separators) = {
-            let e = view.read(cx).editor();
-            (e.rope(), e.options.word_separators.clone())
-        };
+        let rope = view.read(cx).editor().rope();
         let from_server = selection_range::chains(reply, &heads, &rope);
         // `C5o`: with no selection-range provider registered, the bracket provider takes their place.
         let brackets: Vec<Vec<Range<usize>>> = if !self.smart_select_supported(id) {
@@ -193,7 +190,7 @@ impl Workbench {
                     .and_then(|c| c.get(i))
                     .or_else(|| brackets.get(i))
                     .map_or(&[][..], Vec::as_slice);
-                let ranges = chain(&rope, *head, server, &separators, options);
+                let ranges = chain_for_language(&rope, *head, server, language, options);
                 Walker::new(selection.clone(), ranges)
             })
             .collect();
@@ -252,6 +249,7 @@ pub(crate) fn register_smart_select_commands(
             "Shrink Selection",
             false,
         ),
+        ("editor.action.smartSelect.grow", "Expand Selection", true),
     ] {
         reg.register(
             nv_command::CommandMeta {
