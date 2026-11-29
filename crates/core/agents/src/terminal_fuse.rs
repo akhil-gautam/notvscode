@@ -142,10 +142,9 @@ enum Scan {
     Stdin,
 }
 
+/// `line`'s simple commands, its substitutions and, piped into a shell, its words. Each
+/// path down reaches [`scan_simple`], which holds the depth limit.
 fn scan_line(line: &str, names: &[String], depth: usize) -> Option<Refusal> {
-    if depth > MAX_DEPTH {
-        return Some(Refusal::TooDeep);
-    }
     let mut subs = Vec::new();
     let toks = lex(line, &mut subs);
     let mut words: Vec<String> = Vec::new();

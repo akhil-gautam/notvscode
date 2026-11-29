@@ -299,16 +299,10 @@ fn sources(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn no_source_reaches_the_real_agents() {
-    // crates/core/agents -> crates
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("crates dir")
-        .to_path_buf();
+/// The test texts and the `src` files of every crate under `crates` (`<group>/<crate>/`).
+fn walk(crates: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut tests, mut src) = (Vec::new(), Vec::new());
-    for group in std::fs::read_dir(&crates).unwrap().flatten() {
+    for group in std::fs::read_dir(crates).into_iter().flatten().flatten() {
         for krate in std::fs::read_dir(group.path())
             .into_iter()
             .flatten()
@@ -322,6 +316,18 @@ fn no_source_reaches_the_real_agents() {
             sources(&krate.path().join("src"), &["rs"], &mut src);
         }
     }
+    (tests, src)
+}
+
+#[test]
+fn no_source_reaches_the_real_agents() {
+    // crates/core/agents -> crates
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crates dir")
+        .to_path_buf();
+    let (tests, src) = walk(&crates);
     assert!(tests.len() > 100, "found only {} test files", tests.len());
     assert!(src.len() > 100, "found only {} src files", src.len());
     let mut bad = Vec::new();
@@ -490,4 +496,39 @@ fn json_fixtures_and_scripts_under_tests_are_read() {
     for ext in ["json", "sh"] {
         assert!(TEST_TEXT.contains(&ext), "{ext}");
     }
+}
+
+#[test]
+fn examples_and_benches_are_walked_as_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let krate = dir.path().join("core/x");
+    for (sub, file) in [
+        ("tests", "t.rs"),
+        ("examples", "e.rs"),
+        ("benches", "b.rs"),
+        ("tests/fixtures", "f.jsonl"),
+        ("src", "lib.rs"),
+    ] {
+        std::fs::create_dir_all(krate.join(sub)).unwrap();
+        std::fs::write(krate.join(sub).join(file), "").unwrap();
+    }
+    let (tests, src) = walk(dir.path());
+    let names = |v: &[PathBuf]| {
+        let mut n: Vec<String> = v
+            .iter()
+            .map(|p| p.strip_prefix(&krate).unwrap().display().to_string())
+            .collect();
+        n.sort();
+        n
+    };
+    assert_eq!(
+        names(&tests),
+        [
+            "benches/b.rs",
+            "examples/e.rs",
+            "tests/fixtures/f.jsonl",
+            "tests/t.rs"
+        ]
+    );
+    assert_eq!(names(&src), ["src/lib.rs"]);
 }
