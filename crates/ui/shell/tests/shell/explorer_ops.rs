@@ -355,6 +355,7 @@ fn deleting_an_unsaved_file_warns_about_its_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt(), "no second question");
     assert!(!ws.join("b.txt").exists());
+    in_fake_trash(&ws.join("b.txt"));
     assert!(documents(&h, cx, &ws).is_empty());
     // A folder counts its unsaved files.
     h.open(cx, &ws.join("src/main.rs"));
@@ -405,6 +406,7 @@ fn a_delete_selects_the_row_after_the_deleted_one(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Move to Trash");
     cx.run_until_parked();
     assert!(!ws.join("A.txt").exists());
+    in_fake_trash(&ws.join("A.txt"));
     assert_eq!(selected(&h, cx).as_deref(), Some("b.txt"));
     // An expanded folder passes it past its own rows.
     select(&h, cx, "docs");
@@ -415,7 +417,17 @@ fn a_delete_selects_the_row_after_the_deleted_one(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Move to Trash");
     cx.run_until_parked();
     assert!(!ws.join("docs").exists());
+    assert!(in_fake_trash(&ws.join("docs")).join("guide.md").exists());
     assert_eq!(selected(&h, cx).as_deref(), Some("src"));
+}
+
+/// `path` went to the test fuse's fake Trash (P7-TRASH-FUSE), not the user's real one:
+/// where it is now.
+fn in_fake_trash(path: &std::path::Path) -> std::path::PathBuf {
+    let at = nv_workspace::trash_fuse::fake_trash_location(path)
+        .unwrap_or_else(|| panic!("{} did not go to the fake Trash", path.display()));
+    assert!(at.exists(), "{}", at.display());
+    at
 }
 
 /// A folder dropped into its own subtree is refused before any question (VS Code shows
