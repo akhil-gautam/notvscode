@@ -7,10 +7,10 @@ use crate::{
     quick_input::{InputPurpose, QuickKind, byte_ranges},
     workbench::Workbench,
 };
-use gpui::{Context, Window};
+use gpui::{Context, PromptLevel, Window};
 use nv_icons::Icon;
 use nv_palette::{DetailPart, Glyph, QuickPickItem};
-use nv_scm::{Ref, RefKind, from_now, sanitize_branch_name};
+use nv_scm::{GitErrorCode, Ref, RefKind, from_now, sanitize_branch_name};
 use nv_workspace::fuzzy::{self, ScoredItem};
 
 pub const CHECKOUT_PLACEHOLDER: &str = "Select a branch or tag to checkout";
@@ -21,6 +21,21 @@ pub const REBASE_PLACEHOLDER: &str = "Select a branch to rebase onto";
 pub const DELETE_BRANCH_PLACEHOLDER: &str = "Select a branch to delete";
 pub const DELETE_REMOTE_BRANCH_PLACEHOLDER: &str = "Select a remote branch to delete";
 pub const BRANCH_NAME_PROMPT: &str = "Please provide a new branch name";
+pub const DIRTY_CHECKOUT: &str = "Your local changes would be overwritten by checkout.";
+pub const STASH_AND_CHECKOUT: &str = "Stash & Checkout";
+pub const MIGRATE_CHANGES: &str = "Migrate Changes";
+pub const FORCE_CHECKOUT: &str = "Force Checkout";
+
+/// Which run of the checkout picker's checkout this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckoutStep {
+    /// The pick itself: a refusal for local changes asks [`DIRTY_CHECKOUT`].
+    Ask,
+    /// After Force Checkout's discard or Stash & Checkout's stash.
+    Again,
+    /// After Migrate Changes' stash: the latest stash is popped once it worked.
+    PopLatest,
+}
 
 /// What a checkout picker row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,23 +505,91 @@ impl Workbench {
                 window,
                 cx,
             ),
-            (PickPurpose::Checkout, CheckoutItem::Ref(r)) => self.run_git_op(
-                Some(crate::scm_sync::LocalOp::Checkout),
-                move |repo| match r.kind {
-                    // A remote branch checks out the local branch tracking it, else a new one.
-                    RefKind::RemoteHead => match repo.tracking_branches(&r.name)?.first() {
-                        Some(local) => repo.checkout(local),
-                        None => repo.checkout_tracking(&r.name),
-                    },
-                    RefKind::Head | RefKind::Tag => repo.checkout(&r.name),
-                },
-                |_, _, _| {},
-                window,
-                cx,
-            ),
+            (PickPurpose::Checkout, CheckoutItem::Ref(r)) => {
+                self.checkout_picked(r, CheckoutStep::Ask, window, cx)
+            }
             // The history pickers ran above.
             (_, CheckoutItem::Ref(_)) => {}
         }
+    }
+
+    /// The checkout picker's `m.run(e,t)` and what its catch does (GE 657285, VS Code
+    /// 1.143.0): the first refusal for local changes ([`CheckoutStep::Ask`]) asks
+    /// [`DIRTY_CHECKOUT`]; any other error, and every error of a run after the question, goes
+    /// to createCommand's table ([`present_git_error`](Workbench::present_git_error)).
+    pub(crate) fn checkout_picked(
+        &mut self,
+        r: Ref,
+        step: CheckoutStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = r.clone();
+        self.run_git_result(
+            Some(crate::scm_sync::LocalOp::Checkout),
+            move |repo| match target.kind {
+                // A remote branch checks out the local branch tracking it, else a new one.
+                RefKind::RemoteHead => match repo.tracking_branches(&target.name)?.first() {
+                    Some(local) => repo.checkout(local),
+                    None => repo.checkout_tracking(&target.name),
+                },
+                RefKind::Head | RefKind::Tag => repo.checkout(&target.name),
+            },
+            move |wb, result, window, cx| match result {
+                // Migrate Changes: `stashPopLatest` once the checkout worked.
+                Ok(()) if step == CheckoutStep::PopLatest => wb.stash_pop_latest(window, cx),
+                Ok(()) => {}
+                Err(err)
+                    if step == CheckoutStep::Ask
+                        && err.code() == Some(GitErrorCode::DirtyWorkTree) =>
+                {
+                    wb.ask_dirty_checkout(r, window, cx)
+                }
+                Err(err) => wb.present_git_error(err, window, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// `showWarningMessage(DIRTY_CHECKOUT, {modal:true}, Stash & Checkout, Migrate Changes,
+    /// Force Checkout)` (GE 657285):
+    /// - Force Checkout: `cleanAll` (the working tree group through the discard question),
+    ///   then the checkout again, whether or not the discard was confirmed;
+    /// - Stash & Checkout: `_stash(repository, true)` (`stash push -u`, the message box),
+    ///   then the checkout; the stash stays;
+    /// - Migrate Changes: the same, then `stashPopLatest`.
+    fn ask_dirty_checkout(&mut self, r: Ref, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask(
+            PromptLevel::Warning,
+            DIRTY_CHECKOUT,
+            &[
+                STASH_AND_CHECKOUT,
+                MIGRATE_CHANGES,
+                FORCE_CHECKOUT,
+                "Cancel",
+            ],
+            window,
+            cx,
+            move |wb, ix, window, cx| match ix {
+                0 | 1 => wb.stash_before_checkout(
+                    crate::git_history::StashThen {
+                        target: r,
+                        pop: ix == 1,
+                    },
+                    window,
+                    cx,
+                ),
+                2 => wb.discard_all_then(
+                    Box::new(move |wb, window, cx| {
+                        wb.checkout_picked(r, CheckoutStep::Again, window, cx)
+                    }),
+                    window,
+                    cx,
+                ),
+                _ => {}
+            },
+        );
     }
 
     /// A branch named `name` from `from`, or with no name the branch name box

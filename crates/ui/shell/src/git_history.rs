@@ -10,7 +10,7 @@
 //! message box cancels the tag (the extension tags without a message); no editor-based
 //! commit input (`git.useEditorAsCommitInput`).
 use crate::{
-    branch_picker::{BRANCH_NAME_PROMPT, PickPurpose},
+    branch_picker::{BRANCH_NAME_PROMPT, CheckoutStep, PickPurpose},
     documents::update_workbench,
     git_remote::RemoteKind,
     globals::AppHandler,
@@ -24,7 +24,7 @@ use gpui::{Context, PromptLevel, Window};
 use nv_command::Registry;
 use nv_keymap::WhenExpr;
 use nv_scm::{
-    CherryPickOutcome, GitErrorCode, RefKind, Repository, ScmError, Stash, from_now,
+    CherryPickOutcome, GitErrorCode, Ref, RefKind, Repository, ScmError, Stash, from_now,
     sanitize_branch_name, short_from_now,
 };
 use regex::Regex;
@@ -32,6 +32,14 @@ use std::{
     collections::HashMap,
     sync::{LazyLock, OnceLock},
 };
+
+/// What follows a stash made for the checkout picker: the checkout of `target`, then with
+/// `pop` (Migrate Changes) `stashPopLatest`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StashThen {
+    pub target: Ref,
+    pub pop: bool,
+}
 
 pub mod strings {
     pub const NO_STAGED_CHANGES: &str = "There are no staged changes to stash.";
@@ -257,9 +265,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         match id {
-            "git.stash" => self.git_stash(false, false, window, cx),
-            "git.stashIncludeUntracked" => self.git_stash(true, false, window, cx),
-            "git.stashStaged" => self.git_stash(false, true, window, cx),
+            "git.stash" => self.git_stash(false, false, None, window, cx),
+            "git.stashIncludeUntracked" => self.git_stash(true, false, None, window, cx),
+            "git.stashStaged" => self.git_stash(false, true, None, window, cx),
             "git.stashPop" => self.pick_stash(StashOp::Pop, window, cx),
             "git.stashApply" => self.pick_stash(StashOp::Apply, window, cx),
             "git.stashDrop" => self.pick_stash(StashOp::Drop, window, cx),
@@ -300,11 +308,25 @@ impl Workbench {
 
     // ---- stash ----
 
+    /// The checkout picker's Stash & Checkout and Migrate Changes (GE 657285):
+    /// `_stash(repository, true)`, and only when it stashed, the checkout.
+    pub(crate) fn stash_before_checkout(
+        &mut self,
+        then: StashThen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_stash(true, false, Some(then), window, cx)
+    }
+
     /// `_stash`: nothing to stash says so; unsaved files are asked about; then the message.
+    /// `then` runs once the stash is made (the checkout picker's flow); every early return
+    /// is `_stash`'s `false`, which skips it.
     fn git_stash(
         &mut self,
         untracked: bool,
         staged: bool,
+        then: Option<StashThen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -336,7 +358,7 @@ impl Workbench {
         };
         let unsaved = self.unsaved_in_repo(setting, cx);
         if unsaved.is_empty() {
-            return self.ask_stash_message(untracked, staged, window, cx);
+            return self.ask_stash_message(untracked, staged, then, window, cx);
         }
         let message = match unsaved.as_slice() {
             [(_, name, _)] => strings::unsaved_one(name),
@@ -367,7 +389,7 @@ impl Workbench {
                 _ => return,
             }
             update_workbench(&this, cx, move |wb, window, cx| {
-                wb.ask_stash_message(untracked, staged, window, cx)
+                wb.ask_stash_message(untracked, staged, then, window, cx)
             })
             .await;
         })
@@ -378,13 +400,18 @@ impl Workbench {
         &mut self,
         untracked: bool,
         staged: bool,
+        then: Option<StashThen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.show_input_box(
             strings::STASH_PLACEHOLDER,
             strings::STASH_PROMPT,
-            InputPurpose::StashMessage { untracked, staged },
+            InputPurpose::StashMessage {
+                untracked,
+                staged,
+                then,
+            },
             window,
             cx,
         );
@@ -400,26 +427,36 @@ impl Workbench {
         }
     }
 
-    /// `createStash`, with the message typed.
+    /// `createStash`, with the message typed; then `then`'s checkout.
     pub(crate) fn stash_message_entered(
         &mut self,
         text: String,
         untracked: bool,
         staged: bool,
+        then: Option<StashThen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.run_git_result(
             Some(LocalOp::History),
             move |r| r.stash(Some(&text), untracked, staged),
-            |wb, result, window, cx| match result {
+            move |wb, result, window, cx| match result {
                 Err(ScmError::Git { stderr, .. })
                     if stderr.contains("You do not have the initial commit yet") =>
                 {
                     wb.notify_info(strings::NO_INITIAL_COMMIT, cx);
                 }
                 Err(err) => wb.present_git_error(err, window, cx),
-                Ok(()) => {}
+                Ok(()) => {
+                    if let Some(StashThen { target, pop }) = then {
+                        let step = if pop {
+                            CheckoutStep::PopLatest
+                        } else {
+                            CheckoutStep::Again
+                        };
+                        wb.checkout_picked(target, step, window, cx);
+                    }
+                }
             },
             window,
             cx,
@@ -446,6 +483,11 @@ impl Workbench {
             window,
             cx,
         );
+    }
+
+    /// `stashPopLatest`.
+    pub(crate) fn stash_pop_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stash_latest(StashOp::Pop, window, cx)
     }
 
     /// `stashPopLatest` and `stashApplyLatest`.

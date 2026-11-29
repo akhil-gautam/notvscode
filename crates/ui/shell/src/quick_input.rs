@@ -73,6 +73,8 @@ pub enum InputPurpose {
     StashMessage {
         untracked: bool,
         staged: bool,
+        /// The checkout picker's Stash & Checkout / Migrate Changes: what runs after.
+        then: Option<crate::git_history::StashThen>,
     },
     /// `git.createTag`'s name box, then its message box.
     TagName,
@@ -605,9 +607,11 @@ impl Workbench {
                 self.run_commit(text, all, empty, window, cx)
             }
             InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
-            InputPurpose::StashMessage { untracked, staged } => {
-                self.stash_message_entered(text, untracked, staged, window, cx)
-            }
+            InputPurpose::StashMessage {
+                untracked,
+                staged,
+                then,
+            } => self.stash_message_entered(text, untracked, staged, then, window, cx),
             InputPurpose::TagName => self.tag_name_entered(text, window, cx),
             InputPurpose::TagMessage { name } => self.tag_message_entered(name, text, window, cx),
             InputPurpose::CherryPickHash => self.cherry_pick_entered(text, window, cx),

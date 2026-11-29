@@ -79,6 +79,9 @@ fn tracked_dialog(tracked: &[Resource]) -> (String, String) {
     }
 }
 
+/// What runs after a git command that a flow awaits.
+pub(crate) type AfterGit = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
+
 /// What a commit command does besides committing.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CommitMode {
@@ -385,7 +388,23 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.discard_resources_then(resources, None, window, cx)
+    }
+
+    /// [`discard_resources`](Self::discard_resources), then `then` once the files are
+    /// discarded, or at once when nothing is or the question is cancelled (`_cleanAll`
+    /// returns either way); not after a failed discard (its error ends the command).
+    fn discard_resources_then(
+        &mut self,
+        resources: Vec<Resource>,
+        then: Option<AfterGit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if resources.is_empty() {
+            if let Some(then) = then {
+                then(self, window, cx);
+            }
             return;
         }
         let (untracked, tracked): (Vec<Resource>, Vec<Resource>) =
@@ -435,10 +454,15 @@ impl Workbench {
                 Ok(0) if mixed => (tracked, Vec::new()),
                 Ok(0) => (tracked, untracked),
                 Ok(1) if mixed => (tracked, untracked),
-                _ => return,
+                _ => {
+                    if let Some(then) = then {
+                        update_workbench(&this, cx, |wb, window, cx| then(wb, window, cx)).await;
+                    }
+                    return;
+                }
             };
             update_workbench(&this, cx, |wb, window, cx| {
-                wb.discard_confirmed(tracked, untracked, window, cx)
+                wb.discard_confirmed(tracked, untracked, then, window, cx)
             })
             .await;
         })
@@ -449,6 +473,7 @@ impl Workbench {
         &mut self,
         tracked: Vec<Resource>,
         untracked: Vec<Resource>,
+        then: Option<AfterGit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -467,7 +492,9 @@ impl Workbench {
                     })
                     .collect();
                 if !failed.is_empty() {
-                    wb.delete_after_trash_failed(failed, window, cx);
+                    wb.delete_after_trash_failed(failed, then, window, cx);
+                } else if let Some(then) = then {
+                    then(wb, window, cx);
                 }
             },
             window,
@@ -479,6 +506,7 @@ impl Workbench {
     fn delete_after_trash_failed(
         &mut self,
         failed: Vec<Resource>,
+        then: Option<AfterGit>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -494,11 +522,18 @@ impl Workbench {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
-                return;
-            }
+            let confirmed = answer.await == Ok(0);
             update_workbench(&this, cx, |wb, window, cx| {
-                wb.run_git(move |r| r.clean(&failed), |_, _, _| {}, window, cx)
+                let then = move |wb: &mut Workbench, window: &mut Window, cx: &mut Context<_>| {
+                    if let Some(then) = then {
+                        then(wb, window, cx)
+                    }
+                };
+                if confirmed {
+                    wb.run_git(move |r| r.clean(&failed), then, window, cx)
+                } else {
+                    then(wb, window, cx)
+                }
             })
             .await;
         })
@@ -898,6 +933,17 @@ impl Workbench {
     pub fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let files = self.scm_group(GroupKind::WorkingTree);
         self.discard_resources(files, window, cx);
+    }
+
+    /// `cleanAll` as the checkout picker's Force Checkout awaits it: `then` follows.
+    pub(crate) fn discard_all_then(
+        &mut self,
+        then: AfterGit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = self.scm_group(GroupKind::WorkingTree);
+        self.discard_resources_then(files, Some(then), window, cx);
     }
 
     /// `git.openFile`: the file itself, not its changes.

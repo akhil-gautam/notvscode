@@ -406,26 +406,204 @@ fn the_branch_name_box_stays_open_when_focus_leaves(cx: &mut TestAppContext) {
     assert_eq!(text.as_deref(), Some("keep"), "ignoreFocusOut");
 }
 
+/// `main` and `feature` differ in `a.txt`'s first line; on `main`, `a.txt`'s last line is
+/// changed and not committed, and `new.txt` is untracked: `git checkout feature` refuses.
+fn dirty_checkout(h: &Harness, cx: &mut TestAppContext) {
+    init_repo(&h.dir);
+    h.file("a.txt", "1\n2\n3\n");
+    commit_all(&h.dir, "first");
+    git(&h.dir, &["checkout", "-q", "-b", "feature"]);
+    h.file("a.txt", "F\n2\n3\n");
+    commit_all(&h.dir, "feature change");
+    git(&h.dir, &["checkout", "-q", "main"]);
+    open_folder(h, cx, &h.dir);
+    h.file("a.txt", "1\n2\nL\n");
+    h.file("new.txt", "untracked\n");
+    run(h, cx, "git.refresh");
+    run(h, cx, "git.checkout");
+    cx.simulate_input(h.any, "feature");
+    cx.simulate_keystrokes(h.any, "enter");
+    cx.run_until_parked();
+    assert_eq!(head(h), "main");
+    // The checkout picker's own catch (GE 657285), not createCommand's table.
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Your local changes would be overwritten by checkout.".into())
+    );
+}
+
+fn until(h: &Harness, cx: &mut TestAppContext, what: &str, f: impl Fn(&Harness) -> bool) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if f(h) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("timed out: {what}");
+}
+
+fn read(h: &Harness, name: &str) -> String {
+    std::fs::read_to_string(h.dir.join(name)).unwrap_or_default()
+}
+
+fn stashes(h: &Harness) -> Vec<String> {
+    git(&h.dir, &["stash", "list"])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn quick_placeholder(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.quick
+                .as_ref()
+                .map(|q| q.picker.read(cx).placeholder(cx).to_string())
+        })
+        .unwrap()
+}
+
 #[gpui::test]
-fn a_refused_checkout_shows_the_bundles_modal(cx: &mut TestAppContext) {
+fn stash_and_checkout_stashes_with_untracked_files_and_keeps_the_stash(cx: &mut TestAppContext) {
     let h = setup(cx);
-    repo(&h, cx);
-    git(&h.dir, &["checkout", "-q", "feature"]);
+    dirty_checkout(&h, cx);
+    cx.simulate_prompt_answer("Stash & Checkout");
+    cx.run_until_parked();
+    // `_stash(repository, true)`: the stash message box first.
+    assert_eq!(quick_placeholder(&h, cx).as_deref(), Some("Stash message"));
+    cx.simulate_input(h.any, "before feature");
+    cx.simulate_keystrokes(h.any, "enter");
+    until(&h, cx, "the checkout", |h| head(h) == "feature");
+    // No pop: the changes stay in the stash, untracked file included (`stash push -u`).
+    let list = stashes(&h);
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert!(list[0].ends_with("before feature"), "{list:?}");
+    assert_eq!(read(&h, "a.txt"), "F\n2\n3\n");
+    assert!(!h.dir.join("new.txt").exists());
+    assert!(cx.pending_prompt().is_none());
+}
+
+#[gpui::test]
+fn escape_in_the_stash_message_box_checks_nothing_out(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    dirty_checkout(&h, cx);
+    cx.simulate_prompt_answer("Migrate Changes");
+    cx.run_until_parked();
+    assert_eq!(quick_placeholder(&h, cx).as_deref(), Some("Stash message"));
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert_eq!(head(&h), "main");
+    assert!(stashes(&h).is_empty());
+    assert_eq!(read(&h, "a.txt"), "1\n2\nL\n");
+}
+
+#[gpui::test]
+fn migrate_changes_stashes_checks_out_and_pops_the_stash(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    dirty_checkout(&h, cx);
+    cx.simulate_prompt_answer("Migrate Changes");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "enter");
+    until(&h, cx, "the checkout and the pop", |h| {
+        head(h) == "feature" && h.dir.join("new.txt").exists()
+    });
+    until(&h, cx, "the stash dropped", |h| stashes(h).is_empty());
+    // `stashPopLatest`: the change merges into feature's version of the file.
+    assert_eq!(read(&h, "a.txt"), "F\n2\nL\n");
+    assert_eq!(read(&h, "new.txt"), "untracked\n");
+}
+
+#[gpui::test]
+fn a_migrated_change_that_conflicts_is_left_in_the_stash_with_a_warning(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    git(&h.dir, &["checkout", "-q", "-b", "feature"]);
     h.file("a.txt", "on feature\n");
     commit_all(&h.dir, "feature change");
     git(&h.dir, &["checkout", "-q", "main"]);
+    open_folder(&h, cx, &h.dir);
     h.file("a.txt", "uncommitted\n");
     run(&h, cx, "git.refresh");
     run(&h, cx, "git.checkout");
     cx.simulate_input(h.any, "feature");
     cx.simulate_keystrokes(h.any, "enter");
     cx.run_until_parked();
-    assert_eq!(head(&h), "main");
-    // FW-1: VS Code's createCommand table, a modal with the log and the command's output.
+    cx.simulate_prompt_answer("Migrate Changes");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(h.any, "enter");
+    until(&h, cx, "the conflicted pop", |h| {
+        read(h, "a.txt").contains("<<<<<<<")
+    });
+    assert_eq!(head(&h), "feature");
+    // `git stash pop` keeps a stash it could not apply cleanly; StashConflict's warning.
+    assert_eq!(stashes(&h).len(), 1);
+    let warned = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.notifications().items().iter().any(|n| {
+                    n.raw_message()
+                        .starts_with("There are merge conflicts while applying the stash.")
+                })
+            })
+            .unwrap()
+    };
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if warned(&h, cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("timed out: the warning");
+}
+
+#[gpui::test]
+fn force_checkout_discards_the_changes_then_checks_out(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    dirty_checkout(&h, cx);
+    cx.simulate_prompt_answer("Force Checkout");
+    cx.run_until_parked();
+    // `cleanAll`: the working tree group (tracked and untracked, `git.untrackedChanges`
+    // mixed) through the discard question.
+    let (question, _) = cx.pending_prompt().expect("the discard question");
+    assert!(question.ends_with("Are you sure you want to discard changes in 'a.txt'?\n\nThis is IRREVERSIBLE!\nYour current working set will be FOREVER LOST if you proceed."), "{question}");
+    // Only the tracked file: the untracked one would go to the user's Trash.
+    cx.simulate_prompt_answer("Discard 1 Tracked File");
+    until(&h, cx, "the checkout", |h| head(h) == "feature");
+    assert_eq!(read(&h, "a.txt"), "F\n2\n3\n");
+    assert_eq!(read(&h, "new.txt"), "untracked\n");
+    assert!(stashes(&h).is_empty());
+}
+
+#[gpui::test]
+fn force_checkout_with_the_discard_cancelled_retries_and_shows_the_git_error(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx);
+    dirty_checkout(&h, cx);
+    cx.simulate_prompt_answer("Force Checkout");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    // `cleanAll` returns either way and `m.run` runs again; its refusal is not caught a
+    // second time, so createCommand's table shows it (GE 697671).
+    let mut prompt = None;
+    for _ in 0..200 {
+        cx.run_until_parked();
+        prompt = cx.pending_prompt().map(|p| p.0);
+        if prompt.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     assert_eq!(
-        cx.pending_prompt().map(|p| p.0),
+        prompt,
         Some("Please clean your repository working tree before checkout.".into())
     );
+    assert_eq!(head(&h), "main");
     cx.simulate_prompt_answer("Show Command Output");
     cx.run_until_parked();
     let text = h
