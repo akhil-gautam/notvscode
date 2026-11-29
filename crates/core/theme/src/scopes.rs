@@ -62,10 +62,18 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     ("constant.character", &["constant.character.entity"]),
     // CSS `from` / `to` in @keyframes: `entity.other.keyframe-offset.css`.
     ("selector.keyframe", &["entity.other.keyframe-offset.css"]),
+    // Shell options (`-n`, `--all`): `constant.other.option`.
+    ("constant.option", &["constant.other.option"]),
+    // Shell commands that are not builtins: `entity.name.command.shell` inside
+    // `entity.name.function.call.shell` (orange in Dark 2026, a function in Dark Modern).
+    (
+        "function.command",
+        &["entity.name.command", "entity.name.function.call"],
+    ),
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
-pub const CAPTURE_COUNT: usize = 47;
+pub const CAPTURE_COUNT: usize = 49;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {

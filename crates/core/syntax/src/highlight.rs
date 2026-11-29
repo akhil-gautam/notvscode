@@ -48,6 +48,8 @@ pub const HIGHLIGHT_NAMES: &[&str] = &[
     "property.name",
     "constant.character",
     "selector.keyframe",
+    "constant.option",
+    "function.command",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

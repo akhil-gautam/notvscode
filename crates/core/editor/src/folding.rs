@@ -564,7 +564,36 @@ pub const FOLD_LANGUAGES: &[FoldLanguage] = &[
         )),
         block_comment_start: Some("/*"),
     },
+    // extensions/yaml/language-configuration.json, also the `dockercompose` language's.
+    yaml("yaml"),
+    yaml("dockercompose"),
+    // extensions/shellscript/language-configuration.json
+    FoldLanguage {
+        id: "shellscript",
+        off_side: false,
+        markers: Some((r"^\s*#\s*#?region\b.*", r"^\s*#\s*#?endregion\b.*")),
+        block_comment_start: None,
+    },
+    // extensions/xml/xml.language-configuration.json
+    FoldLanguage {
+        id: "xml",
+        off_side: false,
+        markers: Some((
+            r"^\s*<!--\s*#region\b.*-->",
+            r"^\s*<!--\s*#endregion\b.*-->",
+        )),
+        block_comment_start: Some("<!--"),
+    },
 ];
+
+const fn yaml(id: &'static str) -> FoldLanguage {
+    FoldLanguage {
+        id,
+        off_side: true,
+        markers: Some((r"^\s*#\s*region\b", r"^\s*#\s*endregion\b")),
+        block_comment_start: None,
+    }
+}
 
 /// TOML, plain text and anything unlisted.
 pub const NO_FOLD_LANGUAGE: FoldLanguage = FoldLanguage {

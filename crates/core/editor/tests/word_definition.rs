@@ -89,3 +89,15 @@ fn html_words_keep_hyphens_hashes_and_percent() {
     assert_eq!(word("x &amp; #id 50%", 10, "html"), Some("#id"));
     assert_eq!(word("x &amp; #id 50%", 13, "html"), Some("50%"));
 }
+
+/// Checked against VS Code 1.143.0's `getWordAtText` (scratch/7a2-c1/wordcheck.js).
+#[test]
+fn xml_words_keep_hyphens_and_stop_at_colons() {
+    assert_eq!(word("<my-tag a:b=\"x_y\">", 3, "xml"), Some("my-tag"));
+    assert_eq!(word("<my-tag a:b=\"x_y\">", 8, "xml"), Some("a"));
+    assert_eq!(word("<my-tag a:b=\"x_y\">", 10, "xml"), Some("b"));
+    assert_eq!(word("<my-tag a:b=\"x_y\">", 14, "xml"), Some("x_y"));
+    assert_eq!(word("v -1.5e3 #id", 4, "xml"), Some("-1.5e3"));
+    assert_eq!(word("v -1.5e3 #id", 11, "xml"), Some("id"));
+    assert_eq!(word("50%", 1, "xml"), Some("50"));
+}

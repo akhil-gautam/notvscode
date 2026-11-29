@@ -65,7 +65,7 @@ fn variables_colour_like_vs_code_readwrite_identifiers() {
 
 #[test]
 fn every_capture_has_scopes_and_unknown_is_empty() {
-    assert_eq!(known_captures().count(), 47);
+    assert_eq!(known_captures().count(), 49);
     for c in known_captures() {
         assert!(!scopes_for_capture(c).is_empty(), "{c}");
     }

@@ -26,6 +26,13 @@ pub struct LanguageConfig {
     /// compiles [`reverse_patterns`] of the query instead. Extra patterns for such a language
     /// are APPENDED to the crate query (they become first once reversed).
     pub last_pattern_wins: bool,
+    /// `filenamePatterns`: globs (`*`, `?`) over the file name, matched ignoring case. A
+    /// matching pattern beats any extension; the longest matching pattern wins.
+    pub filename_patterns: &'static [&'static str],
+    /// `firstLine`, as a `regex` pattern: tried on the first line (without a BOM) when the
+    /// file name matched no language. VS Code anchors it with `^` when it does not start
+    /// with one (so only the first alternative of `a|b` is anchored).
+    pub first_line: Option<&'static str>,
 }
 
 /// A compiled highlights query and the vocabulary id of each of its captures.
@@ -38,6 +45,8 @@ pub struct HighlightQuery {
 pub struct Language {
     pub config: LanguageConfig,
     query: OnceLock<Result<HighlightQuery, String>>,
+    /// `config.first_line`, compiled the first time a first line is tested.
+    first_line: OnceLock<Option<regex::Regex>>,
 }
 
 impl Language {
@@ -45,7 +54,24 @@ impl Language {
         Self {
             config,
             query: OnceLock::new(),
+            first_line: OnceLock::new(),
         }
+    }
+
+    /// Whether the language's `firstLine` pattern matches `line`.
+    fn matches_first_line(&self, line: &str) -> bool {
+        self.first_line
+            .get_or_init(|| {
+                let source = self.config.first_line?;
+                let anchored = if source.starts_with('^') {
+                    source.to_string()
+                } else {
+                    format!("^{source}")
+                };
+                regex::Regex::new(&anchored).ok()
+            })
+            .as_ref()
+            .is_some_and(|re| re.is_match(line))
     }
 
     pub fn ts_language(&self) -> tree_sitter::Language {
@@ -106,6 +132,8 @@ pub struct LanguageRegistry {
     by_extension: HashMap<String, usize>,
     /// Each file name as given and ASCII-lowercased (VS Code compares names ignoring case).
     by_filename: HashMap<String, usize>,
+    /// Lowercased `filenamePatterns`, in registration order.
+    patterns: Vec<(String, usize)>,
 }
 
 impl LanguageRegistry {
@@ -113,7 +141,8 @@ impl LanguageRegistry {
         Self::default()
     }
 
-    /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML, HTML, CSS.
+    /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML, HTML, CSS, YAML,
+    /// Compose, Shell Script, XML.
     pub fn builtin() -> Self {
         let mut reg = Self::new();
         for config in crate::language::builtin_configs() {
@@ -133,6 +162,9 @@ impl LanguageRegistry {
                 .entry(name.to_ascii_lowercase())
                 .or_insert(ix);
         }
+        for pattern in config.filename_patterns {
+            self.patterns.push((pattern.to_ascii_lowercase(), ix));
+        }
         self.languages.push(Arc::new(Language::new(config)));
     }
 
@@ -145,8 +177,21 @@ impl LanguageRegistry {
     }
 
     /// The language a first line names: a `#!` interpreter line (`python`, `node`, `deno`,
-    /// `bun`, `ts-node`, `tsx`). `None` when it names none of ours.
+    /// `bun`, `ts-node`, `tsx`), else the bundle's `firstLine` patterns (shell scripts, YAML
+    /// `#cloud-config`, XML and SVG, Ruby), the latest registered first as VS Code tries them
+    /// (WB `ULr`). A leading BOM is ignored. `None` when it names none of ours.
     pub fn for_first_line(&self, line: &str) -> Option<Arc<Language>> {
+        let line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        self.for_shebang(line).or_else(|| {
+            self.languages
+                .iter()
+                .rev()
+                .find(|l| !line.is_empty() && l.matches_first_line(line))
+                .cloned()
+        })
+    }
+
+    fn for_shebang(&self, line: &str) -> Option<Arc<Language>> {
         let rest = line.strip_prefix("#!")?.trim();
         let mut words = rest.split_whitespace();
         let mut program = words.next()?.rsplit('/').next()?;
@@ -174,6 +219,7 @@ impl LanguageRegistry {
             .by_filename
             .get(name)
             .or_else(|| self.by_filename.get(&lower))
+            .or_else(|| self.by_pattern(&lower))
             .or_else(|| {
                 lower
                     .match_indices('.')
@@ -181,6 +227,46 @@ impl LanguageRegistry {
             })?;
         Some(self.languages[*ix].clone())
     }
+}
+
+impl LanguageRegistry {
+    /// The longest `filenamePatterns` glob that matches `lower` (a lowercased file name);
+    /// for equal lengths the one registered last, as VS Code walks its associations from
+    /// the last (WB `rgn`).
+    fn by_pattern(&self, lower: &str) -> Option<&usize> {
+        let mut best: Option<&(String, usize)> = None;
+        for entry in self.patterns.iter().rev() {
+            if best.is_none_or(|b| entry.0.len() > b.0.len()) && glob_match(&entry.0, lower) {
+                best = Some(entry);
+            }
+        }
+        best.map(|(_, ix)| ix)
+    }
+}
+
+/// `*` (any run) and `?` (one char) over a file name; no path separators are involved.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = name.chars().collect();
+    // Wildcard match with one backtrack point (no exponential blow-up on `*a*a*a`).
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if let Some((sp, st)) = star {
+            pi = sp + 1;
+            ti = st + 1;
+            star = Some((sp, st + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
 }
 
 /// Reverses the order of the top-level patterns of a tree-sitter query, so that a query
@@ -332,6 +418,75 @@ const CSS_EXTRA: &str = r##"(tag_name) @selector.tag
 ["@media" "@import" "@charset" "@namespace" "@supports" "@keyframes" (at_keyword)] @keyword.control
 "##;
 
+/// VS Code's YAML grammar scopes every mapping key `entity.name.tag.yaml`; the crate gives a
+/// plain key both `string` and `property`. Anchors and aliases: `&`/`*` are
+/// `punctuation.definition.anchor/alias` (keyword.control colour), their names
+/// `variable.other.anchor/alias`. A block scalar's `|`/`>` is `keyword.control.flow`.
+const YAML_EXTRA: &str = r#"(block_mapping_pair key: (flow_node (plain_scalar (string_scalar) @tag)))
+(block_mapping_pair key: (flow_node [(double_quote_scalar) (single_quote_scalar)] @tag))
+(flow_pair key: (flow_node (plain_scalar (string_scalar) @tag)))
+(flow_pair key: (flow_node [(double_quote_scalar) (single_quote_scalar)] @tag))
+(block_scalar ["|" ">"] @keyword.control)
+(anchor "&" @keyword.control)
+(alias "*" @keyword.control)
+[(anchor_name) (alias_name)] @variable
+"#;
+/// VS Code's shell grammar: control words `keyword.control`; `export`/`declare`/`local`/
+/// `readonly`/`typeset` `storage.modifier`; builtins `support.function.builtin`; other
+/// commands `entity.name.command` (inside `entity.name.function.call`); options
+/// `constant.other.option`; bare arguments `string.unquoted`; case patterns `string.regexp`;
+/// positional parameters `variable.parameter.positional`; other variables and a bare `$` a
+/// variable; `${`/`}` punctuation.
+const SHELL_EXTRA: &str = r#"["if" "then" "else" "elif" "fi" "for" "in" "do" "done" "while" "until" "case" "esac" "select"] @keyword.control
+["export" "declare" "local" "readonly" "typeset"] @keyword.storage.modifier
+"unset" @function.builtin
+((command_name) @keyword.control
+ (#any-of? @keyword.control "break" "continue" "return"))
+((command_name) @function.builtin
+ (#any-of? @function.builtin "unfunction" "autoload" "unsetopt" "bindkey" "builtin" "getopts" "command" "declare" "unalias" "history" "unlimit" "typeset" "suspend" "source" "printf" "unhash" "disown" "ulimit" "which" "alias" "false" "print" "shift" "times" "umask" "unset" "read" "type" "exec" "eval" "wait" "echo" "dirs" "jobs" "kill" "hash" "stat" "exit" "test" "trap" "true" "let" "set" "pwd" "cd" "fg" "bg" "fc" ":" "."))
+(command_name) @function.command
+((simple_expansion "$" @variable.parameter . (variable_name) @_positional)
+ (#match? @_positional "^[0-9]$"))
+((simple_expansion (variable_name) @variable.parameter)
+ (#match? @variable.parameter "^[0-9]$"))
+(simple_expansion "$" @variable)
+(variable_name) @variable
+(expansion ["${" "}"] @punctuation)
+(test_operator) @operator
+(variable_assignment "=" @operator)
+((command argument: (word) @constant.option)
+ (#match? @constant.option "^-"))
+(command argument: (word) @string)
+(for_statement [(word) (number)] @string)
+(file_redirect destination: (word) @string)
+(case_item value: (_) @string.special)
+(case_item ")" @operator)
+(number) @number
+"#;
+/// VS Code's XML grammar: tag delimiters `punctuation.definition.tag`; the declaration's
+/// `xml` a tag and its pseudo-attributes attributes; attribute values and CDATA strings
+/// with their delimiters; `=` uncoloured; references `constant.character.entity`.
+const XML_EXTRA: &str = r#"["<" ">" "</" "/>" "<?" "?>"] @punctuation.tag
+(XMLDecl "xml" @tag)
+(XMLDecl ["version" "encoding" "standalone"] @attribute)
+(XMLDecl ["\"" "'"] @string)
+(XMLDecl "=" @punctuation)
+(VersionNum) @string
+(EncName) @string
+(Attribute "=" @punctuation)
+(AttValue) @string
+(AttValue ["\"" "'"] @string)
+(Attribute (Name) @attribute)
+(STag (Name) @tag)
+(ETag (Name) @tag)
+(EmptyElemTag (Name) @tag)
+[(EntityRef) (CharRef)] @constant.character
+(CDSect) @string
+(CDSect (CDStart) @string)
+(CDStart ["<![" "CDATA" "["] @string)
+(CDSect "]]>" @string)
+"#;
+
 fn rust_highlights() -> String {
     format!("{RUST_EXTRA}{}", tree_sitter_rust::HIGHLIGHTS_QUERY)
 }
@@ -378,6 +533,16 @@ fn css_highlights() -> String {
     format!("{CSS_EXTRA}{}", tree_sitter_css::HIGHLIGHTS_QUERY)
 }
 
+fn yaml_highlights() -> String {
+    format!("{YAML_EXTRA}{}", tree_sitter_yaml::HIGHLIGHTS_QUERY)
+}
+fn shell_highlights() -> String {
+    format!("{SHELL_EXTRA}{}", tree_sitter_bash::HIGHLIGHT_QUERY)
+}
+fn xml_highlights() -> String {
+    format!("{XML_EXTRA}{}", tree_sitter_xml::XML_HIGHLIGHT_QUERY)
+}
+
 fn builtin_configs() -> Vec<LanguageConfig> {
     vec![
         LanguageConfig {
@@ -390,6 +555,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: rust_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "typescript",
@@ -401,6 +568,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: typescript_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "typescriptreact",
@@ -412,6 +581,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: tsx_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "javascript",
@@ -423,6 +594,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: javascript_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "javascriptreact",
@@ -434,6 +607,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: javascript_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "json",
@@ -445,6 +620,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: json_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "markdown",
@@ -456,6 +633,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: markdown_highlights,
             block_comment: Some(("<!--", "-->")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "python",
@@ -467,6 +646,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: python_highlights,
             block_comment: Some(("\"\"\"", "\"\"\"")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         LanguageConfig {
             id: "toml",
@@ -478,6 +659,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: toml_highlights,
             block_comment: None,
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         // extensions/html/package.json, language-configuration.json
         LanguageConfig {
@@ -493,6 +676,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: html_highlights,
             block_comment: Some(("<!--", "-->")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
         },
         // extensions/css/package.json, language-configuration.json
         LanguageConfig {
@@ -505,6 +690,190 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             highlights: css_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: None,
+        },
+        // extensions/yaml/package.json, language-configuration.json
+        LanguageConfig {
+            id: "yaml",
+            name: "YAML",
+            extensions: &[
+                "yaml",
+                "yml",
+                "eyaml",
+                "eyml",
+                "cff",
+                "yaml-tmlanguage",
+                "yaml-tmpreferences",
+                "yaml-tmtheme",
+                "winget",
+            ],
+            filenames: &[],
+            line_comment: Some("#"),
+            grammar: || tree_sitter_yaml::LANGUAGE.into(),
+            highlights: yaml_highlights,
+            block_comment: None,
+            last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: Some("^#cloud-config"),
+        },
+        // extensions/yaml/package.json: the same grammar and configuration as YAML.
+        LanguageConfig {
+            id: "dockercompose",
+            name: "Compose",
+            extensions: &[],
+            filenames: &[],
+            line_comment: Some("#"),
+            grammar: || tree_sitter_yaml::LANGUAGE.into(),
+            highlights: yaml_highlights,
+            block_comment: None,
+            last_pattern_wins: false,
+            filename_patterns: &[
+                "compose.yml",
+                "compose.yaml",
+                "compose.*.yml",
+                "compose.*.yaml",
+                "*docker*compose*.yml",
+                "*docker*compose*.yaml",
+            ],
+            first_line: None,
+        },
+        // extensions/shellscript/package.json, language-configuration.json (`.Xsession` is
+        // `.xsession` ignoring case).
+        LanguageConfig {
+            id: "shellscript",
+            name: "Shell Script",
+            extensions: &[
+                "sh",
+                "bash",
+                "bashrc",
+                "bash_aliases",
+                "bash_profile",
+                "bash_login",
+                "ebuild",
+                "eclass",
+                "profile",
+                "bash_logout",
+                "xprofile",
+                "xsession",
+                "xsessionrc",
+                "zsh",
+                "zshrc",
+                "zprofile",
+                "zlogin",
+                "zlogout",
+                "zshenv",
+                "zsh-theme",
+                "fish",
+                "ksh",
+                "csh",
+                "cshrc",
+                "tcshrc",
+                "yashrc",
+                "yash_profile",
+            ],
+            filenames: &[
+                "APKBUILD",
+                "PKGBUILD",
+                ".envrc",
+                ".hushlogin",
+                "zshrc",
+                "zshenv",
+                "zlogin",
+                "zprofile",
+                "zlogout",
+                "bashrc_Apple_Terminal",
+                "zshrc_Apple_Terminal",
+            ],
+            line_comment: Some("#"),
+            grammar: || tree_sitter_bash::LANGUAGE.into(),
+            highlights: shell_highlights,
+            block_comment: None,
+            last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: Some(
+                r"^#!.*\b(bash|fish|zsh|sh|ksh|dtksh|pdksh|mksh|ash|dash|yash|sh|csh|jcsh|tcsh|itcsh).*|^#\s*-\*-[^*]*mode:\s*shell-script[^*]*-\*-",
+            ),
+        },
+        // extensions/xml/package.json, xml.language-configuration.json (`xsl` is a separate
+        // language, not added). firstLine `(\<\?xml.*)|(\<svg)|(\<\!doctype\s+svg)` with
+        // its JS escapes written for `regex`; VS Code prefixes `^`.
+        LanguageConfig {
+            id: "xml",
+            name: "XML",
+            extensions: &[
+                "xml",
+                "xsd",
+                "ascx",
+                "atom",
+                "axml",
+                "axaml",
+                "bpmn",
+                "cpt",
+                "csl",
+                "csproj",
+                "csproj.user",
+                "dita",
+                "ditamap",
+                "dtd",
+                "ent",
+                "mod",
+                "dtml",
+                "fsproj",
+                "fxml",
+                "iml",
+                "isml",
+                "jmx",
+                "launch",
+                "menu",
+                "mxml",
+                "nuspec",
+                "opml",
+                "owl",
+                "proj",
+                "props",
+                "pt",
+                "publishsettings",
+                "pubxml",
+                "pubxml.user",
+                "rbxlx",
+                "rbxmx",
+                "rdf",
+                "rng",
+                "rss",
+                "shproj",
+                "slnx",
+                "storyboard",
+                "svg",
+                "targets",
+                "tld",
+                "tmx",
+                "vbproj",
+                "vbproj.user",
+                "vcxproj",
+                "vcxproj.filters",
+                "wixproj",
+                "wsdl",
+                "wxi",
+                "wxl",
+                "wxs",
+                "xaml",
+                "xbl",
+                "xib",
+                "xlf",
+                "xliff",
+                "xpdl",
+                "xul",
+                "xoml",
+            ],
+            filenames: &[],
+            line_comment: None,
+            grammar: || tree_sitter_xml::LANGUAGE_XML.into(),
+            highlights: xml_highlights,
+            block_comment: Some(("<!--", "-->")),
+            last_pattern_wins: false,
+            filename_patterns: &[],
+            first_line: Some(r"(<\?xml.*)|(<svg)|(<!doctype\s+svg)"),
         },
     ]
 }

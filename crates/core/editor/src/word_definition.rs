@@ -36,7 +36,7 @@ const fn def(ids: &'static [&'static str], source: &'static str) -> WordDef {
 }
 
 /// `wordPattern` of the bundle's language configurations, verbatim (JS syntax).
-static WORD_DEFS: [WordDef; 5] = [
+static WORD_DEFS: [WordDef; 6] = [
     def(&[], DEFAULT_WORD_PATTERN),
     // extensions/typescript-basics/language-configuration.json and
     // extensions/javascript/javascript-language-configuration.json (`$` and `#` are word
@@ -65,6 +65,11 @@ static WORD_DEFS: [WordDef; 5] = [
     def(
         &["css"],
         r"(#?-?\d*\.\d\w*%?)|(::?[\w-]*(?=[^,{;]*[,{]))|(([@#.!])?[\w-?]+%?|[@#!.])",
+    ),
+    // extensions/xml/xml.language-configuration.json: `-` and `_` are word chars, `:` is not.
+    def(
+        &["xml"],
+        r#"(-?\d*\.\d\w*)|([^\`\~\!\@\#\$\%\^\&\*\(\)\=\+\[\{\]\}\\\|\;\:\'\"\,\.\<\>\/\?\s]+)"#,
     ),
 ];
 

@@ -14,7 +14,9 @@ fn capture_names_map_by_longest_prefix() {
     assert_eq!(id("_private"), None);
     assert_eq!(id("spell"), None);
     assert_eq!(HighlightId(9999).name(), "");
-    assert_eq!(HIGHLIGHT_NAMES.len(), 47);
+    assert_eq!(HIGHLIGHT_NAMES.len(), 49);
+    assert_eq!(id("constant.option"), Some("constant.option"));
+    assert_eq!(id("function.command"), Some("function.command"));
     assert_eq!(id("selector.keyframe"), Some("selector.keyframe"));
     assert_eq!(id("property.name"), Some("property.name"));
     assert_eq!(id("constant.character"), Some("constant.character"));
@@ -41,6 +43,8 @@ fn config(
         highlights: String::new,
         block_comment: None,
         last_pattern_wins: false,
+        filename_patterns: &[],
+        first_line: None,
     }
 }
 
@@ -145,6 +149,44 @@ fn a_shebang_names_the_language() {
     assert_eq!(id("#!/usr/bin/python"), Some("python"));
     assert_eq!(id("#!/usr/bin/env -S node --flag"), Some("javascript"));
     assert_eq!(id("#! /usr/local/bin/node"), Some("javascript"));
-    assert_eq!(id("#!/bin/sh"), None);
     assert_eq!(id("print('#!/usr/bin/env python')"), None);
+}
+
+/// The bundle's `firstLine` regexes (VS Code 1.143.0: extensions/shellscript, yaml and xml
+/// package.json), tried when the path names no language; the latest registered first, after
+/// the BOM is stripped, with `^` prefixed when missing.
+#[test]
+fn bundle_first_lines_name_shell_yaml_and_xml() {
+    let reg = nv_syntax::LanguageRegistry::builtin();
+    let id = |line: &str| reg.for_first_line(line).map(|l| l.config.id);
+    for line in [
+        "#!/bin/sh",
+        "#!/bin/bash -e",
+        "#!/usr/bin/env zsh",
+        "#!/usr/bin/env fish",
+        "# -*- mode: shell-script -*-",
+        "\u{feff}#!/bin/dash",
+    ] {
+        assert_eq!(id(line), Some("shellscript"), "{line:?}");
+    }
+    assert_eq!(id("#cloud-config"), Some("yaml"));
+    assert_eq!(id("#cloud-config-archive"), Some("yaml"), "a prefix match");
+    assert_eq!(id(" #cloud-config"), None, "anchored at the start");
+    for line in [
+        "<?xml version=\"1.0\"?>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">",
+        "<!doctype svg PUBLIC",
+        "\u{feff}<?xml version=\"1.0\"?>",
+    ] {
+        assert_eq!(id(line), Some("xml"), "{line:?}");
+    }
+    assert_eq!(id("<html>"), None);
+    // `new RegExp` without flags: case-sensitive.
+    assert_eq!(id("<!DOCTYPE svg PUBLIC"), None);
+    // VS Code prefixes `^` to the whole source, which anchors only the first alternative.
+    assert_eq!(id("<html><svg>"), Some("xml"));
+    // The shebang word parser still names python and node first.
+    assert_eq!(id("#!/usr/bin/env python3"), Some("python"));
+    assert_eq!(id("#!/bin/bash"), Some("shellscript"));
+    assert_eq!(id("plain text"), None);
 }

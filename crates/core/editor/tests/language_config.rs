@@ -84,6 +84,10 @@ fn every_fold_marker_compiles_and_matches_a_region_comment() {
     let samples = [
         ("html", "<!-- #region a -->", "<!-- #endregion -->"),
         ("css", "/* #region a */", "/* #endregion */"),
+        ("yaml", "# region a", "  #endregion"),
+        ("dockercompose", "#region", "# endregion"),
+        ("shellscript", "##region a", "# #endregion"),
+        ("xml", "  <!-- #region a -->", "<!-- #endregion -->"),
     ];
     for row in FOLD_LANGUAGES {
         let Some((start, end)) = row.markers else {
@@ -96,4 +100,77 @@ fn every_fold_marker_compiles_and_matches_a_region_comment() {
             assert!(re.captures(e).is_some_and(|c| c.get(1).is_none()), "{e}");
         }
     }
+}
+
+#[test]
+fn yaml_config_is_off_side_with_plain_pairs() {
+    for id in ["yaml", "dockercompose"] {
+        let c = bracket_config(id);
+        assert!(c.off_side, "{id}");
+        assert_eq!(c.auto_closing_pairs.len(), 5, "{id}");
+        for p in c.auto_closing_pairs {
+            assert!(!p.not_in_string && !p.not_in_comment, "{id} {p:?}");
+        }
+        assert_eq!(c.surround_close('\''), Some('\''));
+        assert_eq!(c.surround_close('<'), None);
+        assert_eq!(c.brackets, &[("{", "}"), ("[", "]"), ("(", ")")]);
+        assert_eq!(c.colorized, None);
+    }
+}
+
+#[test]
+fn shell_quotes_do_not_auto_close_inside_strings() {
+    let c = bracket_config("shellscript");
+    for q in ["\"", "'", "`"] {
+        let p = pair("shellscript", q);
+        assert_eq!(p.close, q);
+        assert!(p.not_in_string && !p.not_in_comment, "{p:?}");
+    }
+    assert!(!pair("shellscript", "{").not_in_string);
+    assert_eq!(c.surround_close('`'), Some('`'));
+    assert!(!c.off_side);
+}
+
+#[test]
+fn xml_config_matches_the_bundle() {
+    let c = bracket_config("xml");
+    assert_eq!(c.colorized, Some(&[][..]));
+    assert_eq!(c.angle_parents, &["STag"]);
+    assert_eq!(c.surround_close('<'), Some('>'));
+    let comment = pair("xml", "<!--");
+    assert_eq!(comment.close, "-->");
+    assert!(comment.not_in_string && comment.not_in_comment);
+    assert!(pair("xml", "\"").not_in_string && !pair("xml", "\"").not_in_comment);
+    assert!(!pair("xml", "[").not_in_string, "`[` auto-closes plainly");
+    assert_eq!(
+        c.brackets,
+        &[("<!--", "-->"), ("<", ">"), ("{", "}"), ("(", ")")]
+    );
+}
+
+#[test]
+fn yaml_shell_and_xml_fold_rows_match_the_bundle() {
+    for id in ["yaml", "dockercompose"] {
+        assert_fold_row(
+            id,
+            true,
+            Some((r"^\s*#\s*region\b", r"^\s*#\s*endregion\b")),
+            None,
+        );
+    }
+    assert_fold_row(
+        "shellscript",
+        false,
+        Some((r"^\s*#\s*#?region\b.*", r"^\s*#\s*#?endregion\b.*")),
+        None,
+    );
+    assert_fold_row(
+        "xml",
+        false,
+        Some((
+            r"^\s*<!--\s*#region\b.*-->",
+            r"^\s*<!--\s*#endregion\b.*-->",
+        )),
+        Some("<!--"),
+    );
 }
