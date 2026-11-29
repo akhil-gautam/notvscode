@@ -103,6 +103,14 @@ pub struct Terminals {
     path_var: Option<String>,
 }
 
+/// `command` and its `args` as one line, as a tool card shows it.
+fn display_command(command: &str, args: &[String]) -> String {
+    std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn not_found(id: &TerminalId) -> RpcError {
     RpcError::new(-32002, format!("unknown terminal {}", id.0))
 }
@@ -158,6 +166,23 @@ impl Terminals {
         req: &CreateTerminalRequest,
         default_cwd: &Path,
     ) -> Result<TerminalId, RpcError> {
+        // The test fuse (P7-FU-1): while it is armed, a command that may start an agent CLI is
+        // refused before anything is spawned.
+        if let Some(why) = nv_agents::terminal_fuse::refused_terminal(
+            &req.command,
+            &req.args,
+            req.env.iter().map(|v| v.value.as_str()),
+        ) {
+            let message = format!(
+                "the test fuse refused the terminal command `{}`: {why} ({}=1)",
+                display_command(&req.command, &req.args),
+                nv_agents::NO_REAL_AGENTS_VAR
+            );
+            tracing::warn!("{message}");
+            // An internal error, as when the command cannot be started (ACP gives the -32000s
+            // their own meanings).
+            return Err(RpcError::internal(message));
+        }
         let mut cmd = if req.args.is_empty() {
             let mut c = Command::new("/bin/sh");
             c.arg("-c").arg(&req.command);
@@ -191,10 +216,7 @@ impl Terminals {
             .output_byte_limit
             .map(|l| l.min(usize::MAX as u64) as usize)
             .unwrap_or(DEFAULT_OUTPUT_LIMIT);
-        let command = std::iter::once(req.command.as_str())
-            .chain(req.args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let command = display_command(&req.command, &req.args);
         let readers: Vec<Box<dyn Read + Send>> = [
             child
                 .take_stdout()
