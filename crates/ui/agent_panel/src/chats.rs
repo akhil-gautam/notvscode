@@ -14,7 +14,8 @@ pub const MAX_FINISHED_CHATS: usize = 32;
 pub const TOO_MANY_CHATS: &str = "Too many chats are running (4). Stop one to start another.";
 
 /// A chat's state as VS Code's agent sessions list names it (`agentSessionsViewer`, function
-/// `uCi`: status 3 needs input, 2 in progress, 0 failed, the rest completed).
+/// `AMi` in 1.143.0, `uCi` in 1.141.0: status 3 needs input, 2 in progress, 0 failed, the rest
+/// completed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatStatus {
     InProgress,
@@ -24,12 +25,14 @@ pub enum ChatStatus {
 }
 
 impl ChatStatus {
-    /// nls `agentSessionInProgress` / `agentSessionNeedsInput` / `agentSessionCompleted` /
-    /// `agentSessionFailed` (1.141: 11216, 11218, 11214, 11215).
+    /// nls `agentSessionsViewer` `agentSessionInProgress` / `agentSessionNeedsInput` /
+    /// `agentSessionCompleted` / `agentSessionFailed`: 1.143.0 12230, 12232, 12228, 12229
+    /// (function `AMi`, WB 14444515); 1.141.0 11216, 11218, 11214, 11215. 1.143 renamed
+    /// status 3's text from "Needs Input" to "Needs Attention".
     pub fn label(self) -> &'static str {
         match self {
             ChatStatus::InProgress => "In Progress",
-            ChatStatus::NeedsInput => "Needs Input",
+            ChatStatus::NeedsInput => "Needs Attention",
             ChatStatus::Completed => "Completed",
             ChatStatus::Failed => "Failed",
         }

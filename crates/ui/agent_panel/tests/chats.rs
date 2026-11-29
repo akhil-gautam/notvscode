@@ -144,7 +144,7 @@ fn start_busy(h: &mut Harness, prompt: &str) -> String {
 #[gpui::test]
 fn status_labels_are_the_bundle_strings(_: &mut TestAppContext) {
     assert_eq!(ChatStatus::InProgress.label(), "In Progress");
-    assert_eq!(ChatStatus::NeedsInput.label(), "Needs Input");
+    assert_eq!(ChatStatus::NeedsInput.label(), "Needs Attention");
     assert_eq!(ChatStatus::Completed.label(), "Completed");
     assert_eq!(ChatStatus::Failed.label(), "Failed");
 }
