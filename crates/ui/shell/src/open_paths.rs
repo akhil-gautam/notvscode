@@ -196,22 +196,39 @@ pub fn serve_urls(urls: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     .detach();
 }
 
+/// RFC 3986 section 3.1: `scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
+fn is_valid_uri_scheme(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    matches!(bytes.next(), Some(b) if b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
 /// Reduces an unrecognized URL to `scheme://host[:port]` (or `scheme:` for opaque URIs) before
 /// logging, dropping userinfo, path, query string, and fragment so credentials, OAuth codes,
-/// or path-borne tokens never land in the log file (M-6, M-4).
+/// or path-borne tokens never land in the log file (M-6, M-4). Inputs without a valid RFC 3986
+/// scheme are logged as `"<unparseable>"` rather than echoed verbatim.
+///
+/// **Deliberate deviation from VS Code 1.143.0:** VS Code's `handleProtocolUrl` (`out/mainImpl.js`,
+/// offset 1173860) logs the full URI at `trace` (`this.logService.trace("app#handleProtocolUrl():",
+/// o.toString(!0), s)`). notvscode logs unrecognized URLs at `warn` (which reaches the log file at
+/// the default `info` level), so it deliberately logs less to avoid persisting secrets.
 pub fn sanitize_url_for_log(url: &str) -> String {
     let base = url.split(['?', '#']).next().unwrap_or(url);
-    if let Some((scheme, rest)) = base.split_once("://") {
+    if let Some((scheme, rest)) = base.split_once("://")
+        && is_valid_uri_scheme(scheme)
+    {
         let authority = rest.split('/').next().unwrap_or(rest);
         let host_port = authority
             .rsplit_once('@')
             .map_or(authority, |(_, host)| host);
         return format!("{scheme}://{host_port}");
     }
-    if let Some((scheme, _)) = base.split_once(':') {
+    if let Some((scheme, _)) = base.split_once(':')
+        && is_valid_uri_scheme(scheme)
+    {
         return format!("{scheme}:");
     }
-    base.to_string()
+    "<unparseable>".to_string()
 }
 
 /// The Dock or Finder asks the running app to open `urls`: through [`OpenOrigin::DockOrFinder`].

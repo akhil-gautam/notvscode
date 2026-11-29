@@ -674,6 +674,36 @@ fn unknown_protocol_url_log_strips_userinfo_path_query_and_fragment() {
         nv_shell::open_paths::sanitize_url_for_log("mailto:alice@example.com?subject=hi"),
         "mailto:"
     );
+    // M-4: validate RFC 3986 scheme before splitting on `://` or `:`, and never log a
+    // scheme-less or invalid-scheme input whole.
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("x:SECRET/a://b"),
+        "x:"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("secret-token-without-scheme"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log(""),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("://secret/path"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("123://secret/path"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("bad scheme:secret"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("vscode+insiders://my.ext/path?k=v"),
+        "vscode+insiders://my.ext"
+    );
 }
 
 #[test]
