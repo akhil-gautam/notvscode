@@ -22,6 +22,14 @@ const EDIT_COMMANDS: &[&str] = &[
     // 7A-2 Task 9
     "deleteWordPartLeft",
     "deleteWordPartRight",
+    // 7A-2 Task 10
+    "editor.action.joinLines",
+    "editor.action.sortLinesAscending",
+    "editor.action.sortLinesDescending",
+    "editor.action.reverseLines",
+    "editor.action.removeDuplicateLines",
+    "editor.action.duplicateSelection",
+    "editor.action.trimTrailingWhitespace",
 ];
 
 /// Commands that only move or extend selections.

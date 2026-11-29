@@ -106,6 +106,13 @@ const EXPECTED: &[&str] = &[
     "deleteWordPartRight",
     "cursorWordPartStartLeft",
     "cursorWordPartStartLeftSelect",
+    // 7A-2 Task 10
+    "editor.action.joinLines",
+    "editor.action.sortLinesAscending",
+    "editor.action.sortLinesDescending",
+    "editor.action.reverseLines",
+    "editor.action.removeDuplicateLines",
+    "editor.action.duplicateSelection",
 ];
 
 #[test]
@@ -133,6 +140,11 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     // Aliases (`registerCommandAlias`) have no binding of their own.
     "cursorWordPartStartLeft",
     "cursorWordPartStartLeftSelect",
+    "editor.action.sortLinesAscending",
+    "editor.action.sortLinesDescending",
+    "editor.action.reverseLines",
+    "editor.action.removeDuplicateLines",
+    "editor.action.duplicateSelection",
 ];
 
 #[test]

@@ -1,8 +1,8 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
-    Editor, EditorError, comments, editing, find, history, indentation_actions, line_keys, lines,
-    movement, multi, snippet_session, word_parts,
+    Editor, EditorError, comments, editing, find, history, indentation_actions, line_keys,
+    line_ops, lines, movement, multi, snippet_session, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -596,6 +596,43 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Cursor Word Part Left Select",
         Movement,
         word_parts::cursor_word_part_left_select,
+    ),
+    // 7A-2 Task 10 (Trim Trailing Whitespace is `indentation_actions::trim_trailing_whitespace`)
+    cmd(
+        "editor.action.joinLines",
+        "Join Lines",
+        Edit,
+        line_ops::join_lines,
+    ),
+    cmd(
+        "editor.action.sortLinesAscending",
+        "Sort Lines Ascending",
+        Edit,
+        line_ops::sort_lines_ascending,
+    ),
+    cmd(
+        "editor.action.sortLinesDescending",
+        "Sort Lines Descending",
+        Edit,
+        line_ops::sort_lines_descending,
+    ),
+    cmd(
+        "editor.action.reverseLines",
+        "Reverse lines",
+        Edit,
+        line_ops::reverse_lines,
+    ),
+    cmd(
+        "editor.action.removeDuplicateLines",
+        "Delete Duplicate Lines",
+        Edit,
+        line_ops::remove_duplicate_lines,
+    ),
+    cmd(
+        "editor.action.duplicateSelection",
+        "Duplicate Selection",
+        Edit,
+        line_ops::duplicate_selection,
     ),
 ];
 

@@ -89,8 +89,8 @@ pub(crate) fn drop_losers(ops: Vec<Op>) -> Option<(Vec<Op>, Vec<usize>)> {
 /// `TrackedRangeStickiness`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stick {
-    /// 0: a cursor's own markers (the commands that use `executeEdits` arrive with Task 10).
-    #[allow(dead_code)]
+    /// 0: a cursor's own markers (the selections an `executeEdits` without an end state
+    /// leaves to the model).
     AlwaysGrows,
     /// 1: `trackSelection` of a non-empty selection.
     NeverGrows,
@@ -232,18 +232,46 @@ impl Applied<'_> {
         self.starts[k]..self.starts[k] + self.kept[k].text.len()
     }
 
-    /// `trackSelection(sel)` read back with `getTrackedSelection`: the stickiness comes from
-    /// `sel` in the old text, the direction is kept.
+    /// `trackSelection(sel)` read back with `getTrackedSelection`.
     pub fn track_selection(&self, sel: &SelRange) -> SelRange {
-        let at_end = sel.head == self.old.line_range(self.old.byte_to_line(sel.head)).end;
-        let stick = selection_stick(sel.is_empty(), at_end);
-        let r = track(self.spans, sel.start(), sel.end(), stick);
-        if sel.is_reversed() {
-            SelRange::new(r.end, r.start)
-        } else {
-            SelRange::new(r.start, r.end)
-        }
+        track_selection(self.old, self.spans, sel)
     }
+}
+
+/// `trackSelection(sel)` through `spans` (as [`track`] takes them), read back with
+/// `getTrackedSelection`: the stickiness comes from `sel` in the `old` text, the direction is
+/// kept.
+pub(crate) fn track_selection(
+    old: &Rope,
+    spans: &[(Range<usize>, usize)],
+    sel: &SelRange,
+) -> SelRange {
+    let at_end = sel.head == old.line_range(old.byte_to_line(sel.head)).end;
+    let stick = selection_stick(sel.is_empty(), at_end);
+    track_with(spans, sel, stick)
+}
+
+/// `sel` through `spans` with the given stickiness, direction kept.
+pub(crate) fn track_with(
+    spans: &[(Range<usize>, usize)],
+    sel: &SelRange,
+    stick: Stick,
+) -> SelRange {
+    let r = track(spans, sel.start(), sel.end(), stick);
+    if sel.is_reversed() {
+        SelRange::new(r.end, r.start)
+    } else {
+        SelRange::new(r.start, r.end)
+    }
+}
+
+/// `executeEdits`' check (`Overlapping ranges are not allowed!`, WB `applyEdits`): sorted by
+/// start then end, a range starting before the previous one ends overlaps it. Touching ranges
+/// and inserts at one point do not.
+pub(crate) fn overlapping(ranges: &[Range<usize>]) -> bool {
+    let mut sorted: Vec<&Range<usize>> = ranges.iter().collect();
+    sorted.sort_by_key(|r| (r.start, r.end));
+    sorted.windows(2).any(|w| w[1].start < w[0].end)
 }
 
 /// `pushUndoStop(); executeCommands(…); pushUndoStop()` (WB `gle._innerExecuteCommands`) for

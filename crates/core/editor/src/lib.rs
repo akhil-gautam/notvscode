@@ -21,6 +21,7 @@ mod input;
 pub mod language_config;
 pub mod large_file;
 mod line_keys;
+pub mod line_ops;
 mod lines;
 mod mouse;
 mod movement;

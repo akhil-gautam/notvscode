@@ -44,6 +44,9 @@ pub struct EditorOptions {
     pub comments_insert_space: bool,
     /// `editor.comments.ignoreEmptyLines`: toggling line comments skips blank lines.
     pub comments_ignore_empty_lines: bool,
+    /// `files.trimTrailingWhitespaceInRegexAndStrings` (language-overridden): Trim Trailing
+    /// Whitespace also trims whitespace that ends a line inside a string or regex.
+    pub trim_in_regex_and_strings: bool,
 }
 
 impl Default for EditorOptions {
@@ -60,6 +63,7 @@ impl Default for EditorOptions {
             heap_operation_threshold: crate::large_file::LARGE_FILE_HEAP_OPERATION_THRESHOLD,
             comments_insert_space: true,
             comments_ignore_empty_lines: true,
+            trim_in_regex_and_strings: true,
         }
     }
 }

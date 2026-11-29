@@ -256,12 +256,12 @@ pub fn delete_lines(ed: &mut Editor, _: &Args) -> R {
     })
 }
 
-fn utf16_len(s: &str) -> usize {
+pub(crate) fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
 /// Byte column of UTF-16 column `col` in `line`, clamped to its end, never inside a char.
-fn utf16_to_byte_col(line: &str, col: usize) -> usize {
+pub(crate) fn utf16_to_byte_col(line: &str, col: usize) -> usize {
     let mut units = 0;
     for (i, c) in line.char_indices() {
         if units + c.len_utf16() > col {
