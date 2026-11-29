@@ -196,6 +196,12 @@ pub fn serve_urls(urls: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     .detach();
 }
 
+/// Strips the query string and fragment before logging an unrecognized URL, so OAuth codes or
+/// tokens in `notvscode://<ext>/did-authenticate?code=...` never land in the log file (M-6).
+pub fn sanitize_url_for_log(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
 /// The Dock or Finder asks the running app to open `urls`: through [`OpenOrigin::DockOrFinder`].
 /// Files go to the window whose folder holds the first, else the last active one (or a new
 /// window when `window.openFilesInNewWindow` says so); a folder follows
@@ -208,7 +214,7 @@ pub fn open_urls(cx: &mut App, urls: Vec<String>) {
             Some(OpenUrl::Protocol { target, new_window }) => {
                 open_protocol_target(target, new_window, cx)
             }
-            None => tracing::warn!(url, "not a URL notvscode opens"),
+            None => tracing::warn!(url = sanitize_url_for_log(url), "not a URL notvscode opens"),
         }
     }
     if paths.is_empty() {

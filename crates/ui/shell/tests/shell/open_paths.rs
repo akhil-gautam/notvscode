@@ -638,6 +638,26 @@ fn file_urls_from_another_host_are_not_paths() {
     );
 }
 
+/// M-6: an unrecognized `notvscode://` URL is logged with scheme/authority/path only, never its
+/// query string or fragment.
+#[test]
+fn unknown_protocol_url_log_strips_query_and_fragment() {
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log(
+            "notvscode://my.ext/did-authenticate?code=secret&state=123#frag"
+        ),
+        "notvscode://my.ext/did-authenticate"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("notvscode://my.ext/path#only-frag"),
+        "notvscode://my.ext/path"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("notvscode://my.ext/plain"),
+        "notvscode://my.ext/plain"
+    );
+}
+
 #[test]
 fn position_offset_clamps_line_and_column() {
     let rope = nv_text::Rope::from_str("ab\ncd\u{e9}f\n");
