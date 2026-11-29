@@ -323,7 +323,7 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mention_key(ev, cx) {
+        if self.mention_key(ev, cx) || self.slash_key(ev, cx) {
             cx.stop_propagation();
             return;
         }

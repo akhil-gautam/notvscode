@@ -2,9 +2,10 @@
 use nv_acp::{
     AcpClient, AgentInfo, AgentRequest, ClientEvent, classify, decode,
     schema::v1::{
-        InitializeResponse, NewSessionResponse, PromptResponse, ReadTextFileResponse,
-        RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
-        SessionUpdate, StopReason, ToolCallStatus, WriteTextFileResponse,
+        AvailableCommandInput, InitializeResponse, NewSessionResponse, PromptResponse,
+        ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionResponse,
+        SelectedPermissionOutcome, SessionId, SessionUpdate, StopReason, ToolCallStatus,
+        WriteTextFileResponse,
     },
     text_block,
 };
@@ -383,4 +384,53 @@ fn speaks_acp_over_stdio(flag: &[&str]) {
 #[test]
 fn the_demo_script_parses() {
     assert!(!nv_fake_agent::demo_script().turns.is_empty());
+}
+
+#[test]
+fn slash_commands_step_sends_descriptions() {
+    let conn = connect(script(json!({"turns": [{"steps": [
+        {"do": "slash_commands", "commands": [
+            {"name": "compact", "description": "Summarize the conversation", "hint": "<instructions>"},
+            {"name": "init", "description": "Initialize"}
+        ]}
+    ]}]})));
+    let (_, session) = conn.start();
+    let id = conn.client.prompt(&session, vec![text_block("go")]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut commands = None;
+    loop {
+        assert!(Instant::now() < deadline, "no prompt response");
+        match conn.event() {
+            ClientEvent::Update(n) => {
+                if let SessionUpdate::AvailableCommandsUpdate(c) = n.update {
+                    commands = Some(c.available_commands);
+                }
+            }
+            ClientEvent::Response { id: rid, .. } if rid == id => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let got: Vec<(String, String, Option<String>)> = commands
+        .expect("the update was sent")
+        .into_iter()
+        .map(|c| {
+            let hint = c.input.map(|i| match i {
+                AvailableCommandInput::Unstructured(u) => u.hint,
+                #[allow(unreachable_patterns)]
+                _ => panic!("unstructured"),
+            });
+            (c.name, c.description, hint)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "compact".to_string(),
+                "Summarize the conversation".to_string(),
+                Some("<instructions>".to_string())
+            ),
+            ("init".to_string(), "Initialize".to_string(), None)
+        ]
+    );
 }

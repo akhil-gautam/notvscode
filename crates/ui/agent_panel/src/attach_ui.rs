@@ -17,6 +17,37 @@ use nv_chat::{
 use nv_threads::NoticeLevel;
 use std::path::PathBuf;
 
+/// A key for a menu over the input (the mention picker, the `/` menu): Up / Down move, Enter
+/// or Tab accept, Escape dismisses; with no modifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuNav {
+    Up,
+    Down,
+    Accept,
+    Dismiss,
+}
+
+impl MenuNav {
+    pub(crate) fn of(ev: &KeyDownEvent) -> Option<MenuNav> {
+        let m = ev.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.shift || m.function {
+            return None;
+        }
+        Some(match ev.keystroke.key.as_str() {
+            "up" => MenuNav::Up,
+            "down" => MenuNav::Down,
+            "enter" | "tab" => MenuNav::Accept,
+            "escape" => MenuNav::Dismiss,
+            _ => return None,
+        })
+    }
+
+    /// `selected` moved by `delta` over `len` items, wrapping.
+    pub(crate) fn step(selected: usize, delta: i32, len: usize) -> usize {
+        (selected as i32 + delta).rem_euclid(len.max(1) as i32) as usize
+    }
+}
+
 /// The picker lists at most this many items (ours).
 pub const MENTION_ITEMS: usize = 8;
 /// `#selection` with no selection in an editor (ours).
@@ -94,8 +125,7 @@ impl AgentPanel {
 
     pub fn mention_move(&mut self, delta: i32, cx: &mut Context<Self>) {
         if let Some(s) = &mut self.mention_state {
-            let n = s.items.len() as i32;
-            s.selected = (s.selected as i32 + delta).rem_euclid(n.max(1)) as usize;
+            s.selected = MenuNav::step(s.selected, delta, s.items.len());
             cx.notify();
         }
     }
@@ -208,16 +238,12 @@ impl AgentPanel {
         if self.mention_state.is_none() {
             return false;
         }
-        let m = ev.keystroke.modifiers;
-        if m.control || m.alt || m.platform || m.shift || m.function {
-            return false;
-        }
-        match ev.keystroke.key.as_str() {
-            "up" => self.mention_move(-1, cx),
-            "down" => self.mention_move(1, cx),
-            "enter" | "tab" => self.mention_accept(cx),
-            "escape" => self.mention_dismiss(cx),
-            _ => return false,
+        match MenuNav::of(ev) {
+            Some(MenuNav::Up) => self.mention_move(-1, cx),
+            Some(MenuNav::Down) => self.mention_move(1, cx),
+            Some(MenuNav::Accept) => self.mention_accept(cx),
+            Some(MenuNav::Dismiss) => self.mention_dismiss(cx),
+            None => return false,
         }
         true
     }

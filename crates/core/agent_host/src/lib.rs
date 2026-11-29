@@ -5,6 +5,7 @@
 //! thread. Documents open in editors are reached through a [`HostDelegate`]. No UI
 //! dependencies.
 pub mod attach;
+pub mod commands;
 mod delegate;
 mod review;
 mod session;

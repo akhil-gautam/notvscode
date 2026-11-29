@@ -8,18 +8,19 @@
 use agent_client_protocol_schema::{
     ProtocolVersion,
     v1::{
-        AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-        CreateTerminalRequest, CreateTerminalResponse, CurrentModeUpdate, Diff, Implementation,
-        InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionResponse,
-        PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
-        PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse, ReadTextFileRequest,
-        ReadTextFileResponse, ReleaseTerminalRequest, RequestPermissionOutcome,
-        RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption,
-        SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
-        SessionNotification, SessionUpdate, SetSessionConfigOptionResponse, SetSessionModeResponse,
-        StopReason, Terminal, TerminalOutputRequest, TerminalOutputResponse, ToolCall,
-        ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-        ToolKind, WaitForTerminalExitRequest, WriteTextFileRequest,
+        AgentCapabilities, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
+        ContentBlock, ContentChunk, CreateTerminalRequest, CreateTerminalResponse,
+        CurrentModeUpdate, Diff, Implementation, InitializeResponse, LoadSessionRequest,
+        LoadSessionResponse, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan,
+        PlanEntry, PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest,
+        PromptResponse, ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest,
+        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode,
+        SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionResponse,
+        SetSessionModeResponse, StopReason, Terminal, TerminalOutputRequest,
+        TerminalOutputResponse, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus,
+        ToolCallUpdate, ToolCallUpdateFields, ToolKind, UnstructuredCommandInput,
+        WaitForTerminalExitRequest, WriteTextFileRequest,
     },
 };
 use futures::executor::block_on;
@@ -60,6 +61,16 @@ pub struct Script {
     /// Where the agent writes down what the client sent it (tests; not part of the JSON).
     #[serde(skip)]
     pub record: Option<Recorder>,
+}
+
+/// A slash command the agent offers ([`Step::SlashCommands`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SlashSpec {
+    pub name: String,
+    pub description: String,
+    /// `input: { hint }` (unstructured input).
+    pub hint: Option<String>,
 }
 
 /// What a fake agent was sent, for tests to read: every prompt's blocks and the params of
@@ -141,6 +152,10 @@ pub enum Step {
     },
     Commands {
         names: Vec<String>,
+    },
+    /// `available_commands_update` with descriptions and input hints.
+    SlashCommands {
+        commands: Vec<SlashSpec>,
     },
     /// `fs/read_text_file`; with `echo` the content (or the error) is sent back as text.
     Read {
@@ -604,6 +619,21 @@ impl Agent {
                     names
                         .into_iter()
                         .map(|n| AvailableCommand::new(n.clone(), format!("Run {n}")))
+                        .collect(),
+                )),
+            ),
+            Step::SlashCommands { commands } => self.update(
+                session,
+                SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(
+                    commands
+                        .into_iter()
+                        .map(|c| {
+                            AvailableCommand::new(c.name, c.description).input(c.hint.map(|h| {
+                                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
+                                    h,
+                                ))
+                            }))
+                        })
                         .collect(),
                 )),
             ),

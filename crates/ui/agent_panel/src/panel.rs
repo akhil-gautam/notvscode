@@ -294,6 +294,12 @@ pub struct AgentPanel {
     pub(crate) mention_state: Option<crate::attach_ui::MentionState>,
     /// The mention (by its start) the user closed the picker on: it stays closed for it.
     pub(crate) mention_dismissed: Option<usize>,
+    /// The `/` menu, while open.
+    pub(crate) slash_state: Option<crate::slash::SlashState>,
+    /// The user closed the `/` menu: it stays closed while the text is a command name.
+    pub(crate) slash_dismissed: bool,
+    /// The last agent's slash commands, by agent id, for its next chat.
+    pub(crate) slash_cache: Option<(String, Vec<nv_agent_host::commands::SlashCommand>)>,
     /// Focus is in the panel, and in its input ([`AgentPanel::watch_focus`]).
     in_chat: bool,
     in_input: bool,
@@ -337,10 +343,14 @@ impl AgentPanel {
             |this: &mut Self, _, ev: &ChatInputEvent, cx| match ev {
                 ChatInputEvent::Changed => {
                     this.update_mention(cx);
+                    this.update_slash(cx);
                     cx.emit(AgentPanelEvent::ContextChanged);
                     cx.notify();
                 }
-                ChatInputEvent::Moved => this.update_mention(cx),
+                ChatInputEvent::Moved => {
+                    this.update_mention(cx);
+                    this.update_slash(cx);
+                }
                 ChatInputEvent::Submit => this.submit(cx),
                 ChatInputEvent::BackspaceWhenEmpty => {
                     if let Some(last) = this.attachments.len().checked_sub(1) {
@@ -404,6 +414,9 @@ impl AgentPanel {
             attachments: AttachmentSet::default(),
             mention_state: None,
             mention_dismissed: None,
+            slash_state: None,
+            slash_dismissed: false,
+            slash_cache: None,
             in_chat: false,
             in_input: false,
             _subs: vec![sub],
@@ -753,6 +766,10 @@ impl AgentPanel {
         if (text.trim().is_empty() && self.attachments.is_empty()) || self.is_busy() {
             return;
         }
+        // `/clear` is ours (VS Code's core slash command): a new chat, nothing is sent.
+        if text.trim() == format!("/{}", crate::slash::CLEAR) && self.attachments.is_empty() {
+            return self.run_clear(cx);
+        }
         if !self.ensure_session(cx) {
             return;
         }
@@ -767,6 +784,7 @@ impl AgentPanel {
     /// The input's text and the pills, as a message; both are cleared.
     fn take_message(&mut self, cx: &mut Context<Self>) -> Queued {
         self.mention_state = None;
+        self.slash_state = None;
         Queued {
             text: self.input.update(cx, |i, cx| i.take(cx)),
             attachments: self.attachments.take(),
@@ -877,6 +895,12 @@ impl AgentPanel {
 
     /// `workbench.action.chat.newChat`: stop the agent and start over with an empty thread.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_chat(cx);
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    /// Start a new chat, clearing the input and its pills.
+    pub(crate) fn clear_chat(&mut self, cx: &mut Context<Self>) {
         // A message still waiting for its worktree (and anything queued behind it) comes back
         // to the input rather than being dropped with the chat.
         let waiting = self.preparing.is_some();
@@ -884,8 +908,8 @@ impl AgentPanel {
             self.input.update(cx, |i, cx| i.clear(cx));
             self.attachments = AttachmentSet::default();
             self.mention_state = None;
+            self.slash_state = None;
         }
-        window.focus(&self.input.focus_handle(cx), cx);
     }
 
     /// Start over with an empty thread (the agent stays picked).
@@ -1397,6 +1421,7 @@ impl AgentPanel {
                 HostEvent::PermissionRequested { .. } => {}
             }
         }
+        self.remember_slash_commands();
         if follow {
             self.scroll.scroll_to_bottom();
         }
@@ -1498,7 +1523,10 @@ impl AgentPanel {
         // and escape go to it, not to the input's commands.
         let (in_chat, in_input) = (
             self.in_chat,
-            self.in_input && self.menu.is_none() && self.mention_state.is_none(),
+            self.in_input
+                && self.menu.is_none()
+                && self.mention_state.is_none()
+                && self.slash_state.is_none(),
         );
         ctx.set_bool("chatIsEnabled", true);
         ctx.set("chatLocation", "panel");

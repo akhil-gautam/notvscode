@@ -6,9 +6,10 @@ use common::Client;
 use nv_acp::{
     decode,
     schema::v1::{
-        InitializeResponse, LoadSessionResponse, NewSessionResponse, PlanEntryStatus,
-        PromptResponse, SessionConfigId, SessionConfigKind, SessionConfigValueId, SessionId,
-        SessionModeId, SessionUpdate, StopReason, ToolCallContent, ToolCallStatus, ToolKind,
+        AvailableCommandInput, InitializeResponse, LoadSessionResponse, NewSessionResponse,
+        PlanEntryStatus, PromptResponse, SessionConfigId, SessionConfigKind, SessionConfigValueId,
+        SessionId, SessionModeId, SessionUpdate, StopReason, ToolCallContent, ToolCallStatus,
+        ToolKind,
     },
     text_block,
 };
@@ -45,6 +46,8 @@ struct FakeClaude {
     /// Exits on EOF, as Claude Code does ([`common::eof_cli`]): this file is created when the
     /// stand-in's stdin closes, and the process writes the second one on exiting.
     exits_on_eof: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// `initialize`'s `commands`, in place of the recorded ones.
+    commands: Option<Value>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -87,6 +90,9 @@ impl FakeClaude {
                         "initialize" => {
                             let mut init = lines[0].clone();
                             init["response"]["request_id"] = id.clone();
+                            if let Some(commands) = &self.commands {
+                                init["response"]["response"]["commands"] = commands.clone();
+                            }
                             send(&mut out, &init);
                             if let Some(deaf) = self.deaf_for {
                                 thread::sleep(deaf);
@@ -254,6 +260,50 @@ fn a_new_session_starts_claude_in_stream_json_mode_with_modes_models_and_command
     });
     let names: Vec<_> = commands.unwrap().into_iter().map(|c| c.name).collect();
     assert_eq!(names, ["review", "init"]);
+}
+
+/// Claude's `argumentHint` reaches the client as the command's unstructured input hint; an
+/// empty one is no hint (pre-audit T16-03).
+#[test]
+fn command_argument_hints_become_input_hints() {
+    let fake = FakeClaude {
+        commands: Some(json!([
+            {"name": "compact", "description": "Summarize the conversation", "argumentHint": "<instructions>"},
+            {"name": "init", "description": "Initialize", "argumentHint": ""}
+        ])),
+        ..FakeClaude::default()
+    };
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
+    client.wait(client.acp.initialize()).unwrap();
+    let id = client.acp.new_session(Path::new("/work/demo"));
+    client.wait(id).unwrap();
+    client.drain(200);
+    let commands = client
+        .updates
+        .iter()
+        .find_map(|u| match u {
+            SessionUpdate::AvailableCommandsUpdate(c) => Some(c.available_commands.clone()),
+            _ => None,
+        })
+        .expect("the commands are sent");
+    let hints: Vec<(String, Option<String>)> = commands
+        .into_iter()
+        .map(|c| {
+            let hint = c.input.map(|i| match i {
+                AvailableCommandInput::Unstructured(u) => u.hint,
+                #[allow(unreachable_patterns)]
+                _ => panic!("unstructured"),
+            });
+            (c.name, hint)
+        })
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            ("compact".to_string(), Some("<instructions>".to_string())),
+            ("init".to_string(), None)
+        ]
+    );
 }
 
 #[test]

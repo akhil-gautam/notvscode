@@ -15,6 +15,7 @@ mod panel;
 pub mod pickers;
 mod response;
 mod review;
+pub mod slash;
 pub mod todo;
 mod view;
 pub mod worktrees_ui;
@@ -25,6 +26,7 @@ pub use colors::ChatColors;
 pub use input::{ChatInput, ChatInputEvent, ChatInputStyle};
 pub use launcher::{Agents, Detection, Launcher, ProcessLauncher};
 pub use links::{is_web_link, open_web_link};
+pub use nv_agent_host::commands::SlashCommand;
 pub use nv_chat::{
     attachment::{AddResult, Attachment},
     mention::SpecialItem,
@@ -33,3 +35,4 @@ pub use panel::{
     AgentPanel, AgentPanelEvent, Documents, NoEditors, Page, PanelNotice, UNTRUSTED_NOTICE,
     stop_all_for_test,
 };
+pub use slash::SlashState;

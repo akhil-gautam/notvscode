@@ -219,6 +219,8 @@ pub struct AgentSession {
     replaying: bool,
     modes: Option<SessionModeState>,
     config_options: Vec<SessionConfigOption>,
+    /// The agent's slash commands (its last `available_commands_update`).
+    slash_commands: Vec<crate::commands::SlashCommand>,
     usage: Option<Usage>,
     pending: HashMap<RequestId, Pending>,
     queued: Option<Vec<ContentBlock>>,
@@ -356,6 +358,7 @@ impl AgentSession {
             replaying: false,
             modes: None,
             config_options: Vec::new(),
+            slash_commands: Vec::new(),
             usage: None,
             pending: HashMap::new(),
             queued: None,
@@ -422,6 +425,10 @@ impl AgentSession {
     }
     pub fn usage(&self) -> Option<Usage> {
         self.usage
+    }
+    /// The agent's slash commands, sorted by name (empty until it says).
+    pub fn slash_commands(&self) -> &[crate::commands::SlashCommand] {
+        &self.slash_commands
     }
     pub fn permissions(&self) -> &[PermissionPrompt] {
         &self.permissions
@@ -829,6 +836,10 @@ impl AgentSession {
     }
 
     fn update(&mut self, update: SessionUpdate) {
+        // The agent's commands are its state, not history: kept while a load replays too.
+        if let SessionUpdate::AvailableCommandsUpdate(u) = &update {
+            self.slash_commands = crate::commands::from_update(u);
+        }
         if self.replaying {
             return;
         }

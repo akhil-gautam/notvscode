@@ -215,6 +215,7 @@ impl AgentPanel {
                     .on_click(move |_, window, cx| window.focus(&input_focus, cx))
                     .relative()
                     .children(self.render_mention(cx))
+                    .children(self.render_slash(cx))
                     .children(self.render_attachments(cx))
                     .child(
                         div()

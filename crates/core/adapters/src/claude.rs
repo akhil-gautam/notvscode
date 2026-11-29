@@ -13,15 +13,16 @@ use crate::{
 use agent_client_protocol_schema::{
     ProtocolVersion,
     v1::{
-        AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-        Diff, EmbeddedResourceResource, Implementation, InitializeResponse, LoadSessionRequest,
-        LoadSessionResponse, NewSessionRequest, NewSessionResponse, Plan, PlanEntry,
-        PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse,
-        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode,
-        SessionModeState, SessionUpdate, SetSessionConfigOptionRequest,
-        SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse, StopReason,
-        ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
-        ToolCallUpdateFields, ToolKind, UsageUpdate,
+        AgentCapabilities, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
+        ContentBlock, ContentChunk, Diff, EmbeddedResourceResource, Implementation,
+        InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,
+        NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+        PromptCapabilities, PromptRequest, PromptResponse, SessionConfigOption,
+        SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
+        SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+        SetSessionModeRequest, SetSessionModeResponse, StopReason, ToolCall, ToolCallContent,
+        ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+        UnstructuredCommandInput, UsageUpdate,
     },
 };
 use nv_jsonrpc::{Incoming, LineRead, Peer, Responder, RpcError};
@@ -286,10 +287,23 @@ impl Bridge {
             .map(|c| {
                 c.iter()
                     .filter_map(|c| {
-                        Some(AvailableCommand::new(
-                            c["name"].as_str()?,
-                            c["description"].as_str().unwrap_or(""),
-                        ))
+                        // `argumentHint` ("<instructions>") is ACP's unstructured input hint
+                        // (pre-audit T16-03).
+                        let hint = c["argumentHint"]
+                            .as_str()
+                            .filter(|h| !h.trim().is_empty())
+                            .map(|h| {
+                                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
+                                    h,
+                                ))
+                            });
+                        Some(
+                            AvailableCommand::new(
+                                c["name"].as_str()?,
+                                c["description"].as_str().unwrap_or(""),
+                            )
+                            .input(hint),
+                        )
                     })
                     .collect()
             })
