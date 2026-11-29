@@ -6,8 +6,8 @@
 use nv_agents::{
     builtin_agents,
     terminal_fuse::{
-        ALLOWED_ENV, ALLOWED_PROGRAMS, Refusal, Verdict, agent_programs, confined_env,
-        refused_request, refused_terminal, terminal_verdict,
+        ALLOWED_ENV, ALLOWED_PROGRAMS, ALLOWED_REFERENCES, Refusal, Verdict, agent_programs,
+        confined_env, refused_request, refused_terminal, terminal_verdict,
     },
 };
 use std::ffi::OsString;
@@ -64,25 +64,34 @@ fn the_names_are_the_registrys_builtin_binaries_and_adapters() {
 }
 
 /// The allowlist is the programs the tree's tests run through a terminal request, and no more:
-/// `pwd`, `echo`, `printf`, `sleep`, and the shell's `:` and `exit`.
+/// `pwd`, `echo`, `sleep`, and the shell's `:` and `exit`. A line may expand only
+/// `$GREETING`.
 #[test]
 fn the_allowlist_is_the_trees_test_programs() {
     let mut got = ALLOWED_PROGRAMS.to_vec();
     got.sort();
-    assert_eq!(got, [":", "echo", "exit", "printf", "pwd", "sleep"]);
-    // Harmless programs no test runs stay off it.
-    for l in [
-        "cat x",
-        "true",
-        "false",
-        "ls",
-        "test -f x",
-        "[ -f x ]",
-        "kill 1",
-        "nv-test-tool",
+    assert_eq!(got, [":", "echo", "exit", "pwd", "sleep"]);
+    assert_eq!(ALLOWED_REFERENCES, ["GREETING"]);
+    // Harmless programs no test runs stay off it: `printf` (whose builtin `-v` assigns any
+    // variable) and `bash` among them.
+    for (l, word) in [
+        ("cat x", "cat"),
+        ("true", "true"),
+        ("false", "false"),
+        ("ls", "ls"),
+        ("test -f x", "test"),
+        ("kill 1", "kill"),
+        ("nv-test-tool", "nv-test-tool"),
+        ("printf x", "printf"),
+        ("/usr/bin/printf x", "/usr/bin/printf"),
+        ("printf -v x y", "printf"),
+        ("bash -c 'echo hi'", "bash"),
+        ("/bin/bash -c 'echo hi'", "/bin/bash"),
     ] {
-        assert!(line(l).is_some(), "{l:?}");
+        assert_eq!(line(l), not_allowed(word), "{l:?}");
     }
+    assert_eq!(argv(&["printf", "x"]), not_allowed("printf"));
+    assert_eq!(argv(&["bash", "-c", "echo hi"]), not_allowed("bash"));
 }
 
 /// Every terminal request the tree's tests make while the fuse is armed (`acp/tests/terminals.rs`,
@@ -94,9 +103,9 @@ fn every_command_the_trees_tests_run_is_allowed() {
         "pwd",
         "echo from-terminal",
         "sleep 30",
-        "printf 'aaaaaaaaaaéé-end'",
+        "echo 'aaaaaaaaaaéé-end'",
         "echo $GREETING && pwd",
-        "sleep 30 & echo $!; sleep 30; :",
+        "sh -c 'echo started; sleep 30'; :",
         "echo claude && echo ok",
         "echo $GREETING",
         "sh -c 'echo x; sh -c :'",
@@ -105,7 +114,7 @@ fn every_command_the_trees_tests_run_is_allowed() {
         assert_eq!(line(l), None, "{l:?}");
     }
     for a in [
-        &["/bin/sh", "-c", "echo out; echo err >&2; exit 3"][..],
+        &["/bin/sh", "-c", "echo out; sleep x; exit 3"][..],
         &["/nonexistent/tool", "x"],
         &["echo", "hello from the shell"],
         &["sleep", "0"],
@@ -116,112 +125,277 @@ fn every_command_the_trees_tests_run_is_allowed() {
         refused_request("echo $GREETING && pwd", &[], [("GREETING", "hi")]),
         None
     );
-    // Harmless shapes around them: separators, `/dev/null` and descriptor redirections,
-    // comments, quoting.
+    // The whole grammar: words of `[A-Za-z0-9_./:,=+-]`, plain single quotes, double quotes
+    // with no `$`, backslash or backtick, `;`, `&&`, `||`, blanks, and `$GREETING` or
+    // `${GREETING}`.
     for l in [
         "/bin/echo ok",
-        "/usr/bin/printf x",
+        "/usr/bin/sleep 0",
         "echo a; echo b",
         "echo a || echo b",
-        "echo a | echo b",
-        "echo a\necho b",
-        "echo x >/dev/null 2>&1",
-        "echo x 2> /dev/null",
-        "echo x &>/dev/null",
-        "sleep 0 </dev/null",
-        "echo x >&2",
-        "echo x # claude",
+        "echo a&&echo b",
+        "echo a;echo b",
+        "  echo\thi  ",
         "echo 'claude'",
-        "e\\cho hi",
         "'echo' hi",
+        "\"echo\" hi",
+        "e'ch'o hi",
         "exit 3",
         ": anything",
-        "printf '%s\n' claude",
+        "echo a=b c,d e:f g+h -i ./j_k",
+        "echo 'a $(b) `c` \"d\" * ? [e] {f} ~ ! # < > | & ; é'",
+        "echo \"a ' * ? [e] {f} ~ ! # < > | & ; é\"",
+        "echo ''\"\"",
+        "echo ${GREETING}",
+        "echo x$GREETING,y${GREETING}z",
+        "echo FOO=bar",
     ] {
         assert_eq!(line(l), None, "{l:?}");
     }
 }
 
-/// The bypasses the FU-1 reviews found against the denylist (fix 1 and fix 2), as lines and
-/// argv requests, are all refused.
+/// A corpus line: `OK ` (it must be allowed) and the request it stands for, as `(command, args,
+/// env)`. `ENV K=V ;; ` sets K; `ARGV a | b` is an argv request; `\n`, `\r` and `\t` are
+/// a newline, a carriage return and a tab; `EMPTY` is the empty line.
+fn corpus_request(l: &str) -> (bool, String, Vec<String>, Vec<(String, String)>) {
+    let (ok, mut l) = match l.strip_prefix("OK ") {
+        Some(rest) => (true, rest),
+        None => (false, l),
+    };
+    let mut env = Vec::new();
+    while let Some((set, rest)) = l.strip_prefix("ENV ").and_then(|r| r.split_once(" ;; ")) {
+        let (k, v) = set.split_once('=').expect("ENV K=V");
+        env.push((k.to_string(), v.to_string()));
+        l = rest;
+    }
+    let text = l
+        .replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .replace("\\t", "\t");
+    let (command, args) = match text.strip_prefix("ARGV ") {
+        Some(rest) => {
+            let mut a = rest.split(" | ").map(String::from);
+            (a.next().expect("a program"), a.collect())
+        }
+        None if text == "EMPTY" => (String::new(), Vec::new()),
+        None => (text, Vec::new()),
+    };
+    (ok, command, args, env)
+}
+
+/// The bypasses the FU-1 reviews found (fix 1, 2 and 3, including the fix 3 review's C1 `$[…]`
+/// and C2 backslash-newline forms), as lines, argv requests and requests with an
+/// environment, are all refused; only the few harmless lines marked `OK` run. Nothing is run
+/// here: the lines are only read.
 #[test]
 fn the_reviewers_bypass_corpus_is_refused() {
     let corpus = include_str!("fixtures/terminal_bypass_corpus.txt");
-    let mut passed = Vec::new();
-    let mut count = 0;
+    let mut wrong = Vec::new();
+    let (mut count, mut allowed) = (0, 0);
     for l in corpus.lines() {
         if l.is_empty() || l.starts_with("##") {
             continue;
         }
         count += 1;
-        let refused = match l.strip_prefix("ARGV ") {
-            Some(rest) => argv(&rest.split(" | ").collect::<Vec<_>>()),
-            None => line(&l.replace("\\n", "\n")),
-        };
-        if refused.is_none() {
-            passed.push(l);
+        let (ok, command, args, env) = corpus_request(l);
+        allowed += usize::from(ok);
+        let refused = refused_request(
+            &command,
+            &args,
+            env.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        );
+        if refused.is_none() != ok {
+            wrong.push(format!("{l}  ->  {refused:?}"));
         }
     }
-    assert!(count > 250, "only {count} lines");
-    assert!(passed.is_empty(), "not refused:\n{}", passed.join("\n"));
+    assert!(count > 450, "only {count} lines");
+    assert!(allowed < 20, "{allowed} allowed");
+    assert!(wrong.is_empty(), "misread:\n{}", wrong.join("\n"));
 }
 
-/// The shell constructs that hide what runs are refused, whatever they wrap.
+/// The fix 3 review's C1 and C2 lines, each refused for what it is.
+#[test]
+fn the_fix_3_reviews_c1_and_c2_lines_are_refused() {
+    let dollar = construct("a `$` form other than `$NAME` or `${NAME}`");
+    let backslash = construct("a backslash");
+    for (l, want) in [
+        // C1: `printf -v` and `$[…]` arithmetic.
+        (
+            "printf -v x '%s' 'a[$(claude --version)]'; echo $[x]",
+            dollar.clone(),
+        ),
+        ("echo $[x]", dollar.clone()),
+        ("exit $[x]", dollar.clone()),
+        (": $[GREETING]", dollar.clone()),
+        (
+            "echo \"$[x]\"",
+            construct("an expansion inside double quotes"),
+        ),
+        ("printf -v x y", not_allowed("printf")),
+        ("printf -v PATH /x; sleep 1", not_allowed("printf")),
+        (
+            "printf -v x %s y",
+            construct("a character outside the fuse's grammar"),
+        ),
+        (
+            "sh -c \"printf -v x %s 'a[\\$(claude)]'; echo \\$[x]\"",
+            backslash.clone(),
+        ),
+        // C2: a backslash-newline after `$`.
+        ("echo $\\\n{x}", dollar.clone()),
+        ("echo $\\\n[GREETING]", dollar.clone()),
+        ("echo x\\\n", backslash.clone()),
+        (
+            "echo \"$\\\n{x}\"",
+            construct("an expansion inside double quotes"),
+        ),
+        ("echo \\'; claude; echo \\'", backslash.clone()),
+        ("e\\cho hi", backslash.clone()),
+        ("echo 'a\\b'", backslash.clone()),
+        ("echo \"a\\b\"", backslash.clone()),
+    ] {
+        assert_eq!(line(l), want, "{l:?}");
+    }
+    let env = [("GREETING", "a[$(claude)]")];
+    assert_eq!(
+        refused_request("echo $[GREETING]", &[], env),
+        dollar.clone()
+    );
+    assert_eq!(
+        refused_request("echo ${GREETING:GREETING}", &[], env),
+        construct("a ${...} expansion")
+    );
+    // The value is data: `echo $GREETING` prints it.
+    assert_eq!(refused_request("echo $GREETING", &[], env), None);
+    assert_eq!(
+        argv(&["sh", "-c", "printf -v x y; echo $[x]"]),
+        dollar.clone()
+    );
+    assert_eq!(
+        argv(&["/bin/bash", "-c", "echo $[x]"]),
+        not_allowed("/bin/bash")
+    );
+}
+
+/// The shell constructs that hide what runs, and every character outside the grammar, are
+/// refused, whatever they wrap.
 #[test]
 fn shell_constructs_are_refused() {
+    let dollar = "a `$` form other than `$NAME` or `${NAME}`";
     for (l, what) in [
         ("echo $(echo hi)", "command substitution"),
-        ("echo \"$(echo hi)\"", "command substitution"),
-        ("echo `echo hi`", "command substitution"),
-        ("echo \"`pwd`\"", "command substitution"),
         ("echo $((1 + 2))", "command substitution"),
-        ("echo <(echo hi)", "process substitution"),
-        ("echo >(echo hi)", "process substitution"),
-        ("echo hi > out", "a redirection to a file"),
-        ("echo hi >> out", "a redirection to a file"),
-        ("echo < in", "a redirection to a file"),
-        ("echo hi &> out", "a redirection to a file"),
-        ("echo hi >& out", "a redirection to a file"),
-        ("echo hi 2> err", "a redirection to a file"),
-        ("echo hi >/dev/nullx", "a redirection to a file"),
-        ("echo hi > $F", "a redirection to a file"),
-        ("echo hi >| out", "a redirection to a file"),
-        ("echo hi <> f", "a redirection to a file"),
-        ("echo <<EOF\nx\nEOF", "a here-document"),
-        ("echo <<< hi", "a here-document"),
-        ("FOO=1 echo hi", "a variable assignment"),
-        ("X=claude", "a variable assignment"),
-        ("PATH=/tmp/x echo", "a variable assignment"),
+        ("echo `echo hi`", "command substitution"),
+        ("echo a`", "command substitution"),
+        ("echo \"`pwd`\"", "command substitution"),
+        ("echo \"$(echo hi)\"", "an expansion inside double quotes"),
+        ("echo \"$GREETING\"", "an expansion inside double quotes"),
+        ("echo ${X:-x}", "a ${...} expansion"),
+        ("echo ${GREETING:-x}", "a ${...} expansion"),
+        ("echo ${GREETING:0:1}", "a ${...} expansion"),
+        ("echo ${#GREETING}", "a ${...} expansion"),
+        ("echo ${!GREETING}", "a ${...} expansion"),
+        ("echo ${GREETING", "a ${...} expansion"),
+        ("echo ${}", "a ${...} expansion"),
+        ("echo $[1]", dollar),
+        ("echo $'\\x41'", dollar),
+        ("echo $\"hi\"", dollar),
+        ("echo $", dollar),
+        ("echo $ x", dollar),
+        ("echo $$", dollar),
+        ("echo $!", dollar),
+        ("echo $?", dollar),
+        ("echo $#", dollar),
+        ("echo $@", dollar),
+        ("echo $*", dollar),
+        ("echo $-", dollar),
+        ("echo $0", dollar),
+        ("echo $1", dollar),
+        ("echo a\\b", "a backslash"),
+        ("echo hi\\", "a backslash"),
+        ("echo a\necho b", "a newline"),
+        ("echo 'a\nb'", "a newline"),
+        ("echo \"a\nb\"", "a newline"),
+        ("echo a\rb", "a newline"),
+        ("echo hi > out", "a redirection"),
+        ("echo hi >/dev/null", "a redirection"),
+        ("echo hi 2>&1", "a redirection"),
+        ("echo hi >&2", "a redirection"),
+        ("echo < in", "a redirection"),
+        ("echo <<EOF", "a redirection"),
+        ("echo <(echo hi)", "a redirection"),
+        ("echo a | echo b", "a pipe"),
+        ("echo hi |", "a pipe"),
+        ("sleep 30 & echo hi", "a background job"),
+        ("echo hi &", "a background job"),
+        ("echo hi &>/dev/null", "a background job"),
         ("(echo hi)", "a subshell or function definition"),
         ("f() { echo; }; f", "a subshell or function definition"),
-        ("echo ${X}", "a ${...} expansion"),
-        ("echo \"${X:-x}\"", "a ${...} expansion"),
-        ("echo $'\\x41'", "a $'...' or $\"...\" string"),
-        ("echo $\"hi\"", "a $'...' or $\"...\" string"),
+        ("echo cl*", "a glob"),
+        ("echo ech?", "a glob"),
+        ("echo [ab]", "a glob"),
+        ("echo a]", "a glob"),
+        ("{ echo hi; }", "braces"),
+        ("echo {a,b}", "braces"),
+        ("echo a}", "braces"),
+        ("~/echo", "a tilde"),
+        ("echo ~", "a tilde"),
+        ("! echo", "`!`"),
+        ("echo !x", "`!`"),
+        ("echo x # claude", "a comment"),
+        ("echo x#y", "a comment"),
+        ("echo %", "a character outside the fuse's grammar"),
+        ("echo @", "a character outside the fuse's grammar"),
+        ("echo ^", "a character outside the fuse's grammar"),
+        ("echo é", "a character outside the fuse's grammar"),
+        ("ｅｃｈｏ hi", "a character outside the fuse's grammar"),
+        ("echo \u{0}", "a character outside the fuse's grammar"),
         ("echo 'hi", "unparseable input"),
         ("echo \"hi", "unparseable input"),
-        ("echo hi\\", "unparseable input"),
-        ("echo >", "unparseable input"),
+        ("", "an empty command"),
+        ("  ", "an empty command"),
+        ("echo hi;", "an empty command"),
+        ("; echo hi", "an empty command"),
+        ("echo hi;; echo", "an empty command"),
+        ("echo hi && && echo", "an empty command"),
+        ("echo hi ||", "an empty command"),
+        ("FOO=1 echo hi", "a variable assignment"),
+        ("X=claude", "a variable assignment"),
+        ("PATH=/x sleep 1", "a variable assignment"),
+        ("echo; PATH=/x; sleep 1", "a variable assignment"),
     ] {
         assert_eq!(line(l), construct(what), "{l:?}");
     }
+    // A variable off the list, bare or braced, and wherever it sits in a word.
+    for (l, name) in [
+        ("echo $PATH", "PATH"),
+        ("echo $HOME", "HOME"),
+        ("echo $IFS", "IFS"),
+        ("echo ${PATH}", "PATH"),
+        ("echo $GREETINGX", "GREETINGX"),
+        ("echo x$X", "X"),
+        ("echo $_", "_"),
+        ("e${IFS}cho", "IFS"),
+    ] {
+        assert_eq!(line(l), Some(Refusal::Variable(name.into())), "{l:?}");
+    }
+    assert_eq!(
+        Refusal::Variable("PATH".into()).to_string(),
+        "it expands `$PATH`, which the fuse does not allow"
+    );
     // Words that run what follows (`eval`, `source`, `.`, aliases, functions, reserved words)
-    // are simply not on the allowlist.
+    // are simply not on the allowlist, and an expansion is never a command word.
     for (l, word) in [
         ("eval echo hi", "eval"),
         ("source x", "source"),
         (". x", "."),
-        ("alias e=echo; e hi", "alias"),
-        ("function f { echo; }", "function"),
-        ("{ echo hi; }", "{"),
+        ("alias e=echo", "alias"),
+        ("function f", "function"),
         ("if true; then echo; fi", "if"),
-        ("! echo", "!"),
-        ("$X", "$X"),
-        ("\"$X\" hi", "$X"),
-        ("ech? hi", "ech?"),
-        ("e* hi", "e*"),
-        ("~/echo", "~/echo"),
-        ("{echo,hi}", "{echo,hi}"),
+        ("$GREETING", "$GREETING"),
+        ("${GREETING} hi", "${GREETING}"),
+        ("ech$GREETING", "ech$GREETING"),
+        ("\"X\"=1 echo", "X=1"),
     ] {
         assert_eq!(line(l), not_allowed(word), "{l:?}");
     }
@@ -233,7 +407,7 @@ fn shell_constructs_are_refused() {
 fn program_words_are_exact_file_names_bare_or_in_bin_or_usr_bin() {
     for l in [
         "/bin/echo hi",
-        "/usr/bin/printf x",
+        "/usr/bin/sleep 0",
         "/bin/sleep 0",
         "/bin/pwd",
     ] {
@@ -263,7 +437,7 @@ fn program_words_are_exact_file_names_bare_or_in_bin_or_usr_bin() {
 }
 
 /// Wrappers (`env`, `sudo`, `exec`, `nohup`, `time`, …) are not on the allowlist, and a shell
-/// runs only as `sh -c <script>` or `bash -c <script>`, whose script is read the same way.
+/// runs only as `sh -c <script>`, whose script is read the same way.
 #[test]
 fn wrappers_and_other_shell_forms_are_refused_outright() {
     for (l, word) in [
@@ -282,13 +456,13 @@ fn wrappers_and_other_shell_forms_are_refused_outright() {
         ("sh -e -c 'echo'", "sh"),
         ("sh -ec 'echo'", "sh"),
         ("bash -lc 'echo'", "bash"),
+        ("bash -c 'echo hi'", "bash"),
+        ("/bin/bash -c 'sleep 0'", "/bin/bash"),
         ("sh -c", "sh"),
         ("sh -c 'echo' name", "sh"),
         ("zsh -c 'echo'", "zsh"),
         ("dash -c 'echo'", "dash"),
         ("/opt/homebrew/bin/bash -c 'echo'", "/opt/homebrew/bin/bash"),
-        ("echo hi | sh", "sh"),
-        ("sh -c \"echo $X\"", "sh"),
     ] {
         assert_eq!(line(l), not_allowed(word), "{l:?}");
     }
@@ -297,6 +471,8 @@ fn wrappers_and_other_shell_forms_are_refused_outright() {
         &["sh", "-c"],
         &["sh", "-c", "echo", "x"],
         &["bash", "-lc", "echo"],
+        &["bash", "-c", "echo hi"],
+        &["/usr/bin/bash", "-c", "pwd"],
         &["/bin/zsh", "-c", "echo"],
         &["env", "echo"],
     ] {
@@ -304,16 +480,24 @@ fn wrappers_and_other_shell_forms_are_refused_outright() {
     }
     for l in [
         "sh -c 'echo hi'",
-        "bash -c 'echo hi'",
         "/bin/sh -c 'pwd'",
-        "/bin/bash -c 'sleep 0'",
         "sh -c \"sh -c 'echo hi'\"",
     ] {
         assert_eq!(line(l), None, "{l:?}");
     }
     assert_eq!(argv(&["sh", "-c", "echo hi"]), None);
-    assert_eq!(argv(&["/usr/bin/bash", "-c", "pwd"]), None);
     assert_eq!(line("sh -c \"sh -c 'claude'\""), agent("claude"));
+    assert_eq!(
+        line("echo hi | sh"),
+        construct("a pipe"),
+        "a pipe into a shell"
+    );
+    assert_eq!(
+        line("sh -c \"echo $GREETING\""),
+        construct("an expansion inside double quotes")
+    );
+    // A script that expands is not read, so the shell runs only as a program, which it is not.
+    assert_eq!(line("sh -c $GREETING"), not_allowed("sh"));
 }
 
 /// An argv request runs its program directly: only `argv[0]` is read (or a shell's `-c`
@@ -321,7 +505,7 @@ fn wrappers_and_other_shell_forms_are_refused_outright() {
 #[test]
 fn an_argv_requests_arguments_are_not_run() {
     assert_eq!(argv(&["echo", "$(claude)"]), None);
-    assert_eq!(argv(&["printf", "%s", "`codex`"]), None);
+    assert_eq!(argv(&["echo", "%s", "`codex`"]), None);
     assert_eq!(argv(&["sleep", "1;", "claude"]), None);
     assert_eq!(argv(&["/bin/sh", "-c", "x; claude"]), agent("claude"));
     assert_eq!(argv(&["claude", "--version"]), agent("claude"));
@@ -359,9 +543,10 @@ fn the_requests_environment_is_allowlisted_too() {
     }
 }
 
-/// Shell quoting for the depth test: `s` as one single-quoted word.
+/// Shell quoting for the depth test: `s` as one word, single quotes written as `"'"` between
+/// single-quoted runs (the grammar has no backslash).
 fn quoted(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
 #[test]

@@ -10,15 +10,19 @@
 //!   `/usr/bin/<name>`; a path into any other directory is refused, except one under
 //!   `/nonexistent/`, the tests' program that cannot start (while `/nonexistent` is absent).
 //! - A request with `args` runs `command` directly: `command` must be allowed and its
-//!   arguments are data. Exactly `sh -c <script>` or `bash -c <script>` runs the script, which
-//!   is read as a shell line.
-//! - A request without `args` is a shell line (`/bin/sh -c`). It must parse, and the first
-//!   word of each of its commands must be allowed (or be a shell's exact `-c <script>`, read
-//!   the same way). Command and process substitution, `${…}`, subshells and function
-//!   definitions, assignments before a command, here-documents, and redirections other than
-//!   to `/dev/null` or between descriptors are refused, as is input that does not parse.
-//!   `eval`, `source`, `.`, `alias`, reserved words and wrappers (`env`, `exec`, `sudo`, …)
-//!   are not on the allowlist.
+//!   arguments are data. Exactly `sh -c <script>` runs the script, which is read as a shell
+//!   line.
+//! - A request without `args` is a shell line (`/bin/sh -c`). It is read by a strict grammar,
+//!   and anything outside it is refused: words made of `[A-Za-z0-9_./:,=+-]`, single-quoted
+//!   strings, double-quoted strings with no `$`, backslash or backtick in them, blanks
+//!   (space, tab), the separators `;`, `&&` and `||`, and `$NAME` or `${NAME}` for a name on
+//!   [`ALLOWED_REFERENCES`] only. No other `$` form (`$(…)`, `$[…]`, `${x:…}`, `$'…'`,
+//!   special and positional parameters), no backslash (so no line continuation), backtick,
+//!   newline, redirection, pipe, `&`, glob, brace, `~`, `!`, `#` or empty command. The first
+//!   word of each command must be allowed (or be `sh`'s exact `-c <script>`, read the same
+//!   way, at most [`MAX_DEPTH`] deep), and may not be an assignment. `eval`, `source`, `.`,
+//!   `alias`, `printf`, reserved words and wrappers (`env`, `exec`, `sudo`, …) are not on the
+//!   allowlist.
 //! - The request's environment may set only [`ALLOWED_ENV`] (not `PATH`).
 //! - A request the armed fuse lets run gets a fixed environment and inherits nothing
 //!   ([`confined_env`]; `Terminals::create` clears the child's environment and sets exactly
@@ -41,6 +45,8 @@ pub enum Refusal {
     Construct(&'static str),
     /// The request's environment sets a variable the fuse does not allow.
     Env(String),
+    /// The line expands a variable that is not on [`ALLOWED_REFERENCES`].
+    Variable(String),
     /// Shells nest deeper than the check follows, so it is refused unread.
     TooDeep,
 }
@@ -55,6 +61,9 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Construct(what) => write!(f, "it uses {what}, which the fuse does not run"),
             Refusal::Env(name) => write!(f, "it sets `{name}`, which the fuse does not allow"),
+            Refusal::Variable(name) => {
+                write!(f, "it expands `${name}`, which the fuse does not allow")
+            }
             Refusal::TooDeep => write!(f, "it nests commands too deeply to check"),
         }
     }
@@ -62,7 +71,11 @@ impl fmt::Display for Refusal {
 
 /// The programs a request may run while the fuse is armed: the ones the tree's tests run (`:`
 /// and `exit` are the shell's).
-pub const ALLOWED_PROGRAMS: &[&str] = &["echo", "printf", "pwd", "sleep", ":", "exit"];
+pub const ALLOWED_PROGRAMS: &[&str] = &["echo", "pwd", "sleep", ":", "exit"];
+
+/// The variables a shell line may expand while the fuse is armed (as `$NAME` or `${NAME}`):
+/// the ones the tree's tests read.
+pub const ALLOWED_REFERENCES: &[&str] = &["GREETING"];
 
 /// The variables a request's environment may set while the fuse is armed: the ones the tree's
 /// tests set.
@@ -73,7 +86,7 @@ pub const ALLOWED_ENV: &[&str] = &["GREETING"];
 pub const CONFINED_PATH: &str = "/bin:/usr/bin";
 
 /// Shells whose exact `-c <script>` runs the script.
-const SHELLS: &[&str] = &["sh", "bash"];
+const SHELLS: &[&str] = &["sh"];
 
 /// The directories a program word may name a path in.
 const SYSTEM_DIRS: &[&str] = &["/bin/", "/usr/bin/"];
@@ -82,7 +95,7 @@ const SYSTEM_DIRS: &[&str] = &["/bin/", "/usr/bin/"];
 const NONEXISTENT: &str = "/nonexistent";
 
 /// How deep nested `sh -c` scripts are followed.
-const MAX_DEPTH: usize = 8;
+pub const MAX_DEPTH: usize = 8;
 
 const SUBSTITUTION: Refusal = Refusal::Construct("command substitution");
 const UNPARSEABLE: Refusal = Refusal::Construct("unparseable input");
@@ -260,7 +273,7 @@ fn refused_line(line: &str, depth: usize) -> Option<Refusal> {
     first
 }
 
-/// What refuses one simple command (its words, redirections already checked).
+/// What refuses one simple command (its words).
 fn refused_command(words: &[Word], depth: usize) -> Option<Refusal> {
     let (program, args) = words.split_first()?;
     if program.assignment {
@@ -280,15 +293,20 @@ fn refused_command(words: &[Word], depth: usize) -> Option<Refusal> {
 
 /// A word of a shell line.
 struct Word {
-    /// What the shell reads after removing quotes (expansions left as written).
+    /// What the shell reads after removing quotes (`$NAME` left as written).
     text: String,
-    /// Nothing in it is expanded (`$…`, a glob, `~`, braces): `text` is what runs.
+    /// It expands nothing: `text` is what runs.
     plain: bool,
     /// `NAME=…`: an assignment, when it comes before the command.
     assignment: bool,
 }
 
-/// The simple commands of `line`, each as its words, or the construct that refuses it.
+const EMPTY: Refusal = Refusal::Construct("an empty command");
+const DOLLAR: Refusal = Refusal::Construct("a `$` form other than `$NAME` or `${NAME}`");
+const BRACED: Refusal = Refusal::Construct("a ${...} expansion");
+
+/// The simple commands of `line`, each as its words, or what refuses it: only the grammar the
+/// module doc gives is read, and anything else is refused.
 fn parse(line: &str) -> Result<Vec<Vec<Word>>, Refusal> {
     let c: Vec<char> = line.chars().collect();
     let mut commands: Vec<Vec<Word>> = vec![Vec::new()];
@@ -296,73 +314,26 @@ fn parse(line: &str) -> Result<Vec<Vec<Word>>, Refusal> {
     while i < c.len() {
         match c[i] {
             ' ' | '\t' => i += 1,
-            '\n' | ';' | '|' => {
+            ';' => {
                 commands.push(Vec::new());
                 i += 1;
             }
-            '&' if c.get(i + 1) == Some(&'>') => i = redirection(&c, i)?,
-            '&' => {
+            '&' | '|' if c.get(i + 1) == Some(&c[i]) => {
                 commands.push(Vec::new());
-                i += 1;
+                i += 2;
             }
-            '(' | ')' => return Err(Refusal::Construct("a subshell or function definition")),
-            '<' | '>' => i = redirection(&c, i)?,
-            '#' => {
-                while i < c.len() && c[i] != '\n' {
-                    i += 1;
-                }
-            }
+            '&' | '|' => return Err(refused_char(c[i])),
             _ => {
                 let (word, next) = word(&c, i)?;
-                let descriptor =
-                    !word.text.is_empty() && word.text.chars().all(|d| d.is_ascii_digit());
-                if descriptor && matches!(c.get(next), Some('<' | '>')) {
-                    i = redirection(&c, next)?;
-                } else {
-                    commands.last_mut().expect("a command").push(word);
-                    i = next;
-                }
+                commands.last_mut().expect("a command").push(word);
+                i = next;
             }
         }
     }
-    commands.retain(|words| !words.is_empty());
+    if commands.iter().any(Vec::is_empty) {
+        return Err(EMPTY);
+    }
     Ok(commands)
-}
-
-/// The redirection whose operator starts at `c[i]`: allowed to `/dev/null` and between
-/// descriptors (`>&2`, `2>&1`). Returns the index after its target.
-fn redirection(c: &[char], i: usize) -> Result<usize, Refusal> {
-    let file = Refusal::Construct("a redirection to a file");
-    let rest: String = c[i..c.len().min(i + 3)].iter().collect();
-    let (op, duplicates) = if rest.starts_with("<<") {
-        return Err(Refusal::Construct("a here-document"));
-    } else if rest.starts_with("<(") || rest.starts_with(">(") {
-        return Err(Refusal::Construct("process substitution"));
-    } else if rest.starts_with("&>>") {
-        (3, false)
-    } else if [">>", "&>", ">|", "<>"].iter().any(|o| rest.starts_with(o)) {
-        (2, false)
-    } else if rest.starts_with(">&") || rest.starts_with("<&") {
-        (2, true)
-    } else {
-        (1, false)
-    };
-    let mut at = i + op;
-    while matches!(c.get(at), Some(' ' | '\t')) {
-        at += 1;
-    }
-    if c.get(at)
-        .is_none_or(|ch| matches!(ch, '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>'))
-    {
-        return Err(UNPARSEABLE);
-    }
-    let (target, next) = word(c, at)?;
-    let descriptor = target.text == "-"
-        || (!target.text.is_empty() && target.text.chars().all(|d| d.is_ascii_digit()));
-    match (target.plain, duplicates && descriptor, target.text.as_str()) {
-        (true, true, _) | (true, _, "/dev/null") => Ok(next),
-        _ => Err(file),
-    }
 }
 
 /// The word that starts at `c[start]` and the index after it, quotes removed.
@@ -374,53 +345,37 @@ fn word(c: &[char], start: usize) -> Result<(Word, usize), Refusal> {
     let mut i = start;
     while let Some(&ch) = c.get(i) {
         match ch {
-            ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
-            '\\' => {
-                match c.get(i + 1) {
-                    None => return Err(UNPARSEABLE),
-                    Some('\n') => {}
-                    Some(&escaped) => text.push(escaped),
-                }
-                quoted = true;
-                i += 2;
-            }
-            '\'' => {
+            ' ' | '\t' | ';' | '&' | '|' => break,
+            '\'' | '"' => {
                 let len = c[i + 1..]
                     .iter()
-                    .position(|&q| q == '\'')
+                    .position(|&q| q == ch)
                     .ok_or(UNPARSEABLE)?;
-                text.extend(&c[i + 1..i + 1 + len]);
+                let inside = &c[i + 1..i + 1 + len];
+                if let Some(&bad) = inside.iter().find(|&&q| !quotable(ch, q)) {
+                    return Err(match bad {
+                        '$' => Refusal::Construct("an expansion inside double quotes"),
+                        _ => refused_char(bad),
+                    });
+                }
+                text.extend(inside);
                 quoted = true;
                 i += len + 2;
             }
-            '"' => {
-                i = double_quoted(c, i + 1, &mut text, &mut plain)?;
-                quoted = true;
-            }
-            '`' => return Err(SUBSTITUTION),
             '$' => {
-                i = dollar(c, i, &mut text, false)?;
+                i = reference(c, i, &mut text)?;
                 plain = false;
             }
             '=' if !assignment && !quoted && is_name(&text) => {
                 assignment = true;
-                text.push('=');
-                i += 1;
-            }
-            '*' | '?' | '[' | '{' => {
-                plain = false;
                 text.push(ch);
                 i += 1;
             }
-            '~' if i == start => {
-                plain = false;
+            _ if is_word_char(ch) => {
                 text.push(ch);
                 i += 1;
             }
-            _ => {
-                text.push(ch);
-                i += 1;
-            }
+            _ => return Err(refused_char(ch)),
         }
     }
     Ok((
@@ -433,51 +388,68 @@ fn word(c: &[char], start: usize) -> Result<(Word, usize), Refusal> {
     ))
 }
 
-/// The inside of a `"…"` from `c[start]` (just after the opening quote) into `text`; returns
-/// the index after the closing quote.
-fn double_quoted(
-    c: &[char],
-    start: usize,
-    text: &mut String,
-    plain: &mut bool,
-) -> Result<usize, Refusal> {
-    let mut i = start;
-    while let Some(&ch) = c.get(i) {
-        match ch {
-            '"' => return Ok(i + 1),
-            '\\' if matches!(c.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n')) => {
-                if c[i + 1] != '\n' {
-                    text.push(c[i + 1]);
-                }
-                i += 2;
-            }
-            '`' => return Err(SUBSTITUTION),
-            '$' => {
-                i = dollar(c, i, text, true)?;
-                *plain = false;
-            }
-            _ => {
-                text.push(ch);
-                i += 1;
-            }
-        }
-    }
-    Err(UNPARSEABLE)
+/// `ch` is a character of an unquoted word.
+fn is_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '/' | ':' | ',' | '=' | '+' | '-')
 }
 
-/// The `$` at `c[i]` (`in_quotes`: inside `"…"`): a parameter (`$NAME`, `$!`, …) is kept as
-/// written; a substitution, `${…}` and, unquoted, a `$'…'`/`$"…"` string are refused.
-/// Returns the index after the `$`.
-fn dollar(c: &[char], i: usize, text: &mut String, in_quotes: bool) -> Result<usize, Refusal> {
-    match c.get(i + 1) {
-        Some('(') => Err(SUBSTITUTION),
-        Some('{') => Err(Refusal::Construct("a ${...} expansion")),
-        Some('\'' | '"') if !in_quotes => Err(Refusal::Construct("a $'...' or $\"...\" string")),
-        _ => {
-            text.push('$');
-            Ok(i + 1)
+/// `ch` may stand inside a string quoted with `quote` (`'` or `"`): anything but a backslash or
+/// a newline, and inside `"…"` no `$` or backtick either.
+fn quotable(quote: char, ch: char) -> bool {
+    !matches!(ch, '\\' | '\n' | '\r') && (quote == '\'' || !matches!(ch, '$' | '`'))
+}
+
+/// The `$` at `c[i]`, which must be `$NAME` or `${NAME}` for a name on [`ALLOWED_REFERENCES`]
+/// (the longest name, as the shell reads it): kept in `text` as written. Returns the index
+/// after it.
+fn reference(c: &[char], i: usize, text: &mut String) -> Result<usize, Refusal> {
+    let braced = c.get(i + 1) == Some(&'{');
+    let from = i + 1 + usize::from(braced);
+    let len = c[from..]
+        .iter()
+        .enumerate()
+        .take_while(|&(k, &ch)| {
+            ch == '_' || ch.is_ascii_alphabetic() || (k > 0 && ch.is_ascii_digit())
+        })
+        .count();
+    let mut end = from + len;
+    if braced {
+        if len == 0 || c.get(end) != Some(&'}') {
+            return Err(BRACED);
         }
+        end += 1;
+    } else if len == 0 {
+        return Err(if c.get(i + 1) == Some(&'(') {
+            SUBSTITUTION
+        } else {
+            DOLLAR
+        });
     }
+    let name: String = c[from..from + len].iter().collect();
+    if !ALLOWED_REFERENCES.contains(&name.as_str()) {
+        return Err(Refusal::Variable(name));
+    }
+    text.extend(&c[i..end]);
+    Ok(end)
+}
+
+/// What refuses a character outside the grammar.
+fn refused_char(ch: char) -> Refusal {
+    Refusal::Construct(match ch {
+        '`' => "command substitution",
+        '\\' => "a backslash",
+        '\n' | '\r' => "a newline",
+        '<' | '>' => "a redirection",
+        '|' => "a pipe",
+        '&' => "a background job",
+        '(' | ')' => "a subshell or function definition",
+        '*' | '?' | '[' | ']' => "a glob",
+        '{' | '}' => "braces",
+        '~' => "a tilde",
+        '!' => "`!`",
+        '#' => "a comment",
+        _ => "a character outside the fuse's grammar",
+    })
 }
 
 /// `text` is a shell variable name.

@@ -328,6 +328,14 @@ impl Terminals {
         }
     }
 
+    /// The process id of terminal `id`'s command, which leads its own process group (so it is
+    /// also the group's id), until the terminal is released.
+    pub fn pid(&self, id: &TerminalId) -> Option<u32> {
+        let p = self.get(id).ok()?;
+        let child = p.child.lock().unwrap_or_else(|e| e.into_inner());
+        child.as_ref().map(nv_process::GroupChild::id)
+    }
+
     /// Block until terminal `id` exits (tests, shutdown).
     pub fn wait(&self, id: &TerminalId) -> Result<TerminalExitStatus, RpcError> {
         Ok(self.get(id)?.wait())

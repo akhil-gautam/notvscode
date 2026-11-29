@@ -7,17 +7,28 @@ use nv_threads::ThreadStore;
 use serde_json::json;
 use support::*;
 
-/// The command that starts a background process and prints its pid on its first line (the
-/// terminal fuse runs no redirection to a file, so the pid is read from the output).
-const BACKGROUND: &str = "sleep 30 & echo $!; sleep 30; :";
+/// A command that starts a second shell in its process group, which prints `started` once it
+/// runs and then sleeps (the terminal fuse runs no `&` or `$!`, so the test watches the group).
+const STARTS_A_SHELL: &str = "sh -c 'echo started; sleep 30'; :";
 
-/// The pid the agent's first terminal printed on its first whole line, once it has.
-fn printed_pid(p: &AgentPanel) -> Option<i32> {
-    let shown = p
-        .session()?
-        .terminals()
-        .snapshot(&nv_acp::schema::v1::TerminalId::new("term-1"))?;
-    shown.output.split_once('\n')?.0.trim().parse().ok()
+/// The process group of the agent's first terminal (its command leads it), once the shell the
+/// command started has printed `started`.
+fn started_group(p: &AgentPanel) -> Option<u32> {
+    let terminals = p.session()?.terminals();
+    let id = nv_acp::schema::v1::TerminalId::new("term-1");
+    if !terminals.snapshot(&id)?.output.contains("started\n") {
+        return None;
+    }
+    terminals.pid(&id)
+}
+
+/// Whether process group `pgid` has a member left (a zombie counts): signal 0 to the group.
+fn group_alive(pgid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn send(h: &mut Harness, text: &str) {
@@ -229,27 +240,21 @@ fn quitting_the_app_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Test
     let mut h = setup_with(
         cx,
         steps(json!([
-            {"do": "terminal", "id": "t", "command": BACKGROUND}
+            {"do": "terminal", "id": "t", "command": STARTS_A_SHELL}
         ])),
         Some(agents()),
         Some(store.clone()),
     );
     send(&mut h, "Run it");
-    h.until("the command prints its pid", |p, _| {
-        printed_pid(p).is_some()
+    h.until("the command starts its shell", |p, _| {
+        started_group(p).is_some()
     });
-    let background = h.read(|p, _| printed_pid(p)).expect("the pid");
+    let group = h.read(|p, _| started_group(p)).expect("the group");
+    assert!(group_alive(group), "the group runs");
     let id = h.read(|p, _| p.thread().id.clone());
     h.cx.quit();
-    let alive = || {
-        std::process::Command::new("kill")
-            .args(["-0", &background.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while alive() {
+    while group_alive(group) {
         assert!(
             std::time::Instant::now() < deadline,
             "the command outlived the app"
@@ -267,16 +272,17 @@ fn closing_the_panel_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Tes
     let mut h = setup_with(
         cx,
         steps(json!([
-            {"do": "terminal", "id": "t", "command": BACKGROUND}
+            {"do": "terminal", "id": "t", "command": STARTS_A_SHELL}
         ])),
         Some(agents()),
         Some(store.clone()),
     );
     send(&mut h, "Run it");
-    h.until("the command prints its pid", |p, _| {
-        printed_pid(p).is_some()
+    h.until("the command starts its shell", |p, _| {
+        started_group(p).is_some()
     });
-    let background = h.read(|p, _| printed_pid(p)).expect("the pid");
+    let group = h.read(|p, _| started_group(p)).expect("the group");
+    assert!(group_alive(group), "the group runs");
     let id = h.read(|p, _| p.thread().id.clone());
     // The window goes, and with it the panel: its session is dropped, not shut down.
     h.cx.update(|window, _| window.remove_window());
@@ -285,15 +291,8 @@ fn closing_the_panel_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Tes
     // The app releases the panel at the end of its next update.
     let app: &mut TestAppContext = &mut cx;
     app.update(|_| {});
-    let alive = || {
-        std::process::Command::new("kill")
-            .args(["-0", &background.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while alive() {
+    while group_alive(group) {
         assert!(
             std::time::Instant::now() < deadline,
             "the command outlived the panel"

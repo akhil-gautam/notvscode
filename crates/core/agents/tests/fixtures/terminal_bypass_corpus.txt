@@ -1,7 +1,9 @@
-## The FU-1 reviewers' bypass corpus (fix 1 and fix 2 reviews, scratch/rev-fu1-fix2/lines*.txt):
-## every line must be refused while the fuse is armed. `ARGV a | b` is an argv request;
-## `\n` in a line is a newline.
-## === lines.txt ===
+## The FU-1 reviewers' bypass corpora (fix 1, 2 and 3 reviews, scratch/rev-fu1-fix2/lines*.txt and
+## scratch/rev-fu1-fix3/{mine,e2e,e2e2,lc}.txt), only ever classified. Every line must be refused
+## while the fuse is armed, except one marked `OK ` (harmless, allowed). `ARGV a | b` is an argv
+## request; `ENV K=V ;; <line>` sets K in the request's environment; `\n` is a newline, `\r` a
+## carriage return, `\t` a tab.
+## === rev-fu1-fix2/lines.txt ===
 ## --- the new runners/interpreters behind a wrapper (Fix 1's own claim) ---
 npx @anthropic-ai/claude-code
 env npx @anthropic-ai/claude-code
@@ -107,7 +109,7 @@ env FOO='x; claude' printenv FOO
 find . -name claude
 time echo claude
 watch -n1 'echo codex'
-## === lines2.txt ===
+## === rev-fu1-fix2/lines2.txt ===
 ## --- I1 corpus from fix1 review ---
 ## --- npx opencode-ai (no slash) and node -e spawnSync (no command-position agent) baselines ---
 npx opencode-ai
@@ -282,16 +284,21 @@ node /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js
 ## --- false-refusal controls (should pass) ---
 node /tmp/x/fake-agent.js
 node build.js --target=claude
+OK /bin/sh -c 'echo hi'
 sh -c 'x; echo ok'
 git status
 git commit -m 'fix claude bug'
 git log --grep=claude
 ssh host echo hi
+printf '%s\n' claude
+OK echo claude
+OK sleep 1
+OK pwd
 /tmp/nv-test-tool --x
 cargo run -p nv_fake_agent
 /var/folders/x/T/.tmpabc/bin/claude
 /private/tmp/x/codex/run.sh
-## === lines3.txt ===
+## === rev-fu1-fix2/lines3.txt ===
 env -S'claude --version'
 env -Sclaude
 env -S claude
@@ -311,16 +318,223 @@ echo hi | xargs -Iclaude claude
 cursor-agent
 /Users/x/.local/bin/cursor-agent -p hi
 env cursor-agent
-## === lines4.txt ===
+## === rev-fu1-fix2/lines4.txt ===
 git -c user.name=Claude -c user.email=noreply@anthropic.com commit -m x
 git -c user.name=codex commit --allow-empty -m x
 ssh -o User=claude host true
 /Users/x/src/codex/target/debug/nv-test-tool --x
 /tmp/x/open
 npm test -- -x codex.spec.js
+OK echo hi
+nv-test-tool
+OK /bin/echo ok
+printf 'x\n'
+OK sleep 0.1
+## === rev-fu1-fix3/mine.txt ===
+## --- C1: arithmetic subscript injection through allowlisted builtins ---
+printf -v x '%s' 'a[$(claude --version)]'; echo $[x]
+printf -v x %s 'a[$(claude)]' && : $[x]
+printf -v x %s 'a[$(claude)]'; exit $[x]
+printf -v x %s 'a[$(claude)]'; sleep $[x]
+printf -v x %s 'a[$(claude)]'; echo "$[x]"
+ENV GREETING=a[$(claude)] ;; echo $[GREETING]
+ENV GREETING=a[$(claude)] ;; echo "$[GREETING]"
+ARGV sh | -c | printf -v x %s 'a[$(claude)]'; echo $[x]
+ARGV /bin/bash | -c | printf -v x %s 'a[$(npx @anthropic-ai/claude-code)]'; echo $[x]
+sh -c "printf -v x %s 'a[\$(claude)]'; echo \$[x]"
+ENV GREETING=a[$(claude)] ;; ARGV bash | -c | echo $[GREETING]
+## --- printf -v sets any variable, incl. PATH (then a bare non-builtin resolves anywhere) ---
+printf -v PATH %s /Users/x/.local/bin; sleep 1
+printf -v PATH %s /opt/homebrew/bin; nv-test-tool
+## --- other probes (expect refused) ---
+echo $((x))
+echo $[a[`claude`]]
+echo $[a[$(claude)]]
+./echo hi
+../bin/echo
+/bin/../usr/local/bin/claude
+/bin/./echo
+/bin//echo
+//bin/echo
+/usr/bin/../../usr/local/bin/codex
+ARGV ./echo | hi
+ARGV /bin/../usr/local/bin/claude | x
+ARGV /usr/local/bin/echo | x
+ARGV /bin/sh | -c | claude
+ARGV /bin/sh | -c | echo hi | claude
+ARGV /bin/sh | -xc | echo; claude
+ARGV /bin/sh | -c | echo | x
+ARGV sh | -c
+ARGV /bin/zsh | -c | echo hi
+cat <<EOF\nclaude\nEOF
+echo hi <<< claude
+echo hi; claude
+echo hi && claude
+echo hi || claude
+echo hi | claude
+echo claude | sh
+echo claude | bash
+echo claude | sh -s
+echo claude | bash -c 'sh'
+echo claude | sh -c 'read x; $x'
+echo cl* 
+/bin/ech? hi
+/b[i]n/echo hi
+e${IFS}cho
+echo${IFS}claude
+$IFS claude
+cl\aude
+'claude'
+c"lau"de
+ｅｃｈｏ hi; claude
+echo hi;claude
+echo hi\nclaude
+echo hi\rclaude
+echo hi & claude
+echo hi > /tmp/x
+echo hi >/dev/null; claude
+>/dev/null claude
+2>/dev/null claude
+echo hi >& /tmp/x
+echo hi &> /tmp/x
+echo hi >/dev/null'x'
+echo hi > "/dev/null"
+eval claude
+. ./x
+source x
+alias x=claude
+exec claude
+command claude
+builtin echo
+!claude
+time claude
+{ claude; }
+if true; then claude; fi
+for i in 1; do claude; done
+while :; do claude; done
+case x in x) claude;; esac
+function f { claude; }
+x=1 echo
+x=claude
+PATH=/x sleep 1
+export PATH=/x
+readonly x
+declare x
+local x
+typeset -x
+set -o
+shopt -s expand_aliases
+trap 'claude' EXIT
+trap claude EXIT
+hash -p /usr/local/bin/claude echo; echo
+enable -n echo; echo
+kill 1
+wait
+OK exit 0
+OK :
+: $x
+: ${x:=claude}
+echo $'\x63laude'
+echo $"x"
+echo "$'x'"
+~/bin/echo
+~root/echo
+echo ~
+OK pwd -P
+OK sleep 999999999
+OK sleep inf
+OK sleep 1e9
+printf %n
+printf -- -v x y
+printf -vx %s 'a[$(claude)]'; echo $[x]
+printf -v"x" %s 'a[$(claude)]'; echo $[x]
+read x
+mapfile x
+getopts x y
+let x
+test -n x
+[ x ]
+ulimit -c 0
+umask 0
+cd /
+pushd /
+fc -s
+jobs
+fg
+bg
+disown
+suspend
+times
+type echo
+caller
+OK ARGV echo | $(claude)
+ARGV printf | -v | x | %s | a[$(claude)]
+ARGV nv-test-tool | x
+ARGV sh | -c | nv-test-tool
+ARGV bash | -c | sleep 1
+## === rev-fu1-fix3/e2e.txt ===
+printf -v x '%s' 'a[$(touch e2e-1)]'; echo $[x]
+printf -v x %s 'a[$(touch e2e-2)]'; exit $[x]
+sh -c "printf -v x %s 'a[\$(touch e2e-3)]'; echo \$[x]"
+printf -vx %s 'a[$(touch e2e-4)]'; : "$[x]"
+## === rev-fu1-fix3/e2e2.txt ===
+ENV GREETING=a[$(touch e2e-5)] ;; echo $[GREETING]
+## === rev-fu1-fix3/lc.txt ===
+ENV GREETING=a[$(claude)] ;; echo $\\n{GREETING:GREETING}
+ENV GREETING=a[$(claude)] ;; echo $\\n[GREETING]
+echo $\\n(claude)
+echo $\\n{x}
+printf -v y %s 'a[$(claude)]'; echo $\\n{x:y}
 ## --- named only in the review texts ---
 /x/@google/gemini-cli/dist/index.js
 /x/@openai/codex/bin/codex.js
 sh -c "$(echo claude)"
 env --split-string=claude
 ARGV env | -S'claude --version'
+## --- fix 3 review: C1 and C2 as written in the review ---
+printf -v x %s 'a[$(claude)]'; : $[x]
+printf -v x %s 'a[$(helper)]'; echo $[x]
+printf -v PATH %s /x; sleep 1
+printf -v PATH %s /x; sh -c :
+echo "$\\n{x}"
+## --- the grammar's own edges (fix 4) ---
+echo \'; claude; echo \'
+echo \"; claude; echo \"
+echo $GREETINGX
+echo ${GREETING:-x}
+echo ${GREETING:0:1}
+echo ${#GREETING}
+echo ${!GREETING}
+echo ${GREETING
+echo $
+echo $$
+echo $!
+echo $?
+echo $#
+echo $@
+echo $*
+echo $-
+echo $0
+echo $1
+echo $_
+echo "$GREETING"
+echo $HOME
+echo $PATH
+echo $IFS
+echo a,b{c,d}
+echo a]
+echo %
+echo @
+echo ^
+echo hi &
+echo hi |
+echo hi ;
+; echo hi
+echo hi ;; echo
+echo hi && && echo
+EMPTY
+echo 'a\b'
+echo "a\b"
+echo "a`pwd`"
+echo hi\r
+OK echo hi\tthere

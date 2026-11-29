@@ -999,35 +999,39 @@ fn allow_once_never_becomes_allow_always() {
     assert_eq!(h.said(), "Allowed with always.Done.");
 }
 
-/// Whether process `pid` exists (a zombie counts).
-fn alive(pid: u32) -> bool {
-    std::process::Command::new("/bin/ps")
-        .args(["-o", "pid=", "-p", &pid.to_string()])
-        .output()
-        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+/// Whether process group `pgid` has a member left (a zombie counts): signal 0 to the group.
+fn group_alive(pgid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
-/// The pid the session's first terminal printed on its first whole line, once it has (the
-/// terminal fuse runs no redirection to a file, so a command prints the pid instead).
-fn printed_pid(session: &AgentSession) -> Option<u32> {
-    let shown = session
-        .terminals()
-        .snapshot(&nv_acp::schema::v1::TerminalId::new("term-1"))?;
-    shown.output.split_once('\n')?.0.trim().parse().ok()
+/// The process group of the session's first terminal (its command leads it), once the shell
+/// the command started has printed `started` (the terminal fuse runs no `&` or `$!`, so the
+/// test watches the group).
+fn started_group(session: &AgentSession) -> Option<u32> {
+    let id = nv_acp::schema::v1::TerminalId::new("term-1");
+    let shown = session.terminals().snapshot(&id)?;
+    if !shown.output.contains("started\n") {
+        return None;
+    }
+    session.terminals().pid(&id)
 }
 
 #[test]
 fn dropping_a_session_stops_its_terminals() {
     let dir = tempfile::tempdir().expect("tempdir");
     let script = steps(json!([
-        {"do": "terminal", "id": "t", "command": "sleep 30 & echo $!; sleep 30; :"}
+        {"do": "terminal", "id": "t", "command": "sh -c 'echo started; sleep 30'; :"}
     ]));
     let mut h = Harness::start(script, dir, None, None);
     h.session.prompt("run").expect("prompt");
     let deadline = Instant::now() + Duration::from_secs(20);
-    let background: u32 = loop {
-        if let Some(pid) = printed_pid(&h.session) {
-            break pid;
+    let group: u32 = loop {
+        if let Some(pgid) = started_group(&h.session) {
+            break pgid;
         }
         assert!(Instant::now() < deadline, "the command did not start");
         match h.rx.try_recv() {
@@ -1038,9 +1042,10 @@ fn dropping_a_session_stops_its_terminals() {
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }
     };
+    assert!(group_alive(group), "the group runs");
     drop(h);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(background) {
+    while group_alive(group) {
         assert!(
             Instant::now() < deadline,
             "the terminal outlived its session"

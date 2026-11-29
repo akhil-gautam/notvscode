@@ -1085,6 +1085,10 @@ fn a_terminal_request_off_the_allowlist_or_unreadable_is_caught() {
         r#"CreateTerminalRequest::new("s", "env echo hi")"#,
         r#"CreateTerminalRequest::new("s", "echo hi > out")"#,
         r#"Step::Terminal { id: "t".into(), command: "ls".into(), args: vec![] }"#,
+        // The grammar (fix 4): `&`, `$!`, a variable off the list, `$[…]`.
+        r#"json!([{"do": "terminal", "id": "t", "command": "sleep 30 & echo $!"}])"#,
+        r#"CreateTerminalRequest::new("s", "echo $PATH")"#,
+        r#"CreateTerminalRequest::new("s", "/bin/sh").args(vec!["-c".into(), "echo $[x]".into()])"#,
         // Not readable as a literal: write the command as one.
         r#"json!([{"do": "terminal", "id": "t", "command": format!("echo {}", x)}])"#,
         r#"CreateTerminalRequest::new("s", cmd)"#,
@@ -1099,9 +1103,9 @@ fn a_terminal_request_off_the_allowlist_or_unreadable_is_caught() {
         r#"CreateTerminalRequest::new("s", "/bin/sh").args(vec!["-c".into(), "echo out; exit 3".into()])"#,
         r#"CreateTerminalRequest::new("s", "/nonexistent/tool").args(vec!["x".into()])"#,
         r#"json!([{"do": "terminal", "id": "t", "command": "pwd", "cwd": out, "echo": true}])"#,
-        "let nested = \"sleep 30 & echo $!; sleep 30; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": nested}]))",
-        "const RUN: &str = \"sleep 30 & echo $!; sleep 30; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": RUN}]))",
-        r#"CreateTerminalRequest::new("s", "echo $PATH").env(vec![EnvVariable::new("PATH", "/usr/bin:/bin")])"#,
+        "let nested = \"sh -c 'echo started; sleep 30'; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": nested}]))",
+        "const RUN: &str = \"sh -c 'echo started; sleep 30'; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": RUN}]))",
+        r#"CreateTerminalRequest::new("s", "echo $GREETING").env(vec![EnvVariable::new("GREETING", "hi")])"#,
         // A helper's parameter, read at each of its calls.
         "fn term(c: &str) -> CreateTerminalRequest { CreateTerminalRequest::new(\"s\", c) }\nlet a = term(\"pwd\");\nlet b = term(\"echo hi\");",
     ] {
