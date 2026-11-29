@@ -754,11 +754,9 @@ impl Workbench {
         changed
     }
 
-    /// The sync's pull phase is over: its cancellable notification goes (the push that
-    /// follows is not cancellable).
     /// The pull phase of the sync whose token is `op_token` is over: its cancellable
-    /// notification closes. A wake that comes after that sync ended finds another operation
-    /// (or none) running and closes nothing (G2F1 M-4).
+    /// notification closes (the push that follows is not cancellable). A wake that comes after
+    /// that sync ended finds another operation (or none) running and closes nothing (G2F1 M-4).
     fn end_sync_notice(&mut self, op_token: &CancelToken, cx: &mut Context<Self>) {
         let Some(op) = self.scm.remote_op.as_mut() else {
             return;

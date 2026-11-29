@@ -729,9 +729,6 @@ impl Workbench {
         });
     }
 
-    /// `getRemoteRefs(remote, {tags: true})` and the tag picker over it. `GetRemoteRefs` is a
-    /// read (GE 428925: `readOnly`, no progress): it runs beside a remote operation, shows no
-    /// progress and refreshes nothing.
     /// The tag picker of `remote`, its `ls-remote` read started at once (a test hook).
     #[doc(hidden)]
     pub fn pick_remote_tag_for_test(
@@ -749,6 +746,9 @@ impl Workbench {
         self.scm.window_cancel.clone()
     }
 
+    /// `getRemoteRefs(remote, {tags: true})` and the tag picker over it. `GetRemoteRefs` is a
+    /// read (GE 428925: `readOnly`, no progress): it runs beside a remote operation, shows no
+    /// progress and refreshes nothing. Closing the window cancels it (`Scm::window_cancel`).
     fn pick_remote_tag(&mut self, remote: String, window: &mut Window, cx: &mut Context<Self>) {
         let name = remote.clone();
         let window_cancel = self.scm.window_cancel.clone();
