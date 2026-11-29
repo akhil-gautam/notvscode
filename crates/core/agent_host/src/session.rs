@@ -130,6 +130,8 @@ pub enum PromptError {
     /// The message and its attachments would be larger than the agent's connection takes
     /// (about this many MB): refused rather than dropped on the way.
     TooLarge(usize),
+    /// A message of attachments only, none of which could be sent (why, for each).
+    Refused(Vec<String>),
 }
 
 impl std::fmt::Display for PromptError {
@@ -143,6 +145,14 @@ impl std::fmt::Display for PromptError {
                 "it is too large to send ({mb} MB; the limit is {} MB)",
                 crate::attach::MAX_PROMPT_BYTES / (1024 * 1024)
             ),
+            PromptError::Refused(why) => {
+                let why: Vec<&str> = why.iter().map(|w| w.trim_end_matches('.')).collect();
+                write!(
+                    f,
+                    "none of its attachments could be sent ({})",
+                    why.join("; ")
+                )
+            }
         }
     }
 }
@@ -235,6 +245,8 @@ pub struct AgentSession {
     queued_attachments: Vec<nv_chat::attachment::Attachment>,
     /// Their selections' text as it was when the message was sent.
     queued_snapshot: crate::attach::Snapshot,
+    /// The queued message has text (else it is its attachments only).
+    queued_has_text: bool,
     /// The earlier runs' transcript, sent ahead of this run's first message.
     handoff: Option<String>,
     awaiting_checkpoint: bool,
@@ -376,6 +388,7 @@ impl AgentSession {
             queued: None,
             queued_attachments: Vec::new(),
             queued_snapshot: crate::attach::Snapshot::default(),
+            queued_has_text: false,
             handoff: None,
             awaiting_checkpoint: false,
             diffs_pending: 0,
@@ -566,11 +579,15 @@ impl AgentSession {
         if self.is_busy() {
             return Err(PromptError::Busy);
         }
+        let has_text = !text.trim().is_empty();
+        if !has_text && deferred.is_empty() && prepared.blocks.is_empty() {
+            return Err(PromptError::Refused(prepared.notices));
+        }
         // The transcript goes with every message until a turn has used it (a first turn that
         // fails, say on sign-in, leaves it for the retry).
         let mut blocks: Vec<ContentBlock> =
             self.handoff.clone().map(text_block).into_iter().collect();
-        if !text.trim().is_empty() {
+        if has_text {
             blocks.push(text_block(text));
         }
         blocks.extend(prepared.blocks);
@@ -589,6 +606,7 @@ impl AgentSession {
         }
         self.attachment_notices(&prepared.notices);
         self.queued = Some(blocks);
+        self.queued_has_text = has_text;
         self.queued_attachments = deferred;
         self.turn += 1;
         self.before = None;
@@ -1235,10 +1253,16 @@ impl AgentSession {
             let attachments = std::mem::take(&mut self.queued_attachments);
             let prepared = self.prepare_attachments(&attachments, &snapshot);
             self.attachment_notices(&prepared.notices);
+            let refused = !self.queued_has_text && prepared.blocks.is_empty();
             blocks.extend(prepared.blocks);
             let size = crate::attach::approximate_size(&blocks);
-            if size > crate::attach::MAX_PROMPT_BYTES {
-                let e = PromptError::TooLarge(size.div_ceil(1024 * 1024));
+            let refusal = if refused {
+                Some(PromptError::Refused(prepared.notices))
+            } else {
+                (size > crate::attach::MAX_PROMPT_BYTES)
+                    .then(|| PromptError::TooLarge(size.div_ceil(1024 * 1024)))
+            };
+            if let Some(e) = refusal {
                 let message = format!("The message was not sent: {e}.");
                 self.before = None;
                 self.record(ThreadEvent::Notice {

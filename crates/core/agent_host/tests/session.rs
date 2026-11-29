@@ -1782,3 +1782,61 @@ fn a_deferred_selection_is_the_open_document_at_send() {
     let prompts = rec.get().prompts;
     assert_eq!(resource_texts(&prompts[0]), ["new_one"]);
 }
+
+#[test]
+fn a_message_of_only_refused_attachments_is_not_sent() {
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let outside = tempfile::tempdir().expect("tempdir");
+    let b = outside.path().join("b.rs");
+    fs::write(&b, "b").unwrap();
+    let err = h
+        .session
+        .prompt_with("  ", &[Attachment::File { path: b }])
+        .expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "none of its attachments could be sent (b.rs is outside the workspace and was not attached)"
+    );
+    assert!(!h.session.is_busy());
+    assert!(
+        !h.session
+            .thread()
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::User { .. })),
+        "nothing was recorded"
+    );
+    h.turn("hello");
+    assert_eq!(rec.get().prompts.len(), 1);
+}
+
+#[test]
+fn a_deferred_message_of_only_refused_attachments_ends_with_the_refusal() {
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gone = dir.path().canonicalize().unwrap().join("gone.rs");
+    let mut h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        assert_eq!(s.status(), Status::Starting);
+        s.prompt_with("", &[Attachment::File { path: gone }])
+            .expect("deferred prompt accepted");
+    });
+    h.until("the turn ends", |s| !s.is_busy());
+    let ended = h.events.iter().find_map(|e| match e {
+        HostEvent::TurnEnded(Stop::Error { message }) => Some(message.clone()),
+        _ => None,
+    });
+    let message = ended.expect("the turn ends with an error");
+    assert!(
+        message.starts_with("The message was not sent: none of its attachments could be sent (")
+            && message.contains("gone.rs"),
+        "{message}"
+    );
+    assert!(rec.get().prompts.is_empty(), "an empty prompt was sent");
+    h.turn("hello");
+    assert_eq!(rec.get().prompts.len(), 1);
+}
