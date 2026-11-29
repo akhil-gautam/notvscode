@@ -249,7 +249,7 @@ pub fn document_symbols(state: &mut SyntaxState) -> Vec<Symbol> {
         "markdown" => markdown_symbols(&cx, root, &mut out),
         "css" => css_symbols(&cx, root, &mut out),
         "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python"
-        | "go" | "java" | "c" | "cpp" => walk(&cx, root, None, 0, &mut out),
+        | "go" | "java" | "c" | "cpp" | "ruby" => walk(&cx, root, None, 0, &mut out),
         _ => {}
     }
     out
@@ -363,6 +363,7 @@ fn walk(cx: &Cx, node: Node, parent: Option<SymbolKind>, depth: usize, out: &mut
             "java" => java_symbol(cx, child),
             "c" => c_symbol(cx, child, false),
             "cpp" => c_symbol(cx, child, true),
+            "ruby" => ruby_symbol(cx, child, parent),
             _ => js_symbol(cx, child, parent, depth),
         };
         match found {
@@ -690,6 +691,39 @@ fn c_member_kind(cx: &Cx, member: Node, name: Node) -> SymbolKind {
         SymbolKind::Constructor
     } else {
         SymbolKind::Method
+    }
+}
+
+/// Ruby, shaped like Solargraph: classes (named as written, `A::B` whole), modules, methods
+/// (functions at the top level), singleton methods named `self.name`, and constant
+/// assignments. Method bodies are not walked.
+fn ruby_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
+    use SymbolKind::*;
+    match node.kind() {
+        "class" | "singleton_class" => named(cx, Class, node, "name").map(Found::Symbol),
+        "module" => named(cx, Module, node, "name").map(Found::Symbol),
+        "method" => {
+            let kind = if parent.is_some() { Method } else { Function };
+            named(cx, kind, node, "name").map(|s| Found::Many(vec![s]))
+        }
+        "singleton_method" => {
+            let name = node.child_by_field_name("name")?;
+            let object = node.child_by_field_name("object")?;
+            let label = format!("{}.{}", cx.text(object), cx.text(name));
+            Some(Found::Many(vec![symbol(Method, label, node, name)]))
+        }
+        "assignment" => {
+            let left = node
+                .child_by_field_name("left")
+                .filter(|l| l.kind() == "constant")?;
+            Some(Found::Many(vec![symbol(
+                Constant,
+                cx.text(left),
+                node,
+                left,
+            )]))
+        }
+        _ => None,
     }
 }
 

@@ -604,6 +604,13 @@ pub const FOLD_LANGUAGES: &[FoldLanguage] = &[
     // extensions/cpp/language-configuration.json, shared by `c` and `cpp`.
     pragma_region("c"),
     pragma_region("cpp"),
+    // extensions/ruby/language-configuration.json: no `folding` block.
+    FoldLanguage {
+        id: "ruby",
+        off_side: false,
+        markers: None,
+        block_comment_start: Some("=begin"),
+    },
 ];
 
 const fn pragma_region(id: &'static str) -> FoldLanguage {

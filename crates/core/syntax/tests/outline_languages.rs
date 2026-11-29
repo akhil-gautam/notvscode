@@ -97,3 +97,12 @@ fn cpp_outline_nests_namespaces_and_classes() {
         "(anonymous namespace):Namespace\n  k:Variable\nP:Struct\n  q:Field\n  r:Method\n"
     );
 }
+
+#[test]
+fn ruby_outline_lists_classes_modules_and_methods() {
+    let src = "module M\n  class A::B\n    X = 1\n    def m(a); end\n    def self.s; end\n  end\nend\ndef top; Y = 2; end\n";
+    assert_eq!(
+        outline(src, "ruby"),
+        "M:Module\n  A::B:Class\n    X:Constant\n    m:Method\n    self.s:Method\ntop:Function\n"
+    );
+}

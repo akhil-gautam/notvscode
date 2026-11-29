@@ -221,3 +221,10 @@ fn c_chars_strings_includes_and_comments_are_skipped() {
     let (skip, _) = regions(src, "c", 0..src.len(), &[]);
     assert_eq!(skip, ["'('", "\"[\"", "/* ) */", "// }", "<a(b>"]);
 }
+
+#[test]
+fn ruby_strings_symbols_regexes_and_comments_are_skipped() {
+    let src = "x = \"(\" + '[' # )\ny = /{/\n";
+    let (skip, _) = regions(src, "ruby", 0..src.len(), &[]);
+    assert_eq!(skip, ["\"(\"", "'['", "# )", "/{/"]);
+}

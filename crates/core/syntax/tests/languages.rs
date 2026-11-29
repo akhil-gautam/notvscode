@@ -192,6 +192,7 @@ fn reversing_a_real_query_keeps_pattern_and_capture_counts() {
         "java",
         "c",
         "cpp",
+        "ruby",
     ] {
         let lang = reg.by_id(id).unwrap();
         let text = (lang.config.highlights)();
@@ -1521,4 +1522,147 @@ fn c_and_cpp_resolve_and_report_their_abi() {
     let abi = |id: &str| reg.by_id(id).unwrap().ts_language().abi_version();
     assert_eq!(abi("c"), 15);
     assert_eq!(abi("cpp"), 14);
+}
+
+const RUBY_SRC: &str = "# c\nclass A < B\n  attr_reader :x\n  def initialize(a, b = 1)\n    @x = a\n    puts \"hi #{a}\" if a && b\n  end\nend\nx = [1, 2.5, nil, true].map { |i| i * 2 }\n";
+
+#[test]
+fn ruby_tokens_get_dark_plus_names() {
+    let spans = names(RUBY_SRC, "ruby");
+    for (text, name) in [
+        ("# c", "comment"),
+        ("class", "keyword.control"),
+        ("def", "keyword.control"),
+        ("end", "keyword.control"),
+        ("if", "keyword.control"),
+        ("A", "type"),
+        ("B", "type"),
+        ("attr_reader", "keyword"),
+        (":x", "constant.builtin"),
+        ("puts", "function.builtin"),
+        ("1", "number"),
+        ("2.5", "number"),
+        ("nil", "constant.builtin"),
+        ("true", "constant.builtin"),
+        ("&&", "operator"),
+        ("#{", "keyword"),
+    ] {
+        assert!(has(&spans, text, name), "{text} {name}: {spans:?}");
+    }
+    // These pin `last_pattern_wins`.
+    assert!(has_prefix(&spans, "initialize", "function"), "{spans:?}");
+    assert!(has_prefix(&spans, "map", "function"), "{spans:?}");
+    assert!(
+        spans
+            .spans
+            .iter()
+            .any(|(r, n)| *n == "string" && RUBY_SRC[r.clone()].contains("hi")),
+        "{spans:?}"
+    );
+    // Pre-audit T6-05: a read of a local is not a method call (the crate's `#is-not? local`
+    // pattern is disabled), and an assignment target is `variable.ruby`.
+    let spans = names("x = 1\nx\n", "ruby");
+    assert!(has(&spans, "x", "variable.local"), "{spans:?}");
+    assert!(
+        !names_of(&spans, "x").any(|n| n.starts_with("function")),
+        "{spans:?}"
+    );
+}
+
+#[test]
+fn ruby_colours_match_vs_code_in_both_dark_themes() {
+    colour_golden(
+        "ruby",
+        RUBY_SRC,
+        &[
+            ("#", "#6A9955", "#8B949E"),     // punctuation.definition.comment.ruby
+            ("c", "#6A9955", "#8B949E"),     // comment.line.number-sign.ruby
+            ("class", "#C586C0", "#C586C0"), // keyword.control.class.ruby
+            ("A", "#4EC9B0", "#4EC9B0"),     // entity.name.type.class.ruby
+            ("<", "#CCCCCC", "#BBBEBF"),     // punctuation.separator.inheritance.ruby
+            ("B", "#4EC9B0", "#4EC9B0"),     // entity.other.inherited-class.ruby
+            ("attr_reader", "#569CD6", "#FF7B72"), // keyword.other.special-method.ruby
+            (":", "#569CD6", "#569CD6"),     // punctuation.definition.constant.ruby
+            ("x", "#569CD6", "#569CD6"),     // constant.language.symbol.ruby
+            ("def", "#C586C0", "#C586C0"),   // keyword.control.def.ruby
+            ("initialize", "#DCDCAA", "#D2A8FF"), // entity.name.function.ruby
+            ("(", "#CCCCCC", "#BBBEBF"),     // punctuation.definition.parameters.ruby
+            ("a", "#9CDCFE", "#C9D1D9"),     // variable.parameter.function.ruby
+            (",", "#CCCCCC", "#BBBEBF"),     // punctuation.separator.object.ruby
+            ("b", "#9CDCFE", "#C9D1D9"),     // variable.parameter.function.ruby
+            ("=", "#D4D4D4", "#D4D4D4"),     // keyword.operator.assignment.ruby
+            ("1", "#B5CEA8", "#B5CEA8"),     // constant.numeric.ruby
+            (")", "#CCCCCC", "#BBBEBF"),     // punctuation.definition.parameters.ruby
+            ("@", "#9CDCFE", "#C9D1D9"),     // punctuation.definition.variable.ruby
+            ("x", "#9CDCFE", "#C9D1D9"),     // variable.other.readwrite.instance.ruby
+            ("=", "#D4D4D4", "#D4D4D4"),     // keyword.operator.assignment.ruby
+            ("a", "#CCCCCC", "#BBBEBF"),     // source.ruby
+            ("puts", "#DCDCAA", "#DCDCAA"),  // support.function.kernel.ruby
+            ("\"", "#CE9178", "#A5D6FF"),    // punctuation.definition.string.begin.ruby
+            ("hi ", "#CE9178", "#A5D6FF"),   // string.quoted.double.interpolated.ruby
+            ("#{", "#569CD6", "#FF7B72"),    // punctuation.section.embedded.begin.ruby
+            ("a", "#D4D4D4", "#D4D4D4"),     // source.ruby
+            ("}", "#569CD6", "#FF7B72"),     // punctuation.section.embedded.end.ruby
+            ("\"", "#CE9178", "#A5D6FF"),    // punctuation.definition.string.end.ruby
+            ("if", "#C586C0", "#C586C0"),    // keyword.control.ruby
+            ("a ", "#CCCCCC", "#BBBEBF"),    // source.ruby
+            ("&&", "#D4D4D4", "#D4D4D4"),    // keyword.operator.logical.ruby
+            ("b", "#CCCCCC", "#BBBEBF"),     // source.ruby
+            ("end", "#C586C0", "#C586C0"),   // keyword.control.ruby
+            ("end", "#C586C0", "#C586C0"),   // keyword.control.ruby
+            ("x", "#9CDCFE", "#FFA657"),     // variable.ruby
+            ("=", "#D4D4D4", "#D4D4D4"),     // keyword.operator.assignment.ruby
+            ("[", "#CCCCCC", "#BBBEBF"),     // punctuation.section.array.begin.ruby
+            ("1", "#B5CEA8", "#B5CEA8"),     // constant.numeric.ruby
+            (",", "#CCCCCC", "#BBBEBF"),     // punctuation.separator.object.ruby
+            ("2.5", "#B5CEA8", "#B5CEA8"),   // constant.numeric.ruby
+            (",", "#CCCCCC", "#BBBEBF"),     // punctuation.separator.object.ruby
+            ("nil", "#569CD6", "#569CD6"),   // constant.language.nil.ruby
+            (",", "#CCCCCC", "#BBBEBF"),     // punctuation.separator.object.ruby
+            ("true", "#569CD6", "#569CD6"),  // constant.language.boolean.ruby
+            ("]", "#CCCCCC", "#BBBEBF"),     // punctuation.section.array.end.ruby
+            (".", "#CCCCCC", "#BBBEBF"),     // punctuation.separator.method.ruby
+            ("map", "#DCDCAA", "#D2A8FF"),   // entity.name.function.ruby
+            ("{", "#CCCCCC", "#BBBEBF"),     // punctuation.section.scope.begin.ruby
+            ("|", "#CCCCCC", "#C9D1D9"),     // punctuation.separator.variable.ruby
+            ("i", "#9CDCFE", "#C9D1D9"),     // variable.other.block.ruby
+            ("|", "#CCCCCC", "#C9D1D9"),     // punctuation.separator.variable.ruby
+            ("i ", "#CCCCCC", "#BBBEBF"),    // source.ruby
+            ("*", "#D4D4D4", "#D4D4D4"),     // keyword.operator.arithmetic.ruby
+            ("2", "#B5CEA8", "#B5CEA8"),     // constant.numeric.ruby
+            ("}", "#CCCCCC", "#BBBEBF"),     // punctuation.section.scope.end.ruby
+        ],
+        &[
+            ("a", 1, "#9CDCFE", "#C9D1D9", PLAIN),
+            ("a ", 0, "#9CDCFE", "#C9D1D9", PLAIN),
+            ("b", 1, "#9CDCFE", "#C9D1D9", PLAIN),
+            ("|", 0, "#CCCCCC", "#BBBEBF", META),
+            ("|", 1, "#CCCCCC", "#BBBEBF", META),
+            ("i ", 0, "#9CDCFE", "#C9D1D9", PLAIN),
+        ],
+    );
+}
+
+#[test]
+fn ruby_files_resolve_and_report_its_abi() {
+    let reg = LanguageRegistry::builtin();
+    let id = |p: &str| reg.for_path(Path::new(p)).map(|l| l.config.id);
+    for p in [
+        "a.rb",
+        "x.gemspec",
+        "Rakefile",
+        "Gemfile",
+        "Vagrantfile",
+        "tasks.rake",
+        "Berksfile.lock",
+        "v.erb",
+    ] {
+        assert_eq!(id(p), Some("ruby"), "{p}");
+    }
+    assert_eq!(reg.by_id("ruby").unwrap().ts_language().abi_version(), 14);
+    let first = |line: &str| reg.for_first_line(line).map(|l| l.config.id);
+    assert_eq!(first("#!/usr/bin/env ruby"), Some("ruby"));
+    assert_eq!(first("#! /usr/bin/ruby -w"), Some("ruby"));
+    assert_eq!(first("#!ruby"), None, "the bundle wants a path after `#!`");
+    assert_eq!(first("#!/usr/bin/rubyx"), None);
 }

@@ -142,7 +142,7 @@ impl LanguageRegistry {
     }
 
     /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML, HTML, CSS, YAML,
-    /// Compose, Shell Script, XML, Go, Java, C, C++.
+    /// Compose, Shell Script, XML, Go, Java, C, C++, Ruby.
     pub fn builtin() -> Self {
         let mut reg = Self::new();
         for config in crate::language::builtin_configs() {
@@ -565,6 +565,42 @@ const CPP_EXTRA: &str = r#"
 (parameter_declaration declarator: (reference_declarator (identifier) @variable.parameter))
 "#;
 
+/// Appended (the Ruby query is reversed, so these come first, the later ones first of all).
+/// VS Code's Ruby grammar: every structural keyword (`class`, `def`, `end`, `do`, …) and the
+/// control words are `keyword.control` (#C586C0); `and`/`or`/`not` and the binary operators
+/// `keyword.operator`; class, superclass and module names `entity.name.type`; symbols and hash
+/// keys `constant.language.symbol` (#569CD6); `#{`/`}` `punctuation.section.embedded`
+/// (#569CD6 / #FF7B72) around `meta.embedded` code; regexes `string.regexp`; parameters
+/// `variable.parameter.function` / `variable.other.block` (a variable's colours); an assigned
+/// local `variable.ruby`; `support.function.kernel` and `keyword.other.special-method` calls.
+const RUBY_EXTRA: &str = r##"
+["alias" "begin" "break" "case" "class" "def" "do" "else" "elsif" "end" "ensure" "for" "if" "in" "module" "next" "redo" "retry" "rescue" "return" "then" "undef" "unless" "until" "when" "while" "yield" "BEGIN" "END"] @keyword.control
+(super) @keyword.control
+(binary operator: _ @operator)
+(unary operator: _ @operator)
+(pair "=>" @punctuation)
+(interpolation ["#{" "}"] @keyword)
+(interpolation (identifier) @embedded)
+[(simple_symbol) (hash_key_symbol) (delimited_symbol) (bare_symbol)] @constant.builtin
+(pair key: (hash_key_symbol) ":" @constant.builtin)
+(regex) @string.special
+(method_parameters (identifier) @variable)
+(optional_parameter name: (identifier) @variable)
+(keyword_parameter name: (identifier) @variable)
+(block_parameters (identifier) @variable)
+(assignment left: (identifier) @variable.local)
+(operator_assignment left: (identifier) @variable.local)
+(call method: (identifier) @function.builtin
+ (#any-of? @function.builtin "abort" "at_exit" "autoload" "binding" "callcc" "caller" "caller_locations" "chomp" "chop" "eval" "exec" "exit" "fork" "format" "gets" "global_variables" "gsub" "lambda" "load" "local_variables" "open" "p" "print" "printf" "proc" "putc" "puts" "rand" "readline" "readlines" "select" "set_trace_func" "sleep" "spawn" "sprintf" "srand" "sub" "syscall" "system" "test" "trace_var" "trap" "untrace_var" "warn"))
+(call method: (identifier) @keyword
+ (#any-of? @keyword "initialize" "new" "loop" "include" "extend" "prepend" "raise" "fail" "attr_reader" "attr_writer" "attr_accessor" "attr" "catch" "throw" "private" "private_class_method" "module_function" "public" "public_class_method" "protected" "refine" "using"))
+(class name: (constant) @type)
+(class name: (scope_resolution name: (constant) @type))
+(superclass (constant) @type)
+(module name: (constant) @type)
+(module name: (scope_resolution name: (constant) @type))
+"##;
+
 fn rust_highlights() -> String {
     format!("{RUST_EXTRA}{}", tree_sitter_rust::HIGHLIGHTS_QUERY)
 }
@@ -625,6 +661,9 @@ fn go_highlights() -> String {
 }
 fn java_highlights() -> String {
     format!("{}{JAVA_EXTRA}", tree_sitter_java::HIGHLIGHTS_QUERY)
+}
+fn ruby_highlights() -> String {
+    format!("{}{RUBY_EXTRA}", tree_sitter_ruby::HIGHLIGHTS_QUERY)
 }
 fn c_highlights() -> String {
     format!("{}{C_EXTRA}", tree_sitter_c::HIGHLIGHT_QUERY)
@@ -1030,6 +1069,47 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: true,
             filename_patterns: &[],
             first_line: None,
+        },
+        // extensions/ruby/package.json, language-configuration.json (`.erb` is highlighted as
+        // plain Ruby: no injections). The query opens with `(identifier) @variable`.
+        LanguageConfig {
+            id: "ruby",
+            name: "Ruby",
+            extensions: &[
+                "rb", "rbx", "rjs", "gemspec", "rake", "ru", "erb", "podspec", "rbi",
+            ],
+            filenames: &[
+                "rakefile",
+                "gemfile",
+                "guardfile",
+                "podfile",
+                "capfile",
+                "cheffile",
+                "hobofile",
+                "vagrantfile",
+                "appraisals",
+                "rantfile",
+                "berksfile",
+                "berksfile.lock",
+                "thorfile",
+                "puppetfile",
+                "dangerfile",
+                "brewfile",
+                "fastfile",
+                "appfile",
+                "deliverfile",
+                "matchfile",
+                "scanfile",
+                "snapfile",
+                "gymfile",
+            ],
+            line_comment: Some("#"),
+            grammar: || tree_sitter_ruby::LANGUAGE.into(),
+            highlights: ruby_highlights,
+            block_comment: Some(("=begin", "=end")),
+            last_pattern_wins: true,
+            filename_patterns: &[],
+            first_line: Some(r"^#!\s*/.*\bruby\b"),
         },
     ]
 }

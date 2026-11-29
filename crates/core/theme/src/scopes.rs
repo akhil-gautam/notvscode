@@ -73,10 +73,13 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     // Java package and import paths: `storage.modifier.import.java` (#D4D4D4 in both dark
     // themes).
     ("module.import", &["storage.modifier.import.java"]),
+    // An assigned local (Ruby `variable.ruby`): the plain `variable` rule (#FFA657 in Dark
+    // 2026), not `variable.other` (#C9D1D9).
+    ("variable.local", &["variable"]),
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
-pub const CAPTURE_COUNT: usize = 50;
+pub const CAPTURE_COUNT: usize = 51;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {

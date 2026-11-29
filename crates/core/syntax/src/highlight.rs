@@ -51,6 +51,7 @@ pub const HIGHLIGHT_NAMES: &[&str] = &[
     "constant.option",
     "function.command",
     "module.import",
+    "variable.local",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

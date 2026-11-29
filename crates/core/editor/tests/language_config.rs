@@ -252,3 +252,19 @@ fn c_and_cpp_fold_rows_match_the_bundle() {
         );
     }
 }
+
+#[test]
+fn ruby_config_matches_the_bundle() {
+    let c = bracket_config("ruby");
+    for q in ["\"", "'", "`"] {
+        let p = pair("ruby", q);
+        assert!(p.not_in_string && !p.not_in_comment, "{p:?}");
+    }
+    assert_eq!(c.surround_close('`'), Some('`'));
+    assert_eq!(c.brackets, &[("{", "}"), ("[", "]"), ("(", ")")]);
+}
+
+#[test]
+fn ruby_fold_row_matches_the_bundle() {
+    assert_fold_row("ruby", false, None, Some("=begin"));
+}

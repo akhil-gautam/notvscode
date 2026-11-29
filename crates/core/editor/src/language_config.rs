@@ -462,6 +462,31 @@ static C_CPP: BracketConfig = BracketConfig {
     off_side: false,
 };
 
+/// extensions/ruby/language-configuration.json (the three quotes `notIn` string).
+static RUBY: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+        not_in_string("'", "'"),
+        not_in_string("`", "`"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
 /// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in
 /// extension), so it gets plain text's.
 pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
@@ -480,6 +505,7 @@ pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
         "go" => &GO,
         "java" => &JAVA,
         "c" | "cpp" => &C_CPP,
+        "ruby" => &RUBY,
         _ => &PLAIN_TEXT_BRACKETS,
     }
 }
