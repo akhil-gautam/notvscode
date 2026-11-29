@@ -34,6 +34,7 @@ mod search;
 pub mod semantic;
 pub mod smart_select;
 pub mod snippet;
+pub mod snippet_files;
 mod snippet_session;
 pub mod sticky;
 mod syntax_slot;
