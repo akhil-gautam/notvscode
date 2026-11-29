@@ -50,6 +50,19 @@ fn html_and_css_captures_get_dark_plus_colours() {
     }
 }
 
+/// VS Code's grammars scope ordinary identifiers `variable.other.*` (`variable.other.readwrite.js`,
+/// `variable.other.go`, …): Dark 2026 colours `variable` #FFA657 but `variable.other`
+/// #C9D1D9, and Dark Modern colours both #9CDCFE (7A2 pre-audit G-03, checked with VS Code
+/// 1.143.0's tokenizer on `let y = foo(x)`).
+#[test]
+fn variables_colour_like_vs_code_readwrite_identifiers() {
+    assert_eq!(fg(&Theme::dark_2026(), "variable"), Rgba::parse("#C9D1D9"));
+    assert_eq!(
+        fg(&Theme::dark_modern(), "variable"),
+        Rgba::parse("#9CDCFE")
+    );
+}
+
 #[test]
 fn every_capture_has_scopes_and_unknown_is_empty() {
     assert_eq!(known_captures().count(), 44);

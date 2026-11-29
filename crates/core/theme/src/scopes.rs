@@ -42,7 +42,9 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     ("text.uri", &["markup.underline.link"]),
     ("type", &["entity.name.type"]),
     ("type.builtin", &["support.type.primitive"]),
-    ("variable", &["variable"]),
+    // Ordinary identifiers: `variable.other.readwrite.*` (Dark 2026 colours `variable`
+    // orange and `variable.other` grey).
+    ("variable", &["variable.other.readwrite", "variable"]),
     ("variable.builtin", &["variable.language"]),
     ("variable.parameter", &["variable.parameter"]),
     // HTML/XML `<` `>` `</` `/>`: `punctuation.definition.tag`.
