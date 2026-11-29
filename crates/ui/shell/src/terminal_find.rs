@@ -117,7 +117,8 @@ enum Mode {
     Incremental,
     Next,
     Previous,
-    /// New output: the matches again, the current one kept, nothing scrolled.
+    /// New output: the matches again, the current one kept and selected again (or the
+    /// selection cleared when it is gone), nothing scrolled.
     Refresh,
 }
 
@@ -402,17 +403,18 @@ impl Workbench {
             };
             let row = current.and_then(|m| terminal.buffer_row_text(m.start.line));
             // C4 ruling 11 (FW-5): the current match is the selection (xterm's
-            // `_selectResult`); with none the selection goes. A refresh after output leaves
-            // whatever the user selected since.
-            if mode != Mode::Refresh {
-                v.update_terminal(cx, |t| match current {
-                    Some(m) => {
+            // `_selectResult`); with none the selection goes. A refresh after output does the
+            // same without scrolling: xterm 1.143.0's `_updateMatches` (ASAR 25789396) runs
+            // `findPrevious(term, {incremental}, {noScroll: true})` (G2F1 M-1).
+            v.update_terminal(cx, |t| match current {
+                Some(m) => {
+                    if mode != Mode::Refresh {
                         t.scroll_to(m);
-                        t.select_match(m);
                     }
-                    None => t.clear_selection(),
-                });
-            }
+                    t.select_match(m);
+                }
+                None => t.clear_selection(),
+            });
             (matches, current, row)
         });
         let f = self

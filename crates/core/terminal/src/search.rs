@@ -318,4 +318,18 @@ impl Terminal {
             term.selection = Some(selection);
         });
     }
+
+    /// The selection's first and last cell, as a [`Match`] is given (a test hook: which
+    /// cells [`select_match`](Self::select_match) selected).
+    #[doc(hidden)]
+    pub fn selection_cells(&self) -> Option<Match> {
+        self.with_term(|term| {
+            let range = term.selection.as_ref()?.to_range(term)?;
+            let history = term.history_size();
+            Some(Match {
+                start: GridPoint::of(range.start, history),
+                end: GridPoint::of(range.end, history),
+            })
+        })
+    }
 }
