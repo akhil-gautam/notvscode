@@ -28,6 +28,9 @@ pub fn snippet_variables(
     folder: Option<PathBuf>,
     clipboard: Option<String>,
 ) -> impl Fn(&str) -> Option<String> {
+    // Capture one instant per insertion, matching VS Code `TimeBasedVariableResolver` (`this._date`).
+    let now = chrono::Local::now();
+    let tz_name: std::cell::OnceCell<Option<String>> = std::cell::OnceCell::new();
     move |name| {
         let file = path.as_deref();
         let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -57,24 +60,25 @@ pub fn snippet_variables(
             "WORKSPACE_NAME" => folder.as_deref().and_then(name_of),
             "WORKSPACE_FOLDER" => folder.as_ref().map(|f| f.to_string_lossy().into_owned()),
             // Time variables (SV-04, VS Code `TimeBasedVariableResolver` / `Qmt`, zero-padded).
-            "CURRENT_YEAR" => Some(chrono::Local::now().format("%Y").to_string()),
-            "CURRENT_YEAR_SHORT" => Some(chrono::Local::now().format("%y").to_string()),
-            "CURRENT_MONTH" => Some(chrono::Local::now().format("%m").to_string()),
-            "CURRENT_DATE" => Some(chrono::Local::now().format("%d").to_string()),
-            "CURRENT_HOUR" => Some(chrono::Local::now().format("%H").to_string()),
-            "CURRENT_MINUTE" => Some(chrono::Local::now().format("%M").to_string()),
-            "CURRENT_SECOND" => Some(chrono::Local::now().format("%S").to_string()),
-            "CURRENT_MILLISECOND" => Some(chrono::Local::now().format("%3f").to_string()),
-            "CURRENT_DAY_NAME" => Some(chrono::Local::now().format("%A").to_string()),
-            "CURRENT_DAY_NAME_SHORT" => Some(chrono::Local::now().format("%a").to_string()),
-            "CURRENT_MONTH_NAME" => Some(chrono::Local::now().format("%B").to_string()),
-            "CURRENT_MONTH_NAME_SHORT" => Some(chrono::Local::now().format("%b").to_string()),
-            "CURRENT_SECONDS_UNIX" => Some(chrono::Local::now().timestamp().to_string()),
-            "CURRENT_MILLISECONDS_UNIX" => {
-                Some(chrono::Local::now().timestamp_millis().to_string())
-            }
-            "CURRENT_TIMEZONE_OFFSET" => Some(chrono::Local::now().format("%:z").to_string()),
-            "CURRENT_TIMEZONE_NAME" => Some(chrono::Local::now().format("%Z").to_string()),
+            "CURRENT_YEAR" => Some(now.format("%Y").to_string()),
+            "CURRENT_YEAR_SHORT" => Some(now.format("%y").to_string()),
+            "CURRENT_MONTH" => Some(now.format("%m").to_string()),
+            "CURRENT_DATE" => Some(now.format("%d").to_string()),
+            "CURRENT_HOUR" => Some(now.format("%H").to_string()),
+            "CURRENT_MINUTE" => Some(now.format("%M").to_string()),
+            "CURRENT_SECOND" => Some(now.format("%S").to_string()),
+            "CURRENT_MILLISECOND" => Some(now.format("%3f").to_string()),
+            "CURRENT_DAY_NAME" => Some(now.format("%A").to_string()),
+            "CURRENT_DAY_NAME_SHORT" => Some(now.format("%a").to_string()),
+            "CURRENT_MONTH_NAME" => Some(now.format("%B").to_string()),
+            "CURRENT_MONTH_NAME_SHORT" => Some(now.format("%b").to_string()),
+            "CURRENT_SECONDS_UNIX" => Some(now.timestamp().to_string()),
+            "CURRENT_MILLISECONDS_UNIX" => Some(now.timestamp_millis().to_string()),
+            "CURRENT_TIMEZONE_OFFSET" => Some(now.format("%:z").to_string()),
+            // 1.143.0 WB 3122740: `Intl.DateTimeFormat().resolvedOptions().timeZone` (IANA zone name).
+            "CURRENT_TIMEZONE_NAME" => tz_name
+                .get_or_init(|| iana_time_zone::get_timezone().ok())
+                .clone(),
             // Random variables (SV-04, VS Code `RandomBasedVariableResolver` / `Xmt`).
             "RANDOM" => Some(format!("{:06}", uuid::Uuid::new_v4().as_u128() % 1_000_000)),
             "RANDOM_HEX" => Some(format!(

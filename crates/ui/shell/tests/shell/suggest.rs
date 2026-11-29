@@ -591,6 +591,31 @@ fn snippet_variables_name_the_file_the_folder_and_the_clipboard() {
     assert_eq!(vars("UNKNOWN"), None);
 }
 
+#[test]
+fn snippet_time_variables_use_iana_timezone_and_single_instant() {
+    // I3 / SV-04: CURRENT_TIMEZONE_NAME is the IANA zone name (not the UTC offset), and all
+    // time variables in one insertion share a single captured `now()`.
+    let vars = nv_shell::suggest_accept::snippet_variables(None, None, None);
+    let tz = vars("CURRENT_TIMEZONE_NAME").expect("CURRENT_TIMEZONE_NAME");
+    let offset = vars("CURRENT_TIMEZONE_OFFSET").expect("CURRENT_TIMEZONE_OFFSET");
+    assert!(
+        !tz.is_empty() && !tz.starts_with('+') && !tz.starts_with('-') && tz != offset,
+        "expected IANA timezone name, got {tz:?} (offset {offset:?})"
+    );
+    assert!(
+        tz.contains('/') || tz == "UTC" || tz == "GMT",
+        "expected IANA timezone identifier, got {tz:?}"
+    );
+
+    let ms1 = vars("CURRENT_MILLISECONDS_UNIX").expect("CURRENT_MILLISECONDS_UNIX");
+    std::thread::sleep(Duration::from_millis(5));
+    let ms2 = vars("CURRENT_MILLISECONDS_UNIX").expect("CURRENT_MILLISECONDS_UNIX");
+    assert_eq!(
+        ms1, ms2,
+        "all time variables in one insertion must share a single now()"
+    );
+}
+
 fn resolves(h: &Harness, cx: &mut TestAppContext) -> usize {
     server_log(h, cx)
         .into_iter()

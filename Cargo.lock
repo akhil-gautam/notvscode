@@ -4126,6 +4126,7 @@ dependencies = [
  "chrono",
  "futures",
  "gpui",
+ "iana-time-zone",
  "libc",
  "nv_agent_host",
  "nv_agent_panel",
