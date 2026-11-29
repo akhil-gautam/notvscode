@@ -62,20 +62,33 @@ impl Markers {
         std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o755)).unwrap();
         Markers { dir }
     }
-    /// Start the control marker through `t` after the requests under test, and wait (20 s at
-    /// most, then panic) until it has stamped. A marker that a refused request had started
-    /// before it would have stamped by then too, so `ran` can be read without a fixed sleep.
+    /// Start the control marker through `t` in the same nested shell shape as the slowest
+    /// refused request (`sh -c 'x; <control>'`, three execs: `/bin/sh` -> `sh` -> marker),
+    /// wait (20 s at most, then panic) until it has stamped, and then keep polling `ran` for
+    /// a grace window (`max(10 * control_elapsed, 200 ms)`, capped at 5 s) so any leaked
+    /// spawn that finished after the control is still observed.
     fn settle(&self, t: &Terminals) {
         let control = self.root().join("control/settle");
-        let req = CreateTerminalRequest::new("s", control.to_string_lossy().into_owned())
-            .args(vec!["now".into()]);
+        let req = CreateTerminalRequest::new("s", format!("sh -c 'x; {}'", control.display()));
+        let started = Instant::now();
         let id = t.create(&req, &self.root()).expect("the control runs");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = started + Duration::from_secs(20);
         while !self.root().join("settled").exists() {
             assert!(Instant::now() < deadline, "the control marker never ran");
             std::thread::sleep(Duration::from_millis(5));
         }
         t.wait(&id).unwrap();
+        let elapsed = started.elapsed();
+        let grace = (elapsed * 10)
+            .max(Duration::from_millis(200))
+            .min(Duration::from_secs(5));
+        let grace_end = Instant::now() + grace;
+        while Instant::now() < grace_end {
+            if !self.ran().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     fn root(&self) -> PathBuf {
         self.dir.path().canonicalize().unwrap()
@@ -262,6 +275,33 @@ fn armed_a_fake_agents_terminal_request_for_an_agent_is_answered_with_the_refusa
     );
     m.settle(&terminals);
     assert_eq!(m.ran(), Vec::<String>::new());
+}
+
+/// Review m1: `settle` polls for a grace window after the same-shape control stamps, so a
+/// slower child started just before `settle` (e.g. a 3-exec `sh -c` under load) is still
+/// caught by `ran()`.
+#[test]
+fn settle_catches_a_slower_child_within_its_grace_window() {
+    let m = Markers::new();
+    let t = m.terminals();
+    let settled = m.root().join("settled");
+    let stamp = m.root().join("ran-delayed");
+    // Simulate a refused child that finishes slightly after the control marker stamps.
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!(
+                "while [ ! -f '{}' ]; do sleep 0.005; done; sleep 0.04; echo ran > '{}'",
+                settled.display(),
+                stamp.display()
+            ),
+        ])
+        .spawn()
+        .unwrap();
+    m.settle(&t);
+    let ran = m.ran();
+    let _ = child.wait();
+    assert_eq!(ran, ["ran-delayed"]);
 }
 
 /// Not armed (`NV_TEST_NO_REAL_AGENTS=0`), a terminal command runs as before, even one named
