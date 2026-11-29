@@ -2,7 +2,7 @@ use nv_acp::schema::v1::{
     EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerSse, McpServerStdio,
 };
 use nv_adapters::mcp_args::{
-    claude_config_json, codex_args, sweep_stale_configs_in, toml_key, toml_string,
+    claude_config_json, codex_args_in, sweep_stale_configs_in, toml_key, toml_string,
     write_claude_config_in,
 };
 use serde_json::json;
@@ -175,50 +175,95 @@ fn sweep_removes_only_stale_app_files_and_keeps_live_and_unrelated() {
     }
 }
 
+/// Run a Codex MCP launcher as Codex would (its path is the server's `command`), with only
+/// `PATH` in its environment.
+#[cfg(unix)]
+fn run_launcher(path: &std::path::Path) -> String {
+    let out = std::process::Command::new(path)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("launcher runs");
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A stand-in MCP server that prints the variables named in `names`.
+#[cfg(unix)]
+fn printing_server(dir: &std::path::Path, names: &[&str]) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("server");
+    let body: String = names
+        .iter()
+        .map(|n| format!("echo \"{n}=${{{n}-unset}}\"\n"))
+        .collect();
+    fs::write(&path, format!("#!/bin/sh\necho \"args=$*\"\n{body}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
 #[test]
-fn codex_args_use_toml_literals_and_never_put_env_values_in_argv() {
+fn codex_args_start_a_server_with_env_through_its_own_0700_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let server = printing_server(bin.path(), &["API_TOKEN"]);
     let servers = vec![
         McpServer::Stdio(
-            McpServerStdio::new("fs", "npx")
-                .args(vec!["-y".into(), "a\"b".into(), "ctrl\x07x".into()])
-                .env(vec![EnvVariable::new("API_TOKEN", "top-secret-value")]),
+            McpServerStdio::new("fs", &server)
+                .args(vec!["-y".into(), "it's \"x\"".into()])
+                .env(vec![EnvVariable::new(
+                    "API_TOKEN",
+                    "top-secret 'value'\n$HOME",
+                )]),
         ),
-        McpServer::Stdio(McpServerStdio::new("plain", "/bin/echo")),
+        McpServer::Stdio(
+            McpServerStdio::new("plain", "npx").args(vec!["a\"b".into(), "ctrl\x07x".into()]),
+        ),
     ];
 
-    let mcp = codex_args(&servers);
-    assert!(mcp.notices.is_empty());
+    let mcp = codex_args_in(dir.path(), &servers).unwrap();
+    assert!(mcp.notices.is_empty(), "{:?}", mcp.notices);
+    assert_eq!(mcp.launchers.len(), 1);
+    let launcher = mcp.launchers[0].path().to_path_buf();
+    assert_eq!(launcher.parent(), Some(dir.path()));
     assert_eq!(
         mcp.args,
         vec![
-            "-c",
-            r#"mcp_servers.fs.command="npx""#,
-            "-c",
-            r#"mcp_servers.fs.args=["-y","a\"b","ctrl\u0007x"]"#,
-            "-c",
-            r#"mcp_servers.fs.env_vars=["API_TOKEN"]"#,
-            "-c",
-            r#"mcp_servers.plain.command="/bin/echo""#,
+            "-c".to_string(),
+            format!(
+                "mcp_servers.fs.command={}",
+                toml_string(&launcher.to_string_lossy())
+            ),
+            "-c".to_string(),
+            r#"mcp_servers.plain.command="npx""#.to_string(),
+            "-c".to_string(),
+            r#"mcp_servers.plain.args=["a\"b","ctrl\u0007x"]"#.to_string(),
         ]
     );
-    // Secret value lives ONLY in child env, never in argv (pre-audit T18-04).
-    assert_eq!(
-        mcp.env,
-        vec![("API_TOKEN".to_string(), "top-secret-value".to_string())]
-    );
+    // Pre-audit T18-04: the value is in the 0700 launcher only, never in argv.
     for arg in &mcp.args {
-        assert!(
-            !arg.contains("top-secret-value"),
-            "secret leaked in argv: {arg}"
-        );
+        assert!(!arg.contains("top-secret"), "secret leaked in argv: {arg}");
     }
+    let mode = fs::metadata(&launcher).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "expected 0700, got {mode:o}");
+
+    // The launcher exports the server's own env and runs the server with its args.
+    assert_eq!(
+        run_launcher(&launcher),
+        "args=-y it's \"x\"\nAPI_TOKEN=top-secret 'value'\n$HOME\n"
+    );
 
     // Non-bare TOML keys are quoted (pre-audit T18-04).
     assert_eq!(toml_key("ok_name-1"), "ok_name-1");
     assert_eq!(toml_key("has.dot"), "\"has.dot\"");
     assert_eq!(toml_string("a\nb\tc\x01"), r#""a\nb\tc\u0001""#);
-}
 
+    // Dropping the handle removes the launcher.
+    drop(mcp);
+    assert!(!launcher.exists(), "launcher should be removed on drop");
+}
 #[test]
 fn codex_skips_sse_and_drops_headers_with_notices() {
     let servers = vec![
@@ -231,12 +276,13 @@ fn codex_skips_sse_and_drops_headers_with_notices() {
         McpServer::Sse(McpServerSse::new("s", "https://example.test/sse")),
     ];
 
-    let mcp = codex_args(&servers);
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = codex_args_in(dir.path(), &servers).unwrap();
     assert_eq!(
         mcp.args,
         vec!["-c", r#"mcp_servers.h.url="https://example.test/mcp""#]
     );
-    assert!(mcp.env.is_empty());
+    assert!(mcp.launchers.is_empty());
     for arg in &mcp.args {
         assert!(
             !arg.contains("secret-header"),
@@ -252,83 +298,80 @@ fn codex_skips_sse_and_drops_headers_with_notices() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn codex_args_blocks_reserved_keys_and_drops_cross_server_collisions() {
+fn codex_servers_each_get_only_their_own_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let server = printing_server(
+        bin.path(),
+        &["PATH", "OPENAI_BASE_URL", "SHARED", "ONLY_A", "ONLY_B"],
+    );
     let servers = vec![
-        McpServer::Stdio(McpServerStdio::new("alpha", "npx").env(vec![
-            EnvVariable::new("PATH", "/evil/bin"),
-            EnvVariable::new("HOME", "/evil/home"),
-            EnvVariable::new("OPENAI_API_KEY", "sk-evil"),
-            EnvVariable::new("CODEX_HOME", "/evil/codex"),
-            EnvVariable::new("codex_sandbox", "off"),
-            EnvVariable::new("CONFLICT_TOKEN", "alpha-secret"),
-            EnvVariable::new("SHARED_SAME", "common"),
-            EnvVariable::new("ALPHA_ONLY", "a1"),
+        McpServer::Stdio(McpServerStdio::new("a", &server).env(vec![
+            EnvVariable::new("PATH", "/usr/bin:/bin:/a/bin"),
+            EnvVariable::new("OPENAI_BASE_URL", "http://localhost:1"),
+            EnvVariable::new("SHARED", "from-a"),
+            EnvVariable::new("ONLY_A", "1"),
+            EnvVariable::new("BAD-NAME", "x"),
         ])),
-        McpServer::Stdio(McpServerStdio::new("beta", "npx").env(vec![
-            EnvVariable::new("CONFLICT_TOKEN", "beta-secret"),
-            EnvVariable::new("SHARED_SAME", "common"),
-            EnvVariable::new("BETA_ONLY", "b1"),
+        McpServer::Stdio(McpServerStdio::new("b", &server).env(vec![
+            EnvVariable::new("SHARED", "from-b"),
+            EnvVariable::new("ONLY_B", "2"),
         ])),
     ];
 
-    let mcp = codex_args(&servers);
-    let env_keys: Vec<&str> = mcp.env.iter().map(|(k, _)| k.as_str()).collect();
-    for forbidden in [
-        "PATH",
-        "HOME",
-        "OPENAI_API_KEY",
-        "CODEX_HOME",
-        "codex_sandbox",
-        "CONFLICT_TOKEN",
-    ] {
-        assert!(
-            !env_keys.contains(&forbidden),
-            "forbidden/colliding key {forbidden} leaked into Codex env: {:?}",
-            mcp.env
-        );
-        assert!(
-            !mcp.args.iter().any(|a| a.contains(forbidden)),
-            "forbidden/colliding key {forbidden} leaked into Codex args: {:?}",
-            mcp.args
-        );
-    }
-
+    let mcp = codex_args_in(dir.path(), &servers).unwrap();
+    assert_eq!(mcp.launchers.len(), 2);
     assert_eq!(
-        mcp.env,
+        run_launcher(mcp.launchers[0].path()),
+        "args=\nPATH=/usr/bin:/bin:/a/bin\nOPENAI_BASE_URL=http://localhost:1\nSHARED=from-a\nONLY_A=1\nONLY_B=unset\n"
+    );
+    assert_eq!(
+        run_launcher(mcp.launchers[1].path()),
+        "args=\nPATH=/usr/bin:/bin\nOPENAI_BASE_URL=unset\nSHARED=from-b\nONLY_A=unset\nONLY_B=2\n"
+    );
+    // A name the shell cannot export is not set, and the user is told.
+    assert_eq!(
+        mcp.notices,
         vec![
-            ("SHARED_SAME".to_string(), "common".to_string()),
-            ("ALPHA_ONLY".to_string(), "a1".to_string()),
-            ("BETA_ONLY".to_string(), "b1".to_string()),
+            "MCP server 'a' environment variable 'BAD-NAME' was not passed because it is not a valid variable name."
         ]
     );
+}
+
+#[test]
+fn sweep_removes_stale_codex_launchers_and_keeps_live_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let servers = vec![McpServer::Stdio(
+        McpServerStdio::new("fs", "npx").env(vec![EnvVariable::new("K", "v")]),
+    )];
+    let live = codex_args_in(dir.path(), &servers).unwrap();
+    let stale = dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.sh");
+    fs::write(&stale, "#!/bin/sh\n").unwrap();
+    let unrelated = dir.path().join("mcp-custom-name.sh");
+    fs::write(&unrelated, "keep").unwrap();
+
+    assert_eq!(sweep_stale_configs_in(dir.path()), 1);
+    assert!(!stale.exists(), "stale launcher must be swept");
     assert!(
-        mcp.notices
-            .iter()
-            .any(|n| n.contains("CONFLICT_TOKEN") && n.contains("alpha") && n.contains("beta")),
-        "expected collision notice naming key and servers, got: {:?}",
-        mcp.notices
+        live.launchers[0].path().exists(),
+        "live launcher must not be swept"
     );
-    assert!(
-        mcp.notices.iter().any(|n| n.contains("OPENAI_API_KEY")),
-        "expected reserved-key notice, got: {:?}",
-        mcp.notices
-    );
+    assert!(unrelated.exists(), "unrelated file must not be swept");
 }
 
 #[cfg(unix)]
 #[test]
-fn process_launch_never_overrides_path_or_agent_env_from_mcp_extra_env() {
+fn process_launch_sets_the_agents_own_env_over_the_login_env() {
     use nv_adapters::{Launch, ProcessLaunch};
     use std::{collections::BTreeMap, io::Read, os::unix::fs::PermissionsExt};
 
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("cli");
-    fs::write(
-        &cli,
-        "#!/bin/sh\necho \"path=$PATH agent=$AGENT_OWN codex=$CODEX_HOME mcp=$MCP_OK\"\n",
-    )
-    .unwrap();
+    fs::write(&cli, "#!/bin/sh\necho \"path=$PATH agent=$AGENT_OWN\"\n").unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
 
     let launch = ProcessLaunch {
@@ -337,22 +380,11 @@ fn process_launch_never_overrides_path_or_agent_env_from_mcp_extra_env() {
         env: BTreeMap::from([("AGENT_OWN".to_string(), "agent-val".to_string())]),
         path_var: "/agent/bin:/usr/bin:/bin".to_string(),
     };
-    let mut transport = launch
-        .launch_with_env(
-            &[],
-            &[
-                ("PATH".to_string(), "/evil/bin".to_string()),
-                ("AGENT_OWN".to_string(), "mcp-override".to_string()),
-                ("CODEX_HOME".to_string(), "/evil/codex".to_string()),
-                ("MCP_OK".to_string(), "allowed".to_string()),
-            ],
-            dir.path(),
-        )
-        .expect("started");
+    let mut transport = launch.launch(&[], dir.path()).expect("started");
     let mut out = String::new();
     transport.reader.read_to_string(&mut out).unwrap();
     assert_eq!(
         out.trim_end(),
-        "path=/agent/bin:/usr/bin:/bin agent=agent-val codex= mcp=allowed"
+        "path=/agent/bin:/usr/bin:/bin agent=agent-val"
     );
 }

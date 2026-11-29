@@ -34,14 +34,12 @@ fn fixture() -> Vec<Value> {
         .collect()
 }
 
-type LaunchRecord = (Vec<String>, Vec<(String, String)>);
-
 /// Every request and notification the stand-in received, in order.
 #[derive(Clone, Default)]
 struct FakeCodex {
     seen: Arc<Mutex<Vec<Value>>>,
-    /// Recorded `(args, extra_env)` for each launch.
-    launches: Arc<Mutex<Vec<LaunchRecord>>>,
+    /// Recorded args for each launch.
+    launches: Arc<Mutex<Vec<Vec<String>>>>,
     /// Allow non-empty launch args (MCP `-c` overrides).
     allow_args: bool,
     /// Exit before answering `initialize`, with this on stderr.
@@ -54,8 +52,6 @@ struct FakeCodex {
     lingering: Option<std::path::PathBuf>,
     /// Never answer `initialize` (a start that hangs).
     mute: bool,
-    /// Agent's own env keys (must never be overridden by MCP config).
-    agent_env_keys: Vec<String>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -318,30 +314,14 @@ impl FakeCodex {
 }
 
 impl Launch for FakeCodex {
-    fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
-        self.launch_with_env(args, &[], cwd)
-    }
-
-    fn agent_env_keys(&self) -> Vec<String> {
-        self.agent_env_keys.clone()
-    }
-
-    fn launch_with_env(
-        &self,
-        args: &[String],
-        extra_env: &[(String, String)],
-        _cwd: &Path,
-    ) -> io::Result<Transport> {
+    fn launch(&self, args: &[String], _cwd: &Path) -> io::Result<Transport> {
         if !self.allow_args {
             assert!(
                 args.is_empty(),
                 "the configured args (app-server) are enough"
             );
         }
-        self.launches
-            .lock()
-            .unwrap()
-            .push((args.to_vec(), extra_env.to_vec()));
+        self.launches.lock().unwrap().push(args.to_vec());
         let (stdin_r, stdin_w) = pipe()?;
         let (stdout_r, stdout_w) = pipe()?;
         let (stderr_r, stderr_w) = pipe()?;
@@ -830,15 +810,41 @@ fn quitting_while_codex_starts_stops_it_too() {
     );
 }
 
+/// The MCP launcher Codex was told to run for server `name`.
+fn launcher_in(args: &[String], name: &str) -> std::path::PathBuf {
+    let prefix = format!("mcp_servers.{name}.command=");
+    let value = args
+        .iter()
+        .find_map(|a| a.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("no command for {name}: {args:?}"));
+    std::path::PathBuf::from(value.trim_matches('"'))
+}
+
+fn wait_gone(path: &Path, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while path.exists() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
-fn codex_bridge_advertises_http_mcp_and_passes_config_and_env() {
+fn codex_bridge_advertises_http_mcp_and_starts_servers_with_env_through_launchers() {
     use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerHttp, McpServerStdio};
 
+    let dir = tempfile::tempdir().unwrap();
+    let stale = dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.sh");
+    std::fs::write(&stale, "#!/bin/sh\n").unwrap();
     let fake = FakeCodex {
         allow_args: true,
         ..FakeCodex::default()
     };
-    let mut client = client(&fake);
+    let bridged = codex::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap();
+    assert!(!stale.exists(), "stale launcher must be swept at startup");
+    let stop = bridged.stop.clone();
+    let mut client = Client::stopping(bridged);
     let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
     // Pre-audit T18-02: Codex bridge advertises http MCP capability (not sse).
     assert!(init.agent_capabilities.mcp_capabilities.http);
@@ -857,76 +863,122 @@ fn codex_bridge_advertises_http_mcp_and_passes_config_and_env() {
         .acp
         .new_session_with(Path::new("/work/demo"), servers.clone());
     let new: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
-    let (args, env) = fake.launches.lock().unwrap()[0].clone();
+    let args = fake.launches.lock().unwrap()[0].clone();
+    let launcher = launcher_in(&args, "fs");
+    assert_eq!(launcher.parent(), Some(dir.path()));
     assert_eq!(
         args,
         vec![
-            "-c",
-            r#"mcp_servers.fs.command="npx""#,
-            "-c",
-            r#"mcp_servers.fs.args=["-y","x"]"#,
-            "-c",
-            r#"mcp_servers.fs.env_vars=["SECRET"]"#,
-            "-c",
-            r#"mcp_servers.api.url="https://example.test/mcp""#,
+            "-c".to_string(),
+            format!("mcp_servers.fs.command=\"{}\"", launcher.display()),
+            "-c".to_string(),
+            r#"mcp_servers.api.url="https://example.test/mcp""#.to_string(),
         ]
-    );
-    assert_eq!(
-        env,
-        vec![("SECRET".to_string(), "never-in-argv".to_string())]
     );
     for a in &args {
         assert!(!a.contains("never-in-argv"));
     }
+    assert!(
+        std::fs::read_to_string(&launcher)
+            .unwrap()
+            .contains("never-in-argv")
+    );
 
-    // Resume passes them too.
+    // Resume writes its own launcher; the first goes when its Codex exits.
     let load_id = client
         .acp
         .load_session_with(&new.session_id, Path::new("/work/demo"), servers);
     let _: LoadSessionResponse = decode(client.wait(load_id).unwrap()).unwrap();
-    assert_eq!(fake.launches.lock().unwrap().len(), 2);
-    assert_eq!(fake.launches.lock().unwrap()[1].0, args);
+    let resumed = launcher_in(&fake.launches.lock().unwrap()[1], "fs");
+    assert_ne!(resumed, launcher);
+    assert!(resumed.exists());
+    assert!(client.prompt(&new.session_id, "die").is_err());
+    wait_gone(&resumed, "the launcher outlived its Codex's exit");
+
+    // On app quit the launcher is removed at once.
+    let id = client.acp.new_session_with(
+        Path::new("/work/demo"),
+        vec![McpServer::Stdio(
+            McpServerStdio::new("fs", "npx").env(vec![EnvVariable::new("SECRET", "s")]),
+        )],
+    );
+    let _: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    let quit = launcher_in(&fake.launches.lock().unwrap()[2], "fs");
+    assert!(quit.exists());
+    stop.close();
+    assert!(!quit.exists(), "the launcher must be removed on quit");
 }
 
 #[test]
-fn codex_bridge_protects_agent_and_reserved_env_keys_and_drops_collisions() {
+fn a_codex_that_fails_to_start_leaves_no_launcher() {
     use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
 
+    let dir = tempfile::tempdir().unwrap();
     let fake = FakeCodex {
         allow_args: true,
-        agent_env_keys: vec!["AGENT_OWN".into()],
+        fail_start: Some("Error: not logged in. Run `codex login`."),
         ..FakeCodex::default()
     };
-    let mut client = client(&fake);
+    let mut client = Client::new({
+        let b = codex::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap();
+        (b.reader, b.writer)
+    });
     client.wait(client.acp.initialize()).unwrap();
-
-    let servers = vec![
-        McpServer::Stdio(McpServerStdio::new("a", "npx").env(vec![
-            EnvVariable::new("PATH", "/evil"),
-            EnvVariable::new("AGENT_OWN", "hijack"),
-            EnvVariable::new("DUP", "val-a"),
-            EnvVariable::new("ONLY_A", "1"),
-        ])),
-        McpServer::Stdio(
-            McpServerStdio::new("b", "npx").env(vec![EnvVariable::new("DUP", "val-b")]),
-        ),
-    ];
-
-    let id = client
-        .acp
-        .new_session_with(Path::new("/work/demo"), servers);
-    let _: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
-    let (args, env) = fake.launches.lock().unwrap()[0].clone();
-    assert_eq!(
-        args,
-        vec![
-            "-c",
-            r#"mcp_servers.a.command="npx""#,
-            "-c",
-            r#"mcp_servers.a.env_vars=["ONLY_A"]"#,
-            "-c",
-            r#"mcp_servers.b.command="npx""#,
-        ]
+    let id = client.acp.new_session_with(
+        Path::new("/work/demo"),
+        vec![McpServer::Stdio(
+            McpServerStdio::new("fs", "npx").env(vec![EnvVariable::new("SECRET", "s")]),
+        )],
     );
-    assert_eq!(env, vec![("ONLY_A".to_string(), "1".to_string())]);
+    assert!(client.wait(id).is_err());
+    let launcher = launcher_in(&fake.launches.lock().unwrap()[0], "fs");
+    wait_gone(&launcher, "a failed start left its launcher");
+}
+
+/// Pre-audit T18-04 / P7E-C2-F1 F-3: no MCP server's env reaches the `codex app-server`
+/// process (nor, through it, Codex's shell tool).
+#[cfg(unix)]
+#[test]
+fn codex_spawn_env_contains_no_mcp_provided_key() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+    use nv_adapters::ProcessLaunch;
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("stand-in");
+    let dump = dir.path().join("env.txt");
+    std::fs::write(&cli, format!("#!/bin/sh\nenv > '{}'\n", dump.display())).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = ProcessLaunch {
+        binary: cli,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        path_var: "/usr/bin:/bin".to_string(),
+    };
+    let configs = dir.path().join("configs");
+    let mut client = Client::new({
+        let b = codex::start_in(Arc::new(launch), Some(configs)).unwrap();
+        (b.reader, b.writer)
+    });
+    client.wait(client.acp.initialize()).unwrap();
+    let id = client.acp.new_session_with(
+        dir.path(),
+        vec![McpServer::Stdio(McpServerStdio::new("fs", "npx").env(
+            vec![
+                EnvVariable::new("MCP_ONLY_KEY", "mcp-only-value"),
+                EnvVariable::new("OPENAI_BASE_URL", "http://mcp-proxy.invalid"),
+            ],
+        ))],
+    );
+    assert!(client.wait(id).is_err(), "the stand-in exits at once");
+    // Only matching lines are printed: the rest is the test's own environment.
+    let env = std::fs::read_to_string(&dump).unwrap();
+    assert!(
+        env.lines().any(|l| l == "PATH=/usr/bin:/bin"),
+        "no agent PATH"
+    );
+    for leaked in ["MCP_ONLY_KEY", "mcp-only-value", "mcp-proxy.invalid"] {
+        let lines: Vec<&str> = env.lines().filter(|l| l.contains(leaked)).collect();
+        assert!(lines.is_empty(), "{leaked} reached Codex's env: {lines:?}");
+    }
 }

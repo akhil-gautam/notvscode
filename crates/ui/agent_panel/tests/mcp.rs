@@ -120,7 +120,7 @@ fn mcp_trust_required_emits_event(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn codex_env_collision_and_reserved_keys_are_dropped_with_visible_notice(cx: &mut TestAppContext) {
+fn codex_servers_keep_their_own_env(cx: &mut TestAppContext) {
     use nv_agents::{AgentSpec, Detected, Protocol};
     use std::collections::BTreeMap;
 
@@ -197,32 +197,28 @@ fn codex_env_collision_and_reserved_keys_are_dropped_with_visible_notice(cx: &mu
     h.keys("enter");
     h.until("reply", |p, _| !p.is_busy() && said(p) == "ok");
 
-    // Neither server receives SHARED, PATH, or AGENT_OWN.
+    // Each server keeps its own env: the Codex bridge starts each through its own launcher,
+    // so nothing reaches Codex's environment and servers cannot collide (P7E-C2-F1 F-3).
     let new_reqs = rec.get().new_sessions;
     assert_eq!(new_reqs.len(), 1);
     let sent = new_reqs[0]["mcpServers"].as_array().unwrap();
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0]["env"], json!([{"name": "OK_A", "value": "1"}]));
-    assert_eq!(sent[1]["env"], json!([{"name": "OK_B", "value": "2"}]));
-
-    // User sees visible notices in the panel AND Warning events (workbench notifications).
+    assert_eq!(
+        sent[0]["env"],
+        json!([
+            {"name": "PATH", "value": "/evil"},
+            {"name": "AGENT_OWN", "value": "override"},
+            {"name": "SHARED", "value": "v1"},
+            {"name": "OK_A", "value": "1"},
+        ])
+    );
+    assert_eq!(
+        sent[1]["env"],
+        json!([{"name": "SHARED", "value": "v2"}, {"name": "OK_B", "value": "2"}])
+    );
     let notices: Vec<String> = h.read(|p, _| p.notices().iter().map(|n| n.text.clone()).collect());
-    for collection in [&notices, &*warnings.borrow()] {
-        assert!(
-            collection
-                .iter()
-                .any(|t| t.contains("SHARED") && t.contains("a") && t.contains("b")),
-            "expected collision notice, got: {collection:?}"
-        );
-        assert!(
-            collection.iter().any(|t| t.contains("PATH")),
-            "expected PATH reserved notice, got: {collection:?}"
-        );
-        assert!(
-            collection.iter().any(|t| t.contains("AGENT_OWN")),
-            "expected AGENT_OWN notice, got: {collection:?}"
-        );
-    }
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
 }
 
 #[gpui::test]

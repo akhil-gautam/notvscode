@@ -212,10 +212,8 @@ pub struct AgentSession {
     mcp_servers: Vec<McpServer>,
     /// Unfiltered MCP definitions queued before `initialize` reports `mcp_capabilities`.
     mcp_defs: Vec<crate::mcp::McpDef>,
-    /// Whether this session talks to Codex (needs Codex MCP env filtering).
+    /// Whether this session talks to Codex (which takes no MCP HTTP headers).
     is_codex: bool,
-    /// Agent's own configured env keys (never overridden by Codex MCP env).
-    agent_env_keys: Vec<String>,
     thread: Thread,
     store: Option<ThreadStore>,
     log: Option<ThreadLog>,
@@ -295,7 +293,6 @@ impl AgentSession {
         let (mut session, inputs) =
             AgentSession::connect(AgentRef::of(spec), peer, rx, cwd, thread, store);
         session.is_codex = spec.protocol == Protocol::CodexAppServer;
-        session.agent_env_keys = spec.env.keys().cloned().collect();
         // The agent's terminal commands see the PATH the agent itself was started with.
         session.terminals = Terminals::with_path(path_var);
         Ok((session, inputs))
@@ -363,7 +360,6 @@ impl AgentSession {
             mcp_servers: Vec::new(),
             mcp_defs: Vec::new(),
             is_codex: false,
-            agent_env_keys: Vec::new(),
             thread,
             store,
             log: None,
@@ -1069,8 +1065,7 @@ impl AgentSession {
                     let defs = std::mem::take(&mut self.mcp_defs);
                     if !defs.is_empty() {
                         let defs = if self.is_codex {
-                            let (filtered, codex_notices) =
-                                crate::mcp::filter_for_codex(&defs, &self.agent_env_keys);
+                            let (filtered, codex_notices) = crate::mcp::filter_for_codex(&defs);
                             for notice in codex_notices {
                                 self.notice(NoticeLevel::Warning, notice);
                             }

@@ -5,7 +5,10 @@
 //! Codex edits files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::Launch,
-    mcp_args::codex_args_for_agent,
+    mcp_args::{
+        CodexMcp, McpLauncher, codex_args, codex_args_in, sweep_stale_configs,
+        sweep_stale_configs_in,
+    },
     server::{
         Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
         spawn_server, tail, to_value,
@@ -30,7 +33,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     io::{PipeReader, PipeWriter},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -77,6 +80,16 @@ pub fn bridge(launch: Arc<dyn Launch>) -> std::io::Result<(PipeReader, PipeWrite
 
 /// [`bridge`], with the Codex processes it starts, for the client to stop on quit.
 pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
+    start_in(launch, None)
+}
+
+/// [`start`], writing MCP launchers in `config_dir` when `Some` (tests inject a tempdir so
+/// they never write into `gate-home` or `~/Library`).
+pub fn start_in(launch: Arc<dyn Launch>, config_dir: Option<PathBuf>) -> std::io::Result<Bridged> {
+    match &config_dir {
+        Some(dir) => sweep_stale_configs_in(dir),
+        None => sweep_stale_configs(),
+    };
     let processes = Processes::default();
     let stop = Arc::new(processes.clone());
     let (reader, writer) = spawn_server("codex-bridge", move |peer, rx| {
@@ -85,6 +98,7 @@ pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
             launch,
             sessions: Mutex::new(HashMap::new()),
             processes,
+            config_dir,
         });
         while let Ok(incoming) = rx.recv_blocking() {
             match incoming {
@@ -141,6 +155,7 @@ struct Bridge {
     launch: Arc<dyn Launch>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     processes: Processes,
+    config_dir: Option<PathBuf>,
 }
 
 impl Bridge {
@@ -150,6 +165,22 @@ impl Bridge {
 
     fn session(&self, id: &str) -> Option<Arc<Session>> {
         self.sessions().get(id).cloned()
+    }
+
+    /// The `-c` overrides for `servers`, and their launchers (logging what was left out).
+    fn mcp(
+        &self,
+        servers: &[agent_client_protocol_schema::v1::McpServer],
+    ) -> Result<CodexMcp, RpcError> {
+        let mcp = match &self.config_dir {
+            Some(dir) => codex_args_in(dir, servers),
+            None => codex_args(servers),
+        }
+        .map_err(|e| RpcError::internal(format!("cannot write MCP config: {e}")))?;
+        for notice in &mcp.notices {
+            tracing::warn!("{notice}");
+        }
+        Ok(mcp)
     }
 
     fn request(self: Arc<Self>, method: &str, params_value: Value, responder: Responder) {
@@ -171,20 +202,12 @@ impl Bridge {
             "session/new" => match params::<NewSessionRequest>(params_value, method) {
                 Ok(req) => {
                     thread::spawn(move || {
-                        let mcp =
-                            codex_args_for_agent(&req.mcp_servers, &self.launch.agent_env_keys());
-                        for notice in &mcp.notices {
-                            tracing::warn!("{notice}");
-                        }
                         let cwd = req.cwd.to_string_lossy().into_owned();
                         let result = self
-                            .start(
-                                &req.cwd,
-                                &mcp.args,
-                                &mcp.env,
-                                "thread/start",
-                                json!({"cwd": cwd}),
-                            )
+                            .mcp(&req.mcp_servers)
+                            .and_then(|mcp| {
+                                self.start(&req.cwd, mcp, "thread/start", json!({"cwd": cwd}))
+                            })
                             .map(|(s, modes, config)| {
                                 to_value(
                                     &NewSessionResponse::new(s.id.clone())
@@ -200,18 +223,14 @@ impl Bridge {
             "session/load" => match params::<LoadSessionRequest>(params_value, method) {
                 Ok(req) => {
                     thread::spawn(move || {
-                        let mcp =
-                            codex_args_for_agent(&req.mcp_servers, &self.launch.agent_env_keys());
-                        for notice in &mcp.notices {
-                            tracing::warn!("{notice}");
-                        }
                         let resume = json!({
                             "threadId": req.session_id.0.as_ref(),
                             "cwd": req.cwd.to_string_lossy(),
                             "excludeTurns": true,
                         });
                         let result = self
-                            .start(&req.cwd, &mcp.args, &mcp.env, "thread/resume", resume)
+                            .mcp(&req.mcp_servers)
+                            .and_then(|mcp| self.start(&req.cwd, mcp, "thread/resume", resume))
                             .map(|(_, modes, config)| {
                                 to_value(
                                     &LoadSessionResponse::new()
@@ -264,18 +283,20 @@ impl Bridge {
         }
     }
 
-    /// Start `codex app-server` in `cwd`, then open its thread with `method`.
+    /// Start `codex app-server` in `cwd` with `mcp`'s servers, then open its thread with
+    /// `method`. The launchers go with the process: when it fails to start, exits or is
+    /// stopped.
     fn start(
         self: &Arc<Self>,
         cwd: &Path,
-        extra_args: &[String],
-        extra_env: &[(String, String)],
+        mcp: CodexMcp,
         method: &str,
         thread_params: Value,
     ) -> Result<(Arc<Session>, SessionModeState, Vec<SessionConfigOption>), RpcError> {
+        let launchers = Arc::new(Launchers(Mutex::new(mcp.launchers)));
         let transport = self
             .launch
-            .launch_with_env(extra_args, extra_env, cwd)
+            .launch(&mcp.args, cwd)
             .map_err(|e| RpcError::internal(format!("cannot start Codex: {e}")))?;
         let stderr = StderrTail::default();
         stderr.follow(transport.stderr);
@@ -285,6 +306,7 @@ impl Bridge {
         let starting: Arc<dyn Process> = Arc::new(Starting {
             child: child.clone(),
             codex: codex.clone(),
+            launchers: launchers.clone(),
         });
         self.processes.add(Arc::downgrade(&starting));
         // Read Codex from the start: what it sends before answering (notifications) would
@@ -356,6 +378,7 @@ impl Bridge {
             model_override: Mutex::new(None),
             mode: Mutex::new(None),
             items: Mutex::new(HashMap::new()),
+            launchers,
         });
         self.sessions().insert(id, session.clone());
         let process: Arc<dyn Process> = session.clone();
@@ -411,6 +434,16 @@ struct Session {
     model_override: Mutex<Option<String>>,
     mode: Mutex<Option<String>>,
     items: Mutex<HashMap<String, Item>>,
+    launchers: Arc<Launchers>,
+}
+
+/// A Codex process's MCP launchers, removed (synchronously) once it stops or exits.
+struct Launchers(Mutex<Vec<McpLauncher>>);
+
+impl Launchers {
+    fn remove(&self) {
+        lock(&self.0).clear();
+    }
 }
 
 fn chunk(text: &str) -> ContentChunk {
@@ -544,6 +577,7 @@ impl Session {
 
     /// Close stdin (the app server exits on EOF), then kill it if it is still running soon after.
     fn close(self: &Arc<Self>) {
+        self.launchers.remove();
         self.codex.shutdown();
         let s = self.clone();
         thread::spawn(move || {
@@ -580,6 +614,7 @@ impl Session {
             }
         }
         self.alive.store(false, Ordering::SeqCst);
+        self.launchers.remove();
         self.stderr.settle(Duration::from_millis(500));
         let status = exit_status(&self.child);
         let what = match status.and_then(|s| s.code()) {
@@ -958,6 +993,7 @@ fn user_input(block: &ContentBlock) -> Option<Value> {
 
 impl Process for Session {
     fn close_input(&self) -> bool {
+        self.launchers.remove();
         self.codex.shutdown();
         true
     }
@@ -971,10 +1007,12 @@ impl Process for Session {
 struct Starting {
     child: Arc<Mutex<Option<nv_process::GroupChild>>>,
     codex: Peer,
+    launchers: Arc<Launchers>,
 }
 
 impl Process for Starting {
     fn close_input(&self) -> bool {
+        self.launchers.remove();
         self.codex.shutdown();
         true
     }

@@ -1342,8 +1342,7 @@ impl AgentPanel {
                 }
                 let (servers, codex_warnings) =
                     if agent.spec.protocol == nv_agents::Protocol::CodexAppServer {
-                        let agent_env_keys: Vec<String> = agent.spec.env.keys().cloned().collect();
-                        nv_agent_host::mcp::filter_for_codex(&mcp.servers, &agent_env_keys)
+                        nv_agent_host::mcp::filter_for_codex(&mcp.servers)
                     } else {
                         (mcp.servers, Vec::new())
                     };

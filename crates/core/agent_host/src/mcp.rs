@@ -117,49 +117,16 @@ pub fn load(
     }
 }
 
-/// Filters [`McpDef`]s before sending them to a Codex session: removes reserved/agent env
-/// keys (`PATH`, `HOME`, `OPENAI_API_KEY`, `CODEX_*`, and `agent_env_keys`), env keys set to
-/// different values by different servers, and HTTP headers (which Codex does not accept),
-/// returning user-visible notices for each omission. Idempotent when called on already-filtered
-/// definitions.
-pub fn filter_for_codex(defs: &[McpDef], agent_env_keys: &[String]) -> (Vec<McpDef>, Vec<String>) {
-    let (conflicts, mut notices) = nv_adapters::mcp_args::plan_codex_env(
-        defs.iter().flat_map(|def| match def {
-            McpDef::Stdio { name, env, .. } => env
-                .iter()
-                .map(|(k, v)| (name.as_str(), k.as_str(), v.as_str()))
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        }),
-        agent_env_keys,
-    );
-
+/// Filters [`McpDef`]s before sending them to a Codex session: drops HTTP headers (which
+/// Codex does not accept), with a user-visible notice for each server. Stdio servers keep
+/// their `env`: the Codex bridge sets each server's values for that server only, through its
+/// own launcher, never on Codex's process (P7E-C2-F1 F-3). Idempotent.
+pub fn filter_for_codex(defs: &[McpDef]) -> (Vec<McpDef>, Vec<String>) {
+    let mut notices = Vec::new();
     let filtered = defs
         .iter()
         .cloned()
         .map(|def| match def {
-            McpDef::Stdio {
-                name,
-                command,
-                args,
-                env,
-            } => {
-                let mut seen = HashSet::new();
-                let env = env
-                    .into_iter()
-                    .filter(|(k, _)| {
-                        !nv_adapters::mcp_args::is_codex_blocked_env_key(k, agent_env_keys)
-                            && !conflicts.contains(k)
-                            && seen.insert(k.clone())
-                    })
-                    .collect();
-                McpDef::Stdio {
-                    name,
-                    command,
-                    args,
-                    env,
-                }
-            }
             McpDef::Http { name, url, headers } => {
                 if !headers.is_empty() {
                     notices.push(nv_adapters::mcp_args::codex_dropped_headers_notice(&name));

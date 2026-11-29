@@ -17,22 +17,6 @@ pub struct Transport {
 /// Starts the agent CLI for one session (tests start a scripted stand-in instead).
 pub trait Launch: Send + Sync + 'static {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport>;
-
-    /// Start the CLI with extra process environment variables (used for MCP env values so
-    /// secrets never appear in argv, pre-audit T18-04).
-    fn launch_with_env(
-        &self,
-        args: &[String],
-        _env: &[(String, String)],
-        cwd: &Path,
-    ) -> io::Result<Transport> {
-        self.launch(args, cwd)
-    }
-
-    /// Environment variable keys configured on the agent itself (never overridden by MCP env).
-    fn agent_env_keys(&self) -> Vec<String> {
-        Vec::new()
-    }
 }
 
 /// The user's installed CLI, with the agent's configured arguments and environment, started
@@ -47,29 +31,11 @@ pub struct ProcessLaunch {
 
 impl Launch for ProcessLaunch {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
-        self.launch_with_env(args, &[], cwd)
-    }
-
-    fn agent_env_keys(&self) -> Vec<String> {
-        self.env.keys().cloned().collect()
-    }
-
-    fn launch_with_env(
-        &self,
-        args: &[String],
-        extra_env: &[(String, String)],
-        cwd: &Path,
-    ) -> io::Result<Transport> {
         let mut cmd = nv_shell_env::agent_fuse::agent_command(&self.binary);
-        // The user's login environment (the sign-in variables of their rc files), then
-        // non-reserved MCP env variables, then the agent's own `PATH` and variables on top so
-        // MCP config can never override the agent's own environment.
+        // The user's login environment (the sign-in variables of their rc files), then the
+        // agent's own `PATH` and variables on top. No MCP server's env is set here: each
+        // server gets its own (`mcp_args`).
         nv_shell_env::apply(&mut cmd);
-        for (k, v) in extra_env {
-            if !crate::mcp_args::is_codex_reserved_env_key(k) && !self.env.contains_key(k) {
-                cmd.env(k, v);
-            }
-        }
         cmd.args(&self.args)
             .args(args)
             .current_dir(cwd)

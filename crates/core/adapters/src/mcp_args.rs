@@ -1,6 +1,6 @@
 //! Translating ACP [`McpServer`] definitions into bridge launch configuration for Claude Code
 //! and Codex without exposing MCP `env` values or `headers` in process argv (pre-audit T18-04).
-use agent_client_protocol_schema::v1::McpServer;
+use agent_client_protocol_schema::v1::{McpServer, McpServerStdio};
 use serde_json::{Map, Value, json};
 use std::{
     fs::{self, OpenOptions},
@@ -117,6 +117,13 @@ pub fn write_claude_config_in(
     let Some(json) = claude_config_json(servers) else {
         return Ok(None);
     };
+    let path = create_private_file(dir, "json", 0o600, json.as_bytes())?;
+    Ok(Some(McpConfigFile { path }))
+}
+
+/// Create `dir/mcp-<pid>-<uuid>.<ext>` (a name [`sweep_stale_configs_in`] knows) holding
+/// `contents`, new, with `mode`, in a `0700` `dir`.
+fn create_private_file(dir: &Path, ext: &str, mode: u32, contents: &[u8]) -> io::Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -131,7 +138,7 @@ pub fn write_claude_config_in(
     }
 
     let path = dir.join(format!(
-        "mcp-{}-{}.json",
+        "mcp-{}-{}.{ext}",
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
@@ -140,12 +147,17 @@ pub fn write_claude_config_in(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(mode);
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     let mut file = opts.open(&path)?;
-    file.write_all(json.as_bytes())?;
-    file.flush()?;
-    Ok(Some(McpConfigFile { path }))
+    let written = file.write_all(contents).and_then(|()| file.flush());
+    if let Err(e) = written {
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
 }
 
 /// Write a `0600` `--mcp-config` JSON file in the app's cache dir (`$HOME/Library/Caches/notvscode/mcp-config`).
@@ -154,12 +166,16 @@ pub fn write_claude_config(servers: &[McpServer]) -> io::Result<Option<McpConfig
 }
 
 /// Parse a filename created by this app:
-/// - `mcp-<pid>-<uuid>.json` -> `Some(Some(pid))`
+/// - `mcp-<pid>-<uuid>.json` (Claude config) or `.sh` (Codex launcher) -> `Some(Some(pid))`
 /// - `mcp-<uuid>.json` (legacy pre-PID format) -> `Some(None)`
 /// - anything else -> `None` (never touched by sweep)
 fn parse_own_config_name(name: &str) -> Option<Option<u32>> {
-    let rest = name.strip_prefix("mcp-")?.strip_suffix(".json")?;
-    if uuid::Uuid::parse_str(rest).is_ok() {
+    let rest = name.strip_prefix("mcp-")?;
+    let (rest, legacy_ok) = match rest.strip_suffix(".json") {
+        Some(rest) => (rest, true),
+        None => (rest.strip_suffix(".sh")?, false),
+    };
+    if legacy_ok && uuid::Uuid::parse_str(rest).is_ok() {
         return Some(None);
     }
     let (pid_str, uuid_str) = rest.split_once('-')?;
@@ -192,7 +208,8 @@ fn is_pid_alive(pid: u32) -> bool {
     pid == std::process::id()
 }
 
-/// Remove stale `--mcp-config` files created by this app in `dir` (regular files only, never
+/// Remove stale `--mcp-config` files and Codex MCP launchers created by this app in `dir`
+/// (regular files only, never
 /// symlinks, directories, or files whose names do not match this app's format, and never files
 /// belonging to a live process).
 pub fn sweep_stale_configs_in(dir: &Path) -> usize {
@@ -224,7 +241,8 @@ pub fn sweep_stale_configs_in(dir: &Path) -> usize {
     removed
 }
 
-/// Remove stale `--mcp-config` files created by this app in its own cache directory
+/// Remove stale `--mcp-config` files and Codex MCP launchers created by this app in its own
+/// cache directory
 /// (`$HOME/Library/Caches/notvscode/mcp-config`).
 pub fn sweep_stale_configs() -> usize {
     cache_config_dir()
@@ -232,85 +250,86 @@ pub fn sweep_stale_configs() -> usize {
         .unwrap_or(0)
 }
 
-/// Codex MCP launch overrides: `-c` TOML flags plus child process environment variables.
-/// Secret `env` values go only in `env` (referenced by name via `env_vars`), never in `args`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Codex MCP launch overrides: `-c` TOML flags, and the launchers they name.
+///
+/// No MCP `env` value is set on the `codex app-server` process (P7E-C2-F1 F-3): whatever is
+/// there reaches Codex itself and every command its shell tool runs. A stdio server with
+/// `env` is started through its own [`McpLauncher`] instead, which sets that server's values
+/// for that server only; no value is ever in argv (pre-audit T18-04).
+#[derive(Debug, Default)]
 pub struct CodexMcp {
     pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
+    /// Kept while the session runs; dropping one removes its file.
+    pub launchers: Vec<McpLauncher>,
     pub notices: Vec<String>,
 }
 
-/// Keys that MCP server configs may never set on the Codex child process (`PATH`, `HOME`,
-/// `OPENAI_API_KEY`, `CODEX_*`, matched ASCII case-insensitively).
-pub fn is_codex_reserved_env_key(key: &str) -> bool {
-    key.eq_ignore_ascii_case("PATH")
-        || key.eq_ignore_ascii_case("HOME")
-        || key.eq_ignore_ascii_case("OPENAI_API_KEY")
-        || (key.len() >= 6 && key[..6].eq_ignore_ascii_case("CODEX_"))
+/// A `0700` shell script that exports one stdio MCP server's `env` and execs the server,
+/// written for a Codex session in the same directory, and with the same lifetime, as Claude
+/// Code's `--mcp-config` file ([`McpConfigFile`]): removed when dropped or when the session
+/// stops, and swept at startup if the app died.
+#[derive(Debug)]
+pub struct McpLauncher {
+    path: PathBuf,
 }
 
-/// True when `key` is reserved for Codex or owned by the agent's own configured env.
-pub fn is_codex_blocked_env_key(key: &str, agent_env_keys: &[String]) -> bool {
-    is_codex_reserved_env_key(key) || agent_env_keys.iter().any(|k| k == key)
+impl McpLauncher {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Remove the script now (idempotent; also called by [`Drop`]).
+    pub fn remove(&self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
-/// Inspect `(server_name, env_key, env_value)` tuples across all Codex stdio MCP servers and
-/// return `(conflicting_keys, notices)`. Reserved/agent keys and keys whose values differ
-/// across servers are never passed to Codex.
-pub fn plan_codex_env<'a>(
-    entries: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
-    agent_env_keys: &[String],
-) -> (std::collections::HashSet<String>, Vec<String>) {
-    use std::collections::{BTreeMap, HashSet};
+impl Drop for McpLauncher {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
 
+/// A name `export` takes (POSIX: letters, digits and `_`, not starting with a digit).
+fn is_shell_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// `s` as one single-quoted shell word.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The launcher script for `server`, and notices for the variables it cannot set.
+fn launcher_script(server: &McpServerStdio) -> (String, Vec<String>) {
+    let mut script = String::from("#!/bin/sh\n");
     let mut notices = Vec::new();
-    let mut noted_reserved: HashSet<(String, String)> = HashSet::new();
-    // key -> (servers setting it, Some(value) if all values agree or None on conflict)
-    let mut seen: BTreeMap<String, (Vec<String>, Option<String>)> = BTreeMap::new();
-
-    for (server, key, value) in entries {
-        if is_codex_blocked_env_key(key, agent_env_keys) {
-            if noted_reserved.insert((server.to_string(), key.to_string())) {
-                notices.push(format!(
-                    "MCP server '{server}' environment variable '{key}' was not passed to Codex because it is reserved for the agent."
-                ));
-            }
+    for e in &server.env {
+        let why = if !is_shell_name(&e.name) {
+            "it is not a valid variable name"
+        } else if e.value.contains('\0') {
+            "its value contains a NUL character"
+        } else {
+            script.push_str(&format!("export {}={}\n", e.name, shell_quote(&e.value)));
             continue;
-        }
-        match seen.get_mut(key) {
-            None => {
-                seen.insert(
-                    key.to_string(),
-                    (vec![server.to_string()], Some(value.to_string())),
-                );
-            }
-            Some((servers, existing)) => {
-                if !servers.iter().any(|s| s == server) {
-                    servers.push(server.to_string());
-                }
-                if existing.as_deref() != Some(value) {
-                    *existing = None;
-                }
-            }
-        }
+        };
+        notices.push(format!(
+            "MCP server '{}' environment variable '{}' was not passed because {why}.",
+            server.name, e.name
+        ));
     }
-
-    let mut conflicts = HashSet::new();
-    for (key, (servers, val)) in seen {
-        if val.is_none() {
-            let names = servers
-                .iter()
-                .map(|s| format!("'{s}'"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            notices.push(format!(
-                "MCP environment variable '{key}' was not passed to Codex because servers {names} set different values for it."
-            ));
-            conflicts.insert(key);
-        }
+    script.push_str("exec ");
+    script.push_str(&shell_quote(&server.command.to_string_lossy()));
+    for arg in &server.args {
+        script.push(' ');
+        script.push_str(&shell_quote(arg));
     }
-    (conflicts, notices)
+    script.push('\n');
+    (script, notices)
 }
 
 /// User-visible warning (VS Code bundle style, cf. 1.143.0 nls 11504) when an HTTP MCP
@@ -321,78 +340,39 @@ pub fn codex_dropped_headers_notice(server_name: &str) -> String {
     )
 }
 
-/// Build `-c` overrides and child environment variables for `codex app-server`.
-///
-/// Safety (pre-audit T18-04):
-/// - Stdio `env` values are passed in [`CodexMcp::env`] and referenced by variable name only
-///   via `mcp_servers.<name>.env_vars=[...]`, so no secret value ever appears in argv.
-/// - Reserved/agent keys (`PATH`, `HOME`, `OPENAI_API_KEY`, `CODEX_*`, and `agent_env_keys`)
-///   and keys set to different values by different servers are omitted for all servers with
-///   user-visible notices.
-/// - HTTP `headers` are dropped with a notice (no header values in argv).
-/// - SSE servers are skipped with a notice.
-pub fn codex_args(servers: &[McpServer]) -> CodexMcp {
-    codex_args_for_agent(servers, &[])
-}
-
-/// [`codex_args`] with the agent's own configured environment keys protected from override.
-pub fn codex_args_for_agent(servers: &[McpServer], agent_env_keys: &[String]) -> CodexMcp {
-    use std::collections::HashSet;
-
-    let (conflicts, env_notices) = plan_codex_env(
-        servers.iter().flat_map(|server| match server {
-            McpServer::Stdio(s) => s
-                .env
-                .iter()
-                .map(|e| (s.name.as_str(), e.name.as_str(), e.value.as_str()))
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        }),
-        agent_env_keys,
-    );
-
-    let mut out = CodexMcp {
-        notices: env_notices,
-        ..CodexMcp::default()
-    };
-    let mut emitted_env: HashSet<String> = HashSet::new();
-
+/// Build the `-c` overrides for `codex app-server`, writing a launcher in `dir` for each
+/// stdio server with `env` ([`CodexMcp`]). HTTP `headers` are dropped and SSE servers
+/// skipped, each with a notice.
+pub fn codex_args_in(dir: &Path, servers: &[McpServer]) -> io::Result<CodexMcp> {
+    let mut out = CodexMcp::default();
     for server in servers {
         match server {
             McpServer::Stdio(s) => {
                 let key = toml_key(&s.name);
+                if s.env.is_empty() {
+                    out.args.push("-c".into());
+                    out.args.push(format!(
+                        "mcp_servers.{key}.command={}",
+                        toml_string(&s.command.to_string_lossy())
+                    ));
+                    if !s.args.is_empty() {
+                        let list: Vec<String> = s.args.iter().map(|a| toml_string(a)).collect();
+                        out.args.push("-c".into());
+                        out.args
+                            .push(format!("mcp_servers.{key}.args=[{}]", list.join(",")));
+                    }
+                    continue;
+                }
+                let (script, notices) = launcher_script(s);
+                out.notices.extend(notices);
+                let path = create_private_file(dir, "sh", 0o700, script.as_bytes())?;
+                let launcher = McpLauncher { path };
                 out.args.push("-c".into());
                 out.args.push(format!(
                     "mcp_servers.{key}.command={}",
-                    toml_string(&s.command.to_string_lossy())
+                    toml_string(&launcher.path.to_string_lossy())
                 ));
-                if !s.args.is_empty() {
-                    let list: Vec<String> = s.args.iter().map(|a| toml_string(a)).collect();
-                    out.args.push("-c".into());
-                    out.args
-                        .push(format!("mcp_servers.{key}.args=[{}]", list.join(",")));
-                }
-                let mut server_seen: HashSet<&str> = HashSet::new();
-                let kept: Vec<_> = s
-                    .env
-                    .iter()
-                    .filter(|e| {
-                        !is_codex_blocked_env_key(&e.name, agent_env_keys)
-                            && !conflicts.contains(&e.name)
-                            && server_seen.insert(e.name.as_str())
-                    })
-                    .collect();
-                if !kept.is_empty() {
-                    let names: Vec<String> = kept.iter().map(|e| toml_string(&e.name)).collect();
-                    out.args.push("-c".into());
-                    out.args
-                        .push(format!("mcp_servers.{key}.env_vars=[{}]", names.join(",")));
-                    for e in kept {
-                        if emitted_env.insert(e.name.clone()) {
-                            out.env.push((e.name.clone(), e.value.clone()));
-                        }
-                    }
-                }
+                out.launchers.push(launcher);
             }
             McpServer::Http(h) => {
                 let key = toml_key(&h.name);
@@ -412,7 +392,12 @@ pub fn codex_args_for_agent(servers: &[McpServer], agent_env_keys: &[String]) ->
             _ => {}
         }
     }
-    out
+    Ok(out)
+}
+
+/// [`codex_args_in`] the app's cache dir (`$HOME/Library/Caches/notvscode/mcp-config`).
+pub fn codex_args(servers: &[McpServer]) -> io::Result<CodexMcp> {
+    codex_args_in(&default_config_dir(), servers)
 }
 
 /// Format a TOML key: bare if non-empty ASCII `[A-Za-z0-9_-]`, otherwise basic-quoted
