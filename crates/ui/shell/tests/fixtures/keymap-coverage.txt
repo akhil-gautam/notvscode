@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 409 implemented, 595 deferred
+# commands: 415 implemented, 589 deferred
 # when keys: 145 implemented, 291 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
@@ -47,12 +47,18 @@ implemented cursorWordEndRight
 implemented cursorWordEndRightSelect
 implemented cursorWordLeft
 implemented cursorWordLeftSelect
+implemented cursorWordPartLeft
+implemented cursorWordPartLeftSelect
+implemented cursorWordPartRight
+implemented cursorWordPartRightSelect
 implemented deleteAllLeft
 implemented deleteAllRight
 implemented deleteFile
 implemented deleteLeft
 implemented deleteRight
 implemented deleteWordLeft
+implemented deleteWordPartLeft
+implemented deleteWordPartRight
 implemented deleteWordRight
 implemented editor.action.addCommentLine
 implemented editor.action.addSelectionToNextFindMatch
@@ -465,10 +471,6 @@ deferred cursorWordAccessibilityLeft
 deferred cursorWordAccessibilityLeftSelect
 deferred cursorWordAccessibilityRight
 deferred cursorWordAccessibilityRightSelect
-deferred cursorWordPartLeft
-deferred cursorWordPartLeftSelect
-deferred cursorWordPartRight
-deferred cursorWordPartRightSelect
 deferred debug.copyWatchExpression
 deferred debug.openBreakpointToSide
 deferred debug.openView
@@ -478,8 +480,6 @@ deferred debug.renameWatchExpression
 deferred debug.setVariable
 deferred debug.toggleBreakpoint
 deferred decreaseSearchEditorContextLines
-deferred deleteWordPartLeft
-deferred deleteWordPartRight
 deferred diffEditor.exitCompareMove
 deferred editor.action.accessibilityHelp
 deferred editor.action.accessibilityHelpConfigureAssignedKeybindings

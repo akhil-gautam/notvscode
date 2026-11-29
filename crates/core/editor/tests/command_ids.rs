@@ -97,6 +97,15 @@ const EXPECTED: &[&str] = &[
     "lineBreakInsert",
     "editor.action.transposeLetters",
     "editor.action.transpose",
+    // 7A-2 Task 9
+    "cursorWordPartLeft",
+    "cursorWordPartLeftSelect",
+    "cursorWordPartRight",
+    "cursorWordPartRightSelect",
+    "deleteWordPartLeft",
+    "deleteWordPartRight",
+    "cursorWordPartStartLeft",
+    "cursorWordPartStartLeftSelect",
 ];
 
 #[test]
@@ -121,6 +130,9 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.reindentselectedlines",
     "editor.action.detectIndentation",
     "editor.action.transpose",
+    // Aliases (`registerCommandAlias`) have no binding of their own.
+    "cursorWordPartStartLeft",
+    "cursorWordPartStartLeftSelect",
 ];
 
 #[test]

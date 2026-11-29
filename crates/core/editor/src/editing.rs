@@ -426,12 +426,8 @@ fn deletion(ed: &Editor, f: impl Fn(&Editor, usize) -> Range<usize>) -> Vec<Rang
 
 pub fn delete_left(ed: &mut Editor, _: &Args) -> R {
     let ranges = deletion(ed, |ed, o| {
-        // Auto-closed pair: `(|)` deletes both (`autoClosingDelete: auto`).
-        if let (Some(p), Some(n)) = (ed.char_before(o), ed.char_after(o))
-            && ed.language().brackets.single_char_pair(p, n)
-            && ed.autoclosed.contains(&o)
-        {
-            return o - p.len_utf8()..o + n.len_utf8();
+        if let Some(pair) = autoclosed_pair_at(ed, o) {
+            return pair;
         }
         let row = ed.row_of(o);
         let start = ed.line_start(row);
@@ -452,8 +448,21 @@ pub fn delete_right(ed: &mut Editor, _: &Args) -> R {
     delete_ranges(ed, ranges, UndoGroup::Deleting)
 }
 
+/// VS Code `isAutoClosingPairDelete` at a cursor: between an auto-closed pair `(|)` both chars
+/// go (`autoClosingDelete: auto`). `deleteLeft` and `deleteWordLeft` check it first.
+pub(crate) fn autoclosed_pair_at(ed: &Editor, o: usize) -> Option<Range<usize>> {
+    let (p, n) = (ed.char_before(o)?, ed.char_after(o)?);
+    (ed.language().brackets.single_char_pair(p, n) && ed.autoclosed.contains(&o))
+        .then(|| o - p.len_utf8()..o + n.len_utf8())
+}
+
+/// `deleteWordLeft`; an auto-closed pair around the cursor goes first (WB 513904, pre-audit
+/// T9-08).
 pub fn delete_word_left(ed: &mut Editor, _: &Args) -> R {
     let ranges = deletion(ed, |ed, o| {
+        if let Some(pair) = autoclosed_pair_at(ed, o) {
+            return pair;
+        }
         let row = ed.row_of(o);
         let start = ed.line_start(row);
         if o == start {

@@ -19,6 +19,9 @@ const EDIT_COMMANDS: &[&str] = &[
     "lineBreakInsert",
     "editor.action.transposeLetters",
     "editor.action.transpose",
+    // 7A-2 Task 9
+    "deleteWordPartLeft",
+    "deleteWordPartRight",
 ];
 
 /// Commands that only move or extend selections.
@@ -29,6 +32,11 @@ const SELECTION_COMMANDS: &[&str] = &[
     "cursorLineEnd",
     "cursorLineEndSelect",
     "expandLineSelection",
+    // 7A-2 Task 9
+    "cursorWordPartLeft",
+    "cursorWordPartLeftSelect",
+    "cursorWordPartRight",
+    "cursorWordPartRightSelect",
 ];
 
 const LANGUAGES: &[Option<&str>] = &[None, Some("rust"), Some("html"), Some("python")];

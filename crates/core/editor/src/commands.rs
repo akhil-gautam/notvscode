@@ -2,7 +2,7 @@
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
     Editor, EditorError, comments, editing, find, history, indentation_actions, line_keys, lines,
-    movement, multi, snippet_session,
+    movement, multi, snippet_session, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -546,6 +546,56 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Transpose Characters around the Cursor",
         Edit,
         line_keys::transpose,
+    ),
+    // 7A-2 Task 9
+    cmd(
+        "cursorWordPartLeft",
+        "Cursor Word Part Left",
+        Movement,
+        word_parts::cursor_word_part_left,
+    ),
+    cmd(
+        "cursorWordPartLeftSelect",
+        "Cursor Word Part Left Select",
+        Movement,
+        word_parts::cursor_word_part_left_select,
+    ),
+    cmd(
+        "cursorWordPartRight",
+        "Cursor Word Part Right",
+        Movement,
+        word_parts::cursor_word_part_right,
+    ),
+    cmd(
+        "cursorWordPartRightSelect",
+        "Cursor Word Part Right Select",
+        Movement,
+        word_parts::cursor_word_part_right_select,
+    ),
+    cmd(
+        "deleteWordPartLeft",
+        "Delete Word Part Left",
+        Edit,
+        word_parts::delete_word_part_left,
+    ),
+    cmd(
+        "deleteWordPartRight",
+        "Delete Word Part Right",
+        Edit,
+        word_parts::delete_word_part_right,
+    ),
+    // `registerCommandAlias` (WB 3704044): keybindings.json files use these ids.
+    cmd(
+        "cursorWordPartStartLeft",
+        "Cursor Word Part Left",
+        Movement,
+        word_parts::cursor_word_part_left,
+    ),
+    cmd(
+        "cursorWordPartStartLeftSelect",
+        "Cursor Word Part Left Select",
+        Movement,
+        word_parts::cursor_word_part_left_select,
     ),
 ];
 
