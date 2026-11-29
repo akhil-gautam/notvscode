@@ -121,6 +121,10 @@ const EXPECTED: &[&str] = &[
     "editor.action.transformToCamelcase",
     "editor.action.transformToPascalcase",
     "editor.action.transformToKebabcase",
+    // 7A-2 Task 12
+    "editor.action.jumpToBracket",
+    "editor.action.selectToBracket",
+    "editor.action.removeBrackets",
 ];
 
 #[test]
@@ -160,6 +164,7 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.transformToCamelcase",
     "editor.action.transformToPascalcase",
     "editor.action.transformToKebabcase",
+    "editor.action.selectToBracket",
 ];
 
 #[test]

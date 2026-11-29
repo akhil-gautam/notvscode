@@ -38,6 +38,8 @@ const EDIT_COMMANDS: &[&str] = &[
     "editor.action.transformToCamelcase",
     "editor.action.transformToPascalcase",
     "editor.action.transformToKebabcase",
+    // 7A-2 Task 12
+    "editor.action.removeBrackets",
 ];
 
 /// Commands that only move or extend selections.
@@ -53,6 +55,9 @@ const SELECTION_COMMANDS: &[&str] = &[
     "cursorWordPartLeftSelect",
     "cursorWordPartRight",
     "cursorWordPartRightSelect",
+    // 7A-2 Task 12
+    "editor.action.jumpToBracket",
+    "editor.action.selectToBracket",
 ];
 
 const LANGUAGES: &[Option<&str>] = &[None, Some("rust"), Some("html"), Some("python")];

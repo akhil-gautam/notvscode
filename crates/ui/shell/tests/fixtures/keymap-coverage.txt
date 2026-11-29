@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 416 implemented, 588 deferred
+# commands: 418 implemented, 586 deferred
 # when keys: 145 implemented, 291 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
@@ -83,6 +83,7 @@ implemented editor.action.insertCursorBelow
 implemented editor.action.insertLineAfter
 implemented editor.action.insertLineBefore
 implemented editor.action.joinLines
+implemented editor.action.jumpToBracket
 implemented editor.action.marker.next
 implemented editor.action.marker.nextInFiles
 implemented editor.action.marker.prev
@@ -98,6 +99,7 @@ implemented editor.action.previousMatchFindAction
 implemented editor.action.previousSelectionMatchFindAction
 implemented editor.action.quickFix
 implemented editor.action.refactor
+implemented editor.action.removeBrackets
 implemented editor.action.removeCommentLine
 implemented editor.action.rename
 implemented editor.action.replaceAll
@@ -519,7 +521,6 @@ deferred editor.action.inlineSuggest.showNext
 deferred editor.action.inlineSuggest.showPrevious
 deferred editor.action.insertColorWithStandaloneColorPicker
 deferred editor.action.insertCursorAtEndOfEachLineSelected
-deferred editor.action.jumpToBracket
 deferred editor.action.linkedEditing
 deferred editor.action.moveSelectionToNextFindMatch
 deferred editor.action.nextCommentThreadAction
@@ -532,7 +533,6 @@ deferred editor.action.pasteAsText
 deferred editor.action.previousCommentThreadAction
 deferred editor.action.previousCommentedRangeAction
 deferred editor.action.previousCommentingRange
-deferred editor.action.removeBrackets
 deferred editor.action.revealDefinitionAside
 deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover

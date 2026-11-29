@@ -1,8 +1,8 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
-    Editor, EditorError, comments, editing, find, history, indentation_actions, line_keys,
-    line_ops, lines, movement, multi, snippet_session, transform_case, word_parts,
+    Editor, EditorError, bracket_match, comments, editing, find, history, indentation_actions,
+    line_keys, line_ops, lines, movement, multi, snippet_session, transform_case, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -676,6 +676,25 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Transform to Kebab Case",
         Edit,
         transform_case::transform_to_kebabcase,
+    ),
+    // 7A-2 Task 12
+    cmd(
+        "editor.action.jumpToBracket",
+        "Go to Bracket",
+        Movement,
+        bracket_match::jump_to_bracket,
+    ),
+    cmd(
+        "editor.action.selectToBracket",
+        "Select to Bracket",
+        Movement,
+        bracket_match::select_to_bracket,
+    ),
+    cmd(
+        "editor.action.removeBrackets",
+        "Remove Brackets",
+        Edit,
+        bracket_match::remove_brackets,
     ),
 ];
 
