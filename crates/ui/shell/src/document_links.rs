@@ -16,7 +16,6 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{Context, Window};
-use nv_command::Args;
 use nv_lsp::{
     debounce::Adaptive,
     document_link::{self, Link, LinkAction},
@@ -433,46 +432,13 @@ impl Workbench {
             }
             LinkAction::OpenExternal(url) => cx.open_url(&url),
             LinkAction::Command { id: command, args } => {
-                if cx
-                    .global::<crate::globals::Commands>()
-                    .0
-                    .get(&command)
-                    .is_some()
-                {
-                    let args = args.into_iter().next().map_or_else(Args::none, Args);
-                    window.defer(cx, move |window, cx| {
-                        crate::globals::dispatch_command(&command, &args, window, cx);
-                    });
-                } else if self.server_executes(id, &command) {
-                    // The server's own command, with every argument the link has.
-                    let Some(server) = self.server_for(id) else {
-                        return;
-                    };
-                    let request = server.server.request::<lsp::request::ExecuteCommand>(
-                        lsp::ExecuteCommandParams {
-                            command,
-                            arguments: args,
-                            work_done_progress_params: Default::default(),
-                        },
-                    );
-                    let window = self.window;
-                    cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
-                        if let Err(err) = request.await
-                            && !err.is_cancelled()
-                        {
-                            crate::documents::update_workbench_app(
-                                &this,
-                                window,
-                                cx,
-                                move |wb, cx| wb.notify_error(err.to_string(), cx),
-                            )
-                            .await;
-                        }
-                    })
-                    .detach();
-                } else {
-                    self.show_error(format!("command '{command}' not found"));
-                }
+                // Ours, or the server's with every argument the link has.
+                let command = lsp::Command {
+                    title: String::new(),
+                    command,
+                    arguments: Some(args),
+                };
+                self.lsp_run_command(id, &command, window, cx);
             }
             LinkAction::Invalid(target) => {
                 self.notify_warning(document_link::not_well_formed(&target), cx);

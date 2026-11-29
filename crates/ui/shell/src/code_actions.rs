@@ -771,9 +771,11 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A command that fails, or that nobody has, is shown (WB 2458865: `executeCommand`'s
+        // error goes to `notificationService.error`).
         let Some(edit) = &action.edit else {
             if let Some(command) = &action.command {
-                self.suggest_run_command(id, command, window, cx);
+                self.lsp_run_command(id, command, window, cx);
             }
             return;
         };
@@ -790,7 +792,7 @@ impl Workbench {
                 }
                 Ok(()) => {
                     if let Some(command) = &command {
-                        wb.suggest_run_command(id, command, window, cx);
+                        wb.lsp_run_command(id, command, window, cx);
                     }
                 }
             }),

@@ -14,7 +14,8 @@
 //!   with resolve, signature help inside `NAME(` (two overloads for `over…`), prepare
 //!   rename and
 //!   rename, formatting (trailing whitespace), code actions (`lazy`'s edit comes from
-//!   `codeAction/resolve`), `fake.applyEdit`, semantic
+//!   `codeAction/resolve`; on `bad` and `fail` a quick fix that runs `no.such.command` or
+//!   `fake.fail`), `fake.applyEdit`, semantic
 //!   tokens (full, and deltas against the last result), workspace symbols;
 //! - inlay hints in the requested range: after each `let NAME` a type hint `: Num` (label
 //!   parts, `kind` 1, `textEdits` inserting it; `inlayHint/resolve` adds a tooltip and the
@@ -1957,6 +1958,27 @@ fn code_actions(uri: &str, text: &str, params: &Value, extra: usize) -> Vec<Code
             edit: Some(WorkspaceEdit {
                 changes: Some(changes),
                 ..Default::default()
+            }),
+            ..Default::default()
+        }));
+    }
+    // On `bad` and `fail`, a quick fix that is only a command: one nobody has, and one the
+    // server lists and answers with an error.
+    if let Ok(range) = serde_json::from_value::<Range>(params["range"].clone())
+        && let Some((w, _)) = word_at(text, range.start)
+        && let Some(command) = match w.as_str() {
+            "bad" => Some("no.such.command"),
+            "fail" => Some("fake.fail"),
+            _ => None,
+        }
+    {
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: format!("Run '{command}'"),
+            kind: Some(CodeActionKind::QUICKFIX),
+            command: Some(Command {
+                title: format!("Run '{command}'"),
+                command: command.into(),
+                arguments: Some(vec![json!(uri)]),
             }),
             ..Default::default()
         }));

@@ -1211,9 +1211,10 @@ impl Workbench {
         self.inlay_hints_schedule(id, Duration::ZERO, cx);
     }
 
-    /// A command of an inlay hint or a CodeLens: ours, or the server's through
-    /// `workspace/executeCommand`; any other is an error (VS Code's command service throws
-    /// "command not found", which the feature shows as a notification).
+    /// A command of an inlay hint, a CodeLens, a code action or a document link: ours, or the
+    /// server's through `workspace/executeCommand`; any other is an error (VS Code's command
+    /// service throws "command not found", which the feature shows as a notification), and so
+    /// is the server's failure.
     pub(crate) fn lsp_run_command(
         &mut self,
         id: DocId,

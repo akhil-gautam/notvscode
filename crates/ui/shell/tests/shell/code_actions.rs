@@ -504,3 +504,40 @@ fn a_long_reason_wraps_inside_a_limited_tip(cx: &mut TestAppContext) {
         tip.size
     );
 }
+
+fn errors(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| n.raw_message().to_string())
+                .collect()
+        })
+        .unwrap()
+}
+
+/// A code action's command that nobody has, or that the server answers with an error, is
+/// shown (WB 2458865: `executeCommand`'s error goes to `notificationService.error`).
+#[gpui::test]
+fn a_code_action_command_that_is_missing_or_fails_shows_an_error(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    open(&h, cx, "let bad = 1;\nlet fail = 2;\n", 0);
+    cursor_at(&h, cx, 5);
+    open_list(&h, cx);
+    assert_eq!(focused(&h, cx).as_deref(), Some("Run 'no.such.command'"));
+    keys(&h, cx, "enter");
+    until(cx, "the missing command", |cx| {
+        errors(&h, cx)
+            .iter()
+            .any(|e| e == "command 'no.such.command' not found")
+    });
+    cursor_at(&h, cx, 18);
+    open_list(&h, cx);
+    assert_eq!(focused(&h, cx).as_deref(), Some("Run 'fake.fail'"));
+    keys(&h, cx, "enter");
+    until(cx, "the server's error", |cx| {
+        errors(&h, cx).iter().any(|e| e.contains("unknown command"))
+    });
+    assert_eq!(h.text(cx), "let bad = 1;\nlet fail = 2;\n");
+}
