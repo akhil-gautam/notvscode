@@ -870,6 +870,7 @@ fn usage(m: &Value) -> Option<UsageUpdate> {
 /// A prompt block as Claude message content; resources are inlined as text.
 fn user_content(block: &ContentBlock) -> Option<Value> {
     Some(match block {
+        ContentBlock::Text(t) if t.text.trim().is_empty() => return None,
         ContentBlock::Text(t) => json!({"type": "text", "text": t.text}),
         ContentBlock::Image(i) => json!({
             "type": "image",

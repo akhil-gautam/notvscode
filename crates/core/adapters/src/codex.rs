@@ -934,6 +934,7 @@ fn plan(steps: &Value) -> Option<Plan> {
 /// A prompt block as Codex input; resources are inlined as text.
 fn user_input(block: &ContentBlock) -> Option<Value> {
     Some(match block {
+        ContentBlock::Text(t) if t.text.trim().is_empty() => return None,
         ContentBlock::Text(t) => json!({"type": "text", "text": t.text}),
         ContentBlock::Image(i) => json!({
             "type": "image",

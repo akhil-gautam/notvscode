@@ -544,7 +544,9 @@ impl AgentSession {
         // fails, say on sign-in, leaves it for the retry).
         let mut blocks: Vec<ContentBlock> =
             self.handoff.clone().map(text_block).into_iter().collect();
-        blocks.push(text_block(text));
+        if !text.trim().is_empty() {
+            blocks.push(text_block(text));
+        }
         blocks.extend(prepared.blocks);
         let size = crate::attach::approximate_size(&blocks);
         if size > crate::attach::MAX_PROMPT_BYTES {

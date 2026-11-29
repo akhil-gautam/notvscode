@@ -1435,8 +1435,9 @@ fn an_agent_that_takes_images_gets_them() {
     assert!(notices.is_empty());
     h.until("the turn ends", |s| !s.is_busy());
     let blocks = &rec.get().prompts[0];
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
     assert!(
-        matches!(&blocks[1], nv_acp::schema::v1::ContentBlock::Image(i) if i.data == "AQID"),
+        matches!(&blocks[0], nv_acp::schema::v1::ContentBlock::Image(i) if i.data == "AQID"),
         "{blocks:?}"
     );
 }
@@ -1638,4 +1639,39 @@ fn deferred_attachments_over_limit_end_the_turn_with_error() {
     h.turn("hello");
     assert!(!h.session.is_busy());
     assert_eq!(rec.get().prompts.len(), 1);
+}
+
+#[test]
+fn attachments_only_message_omits_empty_text_block() {
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let a = h.cwd().join("a.rs");
+    fs::write(&a, "fn main() {}\n").expect("write");
+
+    h.session
+        .prompt_with("", &[Attachment::File { path: a.clone() }])
+        .expect("attachments-only prompt");
+    h.until("first turn ends", |s| !s.is_busy());
+
+    h.session
+        .prompt_with("   ", &[Attachment::File { path: a }])
+        .expect("whitespace + attachment prompt");
+    h.until("second turn ends", |s| !s.is_busy());
+
+    let prompts = rec.get().prompts;
+    assert_eq!(prompts.len(), 2);
+    for (i, blocks) in prompts.iter().enumerate() {
+        assert_eq!(
+            blocks.len(),
+            1,
+            "prompt {i} should only contain the attachment block, got: {blocks:?}"
+        );
+        assert!(
+            matches!(blocks[0], nv_acp::schema::v1::ContentBlock::Resource(_)),
+            "prompt {i} first block should be Resource, got: {:?}",
+            blocks[0]
+        );
+    }
 }
