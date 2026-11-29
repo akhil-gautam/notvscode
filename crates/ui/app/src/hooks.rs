@@ -219,6 +219,13 @@ pub struct LogSetup {
     subscriber: Box<dyn tracing::Subscriber + Send + Sync>,
 }
 
+/// The home directory used for the file log and crash hook: `None` for a pinned window
+/// (`NOTVSCODE_WINDOW_BOUNDS`, parity capture), which is not the primary instance and must
+/// not write under `~/Library/Logs/notvscode` (AM-7E-C1-1).
+pub fn log_home(bounds_set: bool, home: Option<&Path>) -> Option<&Path> {
+    if bounds_set { None } else { home }
+}
+
 /// `<home>/Library/Logs/notvscode` and its subscriber.
 pub fn log_setup(home: Option<&Path>, filter: &str) -> LogSetup {
     if let Some(home) = home {

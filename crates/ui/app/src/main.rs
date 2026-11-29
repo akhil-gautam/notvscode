@@ -1,7 +1,7 @@
 use gpui::App;
 use notvscode_launch::hooks::{
-    Decision, VersionInfo, crash_context, decide, log_setup, shell_command_env, startup_words,
-    stdin_file, wait_for_marker, wait_marker, with_extra_words, without_stdin_dash,
+    Decision, VersionInfo, crash_context, decide, log_home, log_setup, shell_command_env,
+    startup_words, stdin_file, wait_for_marker, wait_marker, with_extra_words, without_stdin_dash,
 };
 use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
 use nv_launch::cli;
@@ -54,9 +54,13 @@ fn main() {
     // exits here.
     let instance = claim_instance(&words);
     // The primary: the log file and the crash report (`~/Library/Logs/notvscode`).
+    // A pinned window (`NOTVSCODE_WINDOW_BOUNDS`, parity capture) is not the primary: it uses
+    // stderr-only logging and installs no crash hook (AM-7E-C1-1).
+    let bounds_set = std::env::var_os(nv_window::BOUNDS_ENV).is_some();
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    log_setup(home.as_deref(), &filter).install(crash_context(&version, &os_version()));
+    log_setup(log_home(bounds_set, home.as_deref()), &filter)
+        .install(crash_context(&version, &os_version()));
     // The login shell's environment (language servers' `PATH`) is read while the app starts.
     nv_lsp::shell_env::start_capture();
     // Every git process gets the empty askpass and editor: nothing may wait for a prompt.

@@ -1,8 +1,8 @@
 //! The launch glue's pure half (plan 7E Task 5 as pre-audit R1, T5-02..T5-07 and T3-11
 //! amend it).
 use notvscode_launch::hooks::{
-    Decision, VersionInfo, decide, log_setup, node_arch, random_name, startup_words, stdin_file,
-    wait_for_marker, wait_marker, with_extra_words, without_stdin_dash,
+    Decision, VersionInfo, decide, log_home, log_setup, node_arch, random_name, startup_words,
+    stdin_file, wait_for_marker, wait_marker, with_extra_words, without_stdin_dash,
 };
 use nv_launch::{cli::parse, urls::plan_from_args};
 use std::{
@@ -210,5 +210,27 @@ fn unwritable_log_dir_falls_back_to_stderr() {
     assert!(
         !tracing::dispatcher::has_been_set(),
         "no global subscriber was installed"
+    );
+}
+
+/// I-1 / AM-7E-C1-1: a pinned window (`NOTVSCODE_WINDOW_BOUNDS`) is not the primary, so it
+/// must use stderr-only logging and never create `~/Library/Logs/notvscode` or install the
+/// crash hook.
+#[test]
+fn pinned_window_uses_stderr_only_and_writes_no_log_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    assert_eq!(log_home(false, Some(&home)), Some(home.as_path()));
+    assert_eq!(log_home(false, None), None);
+    assert_eq!(log_home(true, Some(&home)), None);
+
+    let setup = log_setup(log_home(true, Some(&home)), "info");
+    assert_eq!(
+        setup.log_dir, None,
+        "pinned window must not set a log_dir (which also skips the crash hook)"
+    );
+    assert!(
+        !home.join("Library").exists(),
+        "pinned window must not create ~/Library/Logs/notvscode"
     );
 }
