@@ -439,6 +439,42 @@ fn unknown_variables_become_placeholders() {
 }
 
 #[test]
+fn rewrite_unknown_variables_matches_to_textmate_string() {
+    // I1: known variables stay braced so they do not merge into following identifier text.
+    let rewritten = rewrite_unknown_variables("class ${TM_FILENAME_BASE}Spec extends ${Base} {}");
+    assert_eq!(
+        rewritten,
+        r"class ${TM_FILENAME_BASE}Spec extends ${1:Base} {\}"
+    );
+    let mut parsed = Snippet::parse(&rewritten, false);
+    parsed.resolve_variables(&|n| (n == "TM_FILENAME_BASE").then(|| "Foo".into()));
+    assert_eq!(parsed.text(), "class FooSpec extends Base {}");
+
+    // I1: `/` in transform regexes is re-escaped as `\/`.
+    let slash = rewrite_unknown_variables(r"${TM_DIRECTORY/^.*\/(.*)$/$1/} $X");
+    assert_eq!(slash, r"${TM_DIRECTORY/^.*\/(.*)$/${1}/} ${1:X}");
+    let mut parsed_slash = Snippet::parse(&slash, false);
+    parsed_slash.resolve_variables(&|n| (n == "TM_DIRECTORY").then(|| "/a/b/dir".into()));
+    assert_eq!(parsed_slash.text(), "dir X");
+
+    // I1: synthetic placeholder does not carry the unknown variable's transform.
+    assert_eq!(
+        rewrite_unknown_variables("${X/(.*)/${1:/upcase}/}"),
+        "${1:X}"
+    );
+
+    // I1: rewrite does not descend into Variable children (default values).
+    assert_eq!(
+        rewrite_unknown_variables("${TM_FILENAME:$UNKNOWN}"),
+        "${TM_FILENAME:$UNKNOWN}"
+    );
+    assert_eq!(
+        rewrite_unknown_variables("${TM_FILENAME:$UNKNOWN} $OTHER"),
+        "${TM_FILENAME:${UNKNOWN}} ${1:OTHER}"
+    );
+}
+
+#[test]
 fn kebabcase_and_snakecase_format_modifiers() {
     // SV-02: kebabcase and snakecase in snippet.rs FormatPart::resolve.
     let mut s = Snippet::parse("${TM_FILENAME_BASE/(.*)/${1:/kebabcase}/}", false);

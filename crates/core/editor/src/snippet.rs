@@ -707,16 +707,13 @@ impl Snippet {
                                 *next_idx
                             });
                             let name = v.name.clone();
-                            let transform = v.transform.clone();
                             *m = Marker::Placeholder(Placeholder {
                                 index: idx,
                                 children: vec![Marker::Text(name)],
                                 choice: None,
-                                transform,
+                                transform: None,
                             });
                             *changed = true;
-                        } else {
-                            rewrite(&mut v.children, is_known, next_idx, assigned, changed);
                         }
                     }
                     Marker::Text(_) => {}
@@ -736,11 +733,12 @@ impl Snippet {
         changed
     }
 
-    /// Serialize the snippet back into TextMate snippet syntax (`toTextmateString`).
+    /// Serialize the snippet back into TextMate snippet syntax (`toTextmateString`,
+    /// VS Code 1.143.0 WB 2330003–2335427).
     pub fn to_textmate_string(&self) -> String {
         fn write_transform(t: &Transform, out: &mut String) {
             out.push('/');
-            out.push_str(t.regex.as_str());
+            out.push_str(&t.regex.as_str().replace('/', r"\/"));
             out.push('/');
             for part in &t.format {
                 match part {
@@ -797,39 +795,43 @@ impl Snippet {
                                     out.push(ch);
                                 }
                             }
-                            out.push_str("|}");
-                        } else if let Some(t) = &p.transform {
-                            out.push_str("${");
-                            out.push_str(&p.index.to_string());
-                            write_transform(t, out);
+                            out.push('|');
+                            if let Some(t) = &p.transform {
+                                write_transform(t, out);
+                            }
                             out.push('}');
-                        } else if p.children.is_empty() {
+                        } else if p.children.is_empty() && p.transform.is_none() {
                             out.push('$');
                             out.push_str(&p.index.to_string());
+                        } else if p.children.is_empty() {
+                            out.push_str("${");
+                            out.push_str(&p.index.to_string());
+                            if let Some(t) = &p.transform {
+                                write_transform(t, out);
+                            }
+                            out.push('}');
                         } else {
                             out.push_str("${");
                             out.push_str(&p.index.to_string());
                             out.push(':');
                             write_markers(&p.children, out);
+                            if let Some(t) = &p.transform {
+                                write_transform(t, out);
+                            }
                             out.push('}');
                         }
                     }
                     Marker::Variable(v) => {
-                        if let Some(t) = &v.transform {
-                            out.push_str("${");
-                            out.push_str(&v.name);
-                            write_transform(t, out);
-                            out.push('}');
-                        } else if v.children.is_empty() {
-                            out.push('$');
-                            out.push_str(&v.name);
-                        } else {
-                            out.push_str("${");
-                            out.push_str(&v.name);
+                        out.push_str("${");
+                        out.push_str(&v.name);
+                        if !v.children.is_empty() {
                             out.push(':');
                             write_markers(&v.children, out);
-                            out.push('}');
                         }
+                        if let Some(t) = &v.transform {
+                            write_transform(t, out);
+                        }
+                        out.push('}');
                     }
                 }
             }
