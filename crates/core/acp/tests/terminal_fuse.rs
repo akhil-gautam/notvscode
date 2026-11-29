@@ -239,6 +239,64 @@ fn armed_a_bare_name_is_found_only_in_bin_and_usr_bin() {
     assert_eq!(m.ran(), Vec::<String>::new());
 }
 
+/// The variable that makes [`armed_a_command_inherits_nothing_of_the_client_process`] the
+/// child run.
+const INHERIT_PROBE: &str = "NV_TEST_TERMINAL_INHERIT_PROBE";
+
+/// Armed, a command inherits nothing of the client's own environment (review I1): this test
+/// binary runs this test again as a child (still armed) with a `GREETING` of its own, and
+/// there an allowed line that expands `$GREETING` gets nothing.
+#[test]
+fn armed_a_command_inherits_nothing_of_the_client_process() {
+    assert!(armed(), "cargo's config arms the fuse for tests");
+    if std::env::var_os(INHERIT_PROBE).is_none() {
+        let mut child = KillOnDrop(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "armed_a_command_inherits_nothing_of_the_client_process",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(INHERIT_PROBE, "1")
+                .env("GREETING", "from-the-client")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the child test never exited");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.0.stdout.take().unwrap(), &mut stdout).unwrap();
+        std::io::Read::read_to_string(&mut child.0.stderr.take().unwrap(), &mut stderr).unwrap();
+        let status = child.0.wait().unwrap();
+        assert!(
+            status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    }
+    assert_eq!(
+        std::env::var("GREETING").as_deref(),
+        Ok("from-the-client"),
+        "the client process has its own GREETING"
+    );
+    let m = Markers::new();
+    let t = m.terminals();
+    let id = t
+        .create(
+            &CreateTerminalRequest::new("s", "echo x$GREETING"),
+            &m.root(),
+        )
+        .expect("an allowed line runs");
+    assert_eq!(t.wait(&id).unwrap().exit_code, Some(0));
+    assert_eq!(t.output(&id).unwrap().output, "x\n");
+}
+
 /// The refusal is logged at `warn` (review M2), with the command and the agent.
 #[test]
 fn armed_a_refusal_is_logged() {
