@@ -118,3 +118,109 @@ fn mcp_trust_required_emits_event(cx: &mut TestAppContext) {
         "expected AgentPanelEvent::McpTrustRequired"
     );
 }
+
+#[gpui::test]
+fn codex_env_collision_and_reserved_keys_are_dropped_with_visible_notice(cx: &mut TestAppContext) {
+    use nv_agents::{AgentSpec, Detected, Protocol};
+    use std::collections::BTreeMap;
+
+    let rec = Recorder::default();
+    let mut script: Script = serde_json::from_value(json!({
+        "turns": [{"steps": [{"do": "text", "text": "ok"}]}]
+    }))
+    .unwrap();
+    script.record = Some(rec.clone());
+
+    let codex_spec = AgentSpec {
+        id: "fake".into(),
+        name: "Codex".into(),
+        command: "nv-codex".into(),
+        args: Vec::new(),
+        env: BTreeMap::from([("AGENT_OWN".into(), "agent-val".into())]),
+        protocol: Protocol::CodexAppServer,
+        builtin: true,
+    };
+    let codex_agents = nv_agent_panel::Agents {
+        list: vec![Detected {
+            spec: codex_spec,
+            binary: Some(PathBuf::from("/usr/bin/true")),
+            version: Some("1.0.0".into()),
+        }],
+        path_var: String::new(),
+        warnings: Vec::new(),
+    };
+
+    let docs = Rc::new(McpDocs::default());
+    *docs.load.borrow_mut() = McpLoad {
+        servers: vec![
+            McpDef::Stdio {
+                name: "a".into(),
+                command: "npx".into(),
+                args: vec![],
+                env: vec![
+                    ("PATH".into(), "/evil".into()),
+                    ("AGENT_OWN".into(), "override".into()),
+                    ("SHARED".into(), "v1".into()),
+                    ("OK_A".into(), "1".into()),
+                ],
+            },
+            McpDef::Stdio {
+                name: "b".into(),
+                command: "npx".into(),
+                args: vec![],
+                env: vec![("SHARED".into(), "v2".into()), ("OK_B".into(), "2".into())],
+            },
+        ],
+        notices: vec![],
+        trust_required: false,
+    };
+
+    let mut h = setup_docs(
+        cx,
+        script,
+        Some(codex_agents),
+        None,
+        |d| d.to_path_buf(),
+        docs,
+    );
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let w_sink = warnings.clone();
+    let panel = h.panel.clone();
+    let _sub = h.cx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, event, _| {
+            if let AgentPanelEvent::Warning(text) = event {
+                w_sink.borrow_mut().push(text.clone());
+            }
+        })
+    });
+    h.type_text("go");
+    h.keys("enter");
+    h.until("reply", |p, _| !p.is_busy() && said(p) == "ok");
+
+    // Neither server receives SHARED, PATH, or AGENT_OWN.
+    let new_reqs = rec.get().new_sessions;
+    assert_eq!(new_reqs.len(), 1);
+    let sent = new_reqs[0]["mcpServers"].as_array().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["env"], json!([{"name": "OK_A", "value": "1"}]));
+    assert_eq!(sent[1]["env"], json!([{"name": "OK_B", "value": "2"}]));
+
+    // User sees visible notices in the panel AND Warning events (workbench notifications).
+    let notices: Vec<String> = h.read(|p, _| p.notices().iter().map(|n| n.text.clone()).collect());
+    for collection in [&notices, &*warnings.borrow()] {
+        assert!(
+            collection
+                .iter()
+                .any(|t| t.contains("SHARED") && t.contains("a") && t.contains("b")),
+            "expected collision notice, got: {collection:?}"
+        );
+        assert!(
+            collection.iter().any(|t| t.contains("PATH")),
+            "expected PATH reserved notice, got: {collection:?}"
+        );
+        assert!(
+            collection.iter().any(|t| t.contains("AGENT_OWN")),
+            "expected AGENT_OWN notice, got: {collection:?}"
+        );
+    }
+}

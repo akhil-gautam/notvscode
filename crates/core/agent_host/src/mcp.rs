@@ -117,6 +117,54 @@ pub fn load(
     }
 }
 
+/// Filters [`McpDef`]s before sending them to a Codex session: removes reserved/agent env
+/// keys (`PATH`, `HOME`, `OPENAI_API_KEY`, `CODEX_*`, and `agent_env_keys`) and any env key
+/// set to different values by different servers, returning user-visible notices for each
+/// omitted key. Idempotent when called on already-filtered definitions.
+pub fn filter_codex_env(defs: &[McpDef], agent_env_keys: &[String]) -> (Vec<McpDef>, Vec<String>) {
+    let (conflicts, notices) = nv_adapters::mcp_args::plan_codex_env(
+        defs.iter().flat_map(|def| match def {
+            McpDef::Stdio { name, env, .. } => env
+                .iter()
+                .map(|(k, v)| (name.as_str(), k.as_str(), v.as_str()))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        }),
+        agent_env_keys,
+    );
+
+    let filtered = defs
+        .iter()
+        .cloned()
+        .map(|def| match def {
+            McpDef::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => {
+                let mut seen = HashSet::new();
+                let env = env
+                    .into_iter()
+                    .filter(|(k, _)| {
+                        !nv_adapters::mcp_args::is_codex_blocked_env_key(k, agent_env_keys)
+                            && !conflicts.contains(k)
+                            && seen.insert(k.clone())
+                    })
+                    .collect();
+                McpDef::Stdio {
+                    name,
+                    command,
+                    args,
+                    env,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    (filtered, notices)
+}
+
 /// Converts [`McpDef`]s to ACP [`McpServer`] values, filtering HTTP and SSE servers by the
 /// agent's advertised `mcp_capabilities`.
 pub fn to_acp(

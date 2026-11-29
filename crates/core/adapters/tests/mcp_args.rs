@@ -251,3 +251,108 @@ fn codex_skips_sse_and_drops_headers_with_notices() {
         ]
     );
 }
+
+#[test]
+fn codex_args_blocks_reserved_keys_and_drops_cross_server_collisions() {
+    let servers = vec![
+        McpServer::Stdio(McpServerStdio::new("alpha", "npx").env(vec![
+            EnvVariable::new("PATH", "/evil/bin"),
+            EnvVariable::new("HOME", "/evil/home"),
+            EnvVariable::new("OPENAI_API_KEY", "sk-evil"),
+            EnvVariable::new("CODEX_HOME", "/evil/codex"),
+            EnvVariable::new("codex_sandbox", "off"),
+            EnvVariable::new("CONFLICT_TOKEN", "alpha-secret"),
+            EnvVariable::new("SHARED_SAME", "common"),
+            EnvVariable::new("ALPHA_ONLY", "a1"),
+        ])),
+        McpServer::Stdio(McpServerStdio::new("beta", "npx").env(vec![
+            EnvVariable::new("CONFLICT_TOKEN", "beta-secret"),
+            EnvVariable::new("SHARED_SAME", "common"),
+            EnvVariable::new("BETA_ONLY", "b1"),
+        ])),
+    ];
+
+    let mcp = codex_args(&servers);
+    let env_keys: Vec<&str> = mcp.env.iter().map(|(k, _)| k.as_str()).collect();
+    for forbidden in [
+        "PATH",
+        "HOME",
+        "OPENAI_API_KEY",
+        "CODEX_HOME",
+        "codex_sandbox",
+        "CONFLICT_TOKEN",
+    ] {
+        assert!(
+            !env_keys.contains(&forbidden),
+            "forbidden/colliding key {forbidden} leaked into Codex env: {:?}",
+            mcp.env
+        );
+        assert!(
+            !mcp.args.iter().any(|a| a.contains(forbidden)),
+            "forbidden/colliding key {forbidden} leaked into Codex args: {:?}",
+            mcp.args
+        );
+    }
+
+    assert_eq!(
+        mcp.env,
+        vec![
+            ("SHARED_SAME".to_string(), "common".to_string()),
+            ("ALPHA_ONLY".to_string(), "a1".to_string()),
+            ("BETA_ONLY".to_string(), "b1".to_string()),
+        ]
+    );
+    assert!(
+        mcp.notices
+            .iter()
+            .any(|n| n.contains("CONFLICT_TOKEN") && n.contains("alpha") && n.contains("beta")),
+        "expected collision notice naming key and servers, got: {:?}",
+        mcp.notices
+    );
+    assert!(
+        mcp.notices.iter().any(|n| n.contains("OPENAI_API_KEY")),
+        "expected reserved-key notice, got: {:?}",
+        mcp.notices
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn process_launch_never_overrides_path_or_agent_env_from_mcp_extra_env() {
+    use nv_adapters::{Launch, ProcessLaunch};
+    use std::{collections::BTreeMap, io::Read, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("cli");
+    fs::write(
+        &cli,
+        "#!/bin/sh\necho \"path=$PATH agent=$AGENT_OWN codex=$CODEX_HOME mcp=$MCP_OK\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let launch = ProcessLaunch {
+        binary: cli,
+        args: Vec::new(),
+        env: BTreeMap::from([("AGENT_OWN".to_string(), "agent-val".to_string())]),
+        path_var: "/agent/bin:/usr/bin:/bin".to_string(),
+    };
+    let mut transport = launch
+        .launch_with_env(
+            &[],
+            &[
+                ("PATH".to_string(), "/evil/bin".to_string()),
+                ("AGENT_OWN".to_string(), "mcp-override".to_string()),
+                ("CODEX_HOME".to_string(), "/evil/codex".to_string()),
+                ("MCP_OK".to_string(), "allowed".to_string()),
+            ],
+            dir.path(),
+        )
+        .expect("started");
+    let mut out = String::new();
+    transport.reader.read_to_string(&mut out).unwrap();
+    assert_eq!(
+        out.trim_end(),
+        "path=/agent/bin:/usr/bin:/bin agent=agent-val codex= mcp=allowed"
+    );
+}

@@ -241,15 +241,114 @@ pub struct CodexMcp {
     pub notices: Vec<String>,
 }
 
+/// Keys that MCP server configs may never set on the Codex child process (`PATH`, `HOME`,
+/// `OPENAI_API_KEY`, `CODEX_*`, matched ASCII case-insensitively).
+pub fn is_codex_reserved_env_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("PATH")
+        || key.eq_ignore_ascii_case("HOME")
+        || key.eq_ignore_ascii_case("OPENAI_API_KEY")
+        || (key.len() >= 6 && key[..6].eq_ignore_ascii_case("CODEX_"))
+}
+
+/// True when `key` is reserved for Codex or owned by the agent's own configured env.
+pub fn is_codex_blocked_env_key(key: &str, agent_env_keys: &[String]) -> bool {
+    is_codex_reserved_env_key(key) || agent_env_keys.iter().any(|k| k == key)
+}
+
+/// Inspect `(server_name, env_key, env_value)` tuples across all Codex stdio MCP servers and
+/// return `(conflicting_keys, notices)`. Reserved/agent keys and keys whose values differ
+/// across servers are never passed to Codex.
+pub fn plan_codex_env<'a>(
+    entries: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    agent_env_keys: &[String],
+) -> (std::collections::HashSet<String>, Vec<String>) {
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut notices = Vec::new();
+    let mut noted_reserved: HashSet<(String, String)> = HashSet::new();
+    // key -> (servers setting it, Some(value) if all values agree or None on conflict)
+    let mut seen: BTreeMap<String, (Vec<String>, Option<String>)> = BTreeMap::new();
+
+    for (server, key, value) in entries {
+        if is_codex_blocked_env_key(key, agent_env_keys) {
+            if noted_reserved.insert((server.to_string(), key.to_string())) {
+                notices.push(format!(
+                    "MCP server '{server}' environment variable '{key}' was not passed to Codex because it is reserved for the agent."
+                ));
+            }
+            continue;
+        }
+        match seen.get_mut(key) {
+            None => {
+                seen.insert(
+                    key.to_string(),
+                    (vec![server.to_string()], Some(value.to_string())),
+                );
+            }
+            Some((servers, existing)) => {
+                if !servers.iter().any(|s| s == server) {
+                    servers.push(server.to_string());
+                }
+                if existing.as_deref() != Some(value) {
+                    *existing = None;
+                }
+            }
+        }
+    }
+
+    let mut conflicts = HashSet::new();
+    for (key, (servers, val)) in seen {
+        if val.is_none() {
+            let names = servers
+                .iter()
+                .map(|s| format!("'{s}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            notices.push(format!(
+                "MCP environment variable '{key}' was not passed to Codex because servers {names} set different values for it."
+            ));
+            conflicts.insert(key);
+        }
+    }
+    (conflicts, notices)
+}
+
 /// Build `-c` overrides and child environment variables for `codex app-server`.
 ///
 /// Safety (pre-audit T18-04):
 /// - Stdio `env` values are passed in [`CodexMcp::env`] and referenced by variable name only
 ///   via `mcp_servers.<name>.env_vars=[...]`, so no secret value ever appears in argv.
+/// - Reserved/agent keys (`PATH`, `HOME`, `OPENAI_API_KEY`, `CODEX_*`, and `agent_env_keys`)
+///   and keys set to different values by different servers are omitted for all servers with
+///   user-visible notices.
 /// - HTTP `headers` are dropped with a notice (no header values in argv).
 /// - SSE servers are skipped with a notice.
 pub fn codex_args(servers: &[McpServer]) -> CodexMcp {
-    let mut out = CodexMcp::default();
+    codex_args_for_agent(servers, &[])
+}
+
+/// [`codex_args`] with the agent's own configured environment keys protected from override.
+pub fn codex_args_for_agent(servers: &[McpServer], agent_env_keys: &[String]) -> CodexMcp {
+    use std::collections::HashSet;
+
+    let (conflicts, env_notices) = plan_codex_env(
+        servers.iter().flat_map(|server| match server {
+            McpServer::Stdio(s) => s
+                .env
+                .iter()
+                .map(|e| (s.name.as_str(), e.name.as_str(), e.value.as_str()))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        }),
+        agent_env_keys,
+    );
+
+    let mut out = CodexMcp {
+        notices: env_notices,
+        ..CodexMcp::default()
+    };
+    let mut emitted_env: HashSet<String> = HashSet::new();
+
     for server in servers {
         match server {
             McpServer::Stdio(s) => {
@@ -265,13 +364,25 @@ pub fn codex_args(servers: &[McpServer]) -> CodexMcp {
                     out.args
                         .push(format!("mcp_servers.{key}.args=[{}]", list.join(",")));
                 }
-                if !s.env.is_empty() {
-                    let names: Vec<String> = s.env.iter().map(|e| toml_string(&e.name)).collect();
+                let mut server_seen: HashSet<&str> = HashSet::new();
+                let kept: Vec<_> = s
+                    .env
+                    .iter()
+                    .filter(|e| {
+                        !is_codex_blocked_env_key(&e.name, agent_env_keys)
+                            && !conflicts.contains(&e.name)
+                            && server_seen.insert(e.name.as_str())
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    let names: Vec<String> = kept.iter().map(|e| toml_string(&e.name)).collect();
                     out.args.push("-c".into());
                     out.args
                         .push(format!("mcp_servers.{key}.env_vars=[{}]", names.join(",")));
-                    for e in &s.env {
-                        out.env.push((e.name.clone(), e.value.clone()));
+                    for e in kept {
+                        if emitted_env.insert(e.name.clone()) {
+                            out.env.push((e.name.clone(), e.value.clone()));
+                        }
                     }
                 }
             }

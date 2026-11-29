@@ -105,6 +105,9 @@ pub(crate) fn new_panel(
     cx.subscribe_in(&panel, window, |wb, _, event, window, cx| match event {
         nv_agent_panel::AgentPanelEvent::TrustRequired => wb.ask_for_ai_trust(window, cx),
         nv_agent_panel::AgentPanelEvent::McpTrustRequired => wb.ask_for_mcp_trust(window, cx),
+        nv_agent_panel::AgentPanelEvent::Warning(text) => {
+            wb.notify_warning(text.clone(), cx);
+        }
         nv_agent_panel::AgentPanelEvent::ContextChanged => {}
     })
     .detach();

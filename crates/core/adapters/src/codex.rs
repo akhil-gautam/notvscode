@@ -5,7 +5,7 @@
 //! Codex edits files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::Launch,
-    mcp_args::codex_args,
+    mcp_args::codex_args_for_agent,
     server::{
         Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
         spawn_server, tail, to_value,
@@ -171,7 +171,8 @@ impl Bridge {
             "session/new" => match params::<NewSessionRequest>(params_value, method) {
                 Ok(req) => {
                     thread::spawn(move || {
-                        let mcp = codex_args(&req.mcp_servers);
+                        let mcp =
+                            codex_args_for_agent(&req.mcp_servers, &self.launch.agent_env_keys());
                         for notice in &mcp.notices {
                             tracing::warn!("{notice}");
                         }
@@ -199,7 +200,8 @@ impl Bridge {
             "session/load" => match params::<LoadSessionRequest>(params_value, method) {
                 Ok(req) => {
                     thread::spawn(move || {
-                        let mcp = codex_args(&req.mcp_servers);
+                        let mcp =
+                            codex_args_for_agent(&req.mcp_servers, &self.launch.agent_env_keys());
                         for notice in &mcp.notices {
                             tracing::warn!("{notice}");
                         }

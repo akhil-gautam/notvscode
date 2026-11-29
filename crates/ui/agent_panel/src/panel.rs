@@ -207,6 +207,8 @@ pub enum AgentPanelEvent {
     /// Workspace `.vscode/mcp.json` defines MCP servers while the window is untrusted
     /// (VS Code 1.143.0 nls 21947; pre-audit T17-04).
     McpTrustRequired,
+    /// A user-visible warning notification (e.g. Codex MCP env conflict or dropped headers).
+    Warning(String),
 }
 
 /// nls 10220: what a chat says when the window is not trusted.
@@ -1267,7 +1269,14 @@ impl AgentPanel {
                 if mcp.trust_required {
                     cx.emit(AgentPanelEvent::McpTrustRequired);
                 }
-                session.set_mcp_defs(mcp.servers);
+                let (servers, codex_warnings) =
+                    if agent.spec.protocol == nv_agents::Protocol::CodexAppServer {
+                        let agent_env_keys: Vec<String> = agent.spec.env.keys().cloned().collect();
+                        nv_agent_host::mcp::filter_codex_env(&mcp.servers, &agent_env_keys)
+                    } else {
+                        (mcp.servers, Vec::new())
+                    };
+                session.set_mcp_defs(servers);
                 self.notices.clear();
                 self.notices.extend(warning);
                 for text in mcp.notices {
@@ -1275,6 +1284,13 @@ impl AgentPanel {
                         level: NoticeLevel::Warning,
                         text,
                     });
+                }
+                for text in codex_warnings {
+                    self.notices.push(PanelNotice {
+                        level: NoticeLevel::Warning,
+                        text: text.clone(),
+                    });
+                    cx.emit(AgentPanelEvent::Warning(text));
                 }
                 self.current.outcome = None;
                 self.current.failed = false;

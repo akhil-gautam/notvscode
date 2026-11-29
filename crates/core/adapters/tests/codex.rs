@@ -54,6 +54,8 @@ struct FakeCodex {
     lingering: Option<std::path::PathBuf>,
     /// Never answer `initialize` (a start that hangs).
     mute: bool,
+    /// Agent's own env keys (must never be overridden by MCP config).
+    agent_env_keys: Vec<String>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -318,6 +320,10 @@ impl FakeCodex {
 impl Launch for FakeCodex {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
         self.launch_with_env(args, &[], cwd)
+    }
+
+    fn agent_env_keys(&self) -> Vec<String> {
+        self.agent_env_keys.clone()
     }
 
     fn launch_with_env(
@@ -880,4 +886,47 @@ fn codex_bridge_advertises_http_mcp_and_passes_config_and_env() {
     let _: LoadSessionResponse = decode(client.wait(load_id).unwrap()).unwrap();
     assert_eq!(fake.launches.lock().unwrap().len(), 2);
     assert_eq!(fake.launches.lock().unwrap()[1].0, args);
+}
+
+#[test]
+fn codex_bridge_protects_agent_and_reserved_env_keys_and_drops_collisions() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+
+    let fake = FakeCodex {
+        allow_args: true,
+        agent_env_keys: vec!["AGENT_OWN".into()],
+        ..FakeCodex::default()
+    };
+    let mut client = client(&fake);
+    client.wait(client.acp.initialize()).unwrap();
+
+    let servers = vec![
+        McpServer::Stdio(McpServerStdio::new("a", "npx").env(vec![
+            EnvVariable::new("PATH", "/evil"),
+            EnvVariable::new("AGENT_OWN", "hijack"),
+            EnvVariable::new("DUP", "val-a"),
+            EnvVariable::new("ONLY_A", "1"),
+        ])),
+        McpServer::Stdio(
+            McpServerStdio::new("b", "npx").env(vec![EnvVariable::new("DUP", "val-b")]),
+        ),
+    ];
+
+    let id = client
+        .acp
+        .new_session_with(Path::new("/work/demo"), servers);
+    let _: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    let (args, env) = fake.launches.lock().unwrap()[0].clone();
+    assert_eq!(
+        args,
+        vec![
+            "-c",
+            r#"mcp_servers.a.command="npx""#,
+            "-c",
+            r#"mcp_servers.a.env_vars=["ONLY_A"]"#,
+            "-c",
+            r#"mcp_servers.b.command="npx""#,
+        ]
+    );
+    assert_eq!(env, vec![("ONLY_A".to_string(), "1".to_string())]);
 }
