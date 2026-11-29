@@ -286,9 +286,7 @@ fn wait_for_files(words: &[OsString], verbose: bool) -> i32 {
             return 1;
         }
     };
-    if let Some(pid_file) = std::env::var_os("NV_TEST_WAIT_CHILD_PID_FILE") {
-        let _ = std::fs::write(pid_file, child.id().to_string());
-    }
+    record_wait_child_pid(child.id());
     let code = wait_for_marker(
         &marker,
         || {
@@ -354,9 +352,81 @@ fn primary_log_setup(
     log_setup(log_home(bounds_set, home.as_deref()), &filter)
 }
 
+/// Test-only seam (`single_instance` integration test): records the `--wait` child pid so
+/// `WaitChildGuard` can verify ownership and clean up on test failure. Compiled out in release
+/// builds (`#[cfg(debug_assertions)]`).
+#[cfg(debug_assertions)]
+fn record_wait_child_pid(pid: u32) {
+    record_wait_child_pid_for(true, |k| std::env::var_os(k), pid);
+}
+
+#[cfg(not(debug_assertions))]
+fn record_wait_child_pid(_pid: u32) {}
+
+#[cfg(any(debug_assertions, test))]
+fn record_wait_child_pid_for(
+    debug_assertions: bool,
+    env_var: impl Fn(&str) -> Option<OsString>,
+    pid: u32,
+) {
+    if !debug_assertions {
+        return;
+    }
+    if let Some(pid_file) = env_var("NV_TEST_WAIT_CHILD_PID_FILE") {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(pid_file)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, pid.to_string().as_bytes()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_child_pid_seam_is_disabled_in_release_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("wait-child.pid");
+        let env_read = std::cell::Cell::new(false);
+
+        record_wait_child_pid_for(
+            false,
+            |k| {
+                env_read.set(true);
+                (k == "NV_TEST_WAIT_CHILD_PID_FILE").then(|| pid_file.clone().into_os_string())
+            },
+            4242,
+        );
+        assert!(
+            !env_read.get(),
+            "release path must not even read NV_TEST_WAIT_CHILD_PID_FILE"
+        );
+        assert!(
+            !pid_file.exists(),
+            "release path must not write NV_TEST_WAIT_CHILD_PID_FILE"
+        );
+
+        // In debug builds, it writes the pid to a new file and refuses to overwrite an existing one.
+        record_wait_child_pid_for(
+            true,
+            |k| (k == "NV_TEST_WAIT_CHILD_PID_FILE").then(|| pid_file.clone().into_os_string()),
+            4242,
+        );
+        assert_eq!(std::fs::read_to_string(&pid_file).unwrap(), "4242");
+
+        record_wait_child_pid_for(
+            true,
+            |k| (k == "NV_TEST_WAIT_CHILD_PID_FILE").then(|| pid_file.clone().into_os_string()),
+            9999,
+        );
+        assert_eq!(
+            std::fs::read_to_string(&pid_file).unwrap(),
+            "4242",
+            "seam must use create_new and never overwrite an existing file"
+        );
+    }
 
     #[test]
     fn main_primary_log_setup_skips_file_log_when_bounds_env_is_set() {
