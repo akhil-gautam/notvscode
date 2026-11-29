@@ -13,3 +13,12 @@
 # fails when it is not armed.
 [env]
 NV_TEST_NO_REAL_AGENTS = { value = "1" }
+
+# No test moves a file into the user's real Trash (P7-TRASH-FUSE): macOS NSFileManager trashes
+# into the real user's ~/.Trash whatever HOME says. With this set to exactly "1",
+# `nv_workspace::move_to_trash` renames a temp-dir item into a fake Trash under the temp
+# directory and refuses every other path; it never calls NSFileManager. Forced, so an exported
+# value cannot lift it; the side effect is that a `cargo run` of the app from this checkout
+# refuses Move to Trash outside the temp directory (an installed build is not affected).
+# `workspace/tests/trash_fuse.rs` the_trash_fuse_is_armed_for_tests fails when it is not armed.
+NV_TEST_NO_REAL_TRASH = { value = "1", force = true }

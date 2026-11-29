@@ -147,16 +147,15 @@ fn delete_permanently_removes_files_and_folders() {
     assert!(delete_permanently(Path::new("/definitely/not/here"), &dir).is_err());
 }
 
-/// Moves a real file to the user's Trash, so it only runs on request:
-/// `cargo test -p nv_workspace --test ops -- --ignored`.
+/// Under the test fuse (P7-TRASH-FUSE) the file goes to the fake Trash, never the user's.
 #[test]
-#[ignore]
 fn move_to_trash_moves_the_file_out() {
     let (_d, dir) = tmp();
     let f = dir.join("nv-workspace-trash-test.txt");
     std::fs::write(&f, "").unwrap();
     nv_workspace::move_to_trash(&f, &dir).unwrap();
     assert!(!f.exists());
+    assert!(nv_workspace::trash_fuse::fake_trash_location(&f).is_some_and(|p| p.exists()));
 }
 
 #[test]
