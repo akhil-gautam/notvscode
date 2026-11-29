@@ -77,7 +77,10 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     // 2026), not `variable.other` (#C9D1D9).
     ("variable.local", &["variable"]),
     // A C/C++ macro name (`#define N`, `#define F(x)`): `entity.name.function.preprocessor`.
-    ("function.preprocessor", &["entity.name.function.preprocessor"]),
+    (
+        "function.preprocessor",
+        &["entity.name.function.preprocessor"],
+    ),
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
