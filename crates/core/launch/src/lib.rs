@@ -4,3 +4,4 @@
 pub mod cli;
 pub mod crash;
 pub mod logfile;
+pub mod urls;

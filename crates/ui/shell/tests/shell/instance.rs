@@ -313,3 +313,48 @@ fn a_second_launch_whose_request_arrives_while_the_app_is_busy_still_opens(
     assert_eq!(names(h.window, cx), ["a.txt"]);
     assert!(plans.borrow().is_empty());
 }
+
+/// G-02 (3): the running instance reads a later launch's words with the launch's parser, so an
+/// option never becomes a file named `-n`; T4-05: `-n` opens the files in a new window.
+#[gpui::test]
+fn a_forwarded_option_is_never_a_path(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    h.file("a.txt", "a\n");
+    let (open, plans) = recorder();
+    forward(cx, request(&h.dir, &["-n", "a.txt"]), &open);
+    assert!(names(h.window, cx).is_empty(), "not in the open window");
+    assert_eq!(
+        *plans.borrow(),
+        vec![WindowPlan {
+            open_files: vec![h.dir.join("a.txt")],
+            ..WindowPlan::default()
+        }]
+    );
+    assert!(!h.dir.join("-n").exists());
+}
+
+/// T4-05: `-r` puts a folder in the last active window, over the command line's preference.
+#[gpui::test]
+fn reuse_window_opens_a_folder_in_the_last_active_window(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let proj = h.dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let (open, plans) = recorder();
+    forward(cx, request(&h.dir, &["-r", "proj"]), &open);
+    assert!(plans.borrow().is_empty(), "no new window");
+    let folder = h.window.update(cx, |wb, _, _| wb.folder.clone()).unwrap();
+    assert_eq!(folder, Some(proj.canonicalize().unwrap()));
+}
+
+/// T4-05: with no paths, `-n` opens an empty window and `-r` brings the last one forward.
+#[gpui::test]
+fn new_window_with_no_paths_opens_an_empty_window(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let (open, plans) = recorder();
+    forward(cx, request(&h.dir, &["-n"]), &open);
+    assert_eq!(*plans.borrow(), vec![WindowPlan::default()]);
+    plans.borrow_mut().clear();
+    let _s = user_settings(cx, r#"{ "window.openWithoutArgumentsInNewWindow": "on" }"#);
+    forward(cx, request(&h.dir, &["-r"]), &open);
+    assert!(plans.borrow().is_empty(), "-r wins over the setting");
+}

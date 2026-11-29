@@ -9,7 +9,6 @@ use nv_workspace::{
 };
 use std::{
     cell::Cell,
-    ffi::OsString,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -53,45 +52,76 @@ pub fn requests_received(cx: &App) -> usize {
     cx.try_global::<Running>().map_or(0, |r| r.1.get())
 }
 
-/// Opens what a later launch asked for, as `code <args>` does with a running instance:
-/// - no paths: the last active window comes forward (a new one with
+/// Opens what a later launch asked for, as `code <args>` does with a running instance. The
+/// words are read with the launch's own parser (`nv_launch::cli::parse`), so an option is never
+/// a path (pre-audit G-02), and `-n`/`-r` reach the window choice (T4-05):
+/// - no paths: `-n` opens a new window, `-r` brings the last active one forward; otherwise the
+///   last active window comes forward (a new one with
 ///   `window.openWithoutArgumentsInNewWindow: on`, or when none is open);
 /// - a folder a window has open: that window comes forward and opens the files;
 /// - another folder: a new window (`window.openFoldersInNewWindow`, which a launch from the
-///   command line takes as "on" unless it is "off"; then the last active window opens it);
+///   command line takes as "on" unless it is "off" or the launch says `-r` or `--wait`; then
+///   the last active window opens it);
 /// - files only: the window whose folder holds the first, else the last active window (a new
-///   one with `window.openFilesInNewWindow: on`).
-pub fn open_request(request: &Request, open_window: &dyn Fn(&mut App, WindowPlan), cx: &mut App) {
-    // `--disable-workspace-trust` is for the process it starts; the running instance keeps
-    // its own trust.
-    let args: Vec<OsString> = request
-        .args
-        .iter()
-        .filter(|a| *a != "--disable-workspace-trust")
-        .cloned()
-        .collect();
-    let launch = Launch::classify(&args, &request.cwd, &|p| p.is_dir());
+///   one with `window.openFilesInNewWindow: on` or `-n`).
+///
+/// Returns the window the request opened in.
+pub fn open_request(
+    request: &Request,
+    open_window: &dyn Fn(&mut App, WindowPlan),
+    cx: &mut App,
+) -> Option<WindowHandle<Workbench>> {
+    // The launch checked the words before it forwarded them (help, version and a goto format
+    // error never reach here).
+    let args = match nv_launch::cli::parse(request.args.iter().cloned()) {
+        Ok(args) => args,
+        Err(err) => {
+            tracing::warn!(%err, "ignoring a launch request");
+            return None;
+        }
+    };
+    let plan = nv_launch::urls::plan_from_args(&args, &request.cwd, &|p| p.is_dir());
+    if plan.add {
+        // No multi-root workspaces: `-a` opens the folders as a plain launch would.
+        tracing::warn!("--add is not supported yet: the folders open as they would without it");
+    }
     // `app.focus({steal: true})`.
     cx.activate(true);
+    // A plan the app's `open_window` opened: the workbench window that was not there before.
+    let opened = |cx: &mut App, plan: WindowPlan| -> Option<WindowHandle<Workbench>> {
+        let before: Vec<AnyWindowHandle> = cx.windows();
+        open_window(cx, plan);
+        workbenches(cx).find(|w| !before.contains(&(*w).into()))
+    };
     let settings = crate::settings::app_settings(cx);
     let window = &settings.window;
+    let force = crate::open_paths::WindowForce {
+        force_new: plan.force_new_window,
+        force_reuse: plan.force_reuse_window,
+        prefer_new: Some(plan.prefer_new_window()),
+    };
     // The one routing rule (`shouldOpenNewWindow`), shared with the Dock, drops and the menus.
-    let (folder_new, file_new) = crate::open_paths::should_open_new_window(
+    let (folder_new, file_new) = crate::open_paths::should_open_new_window_with(
         crate::open_paths::OpenOrigin::CommandLine,
+        force,
         window.open_files_in_new_window,
         window.open_folders_in_new_window,
         cfg!(target_os = "macos"),
     );
-    if let Some(folder) = launch.folders.first() {
+    let files: Vec<PathBuf> = match &plan.diff {
+        Some((a, b)) => vec![a.clone(), b.clone()],
+        None => plan.files.iter().map(|t| t.path.clone()).collect(),
+    };
+    if let Some(folder) = plan.folders.first() {
         if let Some(target) = window_with_folder(folder, cx) {
-            open_in(target, launch.files, cx);
-            return;
+            open_in(target, files, cx);
+            return Some(target);
         }
         if !folder_new && let Some(target) = last_active(cx) {
             let mut paths = vec![folder.clone()];
-            paths.extend(launch.files);
+            paths.extend(files);
             open_in(target, paths, cx);
-            return;
+            return Some(target);
         }
         // The folder as a launch opens it: with its editors when it was open before.
         let session = crate::folder::storage(cx)
@@ -99,8 +129,9 @@ pub fn open_request(request: &Request, open_window: &dyn Fn(&mut App, WindowPlan
             .unwrap_or_default();
         let launch = Launch {
             folders: vec![folder.clone()],
-            files: launch.files,
+            files,
         };
+        let mut first = None;
         for plan in plan_restore(
             RestoreSetting::None,
             &session,
@@ -108,33 +139,36 @@ pub fn open_request(request: &Request, open_window: &dyn Fn(&mut App, WindowPlan
             settings.workbench.restore_editors,
             &Path::exists,
         ) {
-            open_window(cx, plan);
+            let w = opened(cx, plan);
+            first = first.or(w);
         }
-        return;
+        return first;
     }
-    if launch.files.is_empty() {
-        if !window.open_without_arguments_in_new_window
-            && let Some(target) = last_active(cx)
-        {
+    if files.is_empty() {
+        let new = if plan.force_new_window {
+            true
+        } else if plan.force_reuse_window {
+            false
+        } else {
+            window.open_without_arguments_in_new_window
+        };
+        if !new && let Some(target) = last_active(cx) {
             open_in(target, Vec::new(), cx);
-            return;
+            return Some(target);
         }
-        open_window(cx, WindowPlan::default());
-        return;
+        return opened(cx, WindowPlan::default());
     }
-    if !file_new
-        && let Some(target) = window_holding(&launch.files[0], cx).or_else(|| last_active(cx))
-    {
-        open_in(target, launch.files, cx);
-        return;
+    if !file_new && let Some(target) = window_holding(&files[0], cx).or_else(|| last_active(cx)) {
+        open_in(target, files, cx);
+        return Some(target);
     }
-    open_window(
+    opened(
         cx,
         WindowPlan {
-            open_files: launch.files,
+            open_files: files,
             ..WindowPlan::default()
         },
-    );
+    )
 }
 
 /// Brings `target` forward and opens `paths` in it (like its own command line).

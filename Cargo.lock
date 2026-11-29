@@ -4151,6 +4151,7 @@ dependencies = [
  "nv_jsonc",
  "nv_jsonrpc",
  "nv_keymap",
+ "nv_launch",
  "nv_lsp",
  "nv_output",
  "nv_palette",

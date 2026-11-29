@@ -5,9 +5,18 @@
 //! group under the pointer, folders go to `handleWorkspaceDrop`.
 use crate::Workbench;
 use gpui::{App, Context, Window};
+use nv_launch::{
+    cli::Target,
+    urls::{OpenUrl, parse_open_url},
+};
 use nv_settings::OnOffDefault;
+use nv_text::{SelRange, Selections};
 use nv_workspace::session::WindowPlan;
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 /// The three-way value of `window.openFilesInNewWindow` and `window.openFoldersInNewWindow`.
 pub type Tri = OnOffDefault;
@@ -56,13 +65,48 @@ pub fn should_open_new_window(
     folders_in_new: Tri,
     is_mac: bool,
 ) -> (bool, bool) {
-    let prefer_new = matches!(origin, OpenOrigin::DockOrFinder | OpenOrigin::CommandLine);
+    should_open_new_window_with(
+        origin,
+        WindowForce::default(),
+        files_in_new,
+        folders_in_new,
+        is_mac,
+    )
+}
+
+/// A command line's window flags (MAIN `startOpenWindow`): `-n` is `forceNewWindow`, `-r`
+/// `forceReuseWindow`, and `preferNewWindow` is `!-r && !--wait`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct WindowForce {
+    pub force_new: bool,
+    pub force_reuse: bool,
+    /// `None`: what the origin prefers (the Dock, Finder and the command line prefer a new
+    /// window for a folder).
+    pub prefer_new: Option<bool>,
+}
+
+/// [`should_open_new_window`] with the force flags (1.143.0 MAIN 933274): a forced flag
+/// decides for both folders and files; otherwise the settings do, as before.
+pub fn should_open_new_window_with(
+    origin: OpenOrigin,
+    force: WindowForce,
+    files_in_new: Tri,
+    folders_in_new: Tri,
+    is_mac: bool,
+) -> (bool, bool) {
+    let prefer_new = force.prefer_new.unwrap_or(matches!(
+        origin,
+        OpenOrigin::DockOrFinder | OpenOrigin::CommandLine
+    ));
+    let forced = force.force_new || force.force_reuse;
     let folders = match folders_in_new {
+        _ if forced => force.force_new && !force.force_reuse,
         Tri::On => true,
         Tri::Off => false,
         Tri::Default => prefer_new,
     };
     let files = match files_in_new {
+        _ if forced => force.force_new && !force.force_reuse,
         Tri::On => true,
         Tri::Off => false,
         Tri::Default if is_mac => origin == OpenOrigin::DockOrFinder,
@@ -129,36 +173,15 @@ pub fn plan_open(
     }
 }
 
-/// `file://` URLs from the OS (the Dock, Finder) as paths; other schemes are not paths.
+/// `file://` URLs from the OS (the Dock, Finder) as paths; other schemes are not paths. Only
+/// this machine's (an empty or `localhost` authority).
 pub fn paths_from_urls(urls: &[String]) -> Vec<PathBuf> {
     urls.iter()
-        .filter_map(|u| {
-            let rest = u.strip_prefix("file://")?;
-            // `file://host/path` and `file:///path`: the path starts at the first slash.
-            let path = &rest[rest.find('/')?..];
-            Some(PathBuf::from(percent_decode(path)))
+        .filter_map(|u| match parse_open_url(u) {
+            Some(OpenUrl::File(path)) => Some(path),
+            _ => None,
         })
         .collect()
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2]))
-        {
-            out.push(hi << 4 | lo);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Opens the URLs the Dock or Finder hands the app (`on_open_urls`, whose callback runs on
@@ -178,7 +201,16 @@ pub fn serve_urls(urls: async_channel::Receiver<Vec<String>>, cx: &mut App) {
 /// window when `window.openFilesInNewWindow` says so); a folder follows
 /// [`should_open_new_window`]; with no window open the first opens one.
 pub fn open_urls(cx: &mut App, urls: Vec<String>) {
-    let paths = paths_from_urls(&urls);
+    let mut paths = Vec::new();
+    for url in &urls {
+        match parse_open_url(url) {
+            Some(OpenUrl::File(path)) => paths.push(path),
+            Some(OpenUrl::Protocol { target, new_window }) => {
+                open_protocol_target(target, new_window, cx)
+            }
+            None => tracing::warn!(url, "not a URL notvscode opens"),
+        }
+    }
     if paths.is_empty() {
         return;
     }
@@ -384,5 +416,175 @@ impl Workbench {
             ..WindowPlan::default()
         };
         crate::window::open_workbench_window(cx, plan, Some(window.window_bounds()));
+    }
+}
+
+// ---- notvscode://file/… (an external application's request) ----------------------------
+
+/// `security.promptForLocalFileProtocolHandling` (default true).
+pub const PROMPT_FOR_LOCAL_FILE_PROTOCOL: &str = "security.promptForLocalFileProtocolHandling";
+
+/// `shouldBlockOpenable`'s confirmation (1.143.0 MAIN ~1172182; `vs/code/electron-main/app`
+/// nls 157 `confirmOpenMessageFileOrFolder`, 156 `confirmOpenDetail`, 162 `&&Yes`, 155
+/// `&&No`, 160 `doNotAskAgainLocal`; the box is `type: "warning"` with `cancelId: 1`). A
+/// `file` authority is always a `fileUri` there, so the message is the file-or-folder one.
+pub fn protocol_open_dialog(path: &Path) -> crate::dialog::DialogSpec {
+    use crate::dialog::{DialogButton, DialogIcon, DialogSpec};
+    let button = |id: u32, label: &str| DialogButton {
+        label: label.to_string(),
+        sublabel: None,
+        id,
+    };
+    DialogSpec {
+        message: format!(
+            "An external application wants to open '{}' in {}. Do you want to open this file or folder?",
+            crate::folder::tildify(path),
+            "notvscode"
+        ),
+        details: vec![
+            "If you did not initiate this request, it may represent an attempted attack on your system. Unless you took an explicit action to initiate this request, you should press 'No'"
+                .to_string(),
+        ],
+        icon: Some(DialogIcon::Warning),
+        buttons: vec![button(0, "&&Yes"), button(1, "&&No")],
+        cancel: Some(button(1, "&&No")),
+        checkbox: Some(("Allow opening local paths without asking".to_string(), false)),
+        disable_close: false,
+    }
+}
+
+/// `handleProtocolUrl` for `notvscode://file/<path>`: on macOS with no window open (or with
+/// `windowId=_blank`) a new window; the user is asked first unless
+/// `security.promptForLocalFileProtocolHandling` is off ("Allow opening local paths without
+/// asking" turns it off); then the path opens in goto mode. Notvscode's dialogs live in a
+/// window, so with no window open the empty window opens first and asks (a deviation: VS
+/// Code's box is the app's).
+pub fn open_protocol_target(target: Target, new_window: bool, cx: &mut App) {
+    cx.activate(true);
+    let existing = crate::instance::window_holding(&target.path, cx)
+        .or_else(|| crate::instance::last_active(cx));
+    let host = match existing {
+        Some(w) if !new_window => w,
+        _ => {
+            let Some(w) = crate::window::open_workbench_window(cx, WindowPlan::default(), None)
+            else {
+                return;
+            };
+            w
+        }
+    };
+    let _ = host.update(cx, |wb, window, cx| {
+        window.activate_window();
+        let ask = wb.settings.value(PROMPT_FOR_LOCAL_FILE_PROTOCOL)
+            != Some(serde_json::Value::Bool(false));
+        if !ask {
+            wb.open_target(target, window, cx);
+            return;
+        }
+        let answer = wb.show_dialog(protocol_open_dialog(&target.path), window, cx);
+        let handle = window.window_handle();
+        cx.spawn(async move |wb, cx| {
+            let answer = answer.await;
+            if answer.button != Some(0) {
+                return;
+            }
+            // A busy app opens it a frame later.
+            nv_widgets::busy::update_window_when_free(handle, cx, |window, cx| {
+                let _ = wb.update(cx, |wb, cx| {
+                    if answer.checkbox {
+                        let _ = wb.write_setting_where_defined(
+                            PROMPT_FOR_LOCAL_FILE_PROTOCOL,
+                            serde_json::Value::Bool(false),
+                            window,
+                            cx,
+                        );
+                    }
+                    wb.open_target(target, window, cx);
+                });
+            })
+            .await;
+        })
+        .detach();
+    });
+}
+
+/// The byte offset of `line`:`column` (1-based; 0 counts as 1, and past the end clamps to the
+/// last line or the line's end).
+pub fn position_offset(rope: &nv_text::Rope, line: u32, column: u32) -> usize {
+    let row = (line.max(1) - 1) as usize;
+    let row = row.min(rope.len_lines().saturating_sub(1));
+    let range = rope.line_range(row);
+    let text = rope.line_text(row);
+    let col = (column.max(1) - 1) as usize;
+    range.start + text.char_indices().nth(col).map_or(text.len(), |(i, _)| i)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// The cursor goes to `line`:`column` of the loaded editor of `path` in `wb`, now or once the
+/// file has loaded (it loads in the background), or never when the open fails.
+pub fn reveal_when_loaded(
+    wb: &gpui::Entity<Workbench>,
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    cx: &mut App,
+) {
+    let find = move |wb: &Workbench| {
+        wb.documents
+            .iter()
+            .find(|d| !d.loading && d.path.as_deref().is_some_and(|p| same_file(p, &path)))
+            .map(|d| d.cursor_view().clone())
+    };
+    let reveal = move |view: &gpui::Entity<nv_editor_view::EditorView>, cx: &mut App| {
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |ed| {
+                let at = position_offset(&ed.rope(), line, column);
+                ed.set_selections(Selections::single(SelRange::cursor(at)));
+                ed.reveal_primary();
+            })
+        });
+    };
+    if let Some(view) = find(wb.read(cx)) {
+        reveal(&view, cx);
+        return;
+    }
+    let slot: Rc<RefCell<Option<gpui::Subscription>>> = Rc::default();
+    let held = slot.clone();
+    let sub = cx.observe(wb, move |wb, cx| {
+        let found = find(wb.read(cx));
+        let failed = wb.read(cx).has_open_error();
+        if let Some(view) = &found {
+            reveal(view, cx);
+        }
+        if found.is_some() || failed {
+            held.borrow_mut().take();
+        }
+    });
+    *slot.borrow_mut() = Some(sub);
+}
+
+impl Workbench {
+    /// Opens `target` here (a folder as the workspace, a file in the active group) and
+    /// reveals its line and column once it has loaded.
+    pub fn open_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if target.path.is_dir() {
+            self.open_paths_or_folder_with(vec![target.path], false, true, window, cx);
+            return;
+        }
+        if !target.path.exists() {
+            self.show_dialog(path_missing_dialog(&target.path), window, cx)
+                .detach();
+            return;
+        }
+        let path = target.path.clone();
+        self.open_files_with_trust(vec![target.path], false, window, cx);
+        if let Some(line) = target.line {
+            let wb = cx.entity();
+            let column = target.column.unwrap_or(1);
+            cx.defer(move |cx| reveal_when_loaded(&wb, path, line, column, cx));
+        }
     }
 }

@@ -22,6 +22,7 @@ nv_git.workspace = true
 nv_icons.workspace = true
 nv_jsonc.workspace = true
 nv_keymap.workspace = true
+nv_launch.workspace = true
 nv_lsp.workspace = true
 nv_output.workspace = true
 nv_process.workspace = true
