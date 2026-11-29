@@ -51,6 +51,10 @@ pub struct EditorOptions {
     pub smart_select_leading_trailing_whitespace: bool,
     /// `editor.smartSelect.selectSubwords`.
     pub smart_select_subwords: bool,
+    /// `editor.columnSelection`.
+    pub column_selection: bool,
+    /// `editor.multiCursorLimit`.
+    pub multi_cursor_limit: usize,
 }
 
 impl Default for EditorOptions {
@@ -70,6 +74,8 @@ impl Default for EditorOptions {
             trim_in_regex_and_strings: true,
             smart_select_leading_trailing_whitespace: true,
             smart_select_subwords: true,
+            column_selection: false,
+            multi_cursor_limit: 10_000,
         }
     }
 }
@@ -268,6 +274,8 @@ pub struct Editor {
     pub(crate) smart_select: Option<crate::smart_select::SmartSelectState>,
     /// External selection ranges (e.g. from LSP `textDocument/selectionRange`) valid at `version`.
     pub(crate) external_selection_ranges: Option<(u64, Vec<Vec<Range<usize>>>)>,
+    /// Column selection state (kept while version and selections still match).
+    pub(crate) column_select: Option<crate::column_select::ColumnSelectState>,
 }
 
 impl Editor {
@@ -384,6 +392,7 @@ impl Editor {
             snippet: None,
             smart_select: None,
             external_selection_ranges: None,
+            column_select: None,
         }
     }
 

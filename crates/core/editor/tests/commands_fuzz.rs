@@ -62,6 +62,14 @@ const SELECTION_COMMANDS: &[&str] = &[
     "editor.action.smartSelect.expand",
     "editor.action.smartSelect.shrink",
     "editor.action.smartSelect.grow",
+    // 7A-2 Task 14
+    "cursorColumnSelectLeft",
+    "cursorColumnSelectRight",
+    "cursorColumnSelectUp",
+    "cursorColumnSelectDown",
+    "cursorColumnSelectPageUp",
+    "cursorColumnSelectPageDown",
+    "editor.action.toggleColumnSelection",
 ];
 
 const LANGUAGES: &[Option<&str>] = &[None, Some("rust"), Some("html"), Some("python")];

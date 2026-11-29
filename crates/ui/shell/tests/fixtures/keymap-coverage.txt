@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 418 implemented, 586 deferred
-# when keys: 145 implemented, 291 deferred
+# commands: 424 implemented, 580 deferred
+# when keys: 146 implemented, 290 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -20,6 +20,12 @@ implemented copyFilePath
 implemented copyRelativeFilePath
 implemented cursorBottom
 implemented cursorBottomSelect
+implemented cursorColumnSelectDown
+implemented cursorColumnSelectLeft
+implemented cursorColumnSelectPageDown
+implemented cursorColumnSelectPageUp
+implemented cursorColumnSelectRight
+implemented cursorColumnSelectUp
 implemented cursorDown
 implemented cursorDownSelect
 implemented cursorEnd
@@ -464,12 +470,6 @@ deferred collapseSectionCodeAction
 deferred commentsClearFilterText
 deferred commentsFocusFilter
 deferred commentsFocusViewFromFilter
-deferred cursorColumnSelectDown
-deferred cursorColumnSelectLeft
-deferred cursorColumnSelectPageDown
-deferred cursorColumnSelectPageUp
-deferred cursorColumnSelectRight
-deferred cursorColumnSelectUp
 deferred cursorWordAccessibilityLeft
 deferred cursorWordAccessibilityLeftSelect
 deferred cursorWordAccessibilityRight
@@ -1021,6 +1021,7 @@ when-implemented chatSessionHasActiveRequest
 when-implemented chatSessionOptionsValid
 when-implemented chatSessionRequestInProgress
 when-implemented codeActionMenuVisible
+when-implemented editorColumnSelection
 when-implemented editorFocus
 when-implemented editorHasCodeActionsProvider
 when-implemented editorHasCompletionItemProvider
@@ -1263,7 +1264,6 @@ when-deferred dirtyDiffVisible
 when-deferred disassemblyViewFocus
 when-deferred dropWidgetVisible
 when-deferred editor.hasSelection
-when-deferred editorColumnSelection
 when-deferred editorDictation.inProgress
 when-deferred editorHasCallHierarchyProvider
 when-deferred editorHoverFocused

@@ -3,6 +3,7 @@
 mod bracket_match;
 pub mod brackets;
 mod clipboard;
+pub mod column_select;
 mod commands;
 mod comments;
 pub mod diagnostics;

@@ -1,9 +1,9 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
-    Editor, EditorError, bracket_match, comments, editing, find, history, indentation_actions,
-    line_keys, line_ops, lines, movement, multi, smart_select, snippet_session, transform_case,
-    word_parts,
+    Editor, EditorError, bracket_match, column_select, comments, editing, find, history,
+    indentation_actions, line_keys, line_ops, lines, movement, multi, smart_select,
+    snippet_session, transform_case, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -715,6 +715,49 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Expand Selection",
         Movement,
         smart_select::expand,
+    ),
+    // 7A-2 Task 14
+    cmd(
+        "cursorColumnSelectLeft",
+        "Column Selection Left",
+        Movement,
+        column_select::left,
+    ),
+    cmd(
+        "cursorColumnSelectRight",
+        "Column Selection Right",
+        Movement,
+        column_select::right,
+    ),
+    cmd(
+        "cursorColumnSelectUp",
+        "Column Selection Up",
+        Movement,
+        column_select::up,
+    ),
+    cmd(
+        "cursorColumnSelectDown",
+        "Column Selection Down",
+        Movement,
+        column_select::down,
+    ),
+    cmd(
+        "cursorColumnSelectPageUp",
+        "Column Selection Page Up",
+        Movement,
+        column_select::page_up,
+    ),
+    cmd(
+        "cursorColumnSelectPageDown",
+        "Column Selection Page Down",
+        Movement,
+        column_select::page_down,
+    ),
+    cmd(
+        "editor.action.toggleColumnSelection",
+        "Toggle Column Selection Mode",
+        Movement,
+        column_select::toggle,
     ),
 ];
 

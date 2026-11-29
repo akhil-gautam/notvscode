@@ -129,6 +129,14 @@ const EXPECTED: &[&str] = &[
     "editor.action.smartSelect.expand",
     "editor.action.smartSelect.shrink",
     "editor.action.smartSelect.grow",
+    // 7A-2 Task 14
+    "cursorColumnSelectLeft",
+    "cursorColumnSelectRight",
+    "cursorColumnSelectUp",
+    "cursorColumnSelectDown",
+    "cursorColumnSelectPageUp",
+    "cursorColumnSelectPageDown",
+    "editor.action.toggleColumnSelection",
 ];
 
 #[test]
@@ -170,6 +178,7 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.transformToKebabcase",
     "editor.action.selectToBracket",
     "editor.action.smartSelect.grow",
+    "editor.action.toggleColumnSelection",
 ];
 
 #[test]

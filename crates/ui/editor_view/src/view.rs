@@ -38,7 +38,7 @@ const REVEAL_LEFT_PADDING: f32 = 30.0;
 const REVEAL_RIGHT_PADDING: f32 = 15.0;
 
 /// Context keys an editor owns; the shell clears them all when no editor has focus.
-pub const CONTEXT_KEYS: [&str; 18] = [
+pub const CONTEXT_KEYS: [&str; 19] = [
     "editorTextFocus",
     "editorFocus",
     "textInputFocus",
@@ -46,6 +46,7 @@ pub const CONTEXT_KEYS: [&str; 18] = [
     "editorHasMultipleSelections",
     "editorLangId",
     "editorReadonly",
+    "editorColumnSelection",
     "foldingEnabled",
     "editorWordWrap",
     "canToggleWordWrap",
@@ -1331,6 +1332,10 @@ impl EditorView {
         ctx.set_bool("editorHasMultipleSelections", focused && sels.len() > 1);
         ctx.set("editorLangId", self.editor.language().id);
         ctx.set_bool("editorReadonly", self.editor.options.read_only);
+        ctx.set_bool(
+            "editorColumnSelection",
+            self.editor.options.column_selection,
+        );
         ctx.set_bool("foldingEnabled", self.editor.folding_enabled());
         ctx.set_bool("editorWordWrap", self.editor.wrap_spec().is_some());
         // Only a focused editor writes its keys, and every editor here can toggle its wrap.

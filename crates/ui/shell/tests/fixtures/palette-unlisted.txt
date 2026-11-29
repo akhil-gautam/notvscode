@@ -20,6 +20,12 @@ compareFiles
 compareSelected
 cursorBottom
 cursorBottomSelect
+cursorColumnSelectDown
+cursorColumnSelectLeft
+cursorColumnSelectPageDown
+cursorColumnSelectPageUp
+cursorColumnSelectRight
+cursorColumnSelectUp
 cursorDown
 cursorDownSelect
 cursorEnd
