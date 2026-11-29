@@ -14,10 +14,22 @@ const EDIT_COMMANDS: &[&str] = &[
     "editor.action.addCommentLine",
     "editor.action.removeCommentLine",
     "editor.action.blockComment",
+    // 7A-2 Task 8
+    "deleteAllRight",
+    "lineBreakInsert",
+    "editor.action.transposeLetters",
+    "editor.action.transpose",
 ];
 
 /// Commands that only move or extend selections.
-const SELECTION_COMMANDS: &[&str] = &[];
+const SELECTION_COMMANDS: &[&str] = &[
+    // 7A-2 Task 8
+    "cursorLineStart",
+    "cursorLineStartSelect",
+    "cursorLineEnd",
+    "cursorLineEndSelect",
+    "expandLineSelection",
+];
 
 const LANGUAGES: &[Option<&str>] = &[None, Some("rust"), Some("html"), Some("python")];
 

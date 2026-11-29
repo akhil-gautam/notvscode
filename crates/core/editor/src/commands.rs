@@ -1,8 +1,8 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
-    Editor, EditorError, comments, editing, find, history, indentation_actions, lines, movement,
-    multi, snippet_session,
+    Editor, EditorError, comments, editing, find, history, indentation_actions, line_keys, lines,
+    movement, multi, snippet_session,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -491,6 +491,61 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Toggle Block Comment",
         Edit,
         comments::toggle_block_comment,
+    ),
+    // 7A-2 Task 8
+    cmd(
+        "cursorLineStart",
+        "Cursor Line Start",
+        Movement,
+        line_keys::cursor_line_start,
+    ),
+    cmd(
+        "cursorLineStartSelect",
+        "Cursor Line Start Select",
+        Movement,
+        line_keys::cursor_line_start_select,
+    ),
+    cmd(
+        "cursorLineEnd",
+        "Cursor Line End",
+        Movement,
+        line_keys::cursor_line_end,
+    ),
+    cmd(
+        "cursorLineEndSelect",
+        "Cursor Line End Select",
+        Movement,
+        line_keys::cursor_line_end_select,
+    ),
+    cmd(
+        "deleteAllRight",
+        "Delete All Right",
+        Edit,
+        line_keys::delete_all_right,
+    ),
+    cmd(
+        "expandLineSelection",
+        "Expand Line Selection",
+        Movement,
+        line_keys::expand_line_selection,
+    ),
+    cmd(
+        "lineBreakInsert",
+        "Line Break Insert",
+        Edit,
+        line_keys::line_break_insert,
+    ),
+    cmd(
+        "editor.action.transposeLetters",
+        "Transpose Letters",
+        Edit,
+        line_keys::transpose_letters,
+    ),
+    cmd(
+        "editor.action.transpose",
+        "Transpose Characters around the Cursor",
+        Edit,
+        line_keys::transpose,
     ),
 ];
 

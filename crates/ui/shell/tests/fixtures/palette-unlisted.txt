@@ -28,6 +28,10 @@ cursorHome
 cursorHomeSelect
 cursorLeft
 cursorLeftSelect
+cursorLineEnd
+cursorLineEndSelect
+cursorLineStart
+cursorLineStartSelect
 cursorPageDown
 cursorPageDownSelect
 cursorPageUp
@@ -179,6 +183,7 @@ keybindings.editor.showUserKeybindings
 keybindings.editor.toggleSortByPrecedence
 leaveEditorMessage
 leaveSnippet
+lineBreakInsert
 list.clear
 list.collapse
 list.collapseAll

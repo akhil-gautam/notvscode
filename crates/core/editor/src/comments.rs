@@ -3,11 +3,10 @@
 //! `BlockCommentCommand` (WB `BZ`, 1.141.0 `zX`). The action (`TSt`, 1.141.0 `hmt`) runs one
 //! command per selection through `executeCommands`, so overlapping operations drop the later
 //! selection ([`crate::multi_edit::drop_losers`]); each command tracks its own selection.
-use crate::editing::own_undo_step;
-use crate::multi_edit::{self, Op, Stick};
+use crate::multi_edit::{self, Applied, Op, Stick};
 use crate::{Editor, EditorError};
 use nv_command::Args;
-use nv_text::{Rope, SelRange, Selections, UndoGroup};
+use nv_text::SelRange;
 use std::ops::Range;
 
 type R = Result<(), EditorError>;
@@ -517,86 +516,35 @@ fn block_comment_ops(
 fn apply(ed: &mut Editor, cmds: Vec<Cmd>) -> R {
     let primary = ed.selections.primary_index();
     let mut ops = Vec::new();
+    let mut majors = Vec::new();
     for (i, cmd) in cmds.iter().enumerate() {
+        let major = multi_edit::vs_index(i, primary);
+        majors.push(Some(major));
         for (minor, (range, text)) in cmd.ops.iter().enumerate() {
             ops.push(Op {
-                major: multi_edit::vs_index(i, primary),
+                major,
                 minor,
                 range: range.clone(),
                 text: text.clone(),
             });
         }
     }
-    // The model validates every range (clamped to the text, on char boundaries).
-    let rope = ed.rope();
-    for op in &mut ops {
-        let len = rope.len_bytes();
-        let s = rope.clip(op.range.start.min(len), nv_text::Bias::Left);
-        let e = rope
-            .clip(op.range.end.min(len), nv_text::Bias::Right)
-            .max(s);
-        op.range = s..e;
-    }
-    let Some((kept, losers)) = multi_edit::drop_losers(ops) else {
-        return Ok(());
-    };
-    if kept.is_empty() {
-        return Ok(());
-    }
-    let spans = multi_edit::spans(&kept);
-    let starts = multi_edit::new_starts(&kept);
-    let old = ed.rope();
-    let edits = multi_edit::edits(&kept);
-    own_undo_step(ed, |ed| {
-        ed.edit_then_select(&edits, UndoGroup::Break, |rope, _| {
-            let mut ranges = Vec::new();
-            let mut new_primary = 0;
-            for (i, cmd) in cmds.iter().enumerate() {
-                let major = multi_edit::vs_index(i, primary);
-                if losers.contains(&major) {
-                    continue;
-                }
-                if i == primary {
-                    new_primary = ranges.len();
-                }
-                let mine: Vec<usize> = (0..kept.len())
-                    .filter(|&k| kept[k].major == major)
-                    .collect();
-                ranges.push(cursor_after(
-                    &old,
-                    rope,
-                    &spans,
-                    &kept,
-                    &starts,
-                    &mine,
-                    &cmd.cursor,
-                ));
-            }
-            Selections::from_ranges(ranges, new_primary)
-        })
+    multi_edit::execute_commands(ed, ops, &majors, |applied, i, major| {
+        cursor_after(applied, &applied.of(major), &cmds[i].cursor)
     })
 }
 
-/// One command's `computeCursorState`.
-fn cursor_after(
-    old: &Rope,
-    new: &Rope,
-    spans: &[(Range<usize>, usize)],
-    kept: &[Op],
-    starts: &[usize],
-    mine: &[usize],
-    cursor: &Cursor,
-) -> SelRange {
+/// One command's `computeCursorState`; `mine` are its kept operations.
+fn cursor_after(applied: &Applied, mine: &[usize], cursor: &Cursor) -> SelRange {
+    let new = applied.new;
     match cursor {
         Cursor::Tracked {
             sel,
             move_end_down,
             delta,
         } => {
-            let at_end = sel.head == old.line_range(old.byte_to_line(sel.head)).end;
-            let stick = multi_edit::selection_stick(sel.is_empty(), at_end);
-            let r = multi_edit::track(spans, sel.start(), sel.end(), stick);
-            let (mut s, mut e) = (r.start, r.end);
+            let r = applied.track_selection(&SelRange::new(sel.start(), sel.end()));
+            let (mut s, mut e) = (r.start(), r.end());
             if *move_end_down {
                 let row = new.byte_to_line(e) + 1;
                 e = if row < new.len_lines() {
@@ -621,16 +569,16 @@ fn cursor_after(
         }
         Cursor::Inverse { sel, used_end } => {
             // The inverse of an insert covers the inserted text; of a delete, the empty point.
-            let inv = |k: usize| starts[k]..starts[k] + kept[k].text.len();
             match mine {
-                [a, b, ..] => SelRange::new(inv(*a).end, inv(*b).start),
+                [a, b, ..] => SelRange::new(applied.inverse(*a).end, applied.inverse(*b).start),
                 [a] => {
                     let back = used_end.map_or(0, |n| n + 1);
-                    SelRange::cursor(inv(*a).end.saturating_sub(back))
+                    SelRange::cursor(applied.inverse(*a).end.saturating_sub(back))
                 }
                 // No operation of its own: VS Code keeps the selection as it was.
                 [] => {
-                    let r = multi_edit::track(spans, sel.start(), sel.end(), Stick::NeverGrows);
+                    let r =
+                        multi_edit::track(applied.spans, sel.start(), sel.end(), Stick::NeverGrows);
                     if sel.is_reversed() {
                         SelRange::new(r.end, r.start)
                     } else {

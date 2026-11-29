@@ -342,6 +342,18 @@ fn surround(ed: &mut Editor, open: char) -> Result<bool, EditorError> {
 /// bracket, and when its closer follows (after spaces or tabs, VS Code's `^\s*}`) the closer
 /// moves to its own line.
 pub fn newline(ed: &mut Editor) -> R {
+    let (edits, offsets) = newline_edits(ed);
+    ed.edit_placing(
+        &edits,
+        &offsets,
+        ed.selections.primary_index(),
+        UndoGroup::Typing,
+    )
+}
+
+/// Enter's edit for every selection (VS Code `_enter`), with how far into its text each
+/// cursor lands. `lineBreakInsert` applies the same edits with the cursors kept in place.
+pub(crate) fn newline_edits(ed: &Editor) -> (Vec<(Range<usize>, String)>, Vec<usize>) {
     let eol = ed.eol();
     let unit = ed.indent_unit();
     let mut edits = Vec::new();
@@ -378,12 +390,7 @@ pub fn newline(ed: &mut Editor) -> R {
         };
         edits.push((r.range(), text));
     }
-    ed.edit_placing(
-        &edits,
-        &offsets,
-        ed.selections.primary_index(),
-        UndoGroup::Typing,
-    )
+    (edits, offsets)
 }
 
 /// Sort and merge overlapping delete ranges, drop empty ones, then delete them.

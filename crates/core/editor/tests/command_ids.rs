@@ -87,6 +87,16 @@ const EXPECTED: &[&str] = &[
     "editor.action.addCommentLine",
     "editor.action.removeCommentLine",
     "editor.action.blockComment",
+    // 7A-2 Task 8
+    "cursorLineStart",
+    "cursorLineStartSelect",
+    "cursorLineEnd",
+    "cursorLineEndSelect",
+    "deleteAllRight",
+    "expandLineSelection",
+    "lineBreakInsert",
+    "editor.action.transposeLetters",
+    "editor.action.transpose",
 ];
 
 #[test]
@@ -110,6 +120,7 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.reindentlines",
     "editor.action.reindentselectedlines",
     "editor.action.detectIndentation",
+    "editor.action.transpose",
 ];
 
 #[test]

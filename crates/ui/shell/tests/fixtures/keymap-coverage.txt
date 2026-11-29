@@ -1,6 +1,6 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 401 implemented, 603 deferred
+# commands: 409 implemented, 595 deferred
 # when keys: 145 implemented, 291 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
@@ -28,6 +28,10 @@ implemented cursorHome
 implemented cursorHomeSelect
 implemented cursorLeft
 implemented cursorLeftSelect
+implemented cursorLineEnd
+implemented cursorLineEndSelect
+implemented cursorLineStart
+implemented cursorLineStartSelect
 implemented cursorPageDown
 implemented cursorPageDownSelect
 implemented cursorPageUp
@@ -44,6 +48,7 @@ implemented cursorWordEndRightSelect
 implemented cursorWordLeft
 implemented cursorWordLeftSelect
 implemented deleteAllLeft
+implemented deleteAllRight
 implemented deleteFile
 implemented deleteLeft
 implemented deleteRight
@@ -102,6 +107,7 @@ implemented editor.action.smartSelect.expand
 implemented editor.action.smartSelect.shrink
 implemented editor.action.startFindReplaceAction
 implemented editor.action.toggleWordWrap
+implemented editor.action.transposeLetters
 implemented editor.action.triggerParameterHints
 implemented editor.action.triggerSuggest
 implemented editor.action.trimTrailingWhitespace
@@ -129,6 +135,7 @@ implemented editor.unfoldAll
 implemented editor.unfoldAllExcept
 implemented editor.unfoldAllMarkerRegions
 implemented editor.unfoldRecursively
+implemented expandLineSelection
 implemented explorer.openAndPassFocus
 implemented explorer.openToSide
 implemented filesExplorer.cancelCut
@@ -160,6 +167,7 @@ implemented keybindings.editor.searchKeybindings
 implemented keybindings.editor.toggleSortByPrecedence
 implemented leaveEditorMessage
 implemented leaveSnippet
+implemented lineBreakInsert
 implemented list.clear
 implemented list.collapse
 implemented list.collapseAll
@@ -453,10 +461,6 @@ deferred cursorColumnSelectPageDown
 deferred cursorColumnSelectPageUp
 deferred cursorColumnSelectRight
 deferred cursorColumnSelectUp
-deferred cursorLineEnd
-deferred cursorLineEndSelect
-deferred cursorLineStart
-deferred cursorLineStartSelect
 deferred cursorWordAccessibilityLeft
 deferred cursorWordAccessibilityLeftSelect
 deferred cursorWordAccessibilityRight
@@ -474,7 +478,6 @@ deferred debug.renameWatchExpression
 deferred debug.setVariable
 deferred debug.toggleBreakpoint
 deferred decreaseSearchEditorContextLines
-deferred deleteAllRight
 deferred deleteWordPartLeft
 deferred deleteWordPartRight
 deferred diffEditor.exitCompareMove
@@ -542,7 +545,6 @@ deferred editor.action.submitComment
 deferred editor.action.toggleOvertypeInsertMode
 deferred editor.action.toggleScreenReaderAccessibilityMode
 deferred editor.action.toggleTabFocusMode
-deferred editor.action.transposeLetters
 deferred editor.action.webvieweditor.findNext
 deferred editor.action.webvieweditor.findPrevious
 deferred editor.action.webvieweditor.hideFind
@@ -573,7 +575,6 @@ deferred editor.showSupertypes
 deferred execCopy
 deferred execCut
 deferred execPaste
-deferred expandLineSelection
 deferred expandSectionCodeAction
 deferred extension.node-debug.startWithStopOnEntry
 deferred firstCompressedFolder
@@ -607,7 +608,6 @@ deferred interactive.history.previous
 deferred interactive.scrollToBottom
 deferred interactive.scrollToTop
 deferred lastCompressedFolder
-deferred lineBreakInsert
 deferred list.closeFind
 deferred list.expandSelectionDown
 deferred list.expandSelectionUp

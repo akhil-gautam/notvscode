@@ -8,6 +8,9 @@
 //!
 //! Tracked ranges (`trackSelection`, cursor markers) follow the IntervalTree's
 //! `nodeAcceptEdit` rule, which [`track`] ports.
+use crate::editing::own_undo_step;
+use crate::{Editor, EditorError};
+use nv_text::{Bias, Rope, SelRange, Selections, UndoGroup};
 use std::ops::Range;
 
 /// One operation of one selection's command: `major` is the selection's index in VS Code's
@@ -196,6 +199,115 @@ pub(crate) fn edits(ops: &[Op]) -> Vec<(Range<usize>, String)> {
     ops.iter()
         .map(|o| (o.range.clone(), o.text.clone()))
         .collect()
+}
+
+/// What a command's `computeCursorState` sees once [`execute_commands`] applied the kept
+/// operations.
+pub(crate) struct Applied<'a> {
+    /// The text before the edit.
+    pub old: &'a Rope,
+    /// The text after it.
+    pub new: &'a Rope,
+    /// The kept operations, sorted as [`drop_losers`] returns them.
+    pub kept: &'a [Op],
+    /// Where each kept operation's text starts in `new`.
+    pub starts: &'a [usize],
+    /// The kept operations as [`track`] takes them.
+    pub spans: &'a [(Range<usize>, usize)],
+}
+
+impl Applied<'_> {
+    /// Indices into `kept` of command `major`'s operations, in command order
+    /// (`getInverseEditOperations`).
+    pub fn of(&self, major: usize) -> Vec<usize> {
+        let mut mine: Vec<usize> = (0..self.kept.len())
+            .filter(|&k| self.kept[k].major == major)
+            .collect();
+        mine.sort_by_key(|&k| self.kept[k].minor);
+        mine
+    }
+
+    /// The inverse range of kept operation `k`: its new text in `new`.
+    pub fn inverse(&self, k: usize) -> Range<usize> {
+        self.starts[k]..self.starts[k] + self.kept[k].text.len()
+    }
+
+    /// `trackSelection(sel)` read back with `getTrackedSelection`: the stickiness comes from
+    /// `sel` in the old text, the direction is kept.
+    pub fn track_selection(&self, sel: &SelRange) -> SelRange {
+        let at_end = sel.head == self.old.line_range(self.old.byte_to_line(sel.head)).end;
+        let stick = selection_stick(sel.is_empty(), at_end);
+        let r = track(self.spans, sel.start(), sel.end(), stick);
+        if sel.is_reversed() {
+            SelRange::new(r.end, r.start)
+        } else {
+            SelRange::new(r.start, r.end)
+        }
+    }
+}
+
+/// `pushUndoStop(); executeCommands(…); pushUndoStop()` (WB `gle._innerExecuteCommands`) for
+/// commands built per selection. `commands[i]` is the major of selection `i`'s command
+/// (document order), when it has one. The model validates every range; the losing commands'
+/// operations and selections are dropped and nothing happens when major 0 loses; the rest is
+/// one undo step. Selection `i` then becomes `cursor_state(applied, i, major)`, or, without a
+/// command, its own range tracked through the edits.
+///
+/// Deviation: VS Code pairs command `k` with selection `k` of `getSelections()` (primary
+/// first), even when a command list skips selections or is sorted (transposeLetters,
+/// transpose, the comment actions); a selection with no operations then gets an old
+/// selection's raw position. Here every selection gets its own command's result.
+pub(crate) fn execute_commands(
+    ed: &mut Editor,
+    mut ops: Vec<Op>,
+    commands: &[Option<usize>],
+    cursor_state: impl Fn(&Applied, usize, usize) -> SelRange,
+) -> Result<(), EditorError> {
+    let old = ed.rope();
+    let len = old.len_bytes();
+    for op in &mut ops {
+        let s = old.clip(op.range.start.min(len), Bias::Left);
+        let e = old.clip(op.range.end.min(len), Bias::Right).max(s);
+        op.range = s..e;
+    }
+    let Some((kept, losers)) = drop_losers(ops) else {
+        return Ok(());
+    };
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let spans = spans(&kept);
+    let starts = new_starts(&kept);
+    let edits = edits(&kept);
+    let sels: Vec<SelRange> = ed.selections.ranges().to_vec();
+    let primary = ed.selections.primary_index();
+    own_undo_step(ed, |ed| {
+        ed.edit_then_select(&edits, UndoGroup::Break, |new, _| {
+            let applied = Applied {
+                old: &old,
+                new,
+                kept: &kept,
+                starts: &starts,
+                spans: &spans,
+            };
+            let mut ranges = Vec::new();
+            let mut new_primary = 0;
+            for (i, sel) in sels.iter().enumerate() {
+                let major = commands.get(i).copied().flatten();
+                if major.is_some_and(|m| losers.contains(&m)) {
+                    continue;
+                }
+                if i == primary {
+                    new_primary = ranges.len();
+                }
+                ranges.push(match major {
+                    Some(m) => cursor_state(&applied, i, m),
+                    None => applied.track_selection(sel),
+                });
+            }
+            Selections::from_ranges(ranges, new_primary)
+        })
+    })
 }
 
 #[cfg(test)]
