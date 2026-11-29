@@ -193,12 +193,12 @@ pub(crate) const HISTORY_GLYPH: char = codicon::HISTORY;
 /// their editors (and saved); files changed on disk reload in clean editors.
 pub struct WorkbenchDocuments(pub WeakEntity<Workbench>);
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 /// `doc` is the loaded editor for `path`.
-fn holds(doc: &crate::documents::Document, path: &Path) -> bool {
+pub(crate) fn holds(doc: &crate::documents::Document, path: &Path) -> bool {
     !doc.loading && doc.path.as_deref().is_some_and(|p| same_file(p, path))
 }
 

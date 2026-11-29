@@ -3,12 +3,12 @@
 //! and quick-diff coexistence (P7E-T20, AM-7E-C2-1 R2).
 use crate::support;
 
-use gpui::TestAppContext;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use nv_agent_host::ReviewDecision;
 use nv_agent_panel::AgentPanel;
-use nv_editor_view::plan::LineKind;
+use nv_editor_view::plan::{LineKind, QuickDiffKind, QuickDiffMark};
 use nv_shell::Commands;
-use nv_shell::inline_review::{KEEP_HUNK_TITLE, REMOVED_HEADER_ROWS, UNDO_HUNK_TITLE};
+use nv_shell::inline_review::REMOVED_HEADER_ROWS;
 use nv_text::{SelRange, Selections};
 use serde_json::json;
 use std::path::PathBuf;
@@ -157,18 +157,36 @@ fn an_agent_edit_shows_an_inline_hunk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn zone_has_keep_and_undo_buttons_with_bundle_titles(cx: &mut TestAppContext) {
+fn zone_buttons_show_bundle_tooltips_on_hover(cx: &mut TestAppContext) {
     let (h, _file) = agent_single(cx, BEFORE, AFTER);
-    assert!(
-        h.bounds(cx, "inline-hunk-keep-0").is_some(),
-        "Keep button drawn in zone"
-    );
-    assert!(
-        h.bounds(cx, "inline-hunk-undo-0").is_some(),
-        "Undo button drawn in zone"
-    );
-    assert_eq!(KEEP_HUNK_TITLE, "Keep this Change");
-    assert_eq!(UNDO_HUNK_TITLE, "Undo this Change");
+    let wb = h.window.entity(cx).unwrap();
+
+    for (selector, expected) in [
+        ("inline-hunk-keep-0", "Keep this Change"),
+        ("inline-hunk-undo-0", "Undo this Change"),
+    ] {
+        let bounds = h
+            .bounds(cx, selector)
+            .unwrap_or_else(|| panic!("{selector} button drawn in zone"));
+        let mut vcx = VisualTestContext::from_window(h.any, cx);
+        vcx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        vcx.run_until_parked();
+        drop(vcx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(700));
+        cx.run_until_parked();
+
+        assert!(
+            h.bounds(cx, "reason-tip").is_some(),
+            "hovering {selector} must draw a tooltip"
+        );
+        let tip = cx.read(|cx| nv_shell::inline_review::last_tooltip_for_workbench(&wb, cx));
+        assert_eq!(
+            tip.as_deref(),
+            Some(expected),
+            "hovering {selector} must show bundle title"
+        );
+    }
 }
 
 #[gpui::test]
@@ -364,6 +382,73 @@ fn quick_diff_refresh_keeps_review_lines(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_diff_clear_site_keeps_review_lines(cx: &mut TestAppContext) {
+    // Non-git folder: `quick_diff.rs` takes the no-repo clear branch (lines 312-319), which must
+    // clear quick-diff `marks` while preserving inline review `lines`.
+    let h = support::fake::setup_chat(cx, move |dir| {
+        support::steps(json!([
+            {"do": "write", "path": dir.join("a.rs"), "content": AFTER},
+            {"do": "text", "text": "edited"}
+        ]))
+    });
+    let file = h.file("a.rs", BEFORE);
+    let folder = h.dir.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(folder, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    h.open(cx, &file);
+    ready(&h, cx);
+    send(&h, cx, "go");
+    h.until(cx, "the agent edits a.rs in a non-git folder", |p, _| {
+        !p.is_busy() && !p.session().is_some_and(|s| s.turn_diff_pending()) && pending(p) == 1
+    });
+    cx.run_until_parked();
+
+    // Seed a quick-diff mark alongside the inline review line decoration.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                let mut dec = v.decorations().clone();
+                assert_eq!(dec.lines, vec![(0..1, LineKind::Inserted)]);
+                dec.marks.push(QuickDiffMark {
+                    kind: QuickDiffKind::Added,
+                    rows: 0..1,
+                    secondary: false,
+                });
+                v.set_decorations(dec, cx);
+            });
+        })
+        .unwrap();
+
+    // Trigger quick diff refresh: with no git repo, the clear branch runs synchronously.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let (marks, lines) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let dec = wb.active_view().unwrap().read(cx).decorations();
+            (dec.marks.clone(), dec.lines.clone())
+        })
+        .unwrap();
+    assert!(
+        marks.is_empty(),
+        "quick_diff clear site must clear quick-diff marks"
+    );
+    assert_eq!(
+        lines,
+        vec![(0..1, LineKind::Inserted)],
+        "quick_diff clear site must preserve inline review lines"
+    );
+}
+
+#[gpui::test]
 fn navigate_next_moves_to_the_next_file(cx: &mut TestAppContext) {
     let a_before = "0\n1\n2\n3\n4\n5\n6\n";
     let a_after = "0\nONE\n2\n3\n4\nFIVE\n6\n";
@@ -469,6 +554,10 @@ fn chat_edits_context_keys_gate_bindings_and_do_not_steal_cmd_n(cx: &mut TestApp
         "Cmd+N outside a hunk must open a new file, not undoHunk"
     );
     assert_eq!(h.panel(cx).read_with(cx, |p, _| pending(p)), 1);
+    // The newly opened untitled tab is not in the review set.
+    let ctx_untitled = h.context(cx);
+    assert!(!ctx_untitled.is_true("chatEdits.hasEditorModifications"));
+    assert!(!ctx_untitled.is_true("chatEdits.cursorInChangeRange"));
 
     // Close the untitled tab, return to a.rs row 0, and press Cmd+Y -> accepts hunk!
     cx.simulate_keystrokes(h.any, "cmd-w");
@@ -735,10 +824,12 @@ fn busy_ticker_and_streamed_chunks_do_not_rediff_unchanged_files(cx: &mut TestAp
         cx.run_until_parked();
     }
 
-    // Move cursor in a.rs without editing it.
+    // Move cursor in a.rs without editing it; also verify busy chatEdits.* keys while paused.
     focus_editor(&h, cx);
     set_cursor_row(&h, cx, 1);
-    let _ = h.context(cx);
+    let busy_ctx = h.context(cx);
+    assert!(busy_ctx.is_true("chatEdits.isRequestInProgress"));
+    assert!(busy_ctx.is_true("chatEdits.isCurrentlyBeingModified"));
 
     // Edit unrelated file b.rs (not in review).
     h.open(cx, &b);

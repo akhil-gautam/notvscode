@@ -13,6 +13,7 @@
 //! inline zones for parked (background) chats. `chat.editing.revealNextChangeOnResolve` is
 //! treated as always on (default `true`, T19-04).
 use crate::{
+    chat::{holds, same_file},
     code_actions::ReasonTip,
     diff_editor::{Change, Side},
     documents::Document,
@@ -80,6 +81,7 @@ pub struct State {
     scheduled: bool,
     views: HashMap<EntityId, ViewState>,
     layout_calls: usize,
+    last_tooltip: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -87,6 +89,12 @@ pub struct State {
 #[doc(hidden)]
 pub fn layout_count_for_workbench(wb: &Entity<Workbench>, cx: &App) -> usize {
     state_for(wb.entity_id(), cx).map_or(0, |s| s.borrow().layout_calls)
+}
+
+/// Last hover tooltip text built by an inline-review `HunkZone` button for `wb` (for tests).
+#[doc(hidden)]
+pub fn last_tooltip_for_workbench(wb: &Entity<Workbench>, cx: &App) -> Option<String> {
+    state_for(wb.entity_id(), cx).and_then(|s| s.borrow().last_tooltip.clone())
 }
 
 #[derive(Default)]
@@ -100,10 +108,6 @@ fn state_for(wb_id: EntityId, cx: &App) -> Option<Rc<RefCell<State>>> {
         .cloned()
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
-}
-
 fn review_file<'a>(review: &'a ReviewSet, path: &Path) -> Option<&'a FileReview> {
     review.pending().find(|f| same_file(&f.path, path))
 }
@@ -111,12 +115,7 @@ fn review_file<'a>(review: &'a ReviewSet, path: &Path) -> Option<&'a FileReview>
 fn doc_live_text(wb: &Workbench, path: &Path, cx: &App) -> Option<String> {
     wb.documents
         .iter()
-        .find(|d| {
-            !d.loading
-                && d.diff.is_none()
-                && d.pane.is_none()
-                && d.path.as_deref().is_some_and(|p| same_file(p, path))
-        })
+        .find(|d| holds(d, path) && d.diff.is_none() && d.pane.is_none())
         .map(|d| d.primary_view().read(cx).editor().text())
 }
 
@@ -472,9 +471,11 @@ impl Render for HunkZone {
         let undo_panel = self.panel.clone();
         let undo_path = self.path.clone();
 
+        let tip_wb = self.wb.clone();
         let button =
             |id_prefix: &'static str, glyph: char, label: &'static str, tip: &'static str| {
                 let selector = format!("{id_prefix}-{index}");
+                let wb_for_tip = tip_wb.clone();
                 div()
                     .id((id_prefix, index))
                     .debug_selector(move || selector.clone())
@@ -488,7 +489,12 @@ impl Render for HunkZone {
                     .text_color(fg)
                     .hover(move |s| s.bg(hover))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .tooltip(move |_, cx| cx.new(|_| ReasonTip(tip.into())).into())
+                    .tooltip(move |_, cx| {
+                        if let Some(st) = state_for(wb_for_tip.entity_id(), cx) {
+                            st.borrow_mut().last_tooltip = Some(tip.to_string());
+                        }
+                        cx.new(|_| ReasonTip(tip.into())).into()
+                    })
                     .child(codicon::glyph(glyph, px(12.0), fg))
                     .child(label)
             };
@@ -586,7 +592,7 @@ fn open_at_row(wb: &Entity<Workbench>, path: &Path, row: usize, window: &mut Win
         .read(cx)
         .documents
         .iter()
-        .find(|d| !d.loading && d.path.as_deref().is_some_and(|p| same_file(p, &target)))
+        .find(|d| holds(d, &target))
         .map(|d| d.cursor_view().clone());
     if let Some(view) = view {
         set_editor_cursor_row(&view, row, cx);
@@ -600,7 +606,7 @@ fn open_at_row(wb: &Entity<Workbench>, path: &Path, row: usize, window: &mut Win
             .read(cx)
             .documents
             .iter()
-            .find(|d| !d.loading && d.path.as_deref().is_some_and(|p| same_file(p, &target)))
+            .find(|d| holds(d, &target))
             .map(|d| d.cursor_view().clone());
         let failed = wb.read(cx).has_open_error();
         if let Some(view) = &found {
