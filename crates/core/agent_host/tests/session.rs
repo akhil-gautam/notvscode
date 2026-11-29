@@ -91,11 +91,23 @@ impl Harness {
         thread: Option<Thread>,
         store: Option<ThreadStore>,
     ) -> Harness {
+        Harness::start_configured(agent, script, dir, thread, store, |_| {})
+    }
+
+    fn start_configured(
+        agent: AgentRef,
+        script: Script,
+        dir: tempfile::TempDir,
+        thread: Option<Thread>,
+        store: Option<ThreadStore>,
+        configure: impl FnOnce(&mut AgentSession),
+    ) -> Harness {
         let cwd = dir.path().canonicalize().expect("canonical");
         let thread = thread.unwrap_or_else(|| Thread::with_id("t1".into(), cwd.clone(), 1));
         let (reader, writer) = in_process(script);
         let (peer, peer_rx) = Peer::from_streams(reader, writer);
-        let (session, rx) = AgentSession::connect(agent, peer, peer_rx, cwd, thread, store);
+        let (mut session, rx) = AgentSession::connect(agent, peer, peer_rx, cwd, thread, store);
+        configure(&mut session);
         let mut h = Harness {
             session,
             rx,
@@ -1479,4 +1491,101 @@ fn a_prompt_over_the_line_limit_is_refused() {
     // The session still works.
     h.turn("hello");
     assert_eq!(rec.get().prompts.len(), 1);
+}
+
+#[test]
+fn set_mcp_servers_reaches_session_new_and_session_load() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = McpServer::Stdio(
+        McpServerStdio::new("fs", "npx")
+            .args(vec!["-y".into(), "x".into()])
+            .env(vec![EnvVariable::new("A", "1")]),
+    );
+    let s1 = server.clone();
+    let h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        s.set_mcp_servers(vec![s1]);
+    });
+    assert_eq!(h.session.status(), Status::Ready);
+    let new_reqs = rec.get().new_sessions;
+    assert_eq!(new_reqs.len(), 1);
+    assert_eq!(
+        new_reqs[0]["mcpServers"],
+        json!([{
+            "name": "fs",
+            "command": "npx",
+            "args": ["-y", "x"],
+            "env": [{"name": "A", "value": "1"}]
+        }])
+    );
+
+    // Resume (session/load) also carries mcpServers.
+    let saved_thread = h.session.thread().clone();
+    let (script2, rec2) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir2 = tempfile::tempdir().expect("tempdir");
+    let h2 = Harness::start_configured(fake(), script2, dir2, Some(saved_thread), None, |s| {
+        s.set_mcp_servers(vec![server]);
+    });
+    assert_eq!(h2.session.status(), Status::Ready);
+    let load_reqs = rec2.get().loads;
+    assert_eq!(load_reqs.len(), 1);
+    assert_eq!(load_reqs[0]["mcpServers"][0]["name"], json!("fs"));
+}
+
+#[test]
+fn set_mcp_defs_filters_using_agent_mcp_capabilities() {
+    use nv_agent_host::mcp::McpDef;
+
+    let (mut script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    script.mcp_http = true;
+    script.mcp_sse = false;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        s.set_mcp_defs(vec![
+            McpDef::Stdio {
+                name: "s".into(),
+                command: "echo".into(),
+                args: vec![],
+                env: vec![],
+            },
+            McpDef::Http {
+                name: "h".into(),
+                url: "https://example.test/mcp".into(),
+                headers: vec![],
+            },
+            McpDef::Sse {
+                name: "e".into(),
+                url: "https://example.test/sse".into(),
+                headers: vec![],
+            },
+        ]);
+    });
+    assert_eq!(h.session.status(), Status::Ready);
+
+    let sent = &rec.get().new_sessions[0]["mcpServers"];
+    assert_eq!(sent.as_array().unwrap().len(), 2);
+    assert_eq!(sent[0]["name"], json!("s"));
+    assert_eq!(sent[1]["name"], json!("h"));
+
+    // The skipped SSE server produced a Warning notice in the thread.
+    let notices: Vec<&str> = h
+        .session
+        .thread()
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Notice {
+                level: NoticeLevel::Warning,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notices.contains(&r#"Fake Agent does not support sse MCP servers: skipped "e""#),
+        "notices: {notices:?}"
+    );
 }

@@ -34,10 +34,16 @@ fn fixture() -> Vec<Value> {
         .collect()
 }
 
+type LaunchRecord = (Vec<String>, Vec<(String, String)>);
+
 /// Every request and notification the stand-in received, in order.
 #[derive(Clone, Default)]
 struct FakeCodex {
     seen: Arc<Mutex<Vec<Value>>>,
+    /// Recorded `(args, extra_env)` for each launch.
+    launches: Arc<Mutex<Vec<LaunchRecord>>>,
+    /// Allow non-empty launch args (MCP `-c` overrides).
+    allow_args: bool,
     /// Exit before answering `initialize`, with this on stderr.
     fail_start: Option<&'static str>,
     /// Launch a real process too (as a real CLI is one), recording its pid here.
@@ -310,11 +316,26 @@ impl FakeCodex {
 }
 
 impl Launch for FakeCodex {
-    fn launch(&self, args: &[String], _cwd: &Path) -> io::Result<Transport> {
-        assert!(
-            args.is_empty(),
-            "the configured args (app-server) are enough"
-        );
+    fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
+        self.launch_with_env(args, &[], cwd)
+    }
+
+    fn launch_with_env(
+        &self,
+        args: &[String],
+        extra_env: &[(String, String)],
+        _cwd: &Path,
+    ) -> io::Result<Transport> {
+        if !self.allow_args {
+            assert!(
+                args.is_empty(),
+                "the configured args (app-server) are enough"
+            );
+        }
+        self.launches
+            .lock()
+            .unwrap()
+            .push((args.to_vec(), extra_env.to_vec()));
         let (stdin_r, stdin_w) = pipe()?;
         let (stdout_r, stdout_w) = pipe()?;
         let (stderr_r, stderr_w) = pipe()?;
@@ -801,4 +822,62 @@ fn quitting_while_codex_starts_stops_it_too() {
         common::gone(started, Duration::from_millis(500)),
         "a Codex still starting outlived the quit"
     );
+}
+
+#[test]
+fn codex_bridge_advertises_http_mcp_and_passes_config_and_env() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerHttp, McpServerStdio};
+
+    let fake = FakeCodex {
+        allow_args: true,
+        ..FakeCodex::default()
+    };
+    let mut client = client(&fake);
+    let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
+    // Pre-audit T18-02: Codex bridge advertises http MCP capability (not sse).
+    assert!(init.agent_capabilities.mcp_capabilities.http);
+    assert!(!init.agent_capabilities.mcp_capabilities.sse);
+
+    let servers = vec![
+        McpServer::Stdio(
+            McpServerStdio::new("fs", "npx")
+                .args(vec!["-y".into(), "x".into()])
+                .env(vec![EnvVariable::new("SECRET", "never-in-argv")]),
+        ),
+        McpServer::Http(McpServerHttp::new("api", "https://example.test/mcp")),
+    ];
+
+    let id = client
+        .acp
+        .new_session_with(Path::new("/work/demo"), servers.clone());
+    let new: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    let (args, env) = fake.launches.lock().unwrap()[0].clone();
+    assert_eq!(
+        args,
+        vec![
+            "-c",
+            r#"mcp_servers.fs.command="npx""#,
+            "-c",
+            r#"mcp_servers.fs.args=["-y","x"]"#,
+            "-c",
+            r#"mcp_servers.fs.env_vars=["SECRET"]"#,
+            "-c",
+            r#"mcp_servers.api.url="https://example.test/mcp""#,
+        ]
+    );
+    assert_eq!(
+        env,
+        vec![("SECRET".to_string(), "never-in-argv".to_string())]
+    );
+    for a in &args {
+        assert!(!a.contains("never-in-argv"));
+    }
+
+    // Resume passes them too.
+    let load_id = client
+        .acp
+        .load_session_with(&new.session_id, Path::new("/work/demo"), servers);
+    let _: LoadSessionResponse = decode(client.wait(load_id).unwrap()).unwrap();
+    assert_eq!(fake.launches.lock().unwrap().len(), 2);
+    assert_eq!(fake.launches.lock().unwrap()[1].0, args);
 }

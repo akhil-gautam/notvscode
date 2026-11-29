@@ -11,7 +11,7 @@ use crate::schema::{
         AuthMethod, CancelNotification, ClientCapabilities, ContentBlock, CreateTerminalRequest,
         CreateTerminalResponse, FileSystemCapabilities, Implementation, InitializeRequest,
         InitializeResponse, KillTerminalRequest, KillTerminalResponse, LoadSessionRequest,
-        NewSessionRequest, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
+        McpServer, NewSessionRequest, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
         ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionRequest,
         RequestPermissionResponse, SessionConfigId, SessionConfigOptionValue, SessionConfigValueId,
         SessionId, SessionModeId, SessionNotification, SetSessionConfigOptionRequest,
@@ -84,6 +84,8 @@ pub struct AgentInfo {
     pub load_session: bool,
     pub prompt_image: bool,
     pub prompt_embedded_context: bool,
+    pub mcp_http: bool,
+    pub mcp_sse: bool,
     pub auth_methods: Vec<AuthMethodInfo>,
 }
 
@@ -98,6 +100,8 @@ impl AgentInfo {
             load_session: caps.load_session,
             prompt_image: caps.prompt_capabilities.image,
             prompt_embedded_context: caps.prompt_capabilities.embedded_context,
+            mcp_http: caps.mcp_capabilities.http,
+            mcp_sse: caps.mcp_capabilities.sse,
             auth_methods: r
                 .auth_methods
                 .iter()
@@ -141,18 +145,31 @@ impl AcpClient {
     }
 
     pub fn new_session(&self, cwd: &Path) -> RequestId {
+        self.new_session_with(cwd, Vec::new())
+    }
+
+    pub fn new_session_with(&self, cwd: &Path, mcp: Vec<McpServer>) -> RequestId {
         self.peer.send_request(
             method::SESSION_NEW,
-            encode(&NewSessionRequest::new(cwd).mcp_servers(Vec::new())),
+            encode(&NewSessionRequest::new(cwd).mcp_servers(mcp)),
         )
     }
 
     /// Resume a session the agent stored; it replays the conversation as `session/update`s
     /// before answering.
     pub fn load_session(&self, session: &SessionId, cwd: &Path) -> RequestId {
+        self.load_session_with(session, cwd, Vec::new())
+    }
+
+    pub fn load_session_with(
+        &self,
+        session: &SessionId,
+        cwd: &Path,
+        mcp: Vec<McpServer>,
+    ) -> RequestId {
         self.peer.send_request(
             method::SESSION_LOAD,
-            encode(&LoadSessionRequest::new(session.clone(), cwd).mcp_servers(Vec::new())),
+            encode(&LoadSessionRequest::new(session.clone(), cwd).mcp_servers(mcp)),
         )
     }
 

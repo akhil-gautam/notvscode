@@ -11,16 +11,16 @@ use agent_client_protocol_schema::{
         AgentCapabilities, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
         ContentBlock, ContentChunk, CreateTerminalRequest, CreateTerminalResponse,
         CurrentModeUpdate, Diff, Implementation, InitializeResponse, LoadSessionRequest,
-        LoadSessionResponse, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan,
-        PlanEntry, PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest,
-        PromptResponse, ReadTextFileRequest, ReadTextFileResponse, ReleaseTerminalRequest,
-        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode,
-        SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionResponse,
-        SetSessionModeResponse, StopReason, Terminal, TerminalOutputRequest,
-        TerminalOutputResponse, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus,
-        ToolCallUpdate, ToolCallUpdateFields, ToolKind, UnstructuredCommandInput,
-        WaitForTerminalExitRequest, WriteTextFileRequest,
+        LoadSessionResponse, McpCapabilities, NewSessionResponse, PermissionOption,
+        PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+        PromptCapabilities, PromptRequest, PromptResponse, ReadTextFileRequest,
+        ReadTextFileResponse, ReleaseTerminalRequest, RequestPermissionOutcome,
+        RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption,
+        SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
+        SessionNotification, SessionUpdate, SetSessionConfigOptionResponse, SetSessionModeResponse,
+        StopReason, Terminal, TerminalOutputRequest, TerminalOutputResponse, ToolCall,
+        ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+        ToolKind, UnstructuredCommandInput, WaitForTerminalExitRequest, WriteTextFileRequest,
     },
 };
 use futures::executor::block_on;
@@ -58,6 +58,10 @@ pub struct Script {
     pub models: Vec<(String, String)>,
     /// Advertise `promptCapabilities.image` (default false).
     pub image: bool,
+    /// Advertise `mcpCapabilities.http` (default false).
+    pub mcp_http: bool,
+    /// Advertise `mcpCapabilities.sse` (default false).
+    pub mcp_sse: bool,
     /// Where the agent writes down what the client sent it (tests; not part of the JSON).
     #[serde(skip)]
     pub record: Option<Recorder>,
@@ -370,6 +374,11 @@ impl Agent {
                         PromptCapabilities::new()
                             .embedded_context(true)
                             .image(self.script.image),
+                    )
+                    .mcp_capabilities(
+                        McpCapabilities::new()
+                            .http(self.script.mcp_http)
+                            .sse(self.script.mcp_sse),
                     );
                 responder.respond(Ok(to_value(
                     &InitializeResponse::new(ProtocolVersion::V1)

@@ -5,6 +5,7 @@
 //! files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::{Launch, Transport},
+    mcp_args::{McpConfigFile, write_claude_config},
     server::{
         Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
         spawn_server, to_value,
@@ -15,8 +16,8 @@ use agent_client_protocol_schema::{
     v1::{
         AgentCapabilities, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
         ContentBlock, ContentChunk, Diff, EmbeddedResourceResource, Implementation,
-        InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,
-        NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+        InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpCapabilities,
+        NewSessionRequest, NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
         PromptCapabilities, PromptRequest, PromptResponse, SessionConfigOption,
         SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
         SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
@@ -147,7 +148,8 @@ impl Bridge {
                     .load_session(true)
                     .prompt_capabilities(
                         PromptCapabilities::new().image(true).embedded_context(true),
-                    );
+                    )
+                    .mcp_capabilities(McpCapabilities::new().http(true).sse(true));
                 responder.respond(Ok(to_value(
                     &InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(caps)
@@ -157,15 +159,29 @@ impl Bridge {
             "session/new" => match params::<NewSessionRequest>(params_value, method) {
                 Ok(req) => {
                     let id = uuid::Uuid::new_v4().to_string();
-                    let args = vec!["--session-id".to_string(), id.clone()];
+                    let mut args = vec!["--session-id".to_string(), id.clone()];
                     thread::spawn(move || {
-                        let result = self.start(&id, &args, &req.cwd).map(|(modes, config)| {
-                            to_value(
-                                &NewSessionResponse::new(id.clone())
-                                    .modes(modes)
-                                    .config_options(config),
-                            )
-                        });
+                        let mcp_file = match write_claude_config(&req.mcp_servers) {
+                            Ok(f) => f,
+                            Err(e) => {
+                                responder.respond(Err(RpcError::internal(format!(
+                                    "cannot write MCP config: {e}"
+                                ))));
+                                return;
+                            }
+                        };
+                        if let Some(f) = &mcp_file {
+                            args.extend(f.claude_args());
+                        }
+                        let result =
+                            self.start(&id, &args, &req.cwd, mcp_file)
+                                .map(|(modes, config)| {
+                                    to_value(
+                                        &NewSessionResponse::new(id.clone())
+                                            .modes(modes)
+                                            .config_options(config),
+                                    )
+                                });
                         responder.respond(result);
                         self.send_commands(&id);
                     });
@@ -175,15 +191,29 @@ impl Bridge {
             "session/load" => match params::<LoadSessionRequest>(params_value, method) {
                 Ok(req) => {
                     let id = req.session_id.0.to_string();
-                    let args = vec!["--resume".to_string(), id.clone()];
+                    let mut args = vec!["--resume".to_string(), id.clone()];
                     thread::spawn(move || {
-                        let result = self.start(&id, &args, &req.cwd).map(|(modes, config)| {
-                            to_value(
-                                &LoadSessionResponse::new()
-                                    .modes(modes)
-                                    .config_options(config),
-                            )
-                        });
+                        let mcp_file = match write_claude_config(&req.mcp_servers) {
+                            Ok(f) => f,
+                            Err(e) => {
+                                responder.respond(Err(RpcError::internal(format!(
+                                    "cannot write MCP config: {e}"
+                                ))));
+                                return;
+                            }
+                        };
+                        if let Some(f) = &mcp_file {
+                            args.extend(f.claude_args());
+                        }
+                        let result =
+                            self.start(&id, &args, &req.cwd, mcp_file)
+                                .map(|(modes, config)| {
+                                    to_value(
+                                        &LoadSessionResponse::new()
+                                            .modes(modes)
+                                            .config_options(config),
+                                    )
+                                });
                         responder.respond(result);
                         self.send_commands(&id);
                     });
@@ -242,6 +272,7 @@ impl Bridge {
         id: &str,
         args: &[String],
         cwd: &Path,
+        mcp_config: Option<McpConfigFile>,
     ) -> Result<(SessionModeState, Vec<SessionConfigOption>), RpcError> {
         let mut all = base_args();
         all.extend_from_slice(args);
@@ -249,7 +280,7 @@ impl Bridge {
             .launch
             .launch(&all, cwd)
             .map_err(|e| RpcError::internal(format!("cannot start Claude Code: {e}")))?;
-        let session = Session::new(id, self.peer.clone(), transport);
+        let session = Session::new(id, self.peer.clone(), transport, mcp_config);
         let process: Arc<dyn Process> = session.clone();
         self.processes.add(Arc::downgrade(&process));
         // Loading a session that is already open replaces it: the old process is closed, not
@@ -352,6 +383,7 @@ struct Session {
     tools: Mutex<HashMap<String, (String, Value)>>,
     commands: Mutex<Vec<AvailableCommand>>,
     models: Mutex<Vec<(String, String, Option<String>)>>,
+    _mcp_config: Option<McpConfigFile>,
 }
 
 fn chunk(text: &str) -> ContentChunk {
@@ -359,7 +391,12 @@ fn chunk(text: &str) -> ContentChunk {
 }
 
 impl Session {
-    fn new(id: &str, peer: Peer, transport: Transport) -> Arc<Session> {
+    fn new(
+        id: &str,
+        peer: Peer,
+        transport: Transport,
+        mcp_config: Option<McpConfigFile>,
+    ) -> Arc<Session> {
         let session = Arc::new(Session {
             id: id.to_string(),
             peer,
@@ -375,6 +412,7 @@ impl Session {
             tools: Mutex::new(HashMap::new()),
             commands: Mutex::new(Vec::new()),
             models: Mutex::new(Vec::new()),
+            _mcp_config: mcp_config,
         });
         session.stderr.follow(transport.stderr);
         let reader = session.clone();
@@ -1010,6 +1048,7 @@ mod tests {
                 stderr: None,
                 child: None,
             },
+            None,
         )
     }
 

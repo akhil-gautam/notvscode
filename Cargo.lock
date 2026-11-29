@@ -3799,6 +3799,7 @@ dependencies = [
  "nv_fake_agent",
  "nv_fs",
  "nv_git",
+ "nv_jsonc",
  "nv_jsonrpc",
  "nv_review",
  "nv_text",

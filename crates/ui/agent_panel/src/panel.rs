@@ -142,6 +142,11 @@ pub trait Documents {
     fn problems(&self, _path: Option<&Path>, _cx: &App) -> Vec<String> {
         Vec::new()
     }
+    /// MCP server definitions for a starting session, plus any load notices and whether
+    /// workspace `.vscode/mcp.json` needs Workspace Trust (pre-audit T17-04, T18-03).
+    fn mcp_servers(&self, _cx: &App) -> nv_agent_host::mcp::McpLoad {
+        nv_agent_host::mcp::McpLoad::default()
+    }
 }
 
 /// No editors: everything goes to disk.
@@ -199,6 +204,9 @@ pub enum AgentPanelEvent {
     /// A chat could not start because the window is not trusted (Workspace Trust): the
     /// shell may ask the user to trust it.
     TrustRequired,
+    /// Workspace `.vscode/mcp.json` defines MCP servers while the window is untrusted
+    /// (VS Code 1.143.0 nls 21947; pre-audit T17-04).
+    McpTrustRequired,
 }
 
 /// nls 10220: what a chat says when the window is not trusted.
@@ -1235,8 +1243,19 @@ impl AgentPanel {
         ) {
             Ok((mut session, rx)) => {
                 session.set_workspace(self.workspace.clone());
+                let mcp = self.docs.mcp_servers(cx);
+                if mcp.trust_required {
+                    cx.emit(AgentPanelEvent::McpTrustRequired);
+                }
+                session.set_mcp_defs(mcp.servers);
                 self.notices.clear();
                 self.notices.extend(warning);
+                for text in mcp.notices {
+                    self.notices.push(PanelNotice {
+                        level: NoticeLevel::Warning,
+                        text,
+                    });
+                }
                 self.current.conversation = Conversation::Live(session);
                 self.current.pump = Some(self.pump(self.current.id, rx, cx));
                 self.current.ticker = Some(self.ticker(cx));

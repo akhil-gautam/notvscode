@@ -17,6 +17,17 @@ pub struct Transport {
 /// Starts the agent CLI for one session (tests start a scripted stand-in instead).
 pub trait Launch: Send + Sync + 'static {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport>;
+
+    /// Start the CLI with extra process environment variables (used for MCP env values so
+    /// secrets never appear in argv, pre-audit T18-04).
+    fn launch_with_env(
+        &self,
+        args: &[String],
+        _env: &[(String, String)],
+        cwd: &Path,
+    ) -> io::Result<Transport> {
+        self.launch(args, cwd)
+    }
 }
 
 /// The user's installed CLI, with the agent's configured arguments and environment, started
@@ -31,6 +42,15 @@ pub struct ProcessLaunch {
 
 impl Launch for ProcessLaunch {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
+        self.launch_with_env(args, &[], cwd)
+    }
+
+    fn launch_with_env(
+        &self,
+        args: &[String],
+        extra_env: &[(String, String)],
+        cwd: &Path,
+    ) -> io::Result<Transport> {
         let mut cmd = nv_shell_env::agent_fuse::agent_command(&self.binary);
         // The user's login environment (the sign-in variables of their rc files), then the
         // agent's own `PATH` and variables on top.
@@ -43,6 +63,9 @@ impl Launch for ProcessLaunch {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        for (k, v) in extra_env {
             cmd.env(k, v);
         }
         let mut child = nv_process::spawn(&mut cmd)?;

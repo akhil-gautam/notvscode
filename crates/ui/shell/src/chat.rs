@@ -50,6 +50,12 @@ impl AgentHostGlobal {
     }
 }
 
+/// Test seam (pre-audit T18-07): injects the user `mcp.json` path so shell tests never touch
+/// the real `~/Library` or race each other on the shared test `HOME`.
+#[derive(Clone, Debug)]
+pub struct McpUserConfigGlobal(pub Option<PathBuf>);
+impl Global for McpUserConfigGlobal {}
+
 /// The workbench's chat view, following the theme.
 pub(crate) fn new_panel(
     window: &mut Window,
@@ -91,10 +97,10 @@ pub(crate) fn new_panel(
     })
     .detach();
     // A chat that could not start for want of trust: ask the user.
-    cx.subscribe_in(&panel, window, |wb, _, event, window, cx| {
-        if matches!(event, nv_agent_panel::AgentPanelEvent::TrustRequired) {
-            wb.ask_for_ai_trust(window, cx);
-        }
+    cx.subscribe_in(&panel, window, |wb, _, event, window, cx| match event {
+        nv_agent_panel::AgentPanelEvent::TrustRequired => wb.ask_for_ai_trust(window, cx),
+        nv_agent_panel::AgentPanelEvent::McpTrustRequired => wb.ask_for_mcp_trust(window, cx),
+        nv_agent_panel::AgentPanelEvent::ContextChanged => {}
     })
     .detach();
     panel
@@ -388,6 +394,27 @@ impl Documents for WorkbenchDocuments {
             .upgrade()
             .map(|wb| crate::chat_attach::problems_of(wb.read(cx), path))
             .unwrap_or_default()
+    }
+
+    fn mcp_servers(&self, cx: &App) -> nv_agent_host::mcp::McpLoad {
+        let user = match cx.try_global::<McpUserConfigGlobal>() {
+            Some(g) => g.0.clone(),
+            None => std::env::var_os("HOME")
+                .map(|h| nv_agent_host::mcp::user_config_path(&PathBuf::from(h))),
+        };
+        let (folders, trusted) = match self.0.upgrade() {
+            Some(wb) => {
+                let wb = wb.read(cx);
+                (
+                    wb.folder.iter().cloned().collect(),
+                    wb.is_workspace_trusted(),
+                )
+            }
+            None => (Vec::new(), false),
+        };
+        nv_agent_host::mcp::load(user.as_deref(), &folders, trusted, &|k| {
+            std::env::var(k).ok()
+        })
     }
 
     fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App) {

@@ -2,7 +2,7 @@ use crate::delegate::{HostDelegate, match_line_endings, read_lines};
 use nv_acp::{
     AcpClient, AgentInfo, AgentRequest, ClientEvent, Reply, Terminals, classify, decode,
     schema::v1::{
-        ContentBlock, InitializeResponse, LoadSessionResponse, NewSessionResponse,
+        ContentBlock, InitializeResponse, LoadSessionResponse, McpServer, NewSessionResponse,
         PermissionOptionKind, PromptResponse, ReadTextFileResponse, RequestPermissionOutcome,
         RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
         SessionConfigId, SessionConfigOption, SessionConfigValueId, SessionId, SessionModeId,
@@ -208,6 +208,10 @@ pub struct AgentSession {
     folder: PathBuf,
     /// The window's workspace folders, when the shell says ([`AgentSession::set_workspace`]).
     workspace: Option<Vec<PathBuf>>,
+    /// MCP servers passed to the next `session/new` or `session/load`.
+    mcp_servers: Vec<McpServer>,
+    /// Unfiltered MCP definitions queued before `initialize` reports `mcp_capabilities`.
+    mcp_defs: Vec<crate::mcp::McpDef>,
     thread: Thread,
     store: Option<ThreadStore>,
     log: Option<ThreadLog>,
@@ -348,6 +352,8 @@ impl AgentSession {
             cwd,
             folder,
             workspace: None,
+            mcp_servers: Vec::new(),
+            mcp_defs: Vec::new(),
             thread,
             store,
             log: None,
@@ -727,6 +733,17 @@ impl AgentSession {
         self.workspace = roots;
     }
 
+    /// Set the ACP MCP servers to send on the next `session/new` or `session/load`.
+    pub fn set_mcp_servers(&mut self, servers: Vec<McpServer>) {
+        self.mcp_servers = servers;
+    }
+
+    /// Set parsed MCP definitions to filter against the agent's `mcp_capabilities` once
+    /// `initialize` completes, then send on `session/new` or `session/load`.
+    pub fn set_mcp_defs(&mut self, defs: Vec<crate::mcp::McpDef>) {
+        self.mcp_defs = defs;
+    }
+
     /// `path`, resolved, if it lies inside the session's directory, its folder or a workspace
     /// folder; else an error for the agent. Relative paths, `..` and symlinks leading out are
     /// not inside.
@@ -1014,11 +1031,22 @@ impl AgentSession {
                 Ok(r) => {
                     let info = AgentInfo::from_response(&r);
                     let can_load = info.load_session;
+                    let (mcp_http, mcp_sse) = (info.mcp_http, info.mcp_sse);
                     self.info = Some(info);
+                    let defs = std::mem::take(&mut self.mcp_defs);
+                    if !defs.is_empty() {
+                        let (converted, notices) =
+                            crate::mcp::to_acp(&defs, &self.agent.name, mcp_http, mcp_sse);
+                        for notice in notices {
+                            self.notice(NoticeLevel::Warning, notice);
+                        }
+                        self.mcp_servers.extend(converted);
+                    }
+                    let mcp = self.mcp_servers.clone();
                     match self.resume.clone() {
                         Some(session) if can_load => {
                             self.replaying = true;
-                            let id = self.client.load_session(&session, &self.cwd);
+                            let id = self.client.load_session_with(&session, &self.cwd, mcp);
                             self.pending.insert(id, Pending::LoadSession);
                         }
                         other => {
@@ -1027,7 +1055,7 @@ impl AgentSession {
                                 self.resume = None;
                                 self.start_new_run();
                             }
-                            let id = self.client.new_session(&self.cwd);
+                            let id = self.client.new_session_with(&self.cwd, mcp);
                             self.pending.insert(id, Pending::NewSession);
                         }
                     }
@@ -1065,7 +1093,9 @@ impl AgentSession {
                                 self.agent.name
                             ),
                         );
-                        let id = self.client.new_session(&self.cwd);
+                        let id = self
+                            .client
+                            .new_session_with(&self.cwd, self.mcp_servers.clone());
                         self.pending.insert(id, Pending::NewSession);
                     }
                 }

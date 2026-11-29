@@ -11,6 +11,7 @@ mod centered_layout;
 mod chat;
 mod chat_attach;
 mod chat_documents;
+mod chat_mcp;
 mod code_actions;
 mod code_lens;
 mod combined_cost;

@@ -5,6 +5,7 @@
 //! Codex edits files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::Launch,
+    mcp_args::codex_args,
     server::{
         Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
         spawn_server, tail, to_value,
@@ -15,8 +16,8 @@ use agent_client_protocol_schema::{
     v1::{
         AgentCapabilities, ContentBlock, ContentChunk, Diff, EmbeddedResourceResource,
         Implementation, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
-        NewSessionRequest, NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-        PromptCapabilities, PromptRequest, PromptResponse, SessionConfigOption,
+        McpCapabilities, NewSessionRequest, NewSessionResponse, Plan, PlanEntry, PlanEntryPriority,
+        PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse, SessionConfigOption,
         SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
         SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
         SetSessionModeRequest, SetSessionModeResponse, StopReason, ToolCall, ToolCallContent,
@@ -159,7 +160,8 @@ impl Bridge {
                     .load_session(true)
                     .prompt_capabilities(
                         PromptCapabilities::new().image(true).embedded_context(true),
-                    );
+                    )
+                    .mcp_capabilities(McpCapabilities::new().http(true));
                 responder.respond(Ok(to_value(
                     &InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(caps)
@@ -169,9 +171,19 @@ impl Bridge {
             "session/new" => match params::<NewSessionRequest>(params_value, method) {
                 Ok(req) => {
                     thread::spawn(move || {
+                        let mcp = codex_args(&req.mcp_servers);
+                        for notice in &mcp.notices {
+                            tracing::warn!("{notice}");
+                        }
                         let cwd = req.cwd.to_string_lossy().into_owned();
                         let result = self
-                            .start(&req.cwd, "thread/start", json!({"cwd": cwd}))
+                            .start(
+                                &req.cwd,
+                                &mcp.args,
+                                &mcp.env,
+                                "thread/start",
+                                json!({"cwd": cwd}),
+                            )
                             .map(|(s, modes, config)| {
                                 to_value(
                                     &NewSessionResponse::new(s.id.clone())
@@ -187,20 +199,24 @@ impl Bridge {
             "session/load" => match params::<LoadSessionRequest>(params_value, method) {
                 Ok(req) => {
                     thread::spawn(move || {
+                        let mcp = codex_args(&req.mcp_servers);
+                        for notice in &mcp.notices {
+                            tracing::warn!("{notice}");
+                        }
                         let resume = json!({
                             "threadId": req.session_id.0.as_ref(),
                             "cwd": req.cwd.to_string_lossy(),
                             "excludeTurns": true,
                         });
-                        let result = self.start(&req.cwd, "thread/resume", resume).map(
-                            |(_, modes, config)| {
+                        let result = self
+                            .start(&req.cwd, &mcp.args, &mcp.env, "thread/resume", resume)
+                            .map(|(_, modes, config)| {
                                 to_value(
                                     &LoadSessionResponse::new()
                                         .modes(modes)
                                         .config_options(config),
                                 )
-                            },
-                        );
+                            });
                         responder.respond(result);
                     });
                 }
@@ -250,12 +266,14 @@ impl Bridge {
     fn start(
         self: &Arc<Self>,
         cwd: &Path,
+        extra_args: &[String],
+        extra_env: &[(String, String)],
         method: &str,
         thread_params: Value,
     ) -> Result<(Arc<Session>, SessionModeState, Vec<SessionConfigOption>), RpcError> {
         let transport = self
             .launch
-            .launch(&[], cwd)
+            .launch_with_env(extra_args, extra_env, cwd)
             .map_err(|e| RpcError::internal(format!("cannot start Codex: {e}")))?;
         let stderr = StderrTail::default();
         stderr.follow(transport.stderr);

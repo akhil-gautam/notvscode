@@ -712,3 +712,68 @@ fn a_write_in_progress_at_the_stop_still_gets_claude_a_graceful_eof() {
     );
     assert!(done.exists(), "Claude was killed, not closed: {took:?}");
 }
+
+#[test]
+fn claude_bridge_advertises_mcp_capabilities_and_passes_0600_config_file() {
+    use nv_acp::schema::v1::{EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerStdio};
+
+    let fake = FakeClaude::default();
+    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
+    let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
+    // Pre-audit T18-02: Claude bridge advertises http + sse MCP capabilities.
+    assert!(init.agent_capabilities.mcp_capabilities.http);
+    assert!(init.agent_capabilities.mcp_capabilities.sse);
+
+    let servers = vec![
+        McpServer::Stdio(
+            McpServerStdio::new("fs", "npx")
+                .args(vec!["-y".into(), "x".into()])
+                .env(vec![EnvVariable::new("SECRET", "never-in-argv")]),
+        ),
+        McpServer::Http(
+            McpServerHttp::new("api", "https://example.test/mcp")
+                .headers(vec![HttpHeader::new("X-Auth", "hdr-never-in-argv")]),
+        ),
+    ];
+
+    let id = client
+        .acp
+        .new_session_with(Path::new("/work/demo"), servers.clone());
+    let new: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    let args0 = fake.seen.lock().unwrap().launches[0].clone();
+    let flag = args0
+        .iter()
+        .position(|a| a == "--mcp-config")
+        .expect("--mcp-config");
+    let cfg_path = std::path::PathBuf::from(&args0[flag + 1]);
+    assert!(cfg_path.exists(), "config file should exist during session");
+    for a in &args0 {
+        assert!(!a.contains("never-in-argv"));
+        assert!(!a.contains("hdr-never-in-argv"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let body: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert_eq!(body["mcpServers"]["fs"]["env"]["SECRET"], "never-in-argv");
+    assert_eq!(
+        body["mcpServers"]["api"]["headers"]["X-Auth"],
+        "hdr-never-in-argv"
+    );
+
+    // Resumed session also passes --mcp-config.
+    let load_id = client
+        .acp
+        .load_session_with(&new.session_id, Path::new("/work/demo"), servers);
+    let _: LoadSessionResponse = decode(client.wait(load_id).unwrap()).unwrap();
+    let args1 = fake.seen.lock().unwrap().launches[1].clone();
+    let flag1 = args1
+        .iter()
+        .position(|a| a == "--mcp-config")
+        .expect("--mcp-config on resume");
+    assert!(args1.contains(&"--resume".to_string()));
+    assert!(Path::new(&args1[flag1 + 1]).exists());
+}
