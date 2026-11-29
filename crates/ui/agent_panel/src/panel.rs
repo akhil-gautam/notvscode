@@ -19,7 +19,10 @@ use gpui::{
 use nv_agent_host::{
     AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, QUIT_GRACE, Status,
 };
-use nv_chat::markdown::Block;
+use nv_chat::{
+    attachment::{Attachment, AttachmentSet},
+    markdown::Block,
+};
 use nv_keymap::ContextKeys;
 use nv_text::TextEdit;
 use nv_threads::{NoticeLevel, Thread, ThreadStore, ThreadSummary, now_ms};
@@ -122,6 +125,23 @@ pub trait Documents {
     fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App);
     /// Open the folder `path` (a chat's worktree) in a window of its own.
     fn open_folder(&self, _path: &Path, _window: &mut Window, _cx: &mut App) {}
+    /// The workspace's files matching `query`, best first, at most `limit` (the `#` / `@`
+    /// picker). The shell asks its quick-open index (pre-audit T15-07).
+    fn workspace_files(&self, _query: &str, _limit: usize, _cx: &App) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// The focused editor's non-empty selection, as an attachment.
+    fn active_selection(&self, _cx: &App) -> Option<Attachment> {
+        None
+    }
+    /// The active editor's file.
+    fn active_file(&self, _cx: &App) -> Option<PathBuf> {
+        None
+    }
+    /// The problems of `path` (every file's when `None`), one line each: `12:5 error: …`.
+    fn problems(&self, _path: Option<&Path>, _cx: &App) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// No editors: everything goes to disk.
@@ -190,7 +210,7 @@ struct Preparing {
     /// Which preparation this is: a result for another (a replaced or stopped chat's) is
     /// dropped.
     generation: u64,
-    text: String,
+    message: Queued,
 }
 
 /// A panel-level notice (the agent could not start): shown under the transcript.
@@ -268,6 +288,12 @@ pub struct AgentPanel {
     pub(crate) menu: Option<OpenMenu>,
     /// The history page's list (`None` until loaded).
     pub(crate) history: Option<Vec<ThreadSummary>>,
+    /// The next message's attachments (the pills in the input).
+    pub(crate) attachments: AttachmentSet,
+    /// The `#` / `@` picker, while open.
+    pub(crate) mention_state: Option<crate::attach_ui::MentionState>,
+    /// The mention (by its start) the user closed the picker on: it stays closed for it.
+    pub(crate) mention_dismissed: Option<usize>,
     /// Focus is in the panel, and in its input ([`AgentPanel::watch_focus`]).
     in_chat: bool,
     in_input: bool,
@@ -310,10 +336,27 @@ impl AgentPanel {
             &input,
             |this: &mut Self, _, ev: &ChatInputEvent, cx| match ev {
                 ChatInputEvent::Changed => {
+                    this.update_mention(cx);
                     cx.emit(AgentPanelEvent::ContextChanged);
                     cx.notify();
                 }
+                ChatInputEvent::Moved => this.update_mention(cx),
                 ChatInputEvent::Submit => this.submit(cx),
+                ChatInputEvent::BackspaceWhenEmpty => {
+                    if let Some(last) = this.attachments.len().checked_sub(1) {
+                        this.remove_attachment(last, cx);
+                    }
+                }
+                ChatInputEvent::PasteImage { mime, data } => {
+                    this.paste_image(mime.clone(), data.clone(), cx)
+                }
+                ChatInputEvent::UnsupportedImage => {
+                    this.notice(
+                        NoticeLevel::Warning,
+                        crate::attach_ui::UNSUPPORTED_IMAGE.to_string(),
+                    );
+                    cx.notify();
+                }
             },
         );
         stop_on_quit(cx);
@@ -358,6 +401,9 @@ impl AgentPanel {
             hunks_open: HashSet::new(),
             menu: None,
             history: None,
+            attachments: AttachmentSet::default(),
+            mention_state: None,
+            mention_dismissed: None,
             in_chat: false,
             in_input: false,
             _subs: vec![sub],
@@ -669,7 +715,7 @@ impl AgentPanel {
 
     /// The message waiting for its chat's worktree (sent once it is made).
     pub fn pending_request(&self) -> Option<&str> {
-        self.preparing.as_ref().map(|p| p.text.as_str())
+        self.preparing.as_ref().map(|p| p.message.text.as_str())
     }
 
     /// Whether the cwd's repository check has answered ([`AgentPanel::detect_worktrees`]).
@@ -702,28 +748,40 @@ impl AgentPanel {
     /// `workbench.action.chat.submit`: send the input to the agent, starting it if needed.
     pub fn submit(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_string();
-        if text.trim().is_empty() || self.is_busy() {
+        // A message of attachments alone is sent, as VS Code sends a request with only
+        // attachments (pre-audit T15-09).
+        if (text.trim().is_empty() && self.attachments.is_empty()) || self.is_busy() {
             return;
         }
         if !self.ensure_session(cx) {
             return;
         }
-        if self.send(&text) {
-            self.input.update(cx, |i, cx| {
-                i.take(cx);
-            });
+        let message = self.take_message(cx);
+        if !self.send(&message) {
+            self.restore_input(message, cx);
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
     }
 
-    /// Prompt the running agent with `text`. False (with a notice) if it was not sent.
-    fn send(&mut self, text: &str) -> bool {
+    /// The input's text and the pills, as a message; both are cleared.
+    fn take_message(&mut self, cx: &mut Context<Self>) -> Queued {
+        self.mention_state = None;
+        Queued {
+            text: self.input.update(cx, |i, cx| i.take(cx)),
+            attachments: self.attachments.take(),
+        }
+    }
+
+    /// Prompt the running agent with `message`. False (with a notice) if it was not sent.
+    /// What was left out of the attachments the session says in the thread (warnings). The files are read here,
+    /// bounded (`nv_agent_host::attach`; pre-audit T14-05).
+    fn send(&mut self, message: &Queued) -> bool {
         let Some(session) = self.session_mut() else {
             return false;
         };
-        match session.prompt(text) {
-            Ok(()) => {
+        match session.prompt_with(&message.text, &message.attachments) {
+            Ok(_) => {
                 self.page = Page::Chat;
                 // VS Code scrolls to the new request and follows its response.
                 self.scroll.scroll_to_bottom();
@@ -739,17 +797,26 @@ impl AgentPanel {
         }
     }
 
-    /// Put `text` (a message that was not sent) back in the input, ahead of any draft.
-    fn restore_input(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Put `message` (one that was not sent) back in the input, ahead of any draft, and its
+    /// attachments back in the pills.
+    fn restore_input(&mut self, message: Queued, cx: &mut Context<Self>) {
+        let Queued { text, attachments } = message;
         self.input.update(cx, |i, cx| {
             let draft = i.text().to_string();
             let text = if draft.trim().is_empty() {
                 text
+            } else if text.trim().is_empty() {
+                draft
             } else {
                 format!("{text}\n\n{draft}")
             };
             i.set_text(&text, cx);
         });
+        let draft = self.attachments.take();
+        for a in attachments.into_iter().chain(draft) {
+            // Each was attached once, under the same caps; one that no longer fits is said.
+            self.attach(a, cx);
+        }
     }
 
     /// Drop the worktree preparation, if any: its message, and any queued after it, go back to
@@ -757,17 +824,17 @@ impl AgentPanel {
     fn unprepare(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.preparing.take() {
             self.stopped_preparation = Some((p.generation, self.thread().id.clone()));
-            let text = match self.current.queued.take() {
-                Some(q) => format!("{}\n\n{}", p.text, q.text),
-                None => p.text,
+            let message = match self.current.queued.take() {
+                Some(q) => p.message.merge(q),
+                None => p.message,
             };
-            self.restore_input(text, cx);
+            self.restore_input(message, cx);
         }
     }
 
     /// The agent stopped with a message still queued: it goes back to the input.
-    fn unqueue(&mut self, text: String, cx: &mut Context<Self>) {
-        self.restore_input(text, cx);
+    fn unqueue(&mut self, message: Queued, cx: &mut Context<Self>) {
+        self.restore_input(message, cx);
         self.notices.push(PanelNotice {
             level: NoticeLevel::Error,
             text: "The agent stopped before it could take your queued message; it is back in \
@@ -781,16 +848,17 @@ impl AgentPanel {
         if !self.is_busy() {
             return self.submit(cx);
         }
-        let text = self.input.update(cx, |i, cx| i.take(cx));
-        if text.trim().is_empty() {
+        if self.input.read(cx).text().trim().is_empty() && self.attachments.is_empty() {
             return;
         }
-        self.current.queued = Some(Queued {
-            text: match self.current.queued.take() {
-                Some(q) => format!("{}\n\n{text}", q.text),
-                None => text,
-            },
+        let message = self.take_message(cx);
+        // Two queued messages are one: the texts joined, the attachments of both
+        // (pre-audit T15-06).
+        self.current.queued = Some(match self.current.queued.take() {
+            Some(q) => q.merge(message),
+            None => message,
         });
+        cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
     }
 
@@ -814,6 +882,8 @@ impl AgentPanel {
         let waiting = self.preparing.is_some();
         if self.clear_thread(cx) && !waiting {
             self.input.update(cx, |i, cx| i.clear(cx));
+            self.attachments = AttachmentSet::default();
+            self.mention_state = None;
         }
         window.focus(&self.input.focus_handle(cx), cx);
     }
@@ -918,8 +988,8 @@ impl AgentPanel {
         }
         self.current = chat;
         self.reset_view();
-        if let Some(text) = unsent {
-            self.unqueue(text, cx);
+        if let Some(message) = unsent {
+            self.unqueue(message, cx);
         }
         self.scroll.scroll_to_bottom();
         cx.emit(AgentPanelEvent::ContextChanged);
@@ -1123,10 +1193,10 @@ impl AgentPanel {
             && thread.entries.is_empty()
         {
             let thread = thread.clone();
-            let text = self.input.update(cx, |i, cx| i.take(cx));
+            let message = self.take_message(cx);
             match self.stopped_preparation.take_if(|(_, id)| *id == thread.id) {
-                Some((generation, _)) => self.wait_for_worktree(generation, text, cx),
-                None => self.prepare_worktree(thread, text, cx),
+                Some((generation, _)) => self.wait_for_worktree(generation, message, cx),
+                None => self.prepare_worktree(thread, message, cx),
             }
             return false;
         }
@@ -1161,18 +1231,21 @@ impl AgentPanel {
     }
 
     /// Send `text` once preparation `generation`'s worktree is made.
-    fn wait_for_worktree(&mut self, generation: u64, text: String, cx: &mut Context<Self>) {
-        self.preparing = Some(Preparing { generation, text });
+    fn wait_for_worktree(&mut self, generation: u64, message: Queued, cx: &mut Context<Self>) {
+        self.preparing = Some(Preparing {
+            generation,
+            message,
+        });
         self.page = Page::Chat;
         self.scroll.scroll_to_bottom();
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
     }
 
-    fn prepare_worktree(&mut self, mut thread: Thread, text: String, cx: &mut Context<Self>) {
+    fn prepare_worktree(&mut self, mut thread: Thread, message: Queued, cx: &mut Context<Self>) {
         self.preparations += 1;
         let generation = self.preparations;
-        self.wait_for_worktree(generation, text, cx);
+        self.wait_for_worktree(generation, message, cx);
         let task = cx.background_spawn(async move {
             let result = nv_agent_host::create_worktree(&mut thread)
                 .map(|_| ())
@@ -1234,14 +1307,14 @@ impl AgentPanel {
                 });
             }
         }
-        if !(self.ensure_session(cx) && self.send(&p.text)) {
+        if !(self.ensure_session(cx) && self.send(&p.message)) {
             // It could not start (the notice says why): the message goes back to the
             // input, with any queued after it.
-            let text = match self.current.queued.take() {
-                Some(q) => format!("{}\n\n{}", p.text, q.text),
-                None => p.text,
+            let message = match self.current.queued.take() {
+                Some(q) => p.message.merge(q),
+                None => p.message,
             };
-            self.restore_input(text, cx);
+            self.restore_input(message, cx);
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
@@ -1309,16 +1382,16 @@ impl AgentPanel {
                         // The agent is gone (it crashed) if it refuses the message.
                         let sent = self
                             .session_mut()
-                            .is_some_and(|s| s.prompt(&q.text).is_ok());
+                            .is_some_and(|s| s.prompt_with(&q.text, &q.attachments).is_ok());
                         if !sent {
-                            self.unqueue(q.text, cx);
+                            self.unqueue(q, cx);
                         }
                     }
                 }
                 HostEvent::Closed => {
                     // Closed with no turn to end (it could not start a session).
                     if let Some(q) = self.current.queued.take() {
-                        self.unqueue(q.text, cx);
+                        self.unqueue(q, cx);
                     }
                 }
                 HostEvent::PermissionRequested { .. } => {}
@@ -1359,16 +1432,16 @@ impl AgentPanel {
                     if let Some(q) = chat.queued.take() {
                         let sent = chat
                             .session_mut()
-                            .is_some_and(|s| s.prompt(&q.text).is_ok());
+                            .is_some_and(|s| s.prompt_with(&q.text, &q.attachments).is_ok());
                         if !sent {
-                            chat.unsent = Some(q.text);
+                            chat.unsent = Some(q);
                         }
                     }
                 }
                 HostEvent::Closed => {
                     chat.failed = true;
                     if let Some(q) = chat.queued.take() {
-                        chat.unsent = Some(q.text);
+                        chat.unsent = Some(q);
                     }
                 }
                 HostEvent::PermissionRequested { .. } => {}
@@ -1423,7 +1496,10 @@ impl AgentPanel {
     pub fn write_context(&self, ctx: &mut ContextKeys, cx: &App) {
         // An open picker menu has the keyboard, as VS Code's picker widget takes focus: enter
         // and escape go to it, not to the input's commands.
-        let (in_chat, in_input) = (self.in_chat, self.in_input && self.menu.is_none());
+        let (in_chat, in_input) = (
+            self.in_chat,
+            self.in_input && self.menu.is_none() && self.mention_state.is_none(),
+        );
         ctx.set_bool("chatIsEnabled", true);
         ctx.set("chatLocation", "panel");
         ctx.set_bool("inChat", in_chat);
@@ -1447,7 +1523,12 @@ impl AgentPanel {
         let session = self.session();
         let busy = self.is_busy();
         ctx.set_bool("chatInputHasText", has_text);
-        ctx.set_bool("chatInputHasSendableContent", !input.is_empty());
+        ctx.set_bool(
+            "chatInputHasSendableContent",
+            !input.is_empty() || !self.attachments.is_empty(),
+        );
+        // `chatHasFileAttachments` (1.143.0 nls 17349): a file or a file range is attached.
+        ctx.set_bool("chatHasFileAttachments", self.attachments.has_files());
         ctx.set_bool("chatSessionOptionsValid", self.agent().is_some());
         ctx.set_bool("chatSessionRequestInProgress", busy);
         ctx.set_bool("chatSessionHasActiveRequest", busy);

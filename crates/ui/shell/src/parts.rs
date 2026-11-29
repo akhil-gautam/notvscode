@@ -1359,7 +1359,9 @@ impl Workbench {
                         )),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(self.agent_panel.clone()))
+            .child(crate::chat_attach::chat_drop_target(
+                div().flex_1().min_h_0().child(self.agent_panel.clone()),
+            ))
     }
 
     /// The sash of `part`, to be placed on its boundary by the caller.

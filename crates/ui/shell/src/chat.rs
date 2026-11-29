@@ -366,6 +366,30 @@ impl Documents for WorkbenchDocuments {
         });
     }
 
+    fn workspace_files(&self, query: &str, limit: usize, cx: &App) -> Vec<PathBuf> {
+        self.0
+            .upgrade()
+            .map(|wb| crate::chat_attach::workspace_files(wb.read(cx), query, limit, cx))
+            .unwrap_or_default()
+    }
+
+    fn active_selection(&self, cx: &App) -> Option<nv_agent_panel::Attachment> {
+        // The `#selection` item takes a non-empty selection only (the command takes the
+        // cursor's line).
+        crate::chat_attach::selection_of(self.0.upgrade()?.read(cx), false, cx)
+    }
+
+    fn active_file(&self, cx: &App) -> Option<PathBuf> {
+        self.0.upgrade()?.read(cx).active_document()?.path.clone()
+    }
+
+    fn problems(&self, path: Option<&Path>, cx: &App) -> Vec<String> {
+        self.0
+            .upgrade()
+            .map(|wb| crate::chat_attach::problems_of(wb.read(cx), path))
+            .unwrap_or_default()
+    }
+
     fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App) {
         let Some(wb) = self.0.upgrade() else {
             return;

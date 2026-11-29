@@ -303,6 +303,8 @@ toggleSuggestionDetails
 type
 workbench.action.acceptSelectedQuickOpenItem
 workbench.action.chat.acceptTool
+workbench.action.chat.attachContext
+workbench.action.chat.attachFolder
 workbench.action.chat.cancel
 workbench.action.chat.focusInput
 workbench.action.chat.history

@@ -222,6 +222,9 @@ pub struct AgentSession {
     usage: Option<Usage>,
     pending: HashMap<RequestId, Pending>,
     queued: Option<Vec<ContentBlock>>,
+    /// The queued message's attachments while the agent has not said what it takes (it is
+    /// still starting): turned into blocks when the message is sent.
+    queued_attachments: Vec<nv_chat::attachment::Attachment>,
     /// The earlier runs' transcript, sent ahead of this run's first message.
     handoff: Option<String>,
     awaiting_checkpoint: bool,
@@ -356,6 +359,7 @@ impl AgentSession {
             usage: None,
             pending: HashMap::new(),
             queued: None,
+            queued_attachments: Vec::new(),
             handoff: None,
             awaiting_checkpoint: false,
             diffs_pending: 0,
@@ -462,21 +466,40 @@ impl AgentSession {
 
     /// [`AgentSession::prompt`] with attachments: their blocks follow the text. Files are
     /// read here (bounded: [`crate::attach::MAX_TOTAL_BYTES`] of text, one size check per
-    /// file); notices say what was not sent.
+    /// file). What was not sent is said in the thread (warning notices) and returned. While
+    /// the agent is still starting, what it takes is not known yet: the attachments are
+    /// turned into blocks when the message goes out.
     pub fn prompt_with(
         &mut self,
         text: &str,
         attachments: &[nv_chat::attachment::Attachment],
     ) -> Result<Vec<String>, PromptError> {
-        let caps = crate::attach::Caps::of(self.info.as_ref());
-        let prepared = crate::attach::prepare(
+        if self.info.is_none() {
+            let labels = attachments
+                .iter()
+                .map(nv_chat::attachment::Attachment::label)
+                .collect();
+            let deferred = crate::attach::Prepared {
+                labels,
+                ..crate::attach::Prepared::default()
+            };
+            return self.prompt_inner(text, deferred, attachments.to_vec());
+        }
+        let prepared = self.prepare_attachments(attachments);
+        self.prompt_prepared(text, prepared)
+    }
+
+    fn prepare_attachments(
+        &self,
+        attachments: &[nv_chat::attachment::Attachment],
+    ) -> crate::attach::Prepared {
+        crate::attach::prepare(
             attachments,
-            caps,
+            crate::attach::Caps::of(self.info.as_ref()),
             &self.agent.name,
             &self.attachment_roots(),
             &crate::attach::Disk,
-        );
-        self.prompt_prepared(text, prepared)
+        )
     }
 
     /// Send the text and the prepared attachments ([`crate::attach::prepare`], which may run
@@ -485,6 +508,15 @@ impl AgentSession {
         &mut self,
         text: &str,
         prepared: crate::attach::Prepared,
+    ) -> Result<Vec<String>, PromptError> {
+        self.prompt_inner(text, prepared, Vec::new())
+    }
+
+    fn prompt_inner(
+        &mut self,
+        text: &str,
+        prepared: crate::attach::Prepared,
+        deferred: Vec<nv_chat::attachment::Attachment>,
     ) -> Result<Vec<String>, PromptError> {
         if text.trim().is_empty() && prepared.labels.is_empty() {
             return Err(PromptError::Empty);
@@ -514,7 +546,9 @@ impl AgentSession {
                 labels: prepared.labels,
             });
         }
+        self.attachment_notices(&prepared.notices);
         self.queued = Some(blocks);
+        self.queued_attachments = deferred;
         self.turn += 1;
         self.before = None;
         if let Some(repo) = self.repo.clone() {
@@ -531,6 +565,17 @@ impl AgentSession {
         Ok(prepared.notices)
     }
 
+    /// What was left out of a message's attachments, as warnings in the thread.
+    fn attachment_notices(&mut self, notices: &[String]) {
+        for text in notices {
+            self.record(ThreadEvent::Notice {
+                level: NoticeLevel::Warning,
+                text: text.clone(),
+                at: now_ms(),
+            });
+        }
+    }
+
     /// `workbench.action.chat.cancel`: stop the turn. Pending permission prompts are answered
     /// `cancelled`, as ACP requires.
     pub fn cancel(&mut self) {
@@ -540,6 +585,7 @@ impl AgentSession {
             ));
         }
         if self.queued.take().is_some() {
+            self.queued_attachments.clear();
             self.awaiting_checkpoint = false;
             self.end_turn(Stop::Cancelled);
             return;
@@ -1101,9 +1147,26 @@ impl AgentSession {
         if self.status != Status::Ready || self.awaiting_checkpoint {
             return;
         }
-        let (Some(session), Some(blocks)) = (self.session_id.clone(), self.queued.take()) else {
+        let (Some(session), Some(mut blocks)) = (self.session_id.clone(), self.queued.take())
+        else {
             return;
         };
+        if !self.queued_attachments.is_empty() {
+            let attachments = std::mem::take(&mut self.queued_attachments);
+            let prepared = self.prepare_attachments(&attachments);
+            self.attachment_notices(&prepared.notices);
+            blocks.extend(prepared.blocks);
+            let size = crate::attach::approximate_size(&blocks);
+            if size > crate::attach::MAX_PROMPT_BYTES {
+                let e = PromptError::TooLarge(size.div_ceil(1024 * 1024));
+                self.record(ThreadEvent::Notice {
+                    level: NoticeLevel::Error,
+                    text: format!("The message was not sent: {e}."),
+                    at: now_ms(),
+                });
+                return;
+            }
+        }
         let id = self.client.prompt(&session, blocks);
         self.pending.insert(id, Pending::Prompt);
         self.status = Status::Prompting;

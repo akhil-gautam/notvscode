@@ -323,6 +323,10 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mention_key(ev, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let Some(menu) = self.menu.clone() else {
             return;
         };

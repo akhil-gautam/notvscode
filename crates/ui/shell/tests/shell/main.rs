@@ -9,6 +9,7 @@ mod busy_app;
 mod busy_guard;
 mod centered_layout;
 mod chat;
+mod chat_attach;
 mod chat_documents;
 mod code_actions;
 mod code_lens;

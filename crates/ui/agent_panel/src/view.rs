@@ -92,6 +92,16 @@ impl AgentPanel {
                     .text_size(px(m::LABEL_FONT_SIZE))
                     .child("AI responses may be inaccurate"),
             )
+            .child(
+                div()
+                    .debug_selector(|| "chat-welcome-tip".into())
+                    .mt(px(16.))
+                    .max_w(px(320.))
+                    .text_center()
+                    .text_color(c.description)
+                    .text_size(px(m::LABEL_FONT_SIZE))
+                    .child(crate::attach_ui::ATTACH_TIP),
+            )
             .into_any_element()
     }
 
@@ -203,6 +213,9 @@ impl AgentPanel {
                     .pb(px(m::INPUT_PADDING_BOTTOM))
                     .cursor_text()
                     .on_click(move |_, window, cx| window.focus(&input_focus, cx))
+                    .relative()
+                    .children(self.render_mention(cx))
+                    .children(self.render_attachments(cx))
                     .child(
                         div()
                             .pl(px(m::EDITOR_PADDING_LEFT))

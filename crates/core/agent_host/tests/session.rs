@@ -1343,6 +1343,63 @@ fn prompt_with_returns_notices() {
     );
     h.until("the turn ends", |s| !s.is_busy());
     assert_eq!(rec.get().prompts[0].len(), 1, "only the text went");
+    let warnings: Vec<String> = h
+        .session
+        .thread()
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Notice { level, text, .. } => {
+                assert_eq!(*level, NoticeLevel::Warning);
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings, notices, "the thread says it too");
+}
+
+#[test]
+fn attachments_sent_while_the_agent_starts_wait_for_its_capabilities() {
+    // The panel sends the first message right after starting the agent: what it takes is
+    // not known yet, so the file is turned into a block when the message goes out.
+    let rec = nv_fake_agent::Recorder::default();
+    let script = Script {
+        record: Some(rec.clone()),
+        ..steps(json!([{"do": "text", "text": "ok"}]))
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().unwrap();
+    let a = cwd.join("a.rs");
+    fs::write(&a, "fn a() {}\n").unwrap();
+    let (reader, writer) = in_process(script);
+    let (peer, peer_rx) = Peer::from_streams(reader, writer);
+    let thread = Thread::with_id("t1".into(), cwd.clone(), 1);
+    let (session, rx) = AgentSession::connect(fake(), peer, peer_rx, cwd, thread, None);
+    let mut h = Harness {
+        session,
+        rx,
+        docs: Docs::default(),
+        events: Vec::new(),
+        dir,
+    };
+    assert_eq!(h.session.status(), Status::Starting);
+    let notices = h
+        .session
+        .prompt_with("look", &[nv_chat::attachment::Attachment::File { path: a }])
+        .expect("queued");
+    assert!(notices.is_empty());
+    h.until("the answer", |s| {
+        s.thread()
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Agent { stop: Some(_), .. }))
+    });
+    let blocks = &rec.get().prompts[0];
+    assert!(
+        matches!(&blocks[1], nv_acp::schema::v1::ContentBlock::Resource(_)),
+        "embedded, as the agent takes embedded context: {blocks:?}"
+    );
 }
 
 #[test]

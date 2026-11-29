@@ -4,6 +4,7 @@
 use crate::panel::PanelNotice;
 use gpui::Task;
 use nv_agent_host::{AgentSession, Status};
+use nv_chat::attachment::Attachment;
 use nv_threads::Thread;
 
 /// Live chats in one panel: the current chat plus three parked (ours; VS Code has no cap).
@@ -69,10 +70,31 @@ pub(crate) enum Conversation {
     Live(AgentSession),
 }
 
-/// `workbench.action.chat.queueMessage`'s message: sent when the running turn ends.
+/// A message not sent yet, with its attachments: `workbench.action.chat.queueMessage`'s (sent
+/// when the running turn ends), one waiting for its worktree, or one that comes back to the
+/// input (pre-audit T15-06).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Queued {
     pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+
+impl Queued {
+    /// `later` after this one: the texts joined by a blank line, the attachments of both
+    /// (one of each, the earlier first).
+    pub fn merge(mut self, later: Queued) -> Queued {
+        self.text = match (self.text.trim().is_empty(), later.text.trim().is_empty()) {
+            (_, true) => self.text,
+            (true, false) => later.text,
+            (false, false) => format!("{}\n\n{}", self.text, later.text),
+        };
+        for a in later.attachments {
+            if !self.attachments.iter().any(|x| x.key() == a.key()) {
+                self.attachments.push(a);
+            }
+        }
+        self
+    }
 }
 
 pub(crate) struct Chat {
@@ -85,7 +107,7 @@ pub(crate) struct Chat {
     pub notices: Vec<PanelNotice>,
     /// A queued message the agent never took while the chat was in the background: back to
     /// the input when the chat comes forward.
-    pub unsent: Option<String>,
+    pub unsent: Option<Queued>,
     /// Its background turn ended in an error, or the agent went away.
     pub failed: bool,
     /// The background turn is over but the chat is kept for its pending Keep / Undo (the agent
