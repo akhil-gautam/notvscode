@@ -52,6 +52,8 @@ struct FakeCodex {
     lingering: Option<std::path::PathBuf>,
     /// Never answer `initialize` (a start that hangs).
     mute: bool,
+    /// Notifications emitted when `thread/start` runs.
+    on_start: Vec<Value>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -123,7 +125,12 @@ impl FakeCodex {
                     }
                     reply(&mut out, lines[0]["result"].clone())
                 }
-                "thread/start" => reply(&mut out, lines[1]["result"].clone()),
+                "thread/start" => {
+                    for n in &self.on_start {
+                        send(&mut out, n);
+                    }
+                    reply(&mut out, lines[1]["result"].clone())
+                }
                 "thread/resume" if m["params"]["threadId"] == THREAD => {
                     reply(&mut out, lines[1]["result"].clone())
                 }
@@ -1000,4 +1007,65 @@ fn codex_spawn_env_contains_no_mcp_provided_key() {
         let lines: Vec<&str> = env.lines().filter(|l| l.contains(leaked)).collect();
         assert!(lines.is_empty(), "{leaked} reached Codex's env: {lines:?}");
     }
+}
+
+#[test]
+fn mcp_startup_failures_reported_by_codex_surface_as_bridge_notices() {
+    let fake = FakeCodex {
+        on_start: vec![
+            // v2 notification (e.g. shim exited 1 because spec was deleted after validation)
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "name": "fs",
+                    "status": "failed",
+                    "error": "cannot read MCP spec: No such file or directory"
+                }),
+            ),
+            // legacy update + complete for the same server (must deduplicate) and a second server
+            note(
+                "codex/event/mcp_startup_update",
+                json!({
+                    "msg": {
+                        "type": "mcp_startup_update",
+                        "server": "db",
+                        "status": {"state": "failed", "error": "exec failed: permission denied"}
+                    }
+                }),
+            ),
+            note(
+                "codex/event/mcp_startup_complete",
+                json!({
+                    "msg": {
+                        "type": "mcp_startup_complete",
+                        "failed": [
+                            {"name": "db", "error": "exec failed: permission denied"},
+                            {"name": "metrics", "error": ""}
+                        ]
+                    }
+                }),
+            ),
+            // A ready server must not produce a failure notice.
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({"name": "ok", "status": "ready"}),
+            ),
+        ],
+        ..Default::default()
+    };
+    let mut client = Client::new({
+        let b = codex::start(Arc::new(fake)).unwrap();
+        (b.reader, b.writer)
+    });
+    let _session = client.start();
+    client.drain(150);
+    assert_eq!(
+        client.notices,
+        vec![
+            "MCP server 'fs' failed to start: cannot read MCP spec: No such file or directory",
+            "MCP server 'db' failed to start: exec failed: permission denied",
+            "MCP server 'metrics' failed to start.",
+        ],
+        "Codex MCP startup failures must surface as bridge notices"
+    );
 }

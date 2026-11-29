@@ -877,6 +877,7 @@ impl AgentSession {
     ) {
         match event {
             ClientEvent::Update(n) => self.update(n.update),
+            ClientEvent::Notice { message } => self.notice(NoticeLevel::Warning, message),
             ClientEvent::Request(req) => self.request(req, docs, out),
             ClientEvent::Response { id, result } => self.response(id, result, out),
             ClientEvent::Closed(info) => {

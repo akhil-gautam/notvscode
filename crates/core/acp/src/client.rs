@@ -43,6 +43,8 @@ pub mod method {
     pub const TERMINAL_WAIT_FOR_EXIT: &str = "terminal/wait_for_exit";
     pub const TERMINAL_KILL: &str = "terminal/kill";
     pub const TERMINAL_RELEASE: &str = "terminal/release";
+    /// Bridge-to-host warning notice (notvscode extension, e.g. Codex MCP server start error).
+    pub const BRIDGE_NOTICE: &str = "notvscode/notice";
 }
 
 /// What notvscode tells agents it can do: read and write files (through open buffers) and
@@ -279,6 +281,10 @@ impl AgentRequest {
 #[derive(Debug)]
 pub enum ClientEvent {
     Update(Box<SessionNotification>),
+    /// A warning notice emitted by a bridge (e.g. a Codex MCP server startup failure).
+    Notice {
+        message: String,
+    },
     Request(AgentRequest),
     /// The response to one of [`AcpClient`]'s requests, by id; decode it with [`decode`].
     Response {
@@ -318,6 +324,14 @@ pub fn classify(incoming: Incoming) -> Option<ClientEvent> {
                     None
                 }
             }
+        }
+        Incoming::Notification { method, params } if method == method::BRIDGE_NOTICE => {
+            params["message"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .map(|m| ClientEvent::Notice {
+                    message: m.to_string(),
+                })
         }
         Incoming::Notification { method, .. } => {
             tracing::debug!(method, "ignoring notification");

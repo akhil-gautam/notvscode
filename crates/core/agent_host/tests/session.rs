@@ -1840,3 +1840,56 @@ fn a_deferred_message_of_only_refused_attachments_ends_with_the_refusal() {
     h.turn("hello");
     assert_eq!(rec.get().prompts.len(), 1);
 }
+
+#[test]
+fn a_bridge_notice_is_recorded_in_the_thread_as_a_warning() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let (a2c_r, mut a2c_w) = std::io::pipe().expect("pipe");
+    let (_c2a_r, c2a_w) = std::io::pipe().expect("pipe");
+    let (peer, peer_rx) = Peer::from_streams(a2c_r, c2a_w);
+    let thread = Thread::with_id("t1".into(), cwd.clone(), 1);
+    let (mut session, rx) = AgentSession::connect(fake(), peer, peer_rx, cwd, thread, None);
+    let mut docs = Docs::default();
+
+    writeln!(
+        a2c_w,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "method": nv_acp::method::BRIDGE_NOTICE,
+            "params": {"message": "MCP server 'fs' failed to start: spec missing"}
+        })
+    )
+    .expect("write notice");
+    a2c_w.flush().expect("flush");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.thread().entries.iter().any(|e| {
+        matches!(
+            e,
+            Entry::Notice {
+                level: NoticeLevel::Warning,
+                text,
+                ..
+            } if text == "MCP server 'fs' failed to start: spec missing"
+        )
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "bridge notice did not appear in thread entries: {:?}",
+            session.thread().entries
+        );
+        match rx.try_recv() {
+            Ok(input) => {
+                session.handle(input, &mut docs);
+            }
+            Err(async_channel::TryRecvError::Empty) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(async_channel::TryRecvError::Closed) => panic!("closed before notice"),
+        }
+    }
+}

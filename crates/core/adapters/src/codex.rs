@@ -377,6 +377,7 @@ impl Bridge {
             mode: Mutex::new(None),
             items: Mutex::new(HashMap::new()),
             specs,
+            reported_mcp_failures: Mutex::new(HashSet::new()),
         });
         self.sessions().insert(id, session.clone());
         let process: Arc<dyn Process> = session.clone();
@@ -433,7 +434,12 @@ struct Session {
     mode: Mutex<Option<String>>,
     items: Mutex<HashMap<String, Item>>,
     specs: Arc<SpecFiles>,
+    /// MCP server names whose startup failure has already been surfaced to the user.
+    reported_mcp_failures: Mutex<HashSet<String>>,
 }
+
+/// Must match `nv_acp::method::BRIDGE_NOTICE`.
+const BRIDGE_NOTICE: &str = "notvscode/notice";
 
 /// A Codex process's MCP spec files, removed (synchronously) once it stops or exits.
 struct SpecFiles(Mutex<Vec<McpSpecFile>>);
@@ -451,6 +457,20 @@ fn chunk(text: &str) -> ContentChunk {
 impl Session {
     fn update(&self, update: SessionUpdate) {
         notify(&self.acp, &self.id, update);
+    }
+
+    /// Surface an MCP server startup failure reported by Codex to the user (once per server).
+    fn report_mcp_failure(&self, server: &str, error: Option<&str>) {
+        if server.is_empty() || !lock(&self.reported_mcp_failures).insert(server.to_string()) {
+            return;
+        }
+        let message = match error.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(err) => format!("MCP server '{server}' failed to start: {err}"),
+            None => format!("MCP server '{server}' failed to start."),
+        };
+        tracing::warn!("{message}");
+        self.acp
+            .notify(BRIDGE_NOTICE, json!({ "message": message }));
     }
 
     fn say(&self, text: &str) {
@@ -666,6 +686,43 @@ impl Session {
                     usage["modelContextWindow"].as_u64(),
                 ) {
                     self.update(SessionUpdate::UsageUpdate(UsageUpdate::new(used, size)));
+                }
+            }
+            "mcpServer/startupStatus/updated" => {
+                let failed = p["status"].as_str() == Some("failed")
+                    || p["status"]["state"].as_str() == Some("failed");
+                if failed {
+                    let server = p["name"]
+                        .as_str()
+                        .or_else(|| p["server"].as_str())
+                        .unwrap_or("");
+                    let error = p["error"]
+                        .as_str()
+                        .or_else(|| p["status"]["error"].as_str());
+                    self.report_mcp_failure(server, error);
+                }
+            }
+            "codex/event/mcp_startup_update" => {
+                let msg = &p["msg"];
+                if msg["status"]["state"].as_str() == Some("failed") {
+                    let server = msg["server"]
+                        .as_str()
+                        .or_else(|| msg["name"].as_str())
+                        .unwrap_or("");
+                    let error = msg["status"]["error"].as_str();
+                    self.report_mcp_failure(server, error);
+                }
+            }
+            "codex/event/mcp_startup_complete" => {
+                if let Some(failed) = p["msg"]["failed"].as_array() {
+                    for entry in failed {
+                        let server = entry["name"]
+                            .as_str()
+                            .or_else(|| entry["server"].as_str())
+                            .unwrap_or("");
+                        let error = entry["error"].as_str();
+                        self.report_mcp_failure(server, error);
+                    }
                 }
             }
             "error" if !p["willRetry"].as_bool().unwrap_or(false) => {
