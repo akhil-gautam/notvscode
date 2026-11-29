@@ -224,3 +224,88 @@ fn codex_env_collision_and_reserved_keys_are_dropped_with_visible_notice(cx: &mu
         );
     }
 }
+
+#[gpui::test]
+fn codex_dropped_http_headers_reach_user_as_warning_notice(cx: &mut TestAppContext) {
+    use nv_agents::{AgentSpec, Detected, Protocol};
+    use std::collections::BTreeMap;
+
+    let rec = Recorder::default();
+    let mut script: Script = serde_json::from_value(json!({
+        "mcp_http": true,
+        "turns": [{"steps": [{"do": "text", "text": "ok"}]}]
+    }))
+    .unwrap();
+    script.record = Some(rec.clone());
+
+    let codex_agents = nv_agent_panel::Agents {
+        list: vec![Detected {
+            spec: AgentSpec {
+                id: "fake".into(),
+                name: "Codex".into(),
+                command: "nv-codex".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                protocol: Protocol::CodexAppServer,
+                builtin: true,
+            },
+            binary: Some(PathBuf::from("/usr/bin/true")),
+            version: Some("1.0.0".into()),
+        }],
+        path_var: String::new(),
+        warnings: Vec::new(),
+    };
+
+    let docs = Rc::new(McpDocs::default());
+    *docs.load.borrow_mut() = McpLoad {
+        servers: vec![McpDef::Http {
+            name: "remote".into(),
+            url: "https://example.test/mcp".into(),
+            headers: vec![("Authorization".into(), "Bearer secret-tok".into())],
+        }],
+        notices: vec![],
+        trust_required: false,
+    };
+
+    let mut h = setup_docs(
+        cx,
+        script,
+        Some(codex_agents),
+        None,
+        |d| d.to_path_buf(),
+        docs,
+    );
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let w_sink = warnings.clone();
+    let panel = h.panel.clone();
+    let _sub = h.cx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, event, _| {
+            if let AgentPanelEvent::Warning(text) = event {
+                w_sink.borrow_mut().push(text.clone());
+            }
+        })
+    });
+
+    h.type_text("go");
+    h.keys("enter");
+    h.until("reply", |p, _| !p.is_busy() && said(p) == "ok");
+
+    let expected = "MCP server 'remote' was sent to Codex without HTTP headers because Codex does not support MCP HTTP headers.";
+    let new_reqs = rec.get().new_sessions;
+    assert_eq!(new_reqs.len(), 1);
+    assert_eq!(
+        new_reqs[0]["mcpServers"][0]["headers"],
+        json!([]),
+        "dropped HTTP headers must not be sent to Codex"
+    );
+    let notices: Vec<String> = h.read(|p, _| p.notices().iter().map(|n| n.text.clone()).collect());
+    assert!(
+        notices.iter().any(|t| t == expected),
+        "expected dropped-headers panel notice, got: {notices:?}"
+    );
+    assert!(
+        warnings.borrow().iter().any(|t| t == expected),
+        "expected dropped-headers Warning event, got: {:?}",
+        warnings.borrow()
+    );
+}

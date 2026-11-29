@@ -246,7 +246,7 @@ fn codex_skips_sse_and_drops_headers_with_notices() {
     assert_eq!(
         mcp.notices,
         vec![
-            r#"Codex does not take MCP headers; sent "h" without them"#,
+            "MCP server 'h' was sent to Codex without HTTP headers because Codex does not support MCP HTTP headers.",
             r#"Codex does not support SSE MCP servers: skipped "s""#,
         ]
     );

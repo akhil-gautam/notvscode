@@ -118,11 +118,12 @@ pub fn load(
 }
 
 /// Filters [`McpDef`]s before sending them to a Codex session: removes reserved/agent env
-/// keys (`PATH`, `HOME`, `OPENAI_API_KEY`, `CODEX_*`, and `agent_env_keys`) and any env key
-/// set to different values by different servers, returning user-visible notices for each
-/// omitted key. Idempotent when called on already-filtered definitions.
-pub fn filter_codex_env(defs: &[McpDef], agent_env_keys: &[String]) -> (Vec<McpDef>, Vec<String>) {
-    let (conflicts, notices) = nv_adapters::mcp_args::plan_codex_env(
+/// keys (`PATH`, `HOME`, `OPENAI_API_KEY`, `CODEX_*`, and `agent_env_keys`), env keys set to
+/// different values by different servers, and HTTP headers (which Codex does not accept),
+/// returning user-visible notices for each omission. Idempotent when called on already-filtered
+/// definitions.
+pub fn filter_for_codex(defs: &[McpDef], agent_env_keys: &[String]) -> (Vec<McpDef>, Vec<String>) {
+    let (conflicts, mut notices) = nv_adapters::mcp_args::plan_codex_env(
         defs.iter().flat_map(|def| match def {
             McpDef::Stdio { name, env, .. } => env
                 .iter()
@@ -157,6 +158,16 @@ pub fn filter_codex_env(defs: &[McpDef], agent_env_keys: &[String]) -> (Vec<McpD
                     command,
                     args,
                     env,
+                }
+            }
+            McpDef::Http { name, url, headers } => {
+                if !headers.is_empty() {
+                    notices.push(nv_adapters::mcp_args::codex_dropped_headers_notice(&name));
+                }
+                McpDef::Http {
+                    name,
+                    url,
+                    headers: Vec::new(),
                 }
             }
             other => other,

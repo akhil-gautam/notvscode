@@ -313,6 +313,14 @@ pub fn plan_codex_env<'a>(
     (conflicts, notices)
 }
 
+/// User-visible warning (VS Code bundle style, cf. 1.143.0 nls 11504) when an HTTP MCP
+/// server's headers are dropped for Codex.
+pub fn codex_dropped_headers_notice(server_name: &str) -> String {
+    format!(
+        "MCP server '{server_name}' was sent to Codex without HTTP headers because Codex does not support MCP HTTP headers."
+    )
+}
+
 /// Build `-c` overrides and child environment variables for `codex app-server`.
 ///
 /// Safety (pre-audit T18-04):
@@ -392,10 +400,7 @@ pub fn codex_args_for_agent(servers: &[McpServer], agent_env_keys: &[String]) ->
                 out.args
                     .push(format!("mcp_servers.{key}.url={}", toml_string(&h.url)));
                 if !h.headers.is_empty() {
-                    out.notices.push(format!(
-                        "Codex does not take MCP headers; sent \"{}\" without them",
-                        h.name
-                    ));
+                    out.notices.push(codex_dropped_headers_notice(&h.name));
                 }
             }
             McpServer::Sse(s) => {

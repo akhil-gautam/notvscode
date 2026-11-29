@@ -152,3 +152,75 @@ fn user_servers_always_load_with_injected_path_and_workspace_overrides(cx: &mut 
         ]
     );
 }
+
+#[gpui::test]
+fn codex_dropped_http_headers_show_visible_workbench_notification(cx: &mut TestAppContext) {
+    use nv_agents::{AgentSpec, Detected, Protocol};
+    use nv_workspace::notifications::Severity;
+    use std::collections::BTreeMap;
+
+    let h = support::setup_chat(cx, |_| {
+        serde_json::from_value(json!({
+            "mcp_http": true,
+            "turns": [{"steps": [{"do": "text", "text": "ok"}]}]
+        }))
+        .unwrap()
+    });
+    let user_dir = tempfile::tempdir().unwrap();
+    let user_mcp = user_dir.path().join("mcp.json");
+    fs::write(
+        &user_mcp,
+        r#"{"servers":{"remote":{"type":"http","url":"https://example.test/mcp","headers":{"Authorization":"Bearer tok"}}}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| cx.set_global(McpUserConfigGlobal(Some(user_mcp))));
+
+    let codex_agents = nv_agent_panel::Agents {
+        list: vec![Detected {
+            spec: AgentSpec {
+                id: "fake".into(),
+                name: "Codex".into(),
+                command: "nv-codex".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                protocol: Protocol::CodexAppServer,
+                builtin: true,
+            },
+            binary: Some(std::path::PathBuf::from("/usr/bin/true")),
+            version: Some("1.0.0".into()),
+        }],
+        path_var: String::new(),
+        warnings: Vec::new(),
+    };
+    h.panel(cx)
+        .update(cx, |p, cx| p.set_agents(codex_agents, cx));
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes(h.any, "ctrl-cmd-i");
+    cx.simulate_input(h.any, "hi");
+    cx.simulate_keystrokes(h.any, "enter");
+    h.until(cx, "codex turn finishes", |p, _| !p.is_busy());
+    cx.run_until_parked();
+
+    let expected = "MCP server 'remote' was sent to Codex without HTTP headers because Codex does not support MCP HTTP headers.";
+    assert!(
+        h.bounds(cx, "notification-toast-0").is_some(),
+        "dropped Codex HTTP headers must show a visible notification toast"
+    );
+    let shown: Vec<(Severity, String)> = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .map(|n| (n.severity(), n.text().to_string()))
+                .collect()
+        })
+        .unwrap();
+    assert!(
+        shown
+            .iter()
+            .any(|(sev, text)| *sev == Severity::Warning && text == expected),
+        "expected visible warning notification, got: {shown:?}"
+    );
+}

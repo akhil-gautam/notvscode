@@ -1047,7 +1047,7 @@ impl AgentSession {
                     if !defs.is_empty() {
                         let defs = if self.is_codex {
                             let (filtered, codex_notices) =
-                                crate::mcp::filter_codex_env(&defs, &self.agent_env_keys);
+                                crate::mcp::filter_for_codex(&defs, &self.agent_env_keys);
                             for notice in codex_notices {
                                 self.notice(NoticeLevel::Warning, notice);
                             }
