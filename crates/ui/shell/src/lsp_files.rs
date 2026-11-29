@@ -140,15 +140,11 @@ impl Workbench {
     pub(crate) fn lsp_pull_logs(&mut self, cx: &mut Context<Self>) {
         let hub = self.output_hub();
         let Some(lsp) = &mut self.lsp else { return };
-        let names: Vec<String> = lsp
-            .hub
-            .servers()
-            .iter()
-            .map(|s| s.server.name().to_string())
-            .collect();
+        // Starting or initialized: a server that hangs in `initialize` is when its output
+        // matters most.
+        let names: Vec<String> = lsp.hub.running().into_iter().map(str::to_string).collect();
         let logs = lsp.hub.take_logs();
-        // A server runs: its log is polled until none does. A starting server's lines wait
-        // for its `initialized` event, which reaches here through `lsp_drain`.
+        // A server runs: its log is polled until none does.
         if !names.is_empty() && !lsp.log_polling {
             lsp.log_polling = true;
             let window = self.window;
@@ -205,7 +201,7 @@ impl Workbench {
         let Some(lsp) = &mut self.lsp else {
             return false;
         };
-        lsp.log_polling = !lsp.hub.servers().is_empty();
+        lsp.log_polling = !lsp.hub.running().is_empty();
         lsp.log_polling
     }
 

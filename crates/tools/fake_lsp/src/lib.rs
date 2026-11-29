@@ -48,7 +48,8 @@
 //!
 //! Options (command-line arguments): `--full-sync`, `--bare` (text sync only),
 //! `--no-diagnostics`, `--no-document-symbol-provider`, `--crash-on WORD` (exit with [`CRASH_EXIT_CODE`] once a document
-//! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start), `--format-whole`
+//! contains WORD), `--init-delay MS`, `--stderr TEXT` (printed at start), `--init-stderr TEXT` (printed
+//! 200 ms after `initialize` arrives, before its delay), `--format-whole`
 //! (formatting replaces the whole document), `--no-document-formatting` (range formatting
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
 //! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
@@ -115,6 +116,7 @@ pub struct Options {
     pub crash_on: Option<String>,
     pub init_delay_ms: u64,
     pub stderr: Option<String>,
+    pub init_stderr: Option<String>,
     pub format_whole: bool,
     pub no_document_formatting: bool,
     pub format_delay_ms: u64,
@@ -174,6 +176,7 @@ impl Options {
                     o.init_delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
                 "--stderr" => o.stderr = it.next().map(str::to_string),
+                "--init-stderr" => o.init_stderr = it.next().map(str::to_string),
                 "--format-whole" => o.format_whole = true,
                 "--no-document-formatting" => o.no_document_formatting = true,
                 "--scan-siblings" => o.scan_siblings = true,
@@ -262,6 +265,13 @@ pub fn serve(
             Ok(Some(m)) => m,
             Ok(None) | Err(_) => return 1,
         };
+        if let Some(text) = &options.init_stderr
+            && msg.get("method").and_then(Value::as_str) == Some("initialize")
+        {
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = writeln!(stderr, "{text}");
+            let _ = stderr.flush();
+        }
         match server.handle(msg) {
             Ok(Flow::Continue) => {}
             Ok(Flow::Exit(code)) => return code,
