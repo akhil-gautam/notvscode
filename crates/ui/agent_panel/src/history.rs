@@ -7,6 +7,10 @@ use gpui::{
 };
 use nv_threads::ThreadSummary;
 
+/// Deleting a chat whose agent runs in the background (ours).
+pub const STILL_RUNNING: &str =
+    "This chat is still running in the background. Open it and stop it before deleting it.";
+
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -99,15 +103,30 @@ impl AgentPanel {
         .detach();
     }
 
-    /// Continue a past chat: it becomes the panel's thread, with its last agent picked.
+    /// Continue a past chat: it becomes the panel's thread, with its last agent picked. A
+    /// chat running in the background comes forward as it is (one session per thread: two
+    /// writers would corrupt its log).
     pub fn open_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.thread().id == id {
+            self.page = crate::panel::Page::Chat;
+            cx.notify();
+            return;
+        }
+        if let Some(ix) = self.background.iter().position(|c| c.thread().id == id) {
+            self.swap_in(ix, cx);
+            return;
+        }
         let Some(store) = self.store().cloned() else {
             return;
         };
         match store.load(id) {
             Ok(thread) => {
                 let agent = thread.current_agent().map(|r| r.agent_id.clone());
-                self.show_thread(thread, cx);
+                if !self.show_thread(thread, cx) {
+                    // Too many chats run: the notice says so, and the list stays.
+                    return;
+                }
+                self.forget_finished(id);
                 if let Some(agent) = agent {
                     self.set_agent(&agent, cx);
                 }
@@ -121,19 +140,36 @@ impl AgentPanel {
         cx.notify();
     }
 
-    /// Delete a past chat; the open one starts over empty.
+    /// Delete a past chat; the open one starts over empty. A chat whose agent runs in the
+    /// background is not deleted (its session still writes the thread's log): the notice
+    /// says to stop it first (pre-audit T10-05).
     pub fn delete_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(store) = self.store().cloned() else {
             return;
         };
-        if let Err(e) = store.delete(id) {
-            tracing::warn!("delete thread {id}: {e}");
+        if let Some(ix) = self.background.iter().position(|c| c.thread().id == id) {
+            if self.background[ix].is_live() {
+                self.notices.push(crate::panel::PanelNotice {
+                    level: nv_threads::NoticeLevel::Error,
+                    text: STILL_RUNNING.to_string(),
+                });
+                cx.notify();
+                return;
+            }
+            // Finished, kept for its review: the user deletes it with its pending edits.
+            self.background.remove(ix);
         }
         if self.thread().id == id {
-            // The user is in the list: they stay there.
+            // Stopped before its file goes, so nothing writes the log afterwards. The user is
+            // in the list: they stay there.
             let page = self.page;
+            self.stop_current();
             self.clear_thread(cx);
             self.page = page;
+        }
+        self.forget_finished(id);
+        if let Err(e) = store.delete(id) {
+            tracing::warn!("delete thread {id}: {e}");
         }
         if let Some(list) = &mut self.history {
             list.retain(|t| t.id != id);
@@ -185,6 +221,7 @@ impl AgentPanel {
                 None => from_now(now.saturating_sub(t.updated_at)),
             };
             let current = t.id == self.thread().id;
+            let status = self.status_of(&t.id);
             list = list.child(
                 div()
                     .id(ElementId::NamedInteger("chat-history-row".into(), i as u64))
@@ -225,6 +262,23 @@ impl AgentPanel {
                                     .child(SharedString::from(detail)),
                             ),
                     )
+                    .when_some(status, |row, status| {
+                        // Right-aligned in the description color; Needs Input stands out in
+                        // the permission prompt's warning color (VS Code's `needs-input`).
+                        let color = if status == crate::chats::ChatStatus::NeedsInput {
+                            c.warning
+                        } else {
+                            c.description
+                        };
+                        row.child(
+                            div()
+                                .debug_selector(move || format!("chat-history-status-{i}"))
+                                .flex_none()
+                                .text_size(px(m::LABEL_FONT_SIZE))
+                                .text_color(color)
+                                .child(status.label()),
+                        )
+                    })
                     .child(
                         div()
                             .id(ElementId::NamedInteger(

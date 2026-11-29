@@ -1,9 +1,58 @@
 //! One [`Chat`] per session: the conversation, its input pump and ticker, and the message
 //! queued behind its running turn. The panel's input from a session is routed by [`ChatId`],
 //! so a session's late input never reaches another chat.
+use crate::panel::PanelNotice;
 use gpui::Task;
-use nv_agent_host::AgentSession;
+use nv_agent_host::{AgentSession, Status};
 use nv_threads::Thread;
+
+/// Live chats in one panel: the current chat plus three parked (ours; VS Code has no cap).
+pub const MAX_LIVE_CHATS: usize = 4;
+/// Finished background chats remembered for the history page's status (ours).
+pub const MAX_FINISHED_CHATS: usize = 32;
+/// The notice when a switch would park one chat too many (ours).
+pub const TOO_MANY_CHATS: &str = "Too many chats are running (4). Stop one to start another.";
+
+/// A chat's state as VS Code's agent sessions list names it (`agentSessionsViewer`, function
+/// `uCi`: status 3 needs input, 2 in progress, 0 failed, the rest completed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatStatus {
+    InProgress,
+    NeedsInput,
+    Completed,
+    Failed,
+}
+
+impl ChatStatus {
+    /// nls `agentSessionInProgress` / `agentSessionNeedsInput` / `agentSessionCompleted` /
+    /// `agentSessionFailed` (1.141: 11216, 11218, 11214, 11215).
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatStatus::InProgress => "In Progress",
+            ChatStatus::NeedsInput => "Needs Input",
+            ChatStatus::Completed => "Completed",
+            ChatStatus::Failed => "Failed",
+        }
+    }
+}
+
+/// A chat the history page shows a status for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatRow {
+    pub thread_id: String,
+    pub title: String,
+    pub status: ChatStatus,
+    pub foreground: bool,
+}
+
+/// A background chat that finished with nothing left to review: only its summary is kept
+/// (its thread is in the store), until it is opened (pre-audit T10-07).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Finished {
+    pub thread_id: String,
+    pub title: String,
+    pub status: ChatStatus,
+}
 
 /// A chat's identity in its panel: allocated by [`crate::AgentPanel`], never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -29,6 +78,16 @@ pub(crate) struct Chat {
     pub pump: Option<Task<()>>,
     pub ticker: Option<Task<()>>,
     pub queued: Option<Queued>,
+    /// The panel's notices while the chat is in the background (pre-audit T10-04).
+    pub notices: Vec<PanelNotice>,
+    /// A queued message the agent never took while the chat was in the background: back to
+    /// the input when the chat comes forward.
+    pub unsent: Option<String>,
+    /// Its background turn ended in an error, or the agent went away.
+    pub failed: bool,
+    /// The background turn is over but the chat is kept for its pending Keep / Undo (the agent
+    /// is shut down): how it ended.
+    pub outcome: Option<ChatStatus>,
 }
 
 impl Chat {
@@ -39,7 +98,55 @@ impl Chat {
             pump: None,
             ticker: None,
             queued: None,
+            notices: Vec::new(),
+            unsent: None,
+            failed: false,
+            outcome: None,
         }
+    }
+
+    /// The agent is running (not closed).
+    pub fn is_live(&self) -> bool {
+        self.session().is_some_and(|s| s.status() != Status::Closed)
+    }
+
+    /// Moving away from this chat parks it instead of stopping it: its agent is working, is
+    /// waiting on the user, or has a message to send next.
+    pub fn should_park(&self) -> bool {
+        self.session().is_some_and(|s| {
+            s.status() != Status::Closed
+                && (s.is_busy() || !s.permissions().is_empty() || self.queued.is_some())
+        })
+    }
+
+    /// The agent's edits wait for Keep or Undo.
+    pub fn has_pending_review(&self) -> bool {
+        self.session()
+            .is_some_and(|s| s.review().pending().next().is_some())
+    }
+
+    /// A background chat's status.
+    pub fn status(&self) -> ChatStatus {
+        if let Some(outcome) = self.outcome {
+            return outcome;
+        }
+        match self.session() {
+            Some(s) if !s.permissions().is_empty() => ChatStatus::NeedsInput,
+            Some(s) if s.is_busy() || self.queued.is_some() => ChatStatus::InProgress,
+            _ if self.failed => ChatStatus::Failed,
+            _ => ChatStatus::Completed,
+        }
+    }
+
+    /// The background turn is over: nothing runs, nothing is queued, the turn's diff is in.
+    pub fn is_done(&self) -> bool {
+        self.session().is_none_or(|s| {
+            s.status() == Status::Closed
+                || (!s.is_busy()
+                    && !s.turn_diff_pending()
+                    && s.permissions().is_empty()
+                    && self.queued.is_none())
+        })
     }
 
     pub fn session(&self) -> Option<&AgentSession> {

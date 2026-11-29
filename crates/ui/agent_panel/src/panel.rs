@@ -3,7 +3,10 @@
 //! run. The session's inputs are pumped on the UI thread; documents open in editors are
 //! reached through the shell's [`Documents`].
 use crate::{
-    chats::{Chat, ChatId, Conversation, Queued},
+    chats::{
+        Chat, ChatId, ChatRow, ChatStatus, Conversation, Finished, MAX_FINISHED_CHATS,
+        MAX_LIVE_CHATS, Queued, TOO_MANY_CHATS,
+    },
     colors::ChatColors,
     input::{ChatInput, ChatInputEvent, ChatInputStyle},
     launcher::{Agents, Detection, Launcher},
@@ -80,6 +83,12 @@ fn stop_all(cx: &mut App) {
             }
         });
     }
+}
+
+/// The quit path, for tests: every panel's chats are stopped as on cmd+q.
+#[doc(hidden)]
+pub fn stop_all_for_test(cx: &mut App) {
+    stop_all(cx);
 }
 
 /// How often a running turn re-renders on its own (terminal output streams in without
@@ -202,8 +211,11 @@ pub struct AgentPanel {
     workspace: Option<Vec<PathBuf>>,
     /// The chat the panel shows.
     pub(crate) current: Chat,
-    /// Live chats the user moved away from while they ran (none until concurrent chats).
+    /// Chats the user moved away from while they ran, in park order; and finished ones kept
+    /// for their pending Keep / Undo (their agents shut down).
     pub(crate) background: Vec<Chat>,
+    /// Background chats that finished with nothing to review, newest last (capped).
+    finished: Vec<Finished>,
     /// The last [`ChatId`] handed out.
     next_chat: u64,
     pub(crate) notices: Vec<PanelNotice>,
@@ -313,6 +325,7 @@ impl AgentPanel {
             cwd,
             current: Chat::idle(ChatId(1), thread),
             background: Vec::new(),
+            finished: Vec::new(),
             next_chat: 1,
             notices: Vec::new(),
             worktrees: false,
@@ -428,7 +441,10 @@ impl AgentPanel {
             self.worktrees_checked = false;
             self.isolate = false;
             self.preparing = None;
+            // Every chat, not only the one shown: no agent keeps working in a window that
+            // lost Workspace Trust (pre-audit T10-05).
             self.stop_session();
+            self.stop_background(cx);
         }
         cx.notify();
     }
@@ -448,6 +464,9 @@ impl AgentPanel {
         if self.detects_worktrees {
             self.detect_worktrees(cx);
         }
+        // Every chat stops: none keeps editing the folder the window left (T10-05).
+        self.stop_session();
+        self.stop_background(cx);
         self.clear_thread(cx);
     }
 
@@ -571,6 +590,70 @@ impl AgentPanel {
     /// A turn is running (from the user's message until the agent ends it).
     pub fn is_busy(&self) -> bool {
         self.preparing.is_some() || self.session().is_some_and(|s| s.is_busy())
+    }
+
+    /// The current chat or a background one is running a turn (a folder change asks first).
+    pub fn any_busy(&self) -> bool {
+        self.is_busy()
+            || self
+                .background
+                .iter()
+                .any(|c| c.is_live() && c.session().is_some_and(|s| s.is_busy()))
+    }
+
+    /// Chats kept in the background (parked, or finished with edits to review).
+    pub fn background_chats(&self) -> usize {
+        self.background.len()
+    }
+
+    /// Parsed markdown blocks cached for the transcript (tests: a swap clears them).
+    #[doc(hidden)]
+    pub fn markdown_cache_len(&self) -> usize {
+        self.markdown_cache.borrow().len()
+    }
+
+    /// Sessions whose agent is still running, in every chat.
+    #[doc(hidden)]
+    pub fn live_sessions(&self) -> usize {
+        std::iter::once(&self.current)
+            .chain(&self.background)
+            .filter(|c| c.is_live())
+            .count()
+    }
+
+    /// The foreground chat if it is live, then the background chats in park order, then the
+    /// finished ones (until opened).
+    pub fn chat_rows(&self) -> Vec<ChatRow> {
+        let row = |c: &Chat, status, foreground| ChatRow {
+            thread_id: c.thread().id.clone(),
+            title: c.thread().title.clone(),
+            status,
+            foreground,
+        };
+        let mut rows = Vec::new();
+        if self.current.is_live() {
+            let status = match self.current.session() {
+                Some(s) if !s.permissions().is_empty() => ChatStatus::NeedsInput,
+                Some(s) if s.is_busy() => ChatStatus::InProgress,
+                _ => ChatStatus::Completed,
+            };
+            rows.push(row(&self.current, status, true));
+        }
+        rows.extend(self.background.iter().map(|c| row(c, c.status(), false)));
+        rows.extend(self.finished.iter().rev().map(|f| ChatRow {
+            thread_id: f.thread_id.clone(),
+            title: f.title.clone(),
+            status: f.status,
+            foreground: false,
+        }));
+        rows
+    }
+
+    pub fn status_of(&self, thread_id: &str) -> Option<ChatStatus> {
+        self.chat_rows()
+            .into_iter()
+            .find(|r| r.thread_id == thread_id)
+            .map(|r| r.status)
     }
 
     /// The message waiting for its chat's worktree (sent once it is made).
@@ -718,21 +801,139 @@ impl AgentPanel {
         // A message still waiting for its worktree (and anything queued behind it) comes back
         // to the input rather than being dropped with the chat.
         let waiting = self.preparing.is_some();
-        self.clear_thread(cx);
-        if !waiting {
+        if self.clear_thread(cx) && !waiting {
             self.input.update(cx, |i, cx| i.clear(cx));
         }
         window.focus(&self.input.focus_handle(cx), cx);
     }
 
     /// Start over with an empty thread (the agent stays picked).
-    pub(crate) fn clear_thread(&mut self, cx: &mut Context<Self>) {
-        self.show_thread(Thread::new(self.cwd.clone(), now_ms()), cx);
+    pub(crate) fn clear_thread(&mut self, cx: &mut Context<Self>) -> bool {
+        self.show_thread(Thread::new(self.cwd.clone(), now_ms()), cx)
     }
 
-    /// Make `thread` the conversation, stopping the agent on the current one.
-    pub(crate) fn show_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
-        self.stop_session();
+    /// Move away from the current chat: park it when its agent is working (or waits on the
+    /// user, or has a message queued), else stop it. False, with a notice, when parking it
+    /// would run more than [`MAX_LIVE_CHATS`] chats: nothing changes then.
+    fn park_or_stop(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.current.should_park() {
+            self.stop_session();
+            return true;
+        }
+        if self.background.len() + 1 >= MAX_LIVE_CHATS {
+            if !self.notices.iter().any(|n| n.text == TOO_MANY_CHATS) {
+                self.notices.push(PanelNotice {
+                    level: NoticeLevel::Error,
+                    text: TOO_MANY_CHATS.to_string(),
+                });
+            }
+            cx.notify();
+            return false;
+        }
+        let placeholder = Chat::idle(
+            self.next_chat_id(),
+            Thread::with_id(String::new(), PathBuf::new(), 0),
+        );
+        let mut chat = std::mem::replace(&mut self.current, placeholder);
+        // A background chat does not re-render the panel on its own (T10-06).
+        chat.ticker = None;
+        chat.notices = std::mem::take(&mut self.notices);
+        chat.failed = false;
+        self.background.push(chat);
+        true
+    }
+
+    /// Stop every background chat: the agents exit; a chat with edits left to review stays
+    /// (its review is never dropped silently), the rest are remembered as finished.
+    fn stop_background(&mut self, cx: &mut Context<Self>) {
+        for ix in (0..self.background.len()).rev() {
+            if self.background[ix].is_live() {
+                self.finish_background(ix, cx);
+            }
+        }
+    }
+
+    /// Background chat `ix` is over: shut its agent down and keep only what is needed: the
+    /// whole chat while its edits wait for Keep / Undo, else a summary (pre-audit T10-07).
+    fn finish_background(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let mut chat = self.background.remove(ix);
+        let status = if chat.failed {
+            ChatStatus::Failed
+        } else {
+            ChatStatus::Completed
+        };
+        if chat.has_pending_review() {
+            if let Some(s) = chat.session_mut() {
+                s.shutdown();
+            }
+            chat.outcome = Some(status);
+            self.background.insert(ix, chat);
+        } else {
+            let thread = chat.thread();
+            let summary = Finished {
+                thread_id: thread.id.clone(),
+                title: thread.title.clone(),
+                status,
+            };
+            chat.stop();
+            self.finished.retain(|f| f.thread_id != summary.thread_id);
+            self.finished.push(summary);
+            if self.finished.len() > MAX_FINISHED_CHATS {
+                self.finished.remove(0);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Bring background chat `ix` to the foreground: the current chat is parked or stopped
+    /// in its place.
+    pub(crate) fn swap_in(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let chat = self.background.remove(ix);
+        // One left the background, so parking the current chat cannot exceed the cap.
+        if !self.park_or_stop(cx) {
+            self.background.insert(ix, chat);
+            return;
+        }
+        self.unprepare(cx);
+        let mut chat = chat;
+        self.notices = std::mem::take(&mut chat.notices);
+        let unsent = chat.unsent.take();
+        if chat.is_live() {
+            chat.ticker = Some(self.ticker(cx));
+        }
+        if let Some(agent) = chat.session().map(|s| s.agent().id.clone()) {
+            self.agent_id = Some(agent);
+            self.update_placeholder(cx);
+        }
+        self.current = chat;
+        self.reset_view();
+        if let Some(text) = unsent {
+            self.unqueue(text, cx);
+        }
+        self.scroll.scroll_to_bottom();
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// The per-chat view state goes with the chat it was for (pre-audit T10-04): parsed
+    /// markdown is keyed by entry and block, so another chat's would be shown.
+    fn reset_view(&mut self) {
+        self.stopped_preparation = None;
+        self.worktree_warning = None;
+        self.expanded.clear();
+        self.markdown_cache.borrow_mut().clear();
+        self.hunks_open.clear();
+        self.plan_expanded = false;
+        self.menu = None;
+        self.page = Page::Chat;
+    }
+
+    /// Make `thread` the conversation, parking or stopping the current chat. False (with a
+    /// notice) when too many chats run to park it.
+    pub(crate) fn show_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) -> bool {
+        if !self.park_or_stop(cx) {
+            return false;
+        }
         // A new chat's worktree being made is for the chat this replaces; its message stays
         // in the input.
         self.unprepare(cx);
@@ -748,14 +949,11 @@ impl AgentPanel {
         }
         let id = self.next_chat_id();
         self.current = Chat::idle(id, thread);
-        self.expanded.clear();
-        self.markdown_cache.borrow_mut().clear();
-        self.hunks_open.clear();
-        self.menu = None;
+        self.reset_view();
         self.notices.clear();
-        self.page = Page::Chat;
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
+        true
     }
 
     /// Answer the oldest permission prompt (`workbench.action.chat.acceptTool`, `skipTool`,
@@ -857,6 +1055,14 @@ impl AgentPanel {
     /// Turn a closed session back into its thread, dropping the pump.
     fn stop_session(&mut self) {
         self.current.stop();
+    }
+
+    pub(crate) fn stop_current(&mut self) {
+        self.stop_session();
+    }
+
+    pub(crate) fn forget_finished(&mut self, thread_id: &str) {
+        self.finished.retain(|f| f.thread_id != thread_id);
     }
 
     /// Start the picked agent on the thread unless one is running. False (with a notice) if
@@ -1069,6 +1275,9 @@ impl AgentPanel {
 
     /// Session input for chat `id`; an unknown chat (stopped, replaced) drops it.
     fn handle_input(&mut self, id: ChatId, input: Input, cx: &mut Context<Self>) {
+        if id != self.current.id {
+            return self.handle_background_input(id, input, cx);
+        }
         let docs = self.docs.clone();
         let follow = self.at_bottom();
         let Some(chat) = self.chat_mut(id) else {
@@ -1109,6 +1318,56 @@ impl AgentPanel {
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
+    }
+
+    /// Input for a background chat: it goes to that chat's session only. Nothing of the
+    /// foreground chat (its scroll, queue, focus) changes, and the panel re-renders only when
+    /// the chat's status does (pre-audit T10-06).
+    fn handle_background_input(&mut self, id: ChatId, input: Input, cx: &mut Context<Self>) {
+        let docs = self.docs.clone();
+        let Some(ix) = self.background.iter().position(|c| c.id == id) else {
+            return;
+        };
+        let chat = &mut self.background[ix];
+        let before = chat.status();
+        let Some(session) = chat.session_mut() else {
+            return;
+        };
+        let events = {
+            let mut delegate = delegate(&*docs, cx);
+            session.handle(input, &mut delegate)
+        };
+        for event in events {
+            let chat = &mut self.background[ix];
+            match event {
+                HostEvent::FilesChanged(paths) => docs.reload(&paths, cx),
+                HostEvent::TurnEnded(stop) => {
+                    if matches!(stop, nv_threads::Stop::Error { .. }) {
+                        chat.failed = true;
+                    }
+                    if let Some(q) = chat.queued.take() {
+                        let sent = chat
+                            .session_mut()
+                            .is_some_and(|s| s.prompt(&q.text).is_ok());
+                        if !sent {
+                            chat.unsent = Some(q.text);
+                        }
+                    }
+                }
+                HostEvent::Closed => {
+                    chat.failed = true;
+                    if let Some(q) = chat.queued.take() {
+                        chat.unsent = Some(q.text);
+                    }
+                }
+                HostEvent::PermissionRequested { .. } => {}
+            }
+        }
+        if self.background[ix].is_done() && self.background[ix].outcome.is_none() {
+            self.finish_background(ix, cx);
+        } else if self.background[ix].status() != before {
+            cx.notify();
+        }
     }
 
     // ---- context keys ---------------------------------------------------------------------

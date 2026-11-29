@@ -85,3 +85,424 @@ fn a_stale_pump_does_not_touch_the_new_chat(cx: &mut TestAppContext) {
         "A leaked into B: {texts:?}"
     );
 }
+
+// ---- concurrent chats (Task 10) ---------------------------------------------------------
+
+use nv_agent_panel::{AgentPanel, ChatStatus, MAX_LIVE_CHATS, TOO_MANY_CHATS};
+use nv_fake_agent::{Script, Turn};
+use nv_threads::ThreadStore;
+
+/// One fake agent whose turns are picked by a word of the prompt.
+fn turns(list: &[(&str, serde_json::Value)]) -> Script {
+    Script {
+        turns: list
+            .iter()
+            .map(|(when, steps)| Turn {
+                when: Some((*when).into()),
+                steps: serde_json::from_value(steps.clone()).expect("steps"),
+            })
+            .collect(),
+        ..Script::default()
+    }
+}
+
+fn slow(text: &str) -> serde_json::Value {
+    json!([{"do": "sleep", "ms": 600}, {"do": "text", "text": text}])
+}
+
+fn asking() -> serde_json::Value {
+    json!([
+        {"do": "tool", "id": "t1", "title": "Run `ls`", "kind": "execute"},
+        {"do": "permission", "tool": "t1", "title": "Run `ls`"},
+        {"do": "text", "text": "asked"}
+    ])
+}
+
+fn with_store(cx: &mut TestAppContext, script: Script) -> Harness {
+    let store = tempfile::tempdir().unwrap();
+    let path = store.keep();
+    setup_with(cx, script, Some(agents()), Some(ThreadStore::new(path)))
+}
+
+fn thread_id(h: &mut Harness) -> String {
+    h.read(|p, _| p.thread().id.clone())
+}
+
+fn open(h: &mut Harness, id: &str) {
+    let id = id.to_string();
+    h.panel.update(&mut h.cx, |p, cx| p.open_thread(&id, cx));
+    h.cx.run_until_parked();
+}
+
+/// Send in a new chat whose turn keeps running; returns its thread id.
+fn start_busy(h: &mut Harness, prompt: &str) -> String {
+    send(h, prompt);
+    h.until("the turn runs", |p, _| p.is_busy());
+    thread_id(h)
+}
+
+#[gpui::test]
+fn status_labels_are_the_bundle_strings(_: &mut TestAppContext) {
+    assert_eq!(ChatStatus::InProgress.label(), "In Progress");
+    assert_eq!(ChatStatus::NeedsInput.label(), "Needs Input");
+    assert_eq!(ChatStatus::Completed.label(), "Completed");
+    assert_eq!(ChatStatus::Failed.label(), "Failed");
+}
+
+#[gpui::test]
+fn a_busy_chat_is_parked_by_new_chat(cx: &mut TestAppContext) {
+    let mut h = setup(cx, turns(&[("alpha", slow("A done"))]));
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    let (bg, fg, status) =
+        h.read(|p, _| (p.background_chats(), p.thread().id.clone(), p.status_of(&a)));
+    assert_eq!(bg, 1, "A was not parked");
+    assert_ne!(fg, a, "A is still in the foreground");
+    assert_eq!(status, Some(ChatStatus::InProgress));
+    assert_eq!(
+        h.launcher.started.borrow().len(),
+        1,
+        "A's session was restarted"
+    );
+    assert!(!h.read(|p, _| p.is_busy()), "the new chat is not busy");
+    assert!(h.read(|p, _| p.any_busy()), "A is busy in the background");
+}
+
+#[gpui::test]
+fn background_events_stay_in_their_chat(cx: &mut TestAppContext) {
+    let mut h = with_store(
+        cx,
+        turns(&[
+            ("alpha", slow("A done")),
+            ("beta", json!([{"do": "text", "text": "B done"}])),
+        ]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    send(&mut h, "beta");
+    let b = thread_id(&mut h);
+    h.until("A and B settle", |p, _| {
+        !p.is_busy() && p.background_chats() == 0 && said(p) == "B done"
+    });
+    let b_text = h.read(|p, _| format!("{:?}", p.thread().entries));
+    assert!(!b_text.contains("A done"), "A's answer reached B: {b_text}");
+    open(&mut h, &a);
+    assert_eq!(h.read(|p, _| p.thread().id.clone()), a);
+    assert_eq!(h.read(|p, _| said(p)), "A done");
+    let a_text = h.read(|p, _| format!("{:?}", p.thread().entries));
+    assert!(!a_text.contains("B done"), "B's answer reached A: {a_text}");
+    let store = h.read(|p, _| p.store().cloned()).unwrap();
+    let saved_a = format!("{:?}", store.load(&a).unwrap().entries);
+    let saved_b = format!("{:?}", store.load(&b).unwrap().entries);
+    assert!(
+        saved_a.contains("A done") && !saved_a.contains("B done"),
+        "{saved_a}"
+    );
+    assert!(
+        saved_b.contains("B done") && !saved_b.contains("A done"),
+        "{saved_b}"
+    );
+}
+
+#[gpui::test]
+fn background_permission_marks_needs_input(cx: &mut TestAppContext) {
+    let mut h = setup(cx, turns(&[("alpha", asking())]));
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    h.until("A asks", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::NeedsInput)
+    });
+    let (busy, asks) = h.read(|p, _| {
+        (
+            p.is_busy(),
+            p.session().is_some_and(|s| !s.permissions().is_empty()),
+        )
+    });
+    assert!(!busy, "the foreground chat is busy");
+    assert!(!asks, "A's prompt is shown in B");
+    assert!(h.context().is_true("inChatInput"), "the input lost focus");
+    assert!(
+        h.bounds("chat-confirmation").is_none(),
+        "A's confirmation is shown in B"
+    );
+    // Answering happens in the foreground.
+    open(&mut h, &a);
+    assert!(
+        h.bounds("chat-confirmation").is_some(),
+        "A's confirmation is not shown"
+    );
+    h.click("chat-allow");
+    h.until("A ends", |p, _| !p.is_busy());
+    assert_eq!(h.read(|p, _| said(p)), "asked");
+}
+
+#[gpui::test]
+fn a_finished_background_chat_completes_and_stops(cx: &mut TestAppContext) {
+    let mut h = setup(cx, turns(&[("alpha", slow("A done"))]));
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    h.until("A finishes", |p, _| p.background_chats() == 0);
+    assert_eq!(h.read(|p, _| p.status_of(&a)), Some(ChatStatus::Completed));
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0, "A's agent still runs");
+}
+
+#[gpui::test]
+fn a_crashed_background_chat_fails(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        turns(&[(
+            "alpha",
+            json!([{"do": "sleep", "ms": 400}, {"do": "crash", "code": 1}]),
+        )]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    h.until("A fails", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::Failed)
+    });
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0);
+}
+
+#[gpui::test]
+fn opening_a_running_thread_foregrounds_it_without_a_second_session(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        turns(&[
+            ("alpha", asking()),
+            ("beta", json!([{"do": "text", "text": "B done"}])),
+        ]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    send(&mut h, "beta");
+    h.until("B ends", |p, _| !p.is_busy() && said(p) == "B done");
+    open(&mut h, &a);
+    assert_eq!(thread_id(&mut h), a);
+    assert_eq!(
+        h.launcher.started.borrow().len(),
+        2,
+        "a second session on A"
+    );
+    assert_eq!(
+        h.read(|p, _| p.background_chats()),
+        0,
+        "the idle B was parked"
+    );
+    assert!(h.read(|p, _| p.session().is_some_and(|s| !s.permissions().is_empty())));
+    // Opening it again does nothing.
+    open(&mut h, &a);
+    assert_eq!(h.launcher.started.borrow().len(), 2);
+}
+
+#[gpui::test]
+fn an_idle_live_chat_is_stopped_not_parked(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        turns(&[("alpha", json!([{"do": "text", "text": "A done"}]))]),
+    );
+    send(&mut h, "alpha");
+    h.until("A ends", |p, _| !p.is_busy() && said(p) == "A done");
+    new_chat(&mut h);
+    assert_eq!(h.read(|p, _| p.background_chats()), 0);
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0);
+}
+
+#[gpui::test]
+fn at_the_cap_switching_is_refused_with_a_notice(cx: &mut TestAppContext) {
+    let mut h = setup(cx, turns(&[("ask", asking())]));
+    for _ in 0..MAX_LIVE_CHATS - 1 {
+        start_busy(&mut h, "ask");
+        new_chat(&mut h);
+    }
+    assert_eq!(h.read(|p, _| p.background_chats()), MAX_LIVE_CHATS - 1);
+    let fourth = start_busy(&mut h, "ask");
+    h.focus_input();
+    h.type_text("draft");
+    new_chat(&mut h);
+    assert_eq!(thread_id(&mut h), fourth, "the fourth chat was replaced");
+    assert_eq!(h.read(|p, _| p.background_chats()), MAX_LIVE_CHATS - 1);
+    assert_eq!(
+        h.read(|p, _| p.notices().last().map(|n| n.text.clone())),
+        Some(TOO_MANY_CHATS.to_string())
+    );
+    assert_eq!(
+        h.input_text(),
+        "draft",
+        "the refused switch cleared the input"
+    );
+}
+
+#[gpui::test]
+fn quit_stops_every_live_session(cx: &mut TestAppContext) {
+    let mut h = setup(cx, turns(&[("ask", asking())]));
+    start_busy(&mut h, "ask");
+    new_chat(&mut h);
+    start_busy(&mut h, "ask");
+    new_chat(&mut h);
+    start_busy(&mut h, "ask");
+    assert_eq!(h.read(|p, _| p.live_sessions()), 3);
+    h.cx.update(|_, cx| nv_agent_panel::stop_all_for_test(cx));
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|p, _| p.live_sessions()),
+        0,
+        "an agent survived quit"
+    );
+}
+
+#[gpui::test]
+fn history_rows_show_status_labels(cx: &mut TestAppContext) {
+    let mut h = with_store(cx, turns(&[("alpha", asking())]));
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    h.until("A asks", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::NeedsInput)
+    });
+    h.panel.update(&mut h.cx, |p, cx| p.show_history(cx));
+    h.until("the list loads", |p, _| {
+        p.history().is_some_and(|l| !l.is_empty())
+    });
+    let row = h
+        .read(|p, _| p.history().unwrap().iter().position(|t| t.id == a))
+        .unwrap();
+    let rows = h.read(|p, _| p.chat_rows());
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].status, ChatStatus::NeedsInput);
+    assert!(!rows[0].foreground);
+    let selector: &'static str = Box::leak(format!("chat-history-status-{row}").into_boxed_str());
+    assert!(h.bounds(selector).is_some(), "no status label on A's row");
+    // A is answered in the foreground and completes: then its row has no label once opened.
+    open(&mut h, &a);
+    h.click("chat-allow");
+    h.until("A ends", |p, _| !p.is_busy());
+    new_chat(&mut h);
+    assert_eq!(
+        h.read(|p, _| p.status_of(&a)),
+        None,
+        "an idle chat has a status"
+    );
+}
+
+#[gpui::test]
+fn trust_loss_and_a_folder_change_stop_every_chat(cx: &mut TestAppContext) {
+    let mut h = setup(cx, turns(&[("ask", asking())]));
+    start_busy(&mut h, "ask");
+    new_chat(&mut h);
+    start_busy(&mut h, "ask");
+    assert_eq!(h.read(|p, _| p.live_sessions()), 2);
+    h.panel.update(&mut h.cx, |p, cx| p.set_trusted(false, cx));
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0, "a chat runs untrusted");
+    assert!(!h.read(|p, _| p.any_busy()));
+
+    h.panel.update(&mut h.cx, |p, cx| p.set_trusted(true, cx));
+    start_busy(&mut h, "ask");
+    new_chat(&mut h);
+    start_busy(&mut h, "ask");
+    assert_eq!(h.read(|p, _| p.live_sessions()), 2);
+    let other = h.dir.path().canonicalize().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    h.panel.update(&mut h.cx, |p, cx| p.set_cwd(other, cx));
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|p, _| p.live_sessions()),
+        0,
+        "a chat runs in the old folder"
+    );
+}
+
+#[gpui::test]
+fn deleting_a_running_background_chat_is_refused(cx: &mut TestAppContext) {
+    let mut h = with_store(cx, turns(&[("alpha", asking())]));
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    let id = a.clone();
+    h.panel.update(&mut h.cx, |p, cx| p.delete_thread(&id, cx));
+    assert_eq!(
+        h.read(|p, _| p.background_chats()),
+        1,
+        "the running chat went"
+    );
+    assert_eq!(
+        h.read(|p, _| p.notices().last().map(|n| n.text.clone())),
+        Some(nv_agent_panel::history::STILL_RUNNING.to_string())
+    );
+    let store = h.read(|p, _| p.store().cloned()).unwrap();
+    assert!(
+        store.load(&a).is_ok(),
+        "the running chat's file was deleted"
+    );
+}
+
+#[gpui::test]
+fn a_finished_chat_with_edits_to_review_is_kept(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    // In the panel's workspace, where the agent may write.
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[(
+            "alpha",
+            json!([
+                {"do": "sleep", "ms": 300},
+                {"do": "write", "path": file, "content": "ONE\n"},
+                {"do": "text", "text": "edited"}
+            ]),
+        )]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    h.until("A finishes", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::Completed)
+    });
+    assert_eq!(
+        h.read(|p, _| p.background_chats()),
+        1,
+        "A's review was dropped"
+    );
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0, "A's agent still runs");
+    open(&mut h, &a);
+    let pending = h.read(|p, _| {
+        p.session()
+            .map(|s| s.review().pending().count())
+            .unwrap_or(0)
+    });
+    assert_eq!(pending, 1, "A's edit is not reviewable");
+}
+
+#[gpui::test]
+fn swapping_chats_clears_the_render_caches(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        turns(&[
+            (
+                "alpha",
+                json!([{"do": "text", "text": "**A**"}, {"do": "sleep", "ms": 1500}]),
+            ),
+            ("beta", json!([{"do": "text", "text": "**B**"}])),
+        ]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    send(&mut h, "beta");
+    h.until("B ends", |p, _| !p.is_busy() && said(p).contains("B"));
+    // B's transcript was rendered: its markdown is cached.
+    h.bounds("chat-list");
+    assert!(
+        h.read(|p, _| p.markdown_cache_len()) > 0,
+        "nothing was cached"
+    );
+    assert_eq!(h.read(|p, _| p.background_chats()), 1, "A is not parked");
+    // Read before the next render parses A's own markdown.
+    let id = a.clone();
+    let left = h.panel.update(&mut h.cx, |p, cx| {
+        p.open_thread(&id, cx);
+        p.markdown_cache_len()
+    });
+    assert_eq!(left, 0, "B's markdown is kept for A");
+    assert_eq!(thread_id(&mut h), a);
+}
+
+#[allow(dead_code)]
+fn _uses(_: &AgentPanel) {}

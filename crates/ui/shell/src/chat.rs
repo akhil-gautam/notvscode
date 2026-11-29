@@ -111,15 +111,16 @@ pub fn agent_cwd(folder: Option<&Path>, cx: &App) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Opening or closing a folder stops a running chat request (the chat starts over there): ask
-/// first, as VS Code does before changing the workspace while a session is in progress.
+/// Opening or closing a folder stops every running chat request, the background chats' too
+/// (the chat starts over there): ask first, as VS Code does before changing the workspace
+/// while a session is in progress.
 pub(crate) fn confirm_workspace_change(
     wb: &mut Workbench,
     window: &mut Window,
     cx: &mut Context<Workbench>,
     change: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
 ) {
-    if !wb.agent_panel.read(cx).is_busy() {
+    if !wb.agent_panel.read(cx).any_busy() {
         return change(wb, window, cx);
     }
     // VS Code's `confirm` for it: a question with its default Yes / Cancel.

@@ -17,9 +17,11 @@ mod review;
 pub mod todo;
 mod view;
 
-pub use chats::ChatId;
+pub use chats::{ChatId, ChatRow, ChatStatus, MAX_LIVE_CHATS, TOO_MANY_CHATS};
 pub use colors::ChatColors;
 pub use input::{ChatInput, ChatInputEvent, ChatInputStyle};
 pub use launcher::{Agents, Detection, Launcher, ProcessLauncher};
 pub use links::{is_web_link, open_web_link};
-pub use panel::{AgentPanel, AgentPanelEvent, Documents, NoEditors, Page, PanelNotice};
+pub use panel::{
+    AgentPanel, AgentPanelEvent, Documents, NoEditors, Page, PanelNotice, stop_all_for_test,
+};
