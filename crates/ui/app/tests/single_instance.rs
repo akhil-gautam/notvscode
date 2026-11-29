@@ -118,22 +118,6 @@ fn binary(home: &std::path::Path, args: &[&str]) -> Command {
     c
 }
 
-/// Runs a launch that must end by itself, with a deadline.
-fn finish(mut child: std::process::Child, limit: Duration) -> std::process::ExitStatus {
-    let started = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        if started.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the launch did not end within {limit:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 /// R1 (1), T5-08: help, version and a goto format error print and exit before the instance
 /// claim, the log and the crash hook: nothing is created under HOME.
 #[test]
@@ -256,15 +240,42 @@ fn wait_returns_when_the_instance_deletes_the_marker() {
         "--wait returned before the files closed"
     );
     std::fs::remove_file(&marker).unwrap();
-    let status = finish(guard.take_waiting(), Duration::from_secs(30));
+    let status = guard.finish(Duration::from_secs(30));
     assert!(status.success(), "{status}");
 }
 
-/// M-7: drop guard that kills and reaps the `--wait` process and any recorded child pid on
-/// failure/unwind, so a failing test never leaves an orphaned app process behind.
+/// Returns the parent pid of `pid` on macOS, or `None` if `pid` does not exist.
+#[cfg(target_os = "macos")]
+fn parent_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is valid for `size` bytes; `proc_pidinfo` fills `proc_bsdinfo` and returns
+    // the byte count written (or <= 0 if the pid does not exist).
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    if n == size {
+        Some(info.pbi_ppid as libc::pid_t)
+    } else {
+        None
+    }
+}
+
+/// M-7 / I-1: drop guard that stops the `--wait` process on failure/unwind, proves the recorded
+/// child pid is still its child (`ppid == waiting_pid`) before sending `SIGKILL` to it (launchd
+/// adopts and reaps the grandchild once `waiting` exits), then kills and reaps `waiting`. On
+/// the success path [`Self::finish`] disarms the guard and removes the pid file so `Drop` never
+/// signals a reaped pid.
 struct WaitChildGuard {
     waiting: Option<std::process::Child>,
     child_pid_file: std::path::PathBuf,
+    disarmed: bool,
 }
 
 impl WaitChildGuard {
@@ -272,6 +283,7 @@ impl WaitChildGuard {
         Self {
             waiting: Some(waiting),
             child_pid_file,
+            disarmed: false,
         }
     }
 
@@ -279,58 +291,169 @@ impl WaitChildGuard {
         self.waiting.as_mut().expect("waiting child already taken")
     }
 
-    fn take_waiting(&mut self) -> std::process::Child {
-        self.waiting.take().expect("waiting child already taken")
+    /// Waits for `waiting` to exit within `limit`, then disarms the guard and removes the pid
+    /// file. If `limit` expires, panics while still armed so `Drop` cleans up both processes.
+    fn finish(&mut self, limit: Duration) -> std::process::ExitStatus {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.waiting_mut().try_wait().unwrap() {
+                self.waiting = None;
+                self.disarmed = true;
+                let _ = std::fs::remove_file(&self.child_pid_file);
+                return status;
+            }
+            if started.elapsed() > limit {
+                panic!("the launch did not end within {limit:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
 impl Drop for WaitChildGuard {
     fn drop(&mut self) {
-        if let Some(mut waiting) = self.waiting.take() {
-            let _ = waiting.kill();
-            let _ = waiting.wait();
+        if self.disarmed {
+            return;
         }
-        if let Ok(text) = std::fs::read_to_string(&self.child_pid_file)
-            && let Ok(pid) = text.trim().parse::<libc::pid_t>()
-            && pid > 0
-        {
-            // SAFETY: `pid` is the exact child pid spawned by this test's `--wait` process.
+        let Some(mut waiting) = self.waiting.take() else {
+            return;
+        };
+        let waiting_pid = waiting.id() as libc::pid_t;
+        if waiting_pid > 0 {
+            // Stop `waiting` before reading the pid file so it cannot reap its child and free
+            // the pid for reuse between the ppid check and SIGKILL.
+            // SAFETY: `waiting_pid` is the unreaped child process owned by this guard.
             unsafe {
-                libc::kill(pid, libc::SIGKILL);
+                libc::kill(waiting_pid, libc::SIGSTOP);
+            }
+            if let Ok(text) = std::fs::read_to_string(&self.child_pid_file)
+                && let Ok(child_pid) = text.trim().parse::<libc::pid_t>()
+                && child_pid > 0
+                && parent_pid(child_pid) == Some(waiting_pid)
+            {
+                // SAFETY: `waiting` is stopped and `child_pid`'s parent is `waiting_pid`, so
+                // `child_pid` is either alive or a zombie of `waiting` and cannot be reused.
+                unsafe {
+                    libc::kill(child_pid, libc::SIGKILL);
+                }
             }
         }
+        let _ = waiting.kill();
+        let _ = waiting.wait();
+        let _ = std::fs::remove_file(&self.child_pid_file);
     }
 }
 
 #[test]
-fn wait_child_guard_kills_and_reaps_on_drop() {
+fn wait_child_guard_ignores_pid_whose_parent_is_not_waiting() {
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("child.pid");
     let waiting = std::process::Command::new("/bin/sleep")
         .arg("60")
         .spawn()
         .unwrap();
-    let waiting_pid = waiting.id() as libc::pid_t;
-    let mut grandchild = std::process::Command::new("/bin/sleep")
+    // `unrelated` is a child of this test process, NOT of `waiting`.
+    let mut unrelated = std::process::Command::new("/bin/sleep")
         .arg("60")
         .spawn()
         .unwrap();
-    let grandchild_pid = grandchild.id() as libc::pid_t;
-    std::fs::write(&pid_file, grandchild_pid.to_string()).unwrap();
+    std::fs::write(&pid_file, unrelated.id().to_string()).unwrap();
 
     {
         let _guard = WaitChildGuard::new(waiting, pid_file);
     }
 
-    // Reap grandchild (we are its parent in this unit test) with a short deadline.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let grandchild_exited = loop {
-        if grandchild.try_wait().unwrap().is_some() {
+    // Give any stray signal time to be delivered, then assert `unrelated` is still alive.
+    std::thread::sleep(Duration::from_millis(100));
+    let alive = unrelated.try_wait().unwrap().is_none();
+    let _ = unrelated.kill();
+    let _ = unrelated.wait();
+    assert!(
+        alive,
+        "guard must not signal a pid whose parent is not the waiting process"
+    );
+}
+
+#[test]
+fn wait_child_guard_disarmed_on_finish_clears_pid_file_and_sends_no_signal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("child.pid");
+    let waiting = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("exit 0")
+        .spawn()
+        .unwrap();
+    let mut unrelated = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    std::fs::write(&pid_file, unrelated.id().to_string()).unwrap();
+
+    let status = {
+        let mut guard = WaitChildGuard::new(waiting, pid_file.clone());
+        guard.finish(Duration::from_secs(5))
+    };
+
+    assert!(status.success(), "{status}");
+    assert!(
+        !pid_file.exists(),
+        "finish() must clear the pid file on the success path"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    let alive = unrelated.try_wait().unwrap().is_none();
+    let _ = unrelated.kill();
+    let _ = unrelated.wait();
+    assert!(
+        alive,
+        "disarmed guard must not signal any recorded pid on drop"
+    );
+}
+
+#[test]
+fn wait_child_guard_kills_owned_grandchild_and_reaps_waiting_on_drop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("child.pid");
+    // Spawn a waiting process that spawns a real child (grandchild of this test), writes the
+    // child's pid atomically to `pid_file`, and stays alive keeping the same pid via `exec`.
+    let waiting = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("sleep 60 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 60")
+        .arg("_")
+        .arg(&pid_file)
+        .spawn()
+        .unwrap();
+    let waiting_pid = waiting.id() as libc::pid_t;
+    let guard = WaitChildGuard::new(waiting, pid_file.clone());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let grandchild_pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<libc::pid_t>()
+            && pid > 0
+        {
+            break pid;
+        }
+        if Instant::now() >= deadline {
+            panic!("timed out waiting for grandchild pid file");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        parent_pid(grandchild_pid),
+        Some(waiting_pid),
+        "grandchild must be a direct child of waiting before drop"
+    );
+
+    drop(guard);
+
+    // Once `waiting` is killed, launchd adopts and reaps the killed grandchild; wait briefly.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let grandchild_gone = loop {
+        if unsafe { libc::kill(grandchild_pid, 0) } != 0 {
             break true;
         }
-        if std::time::Instant::now() >= deadline {
-            let _ = grandchild.kill();
-            let _ = grandchild.wait();
+        if Instant::now() >= deadline {
+            unsafe { libc::kill(grandchild_pid, libc::SIGKILL) };
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -340,8 +463,8 @@ fn wait_child_guard_kills_and_reaps_on_drop() {
         unsafe { libc::kill(waiting_pid, libc::SIGKILL) };
     }
     assert!(
-        grandchild_exited,
-        "guard must kill the recorded child pid on drop"
+        grandchild_gone,
+        "guard must kill the owned grandchild pid on drop"
     );
     assert!(
         !waiting_alive,
