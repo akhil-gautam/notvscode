@@ -35,6 +35,7 @@ pub mod git_blame;
 pub mod git_clone;
 pub mod git_history;
 pub mod git_hunks;
+mod git_palette;
 pub mod git_remote;
 mod git_settings;
 pub mod git_timeline;
