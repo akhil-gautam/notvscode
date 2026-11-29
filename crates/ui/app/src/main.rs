@@ -56,11 +56,7 @@ fn main() {
     // The primary: the log file and the crash report (`~/Library/Logs/notvscode`).
     // A pinned window (`NOTVSCODE_WINDOW_BOUNDS`, parity capture) is not the primary: it uses
     // stderr-only logging and installs no crash hook (AM-7E-C1-1).
-    let bounds_set = std::env::var_os(nv_window::BOUNDS_ENV).is_some();
-    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    log_setup(log_home(bounds_set, home.as_deref()), &filter)
-        .install(crash_context(&version, &os_version()));
+    primary_log_setup(|k| std::env::var_os(k)).install(crash_context(&version, &os_version()));
     // The login shell's environment (language servers' `PATH`) is read while the app starts.
     nv_lsp::shell_env::start_capture();
     // Every git process gets the empty askpass and editor: nothing may wait for a prompt.
@@ -343,4 +339,56 @@ fn os_version() -> String {
     String::from_utf8_lossy(&buf[..len.min(buf.len())])
         .trim_end_matches('\0')
         .to_string()
+}
+
+/// Builds the primary logging setup from the process environment. A pinned window
+/// (`NOTVSCODE_WINDOW_BOUNDS`) gets stderr-only logging (`log_dir == None`) and no crash hook.
+fn primary_log_setup(
+    env_var: impl Fn(&str) -> Option<OsString>,
+) -> notvscode_launch::hooks::LogSetup {
+    let bounds_set = env_var(nv_window::BOUNDS_ENV).is_some();
+    let filter = env_var("RUST_LOG")
+        .and_then(|v| v.into_string().ok())
+        .unwrap_or_else(|| "info".to_string());
+    let home = env_var("HOME").map(PathBuf::from);
+    log_setup(log_home(bounds_set, home.as_deref()), &filter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_primary_log_setup_skips_file_log_when_bounds_env_is_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+
+        // Pinned window: NOTVSCODE_WINDOW_BOUNDS set (non-empty and empty alike) skips file log.
+        for val in ["36,41,1440,900", ""] {
+            let setup = primary_log_setup(|k| match k {
+                k if k == nv_window::BOUNDS_ENV => Some(OsString::from(val)),
+                "HOME" => Some(home.clone().into_os_string()),
+                _ => None,
+            });
+            assert_eq!(
+                setup.log_dir, None,
+                "pinned window (BOUNDS={val:?}) must not open a log dir or install crash hook"
+            );
+            assert!(
+                !home.join("Library").exists(),
+                "pinned window (BOUNDS={val:?}) must not create ~/Library"
+            );
+        }
+
+        // Normal primary launch: NOTVSCODE_WINDOW_BOUNDS unset opens the log under HOME.
+        let setup = primary_log_setup(|k| match k {
+            "HOME" => Some(home.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(
+            setup.log_dir.as_deref(),
+            Some(home.join("Library/Logs/notvscode").as_path())
+        );
+        assert!(home.join("Library/Logs/notvscode/notvscode.log").is_file());
+    }
 }
