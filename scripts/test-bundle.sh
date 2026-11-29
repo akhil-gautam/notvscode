@@ -27,17 +27,23 @@ if [ ! -x "$BIN" ]; then
 	exit 2
 fi
 
+check_non_tmp_dir() {
+	_tmp_lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+	case "$_tmp_lower/" in
+		/|/tmp/*|/private/tmp/*|/system/volumes/data/tmp/*|/system/volumes/data/private/tmp/*)
+			return 1
+			;;
+	esac
+	return 0
+}
 TMP_BASE="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)}"
-while [ "${TMP_BASE#//}" != "$TMP_BASE" ]; do TMP_BASE="${TMP_BASE#/}"; done
 if [ -n "$TMP_BASE" ]; then
-	TMP_BASE="$(cd -P -- "$TMP_BASE" 2>/dev/null && pwd -P || true)"
+	TMP_BASE="$(cd -P -- "$TMP_BASE" 2>/dev/null && /bin/pwd -P || true)"
 fi
-case "$TMP_BASE/" in
-	/|/tmp/*|/private/tmp/*)
-		echo "test-bundle.sh: TMPDIR must be set to an existing non-/tmp directory" >&2
-		exit 2
-		;;
-esac
+if ! check_non_tmp_dir "$TMP_BASE"; then
+	echo "test-bundle.sh: TMPDIR must be set to an existing non-/tmp directory" >&2
+	exit 2
+fi
 BUNDLE_OUT="$(mktemp -d "$TMP_BASE/notvscode-bundle.XXXXXX")"
 trap 'rm -rf "$BUNDLE_OUT"' EXIT
 
