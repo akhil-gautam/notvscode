@@ -638,23 +638,41 @@ fn file_urls_from_another_host_are_not_paths() {
     );
 }
 
-/// M-6: an unrecognized `notvscode://` URL is logged with scheme/authority/path only, never its
-/// query string or fragment.
+/// M-6 / M-4: an unrecognized URL is logged with scheme, host and port only — never userinfo,
+/// path, query string, or fragment.
 #[test]
-fn unknown_protocol_url_log_strips_query_and_fragment() {
+fn unknown_protocol_url_log_strips_userinfo_path_query_and_fragment() {
     assert_eq!(
         nv_shell::open_paths::sanitize_url_for_log(
             "notvscode://my.ext/did-authenticate?code=secret&state=123#frag"
         ),
-        "notvscode://my.ext/did-authenticate"
+        "notvscode://my.ext"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log(
+            "notvscode://user:token@my.ext:8080/callback/secret-path?code=1#frag"
+        ),
+        "notvscode://my.ext:8080"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("notvscode://u:p@ss@my.ext/cb"),
+        "notvscode://my.ext"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("file://user:pw@otherhost/etc/passwd"),
+        "file://otherhost"
     );
     assert_eq!(
         nv_shell::open_paths::sanitize_url_for_log("notvscode://my.ext/path#only-frag"),
-        "notvscode://my.ext/path"
+        "notvscode://my.ext"
     );
     assert_eq!(
         nv_shell::open_paths::sanitize_url_for_log("notvscode://my.ext/plain"),
-        "notvscode://my.ext/plain"
+        "notvscode://my.ext"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("mailto:alice@example.com?subject=hi"),
+        "mailto:"
     );
 }
 

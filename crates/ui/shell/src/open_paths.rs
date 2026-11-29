@@ -196,10 +196,22 @@ pub fn serve_urls(urls: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     .detach();
 }
 
-/// Strips the query string and fragment before logging an unrecognized URL, so OAuth codes or
-/// tokens in `notvscode://<ext>/did-authenticate?code=...` never land in the log file (M-6).
-pub fn sanitize_url_for_log(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
+/// Reduces an unrecognized URL to `scheme://host[:port]` (or `scheme:` for opaque URIs) before
+/// logging, dropping userinfo, path, query string, and fragment so credentials, OAuth codes,
+/// or path-borne tokens never land in the log file (M-6, M-4).
+pub fn sanitize_url_for_log(url: &str) -> String {
+    let base = url.split(['?', '#']).next().unwrap_or(url);
+    if let Some((scheme, rest)) = base.split_once("://") {
+        let authority = rest.split('/').next().unwrap_or(rest);
+        let host_port = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        return format!("{scheme}://{host_port}");
+    }
+    if let Some((scheme, _)) = base.split_once(':') {
+        return format!("{scheme}:");
+    }
+    base.to_string()
 }
 
 /// The Dock or Finder asks the running app to open `urls`: through [`OpenOrigin::DockOrFinder`].
@@ -214,7 +226,10 @@ pub fn open_urls(cx: &mut App, urls: Vec<String>) {
             Some(OpenUrl::Protocol { target, new_window }) => {
                 open_protocol_target(target, new_window, cx)
             }
-            None => tracing::warn!(url = sanitize_url_for_log(url), "not a URL notvscode opens"),
+            None => tracing::warn!(
+                url = %sanitize_url_for_log(url),
+                "not a URL notvscode opens"
+            ),
         }
     }
     if paths.is_empty() {
