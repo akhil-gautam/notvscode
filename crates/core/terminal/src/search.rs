@@ -319,9 +319,9 @@ impl Terminal {
         });
     }
 
-    /// The selection's first and last cell, as a [`Match`] is given (a test hook: which
-    /// cells [`select_match`](Self::select_match) selected).
-    #[doc(hidden)]
+    /// The selection's first and last cell, as a [`Match`] is given: where a refresh of the
+    /// find widget starts (xterm's `getSelectionPosition`), and which cells
+    /// [`select_match`](Self::select_match) selected.
     pub fn selection_cells(&self) -> Option<Match> {
         self.with_term(|term| {
             let range = term.selection.as_ref()?.to_range(term)?;
