@@ -756,17 +756,27 @@ impl Workbench {
 
     /// The sync's pull phase is over: its cancellable notification goes (the push that
     /// follows is not cancellable).
-    fn end_sync_notice(&mut self, cx: &mut Context<Self>) {
+    /// The pull phase of the sync whose token is `op_token` is over: its cancellable
+    /// notification closes. A wake that comes after that sync ended finds another operation
+    /// (or none) running and closes nothing (G2F1 M-4).
+    fn end_sync_notice(&mut self, op_token: &CancelToken, cx: &mut Context<Self>) {
         let Some(op) = self.scm.remote_op.as_mut() else {
             return;
         };
         if op.kind == RemoteKind::Sync
+            && op.cancel.same(op_token)
             && let Some(id) = op.notification.take()
         {
             self.notif.model.close(id);
             self.notif.dirty = true;
             cx.notify();
         }
+    }
+
+    /// [`end_sync_notice`](Self::end_sync_notice) for a test.
+    #[doc(hidden)]
+    pub fn end_sync_notice_for_test(&mut self, op_token: &CancelToken, cx: &mut Context<Self>) {
+        self.end_sync_notice(op_token, cx)
     }
 
     fn end_remote_op(&mut self) {
@@ -1902,13 +1912,13 @@ impl Workbench {
         };
         let retry = (options.clone(), remote);
         // C2 N-3: the cancellable notification wraps the pull phase only (GE 542076).
-        let (pulled_tx, pulled) = futures::channel::oneshot::channel::<()>();
+        let (pulled_tx, pulled) = futures::channel::oneshot::channel::<CancelToken>();
         cx.spawn_in(window, async move |this, cx| {
-            // Sent from the operation's thread when its pull is over; dropped unsent when it
-            // never got that far, and then the operation's end closes the notification. The
-            // operation ends after this wake-up, so the notification closed is its own.
-            if pulled.await.is_ok() {
-                update_workbench(&this, cx, |wb, _, cx| wb.end_sync_notice(cx)).await;
+            // Sent from the operation's thread when its pull is over, with the operation's
+            // token; dropped unsent when it never got that far, and then the operation's end
+            // closes the notification. Only that operation's notification closes.
+            if let Ok(op_token) = pulled.await {
+                update_workbench(&this, cx, |wb, _, cx| wb.end_sync_notice(&op_token, cx)).await;
             }
         })
         .detach();
@@ -1917,8 +1927,9 @@ impl Workbench {
             "Syncing".into(),
             None,
             move |repo, p| {
+                let op_token = p.cancel.clone();
                 repo.sync_with(&options, p, move || {
-                    let _ = pulled_tx.send(());
+                    let _ = pulled_tx.send(op_token);
                 })
             },
             move |wb, result, window, cx| match result {

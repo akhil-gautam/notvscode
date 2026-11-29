@@ -1547,6 +1547,58 @@ fn sync_with_support_cancellation_shows_the_cancellable_notification(cx: &mut Te
     cancel_and_finish(&h, cx);
 }
 
+fn cancellable_sync_harness(cx: &mut TestAppContext) -> (Harness, tempfile::TempDir) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{"git.supportCancellation": true}"#).unwrap();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, settings));
+    (h, dir)
+}
+
+/// G2F1 M-4: the end of a sync's pull closes that sync's notification only. A wake that
+/// comes after its sync ended, with the next sync running, leaves the next one's notification.
+#[gpui::test]
+fn a_late_pull_wake_closes_only_its_own_syncs_notification(cx: &mut TestAppContext) {
+    let (h, _dir) = cancellable_sync_harness(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    let start_sync = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                // Cancelled: no first-good-operation question follows.
+                wb.run_remote(
+                    RemoteKind::Sync,
+                    "Syncing",
+                    |_, _| -> Result<(), ScmError> {
+                        Err(ScmError::Cancelled {
+                            command: "pull".into(),
+                        })
+                    },
+                    |_, _, _, _| {},
+                    window,
+                    cx,
+                );
+                wb.remote_cancel_token().expect("running")
+            })
+            .unwrap()
+    };
+    let first = start_sync(&h, cx);
+    cx.run_until_parked();
+    assert!(notifications(&h, cx).is_empty(), "the first sync ended");
+    let second = start_sync(&h, cx);
+    let syncing = "Syncing. Cancelling may cause serious damages to the repository".to_string();
+    assert_eq!(notifications(&h, cx), [syncing.clone()]);
+    h.window
+        .update(cx, |wb, _, cx| wb.end_sync_notice_for_test(&first, cx))
+        .unwrap();
+    assert_eq!(notifications(&h, cx), [syncing], "not the first sync's");
+    h.window
+        .update(cx, |wb, _, cx| wb.end_sync_notice_for_test(&second, cx))
+        .unwrap();
+    assert!(notifications(&h, cx).is_empty(), "its own");
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn a_progress_tick_redraws_nothing_when_no_notification_shows(cx: &mut TestAppContext) {
     let h = setup(cx);
