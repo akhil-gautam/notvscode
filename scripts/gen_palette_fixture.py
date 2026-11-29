@@ -1623,7 +1623,11 @@ HAND_READ = [
     # - Explorer: `createOpenEditorsViewDescriptor` (offset 16662950: `bE.NAME` = H(20692,"Open
     #   Editors"), `focusCommand: {id: "workbench.files.action.focusOpenEditorsView"}`) and
     #   `createExplorerViewDescriptor` (`Lx` = "workbench.explorer.fileView", H(20362,"Folders"),
-    #   `focusCommand: {id: "workbench.explorer.fileView.focus"}`);
+    #   `focusCommand: {id: "workbench.explorer.fileView.focus"}`). With no folder open the
+    #   Explorer registers `createEmptyViewDescriptor` (offset 16663333) instead, with the same
+    #   focus command but `DO.NAME` = H(20658,"No Folder Opened") (offset 16661100): the palette
+    #   then reads "Explorer: Focus on No Folder Opened View". The fixture keeps the Folders
+    #   title; the app swaps the label (`focus_views::palette_label`);
     # - Search: `fks` (offset 16804284: `Sx` = "workbench.view.search", H(23886,"Search")) in
     #   `pYn` (offset 16803766, title H(23886,"Search"));
     # - Source Control: `dy` = "workbench.scm", H(23707,"Changes") (offset 16987469) in `OOi`

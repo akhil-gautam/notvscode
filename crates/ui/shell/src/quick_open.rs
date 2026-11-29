@@ -854,7 +854,8 @@ fn command_items(
         })
         .map(|e| PaletteItem {
             id: e.meta.id.0,
-            label: e.meta.display_title(),
+            label: crate::focus_views::palette_label(e.meta.id.0, ctx)
+                .map_or_else(|| e.meta.display_title(), str::to_string),
             category: e.meta.category,
             keybinding: keymap
                 .primary_binding_for(e.meta.id.0, ctx)

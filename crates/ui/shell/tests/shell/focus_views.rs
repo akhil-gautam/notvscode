@@ -91,8 +91,15 @@ fn every_implemented_view_has_its_focus_command(cx: &mut TestAppContext) {
 fn the_palette_lists_the_views_focus_commands(cx: &mut TestAppContext) {
     let h = support::setup(cx);
     let rows = palette(&h, cx);
+    // No folder open: the Explorer shows the empty view, whose name the same focus command
+    // carries (`createEmptyViewDescriptor`, `DO.NAME` = "No Folder Opened", WB 16661037).
+    assert!(
+        rows.iter()
+            .any(|r| r == "Explorer: Focus on No Folder Opened View"),
+        "{rows:?}"
+    );
+    assert!(!rows.iter().any(|r| r == "Explorer: Focus on Folders View"));
     for label in [
-        "Explorer: Focus on Folders View",
         "Explorer: Focus on Open Editors View",
         "Search: Focus on Search View",
         "Source Control: Focus on Changes View",
@@ -120,6 +127,15 @@ fn focus_on_folders_view_shows_the_explorer_and_expands_the_pane(cx: &mut TestAp
         .update(cx, |wb, window, cx| wb.open_folder(ws, window, cx))
         .unwrap();
     cx.run_until_parked();
+    // With a folder: the Folders view's name.
+    let rows = palette(&h, cx);
+    assert!(rows.iter().any(|r| r == "Explorer: Focus on Folders View"));
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r == "Explorer: Focus on No Folder Opened View")
+    );
+    cx.simulate_keystrokes(h.any, "escape");
     run(&h, cx, "workbench.view.search.focus");
     h.window
         .update(cx, |wb, _, _| {

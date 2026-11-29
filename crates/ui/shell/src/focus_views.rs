@@ -19,6 +19,8 @@ use crate::{
 };
 use gpui::{Context, Window};
 use nv_command::Registry;
+use nv_keymap::{ContextKeys, WhenExpr};
+use std::sync::OnceLock;
 
 type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
 
@@ -43,6 +45,21 @@ const fn row(
         title,
         run,
     }
+}
+
+/// The Folders view's focus command while no folder is open. The Explorer then shows the empty
+/// view instead (`createEmptyViewDescriptor`, 1.143.0 WB 16663333), which keeps the focus command
+/// `workbench.explorer.fileView.focus` but is named `DO.NAME` = H(20658,"No Folder Opened")
+/// (WB 16661100), so the command reads "Focus on No Folder Opened View".
+pub const NO_FOLDER_FOCUS_TITLE: &str = "Explorer: Focus on No Folder Opened View";
+
+/// The palette label of `id` where it differs from its registered title under `ctx`: the Folders
+/// view's focus command in a window with no folder open ([`NO_FOLDER_FOCUS_TITLE`]).
+pub fn palette_label(id: &str, ctx: &ContextKeys) -> Option<&'static str> {
+    static EMPTY: OnceLock<Option<WhenExpr>> = OnceLock::new();
+    let empty = EMPTY.get_or_init(|| WhenExpr::parse("workbenchState == 'empty'").ok());
+    (id == "workbench.explorer.fileView.focus" && empty.as_ref().is_some_and(|e| e.eval(ctx)))
+        .then_some(NO_FOLDER_FOCUS_TITLE)
 }
 
 /// The views, from their 1.143.0 descriptors: the Explorer's (container `JOe`, "Explorer",

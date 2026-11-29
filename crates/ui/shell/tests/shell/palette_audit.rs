@@ -191,6 +191,15 @@ fn the_palette_lists_only_what_vs_code_lists(cx: &mut TestAppContext) {
             None if is_git_extension(id) => None,
             None => Some(format!("{id} ({label:?}) is not in VS Code's palette")),
             Some(r) if r.hidden => Some(format!("{id} is hidden in VS Code's palette")),
+            // With no folder open the Explorer's empty view carries the Folders view's focus
+            // command under its own name (`DO.NAME`, 1.143.0 WB 16661100); the fixture is read
+            // from the Folders view's descriptor.
+            Some(_)
+                if id == "workbench.explorer.fileView.focus"
+                    && label == nv_shell::focus_views::NO_FOLDER_FOCUS_TITLE =>
+            {
+                None
+            }
             Some(r) if &r.label != label => {
                 Some(format!("{id}: {label:?}, VS Code shows {:?}", r.label))
             }
