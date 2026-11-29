@@ -235,6 +235,8 @@ pub struct AgentSession {
     /// The queued message's attachments while the agent has not said what it takes (it is
     /// still starting): turned into blocks when the message is sent.
     queued_attachments: Vec<nv_chat::attachment::Attachment>,
+    /// Their selections' text as it was when the message was sent.
+    queued_snapshot: crate::attach::Snapshot,
     /// The earlier runs' transcript, sent ahead of this run's first message.
     handoff: Option<String>,
     awaiting_checkpoint: bool,
@@ -377,6 +379,7 @@ impl AgentSession {
             pending: HashMap::new(),
             queued: None,
             queued_attachments: Vec::new(),
+            queued_snapshot: crate::attach::Snapshot::default(),
             handoff: None,
             awaiting_checkpoint: false,
             diffs_pending: 0,
@@ -495,6 +498,18 @@ impl AgentSession {
         text: &str,
         attachments: &[nv_chat::attachment::Attachment],
     ) -> Result<Vec<String>, PromptError> {
+        self.prompt_with_files(text, attachments, &crate::attach::Disk)
+    }
+
+    /// [`AgentSession::prompt_with`], reading the attachments through `files` (a selection's
+    /// text is the open document's, unsaved changes included, as the user sees it). A
+    /// message that waits for the agent to start keeps its selections as read now.
+    pub fn prompt_with_files(
+        &mut self,
+        text: &str,
+        attachments: &[nv_chat::attachment::Attachment],
+        files: &dyn crate::attach::Files,
+    ) -> Result<Vec<String>, PromptError> {
         if self.info.is_none() {
             let labels = attachments
                 .iter()
@@ -504,22 +519,29 @@ impl AgentSession {
                 labels,
                 ..crate::attach::Prepared::default()
             };
-            return self.prompt_inner(text, deferred, attachments.to_vec());
+            let snapshot =
+                crate::attach::Snapshot::take(attachments, &self.attachment_roots(), files);
+            let sent = self.prompt_inner(text, deferred, attachments.to_vec());
+            if sent.is_ok() {
+                self.queued_snapshot = snapshot;
+            }
+            return sent;
         }
-        let prepared = self.prepare_attachments(attachments);
+        let prepared = self.prepare_attachments(attachments, files);
         self.prompt_prepared(text, prepared)
     }
 
     fn prepare_attachments(
         &self,
         attachments: &[nv_chat::attachment::Attachment],
+        files: &dyn crate::attach::Files,
     ) -> crate::attach::Prepared {
         crate::attach::prepare(
             attachments,
             crate::attach::Caps::of(self.info.as_ref()),
             &self.agent.name,
             &self.attachment_roots(),
-            &crate::attach::Disk,
+            files,
         )
     }
 
@@ -609,6 +631,7 @@ impl AgentSession {
         }
         if self.queued.take().is_some() {
             self.queued_attachments.clear();
+            self.queued_snapshot = crate::attach::Snapshot::default();
             self.awaiting_checkpoint = false;
             self.end_turn(Stop::Cancelled);
             return;
@@ -1212,9 +1235,10 @@ impl AgentSession {
         else {
             return;
         };
+        let snapshot = std::mem::take(&mut self.queued_snapshot);
         if !self.queued_attachments.is_empty() {
             let attachments = std::mem::take(&mut self.queued_attachments);
-            let prepared = self.prepare_attachments(&attachments);
+            let prepared = self.prepare_attachments(&attachments, &snapshot);
             self.attachment_notices(&prepared.notices);
             blocks.extend(prepared.blocks);
             let size = crate::attach::approximate_size(&blocks);

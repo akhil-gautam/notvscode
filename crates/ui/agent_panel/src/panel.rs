@@ -20,7 +20,7 @@ use nv_agent_host::{
     AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, QUIT_GRACE, Status,
 };
 use nv_chat::{
-    attachment::{Attachment, AttachmentSet},
+    attachment::{Attachment, AttachmentSet, TextPos},
     markdown::Block,
 };
 use nv_keymap::ContextKeys;
@@ -102,6 +102,19 @@ const TICK: Duration = Duration::from_millis(500);
 pub trait Documents {
     /// The text of `path` if it is open in an editor (unsaved changes included).
     fn open_text(&self, path: &Path, cx: &App) -> Option<String>;
+    /// The text of `start..end` of `path` if it is open in an editor (unsaved changes
+    /// included), read only when it is at most `max_bytes` (else `Some(None)`); `None` when
+    /// it is not open.
+    fn open_range(
+        &self,
+        _path: &Path,
+        _start: TextPos,
+        _end: TextPos,
+        _max_bytes: usize,
+        _cx: &App,
+    ) -> Option<Option<String>> {
+        None
+    }
     /// Apply `edits` to the open document for `path`, and save it.
     fn edit_open(&self, path: &Path, edits: &[TextEdit], cx: &mut App) -> Result<(), String>;
     /// [`Documents::edit_open`] for the user's own Undo: a refusal is worded for the user.
@@ -186,6 +199,45 @@ impl HostDelegate for Delegate<'_> {
     fn is_dirty(&mut self, path: &Path) -> bool {
         self.docs.is_dirty(path, self.cx)
     }
+}
+
+/// What a message's attachments are read from: a selection's text from its open document
+/// (unsaved changes included), as the agent's own reads are ([`HostDelegate::open_text`]);
+/// the rest, and a selection of a closed file, from disk.
+struct OpenFiles<'a> {
+    docs: &'a dyn Documents,
+    cx: &'a App,
+}
+
+impl nv_agent_host::attach::Files for OpenFiles<'_> {
+    fn len(&self, path: &Path) -> std::io::Result<u64> {
+        nv_agent_host::attach::Disk.len(path)
+    }
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        nv_agent_host::attach::Disk.read(path)
+    }
+    fn read_range(
+        &self,
+        path: &Path,
+        start: TextPos,
+        end: TextPos,
+        max_bytes: usize,
+    ) -> std::io::Result<Option<String>> {
+        match self.docs.open_range(path, start, end, max_bytes, self.cx) {
+            Some(text) => Ok(text),
+            None => nv_agent_host::attach::Disk.read_range(path, start, end, max_bytes),
+        }
+    }
+}
+
+/// Send `message` in `session`, its selections read through `docs`.
+fn prompt(
+    session: &mut AgentSession,
+    message: &Queued,
+    docs: &dyn Documents,
+    cx: &App,
+) -> Result<Vec<String>, nv_agent_host::PromptError> {
+    session.prompt_with_files(&message.text, &message.attachments, &OpenFiles { docs, cx })
 }
 
 /// What the panel shows.
@@ -795,7 +847,7 @@ impl AgentPanel {
             return;
         }
         let message = self.take_message(cx);
-        if !self.send(&message) {
+        if !self.send(&message, cx) {
             self.restore_input(message, cx);
         }
         cx.emit(AgentPanelEvent::ContextChanged);
@@ -815,11 +867,12 @@ impl AgentPanel {
     /// Prompt the running agent with `message`. False (with a notice) if it was not sent.
     /// What was left out of the attachments the session says in the thread (warnings). The files are read here,
     /// bounded (`nv_agent_host::attach`; pre-audit T14-05).
-    fn send(&mut self, message: &Queued) -> bool {
+    fn send(&mut self, message: &Queued, cx: &App) -> bool {
+        let docs = self.docs.clone();
         let Some(session) = self.session_mut() else {
             return false;
         };
-        match session.prompt_with(&message.text, &message.attachments) {
+        match prompt(session, message, &*docs, cx) {
             Ok(_) => {
                 self.page = Page::Chat;
                 // VS Code scrolls to the new request and follows its response.
@@ -1409,7 +1462,7 @@ impl AgentPanel {
                 });
             }
         }
-        if !(self.ensure_session(cx) && self.send(&p.message)) {
+        if !(self.ensure_session(cx) && self.send(&p.message, cx)) {
             // It could not start (the notice says why): the message goes back to the
             // input, with any queued after it.
             let message = match self.current.queued.take() {
@@ -1484,7 +1537,7 @@ impl AgentPanel {
                         // The agent is gone (it crashed) if it refuses the message.
                         let sent = self
                             .session_mut()
-                            .is_some_and(|s| s.prompt_with(&q.text, &q.attachments).is_ok());
+                            .is_some_and(|s| prompt(s, &q, &*docs, cx).is_ok());
                         if !sent {
                             self.unqueue(q, cx);
                         }
@@ -1535,7 +1588,7 @@ impl AgentPanel {
                     if let Some(q) = chat.queued.take() {
                         let sent = chat
                             .session_mut()
-                            .is_some_and(|s| s.prompt_with(&q.text, &q.attachments).is_ok());
+                            .is_some_and(|s| prompt(s, &q, &*docs, cx).is_ok());
                         if !sent {
                             chat.unsent = Some(q);
                         }

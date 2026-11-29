@@ -13,10 +13,10 @@ use gpui::{
 };
 use nv_agent_host::{PermissionChoice, ReviewDecision};
 use nv_agent_panel::{
-    AgentPanel, Agents, ChatColors, Documents, Launcher, ProcessLauncher, codicon,
+    AgentPanel, Agents, ChatColors, Documents, Launcher, ProcessLauncher, TextPos, codicon,
 };
 use nv_command::{CommandId, CommandMeta, Registry};
-use nv_text::{SelRange, Selections, TextEdit};
+use nv_text::{Point, SelRange, Selections, TextEdit};
 use nv_threads::ThreadStore;
 use std::{
     cell::RefCell,
@@ -320,6 +320,27 @@ impl Documents for WorkbenchDocuments {
     fn is_dirty(&self, path: &Path, cx: &App) -> bool {
         self.find(path, cx)
             .is_some_and(|(wb, ix)| wb.read(cx).documents[ix].has_unsaved_edits(cx))
+    }
+
+    fn open_range(
+        &self,
+        path: &Path,
+        start: TextPos,
+        end: TextPos,
+        max_bytes: usize,
+        cx: &App,
+    ) -> Option<Option<String>> {
+        let (wb, ix) = self.find(path, cx)?;
+        let view = wb.read(cx).documents[ix].primary_view().read(cx);
+        let rope = view.editor().rope();
+        let at = |p: TextPos| {
+            rope.point_to_offset(Point {
+                row: p.line as usize,
+                col: p.column as usize,
+            })
+        };
+        let (start, end) = (at(start), at(end));
+        Some((end.saturating_sub(start) <= max_bytes).then(|| rope.slice(start..end).into_owned()))
     }
 
     /// The agent's edit goes into the editor as one undo step. VS Code saves the model

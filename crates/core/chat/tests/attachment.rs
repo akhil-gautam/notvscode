@@ -8,11 +8,7 @@ fn file(p: &str) -> Attachment {
 }
 
 fn selection(p: &str, start: u32, end: u32) -> Attachment {
-    Attachment::Selection {
-        path: p.into(),
-        start_line: start,
-        end_line: end,
-    }
+    Attachment::lines(p.into(), start, end)
 }
 
 fn image(name: &str, data: Vec<u8>) -> Attachment {
@@ -61,6 +57,18 @@ fn add_dedupes_by_key() {
     assert_eq!(set.add(selection("/w/a.rs", 3, 4)), AddResult::Added);
     assert_eq!(set.add(selection("/w/a.rs", 1, 2)), AddResult::Duplicate);
     assert_eq!(set.len(), 3);
+    // Two parts of one line are two attachments.
+    let part = |from, to| Attachment::Selection {
+        path: "/w/a.rs".into(),
+        start_line: 5,
+        end_line: 5,
+        start: nv_chat::attachment::TextPos::new(4, from),
+        end: nv_chat::attachment::TextPos::new(4, to),
+    };
+    assert_eq!(set.add(part(0, 3)), AddResult::Added);
+    assert_eq!(set.add(part(4, 7)), AddResult::Added);
+    assert_eq!(set.add(part(1, 3)), AddResult::Added);
+    assert_eq!(set.add(part(0, 3)), AddResult::Duplicate);
 }
 
 #[test]

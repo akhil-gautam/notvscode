@@ -5,7 +5,7 @@ mod support;
 use base64::Engine as _;
 use nv_acp::schema::v1::{ContentBlock, EmbeddedResourceResource};
 use nv_agent_host::attach::{
-    Caps, Disk, Files, MAX_FILE_BYTES, Prepared, approximate_size, file_uri, prepare,
+    Caps, Disk, Files, MAX_FILE_BYTES, Prepared, TextPos, approximate_size, file_uri, prepare,
 };
 use nv_chat::attachment::Attachment;
 use std::{
@@ -154,11 +154,7 @@ fn a_symlink_out_of_the_workspace_is_outside() {
             Attachment::Folder {
                 path: r.w.join("dir"),
             },
-            Attachment::Selection {
-                path: r.w.join("link"),
-                start_line: 1,
-                end_line: 1,
-            },
+            Attachment::lines(r.w.join("link"), 1, 1),
         ],
         EMBED,
         &r,
@@ -331,11 +327,7 @@ fn selection_embeds_or_fences() {
     let mut lines: Vec<&str> = vec!["x"; 30];
     lines[11] = "let x = 1;";
     fs::write(&a, format!("{}\n", lines.join("\n"))).unwrap();
-    let sel = Attachment::Selection {
-        path: a.clone(),
-        start_line: 12,
-        end_line: 12,
-    };
+    let sel = Attachment::lines(a.clone(), 12, 12);
     let p = run(std::slice::from_ref(&sel), EMBED, &r, &Counting::default());
     let (text_, uri, _) = resource_text(&p.blocks[0]);
     assert_eq!(text_, "let x = 1;");
@@ -348,16 +340,84 @@ fn selection_embeds_or_fences() {
 }
 
 #[test]
+fn a_selection_sends_exactly_its_range_not_whole_lines() {
+    let r = root();
+    let a = r.w.join("a.rs");
+    fs::write(&a, "let x = 1;\nlet y = 2;\r\nlet z = 3;\n").unwrap();
+    let part = |start: TextPos, end: TextPos| Attachment::Selection {
+        path: a.clone(),
+        start_line: start.line + 1,
+        end_line: end.line + 1,
+        start,
+        end,
+    };
+    let sent = |sel: Attachment| {
+        let p = run(&[sel], EMBED, &r, &Counting::default());
+        resource_text(&p.blocks[0]).0
+    };
+    // Part of a line stays part of it.
+    assert_eq!(sent(part(TextPos::new(0, 4), TextPos::new(0, 5))), "x");
+    // From the middle of one line to the middle of another.
+    assert_eq!(
+        sent(part(TextPos::new(0, 4), TextPos::new(1, 5))),
+        "x = 1;\nlet y"
+    );
+    // Through the start of the next line: the line break is in (CRLF kept).
+    assert_eq!(
+        sent(part(TextPos::new(1, 0), TextPos::new(2, 0))),
+        "let y = 2;\r\n"
+    );
+    // A column past the line's end is the line's end.
+    assert_eq!(
+        sent(part(TextPos::new(2, 4), TextPos::new(2, 99))),
+        "z = 3;"
+    );
+    let p = run(
+        &[part(TextPos::new(0, 4), TextPos::new(0, 5))],
+        Caps::default(),
+        &r,
+        &Counting::default(),
+    );
+    assert!(
+        text(&p.blocks[0]).ends_with("\n```\nx\n```"),
+        "{:?}",
+        p.blocks
+    );
+}
+
+#[test]
+fn a_partial_selection_at_the_end_of_a_long_line_is_read_bounded() {
+    let r = root();
+    let a = r.w.join("one-line.min.js");
+    // One 600 KB line: over the per-file limit as a whole, but the selection is small.
+    let mut line = "x".repeat(600 * 1024);
+    line.push_str("TAIL");
+    fs::write(&a, &line).unwrap();
+    let column = (line.len() - 4) as u32;
+    let p = prepare(
+        &[Attachment::Selection {
+            path: a,
+            start_line: 1,
+            end_line: 1,
+            start: TextPos::new(0, column),
+            end: TextPos::new(0, column + 4),
+        }],
+        EMBED,
+        "Claude Code",
+        std::slice::from_ref(&r.w),
+        &Disk,
+    );
+    assert_eq!(resource_text(&p.blocks[0]).0, "TAIL");
+    assert!(p.notices.is_empty(), "{:?}", p.notices);
+}
+
+#[test]
 fn a_selection_with_a_fence_gets_a_longer_fence() {
     let r = root();
     let a = r.w.join("a.md");
     fs::write(&a, "```\ncode\n```\n").unwrap();
     let p = run(
-        &[Attachment::Selection {
-            path: a,
-            start_line: 1,
-            end_line: 3,
-        }],
+        &[Attachment::lines(a, 1, 3)],
         Caps::default(),
         &r,
         &Counting::default(),
@@ -487,11 +547,7 @@ fn large_selection_is_linked_and_not_fenced_in_full() {
     let line = "0123456789abcdef\n";
     let content = line.repeat(30_000); // ~510 KB > MAX_FILE_BYTES
     fs::write(&a, &content).unwrap();
-    let sel = Attachment::Selection {
-        path: a.clone(),
-        start_line: 1,
-        end_line: 30_000,
-    };
+    let sel = Attachment::lines(a.clone(), 1, 30_000);
     let p = prepare(
         &[sel],
         EMBED,
@@ -537,11 +593,7 @@ fn selections_share_the_total_embed_budget() {
         .map(|i| {
             let p = r.w.join(format!("s{i}.txt"));
             fs::write(&p, &chunk).unwrap();
-            Attachment::Selection {
-                path: p,
-                start_line: 1,
-                end_line: 2_500,
-            }
+            Attachment::lines(p, 1, 2_500)
         })
         .collect();
     let p = prepare(

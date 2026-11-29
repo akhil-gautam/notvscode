@@ -1675,3 +1675,110 @@ fn attachments_only_message_omits_empty_text_block() {
         );
     }
 }
+
+/// An editor buffer for one file: [`nv_agent_host::attach::Files`] that answers a range of
+/// that file from its unsaved text, and the disk for the rest.
+struct Buffer {
+    path: PathBuf,
+    text: std::cell::RefCell<String>,
+}
+
+impl nv_agent_host::attach::Files for Buffer {
+    fn len(&self, path: &Path) -> std::io::Result<u64> {
+        nv_agent_host::attach::Disk.len(path)
+    }
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        nv_agent_host::attach::Disk.read(path)
+    }
+    fn read_range(
+        &self,
+        path: &Path,
+        start: nv_agent_host::attach::TextPos,
+        end: nv_agent_host::attach::TextPos,
+        max_bytes: usize,
+    ) -> std::io::Result<Option<String>> {
+        if path != self.path {
+            return nv_agent_host::attach::Disk.read_range(path, start, end, max_bytes);
+        }
+        let rope = nv_text::Rope::from_str(&self.text.borrow());
+        let at = |p: nv_agent_host::attach::TextPos| {
+            rope.point_to_offset(nv_text::Point::new(p.line as usize, p.column as usize))
+        };
+        Ok(Some(rope.slice(at(start)..at(end)).into_owned()))
+    }
+}
+
+fn resource_texts(blocks: &[nv_acp::schema::v1::ContentBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            nv_acp::schema::v1::ContentBlock::Resource(r) => match &r.resource {
+                nv_acp::schema::v1::EmbeddedResourceResource::TextResourceContents(t) => {
+                    Some(t.text.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_selection_is_read_from_the_open_document_not_the_disk() {
+    use nv_agent_host::attach::TextPos;
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let a = h.cwd().join("lib.rs");
+    fs::write(&a, "fn old() {}\n").unwrap();
+    let buffer = Buffer {
+        path: a.clone(),
+        text: "fn new_one() { panic!() }\n".to_string().into(),
+    };
+    let sel = Attachment::Selection {
+        path: a,
+        start_line: 1,
+        end_line: 1,
+        start: TextPos::new(0, 3),
+        end: TextPos::new(0, 10),
+    };
+    h.session
+        .prompt_with_files("why", &[sel], &buffer)
+        .expect("prompt");
+    h.until("the turn ends", |s| !s.is_busy());
+    let prompts = rec.get().prompts;
+    assert_eq!(resource_texts(&prompts[0]), ["new_one"]);
+}
+
+#[test]
+fn a_deferred_selection_is_the_open_document_at_send() {
+    use nv_agent_host::attach::TextPos;
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a = dir.path().canonicalize().unwrap().join("lib.rs");
+    fs::write(&a, "fn old() {}\n").unwrap();
+    let buffer = Buffer {
+        path: a.clone(),
+        text: "fn new_one() {}\n".to_string().into(),
+    };
+    let sel = Attachment::Selection {
+        path: a,
+        start_line: 1,
+        end_line: 1,
+        start: TextPos::new(0, 3),
+        end: TextPos::new(0, 10),
+    };
+    let mut h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        assert_eq!(s.status(), Status::Starting);
+        s.prompt_with_files("why", &[sel], &buffer)
+            .expect("deferred prompt accepted");
+    });
+    // Typed after the message was sent: not what was sent.
+    *buffer.text.borrow_mut() = "fn LATER__() {}\n".to_string();
+    h.until("the turn ends", |s| !s.is_busy());
+    let prompts = rec.get().prompts;
+    assert_eq!(resource_texts(&prompts[0]), ["new_one"]);
+}

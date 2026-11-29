@@ -30,7 +30,7 @@ pub use launcher::{Agents, Detection, Launcher, ProcessLauncher};
 pub use links::{is_web_link, open_web_link};
 pub use nv_agent_host::commands::SlashCommand;
 pub use nv_chat::{
-    attachment::{AddResult, Attachment, MAX_PROBLEMS, cap_problems},
+    attachment::{AddResult, Attachment, MAX_PROBLEMS, TextPos, cap_problems},
     mention::SpecialItem,
 };
 pub use panel::{

@@ -4,7 +4,7 @@ mod support;
 
 use gpui::{App, ClipboardItem, Image, ImageFormat, TestAppContext, Window};
 use nv_agent_panel::{
-    Documents, MentionItem,
+    Documents, MentionItem, TextPos,
     attach_ui::{ATTACH_TIP, NO_SELECTION, UNSUPPORTED_IMAGE},
 };
 use nv_chat::{
@@ -30,11 +30,30 @@ struct Docs {
     active: RefCell<Option<PathBuf>>,
     problems: RefCell<Vec<String>>,
     asked: RefCell<Vec<String>>,
+    /// A file open in an editor, with its unsaved text.
+    open: RefCell<Option<(PathBuf, String)>>,
 }
 
 impl Documents for Docs {
     fn open_text(&self, _: &Path, _: &App) -> Option<String> {
         None
+    }
+    fn open_range(
+        &self,
+        path: &Path,
+        start: TextPos,
+        end: TextPos,
+        max_bytes: usize,
+        _: &App,
+    ) -> Option<Option<String>> {
+        let open = self.open.borrow();
+        let (_, text) = open.as_ref().filter(|(p, _)| p == path)?;
+        let rope = nv_text::Rope::from_str(text);
+        let at = |t: TextPos| {
+            rope.point_to_offset(nv_text::Point::new(t.line as usize, t.column as usize))
+        };
+        let range = at(start)..at(end);
+        Some((range.len() <= max_bytes).then(|| rope.slice(range).into_owned()))
     }
     fn edit_open(&self, path: &Path, _: &[TextEdit], _: &mut App) -> Result<(), String> {
         Err(format!("{} is not open", path.display()))
@@ -281,11 +300,7 @@ fn the_open_picker_has_the_keys_not_the_input(cx: &mut TestAppContext) {
 #[gpui::test]
 fn selection_item_attaches_the_active_selection(cx: &mut TestAppContext) {
     let mut t = panel(cx);
-    let sel = Attachment::Selection {
-        path: t.path("src/main.rs"),
-        start_line: 2,
-        end_line: 3,
-    };
+    let sel = Attachment::lines(t.path("src/main.rs"), 2, 3);
     *t.docs.selection.borrow_mut() = Some(sel.clone());
     t.h.type_text("#sel");
     assert_eq!(
@@ -406,6 +421,55 @@ fn submit_sends_attachments_and_clears_them(cx: &mut TestAppContext) {
     assert!(attachments(&mut t).is_empty());
     assert!(t.h.bounds("chat-attachments").is_none());
     assert_eq!(t.h.input_text(), "");
+}
+
+fn resource_text(block: &nv_acp::schema::v1::ContentBlock) -> String {
+    match block {
+        nv_acp::schema::v1::ContentBlock::Resource(r) => match &r.resource {
+            nv_acp::schema::v1::EmbeddedResourceResource::TextResourceContents(t) => t.text.clone(),
+            other => panic!("not text: {other:?}"),
+        },
+        other => panic!("not a resource: {other:?}"),
+    }
+}
+
+#[gpui::test]
+fn a_selection_sends_the_open_documents_text_of_its_exact_range(cx: &mut TestAppContext) {
+    let mut t = panel(cx);
+    // On disk: `// src/main.rs`; in the editor, not saved: `// unsaved edit`.
+    let main = t.path("src/main.rs");
+    *t.docs.open.borrow_mut() = Some((main.clone(), "// unsaved edit\n".into()));
+    let sel = Attachment::Selection {
+        path: main,
+        start_line: 1,
+        end_line: 1,
+        start: TextPos::new(0, 3),
+        end: TextPos::new(0, 10),
+    };
+    let send = |t: &mut T, n: usize| {
+        attach(t, sel.clone());
+        t.h.focus_input();
+        t.h.type_text("why");
+        t.h.keys("enter");
+        t.h.until("the turn ends", move |p, _| {
+            !p.is_busy()
+                && p.thread()
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e, nv_threads::Entry::Agent { .. }))
+                    .count()
+                    == n
+        });
+    };
+    // The first message waits for the agent to start; the second goes at once.
+    send(&mut t, 1);
+    assert_eq!(resource_text(&sent_blocks(&t, 0)[1]), "unsaved");
+    send(&mut t, 2);
+    assert_eq!(resource_text(&sent_blocks(&t, 1)[1]), "unsaved");
+    // Closed: the same range of the file on disk.
+    *t.docs.open.borrow_mut() = None;
+    send(&mut t, 3);
+    assert_eq!(resource_text(&sent_blocks(&t, 2)[1]), "src/mai");
 }
 
 #[gpui::test]

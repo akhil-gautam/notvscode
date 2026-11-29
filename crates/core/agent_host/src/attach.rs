@@ -12,6 +12,7 @@ use nv_acp::{
     },
     text_block,
 };
+pub use nv_chat::attachment::TextPos;
 use nv_chat::attachment::{
     Attachment, MAX_IMAGE_BYTES, MAX_PROBLEM_BYTES, MAX_PROBLEMS, MAX_TOTAL_IMAGE_BYTES,
 };
@@ -60,65 +61,105 @@ pub trait Files {
     fn len(&self, path: &Path) -> io::Result<u64>;
     /// The file's bytes; called only for a file [`Files::len`] put within the limits.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
-    /// Read 1-based inclusive line range `start_line..=end_line`, bounded to `max_bytes`.
-    /// Returns `Ok(Some(text))` if it fits and is UTF-8 text, `Ok(None)` if it exceeds
-    /// `max_bytes` or is binary / non-UTF-8.
-    fn read_lines(
+    /// The text of `start..end` of `path`, bounded to `max_bytes`: `Ok(None)` when it is
+    /// longer, or is not text.
+    fn read_range(
         &self,
         path: &Path,
-        start_line: u32,
-        end_line: u32,
+        start: TextPos,
+        end: TextPos,
         max_bytes: usize,
     ) -> io::Result<Option<String>> {
         let bytes = self.read(path)?;
-        read_lines_bounded(io::Cursor::new(bytes), start_line, end_line, max_bytes)
+        read_range_bounded(io::Cursor::new(bytes), start, end, max_bytes)
     }
 }
 
-/// Stream 1-based inclusive lines `start_line..=end_line` from `reader`, stopping as soon as
-/// `end_line` ends or the collected slice would exceed `max_bytes`. Never allocates past
-/// `max_bytes` even on a multi-hundred-MB single-line file.
-fn read_lines_bounded<R: io::BufRead>(
+/// Stream `start..end` from `reader`, with the editor's lines (a line break is `\n`, `\r\n`
+/// or a lone `\r`; a column past a line's end is its end). It stops at `end`, or as soon as
+/// the text would exceed `max_bytes` (`Ok(None)`), so neither a huge file nor a huge single
+/// line is ever held. Not text (a NUL, not UTF-8): `Ok(None)`.
+fn read_range_bounded<R: io::BufRead>(
     mut reader: R,
-    start_line: u32,
-    end_line: u32,
+    start: TextPos,
+    end: TextPos,
     max_bytes: usize,
 ) -> io::Result<Option<String>> {
-    if start_line == 0 || end_line < start_line {
-        return Ok(Some(String::new()));
-    }
+    let from = (start.line, u64::from(start.column));
+    let to = (end.line, u64::from(end.column));
+    // A line's break is in when the range goes on past that line.
+    let break_in = |line: u32| line >= start.line && line < end.line;
     let mut out = Vec::new();
-    let mut line: u32 = 1;
-    while line <= end_line {
+    let (mut line, mut column) = (0u32, 0u64);
+    // The last byte was a `\r`: a `\n` now ends that same line.
+    let mut after_cr = false;
+    'read: loop {
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
             break;
         }
-        let nl = buf.iter().position(|&b| b == b'\n');
-        let take = nl.map_or(buf.len(), |pos| pos + 1);
-        if line >= start_line {
-            let chunk = &buf[..take];
-            // Allow one extra trailing newline (stripped below) before rejecting on max_bytes.
-            if out.len() + chunk.len() > max_bytes.saturating_add(2) {
+        let mut used = 0;
+        while used < buf.len() {
+            let b = buf[used];
+            if std::mem::take(&mut after_cr) && b == b'\n' {
+                if break_in(line - 1) {
+                    out.push(b);
+                }
+                used += 1;
+                continue;
+            }
+            if (line, column) >= to {
+                break 'read;
+            }
+            if line < start.line && b != b'\n' && b != b'\r' {
+                // Before the range: on to the next line break.
+                used += buf[used..]
+                    .iter()
+                    .position(|&b| b == b'\n' || b == b'\r')
+                    .unwrap_or(buf.len() - used);
+                continue;
+            }
+            if b == b'\n' || b == b'\r' {
+                if break_in(line) {
+                    out.push(b);
+                }
+                line += 1;
+                column = 0;
+                after_cr = b == b'\r';
+            } else {
+                if (line, column) >= from {
+                    out.push(b);
+                }
+                column += 1;
+            }
+            used += 1;
+            if out.len() > max_bytes {
                 return Ok(None);
             }
-            out.extend_from_slice(chunk);
         }
-        if nl.is_some() {
-            line += 1;
-        }
-        reader.consume(take);
-    }
-    if out.last() == Some(&b'\n') {
-        out.pop();
-        if out.last() == Some(&b'\r') {
-            out.pop();
-        }
+        reader.consume(used);
     }
     if out.len() > max_bytes || out.iter().take(8192).any(|&b| b == 0) {
         return Ok(None);
     }
-    Ok(String::from_utf8(out).ok())
+    // A column inside a character (the file changed since it was selected) moves to the
+    // character's edge.
+    let inside = out
+        .iter()
+        .take(3)
+        .take_while(|&&b| b & 0xC0 == 0x80)
+        .count();
+    out.drain(..inside);
+    match String::from_utf8(out) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            Ok(String::from_utf8(bytes).ok())
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 /// The real disk.
@@ -137,15 +178,81 @@ impl Files for Disk {
             .read_to_end(&mut bytes)?;
         Ok(bytes)
     }
-    fn read_lines(
+    fn read_range(
         &self,
         path: &Path,
-        start_line: u32,
-        end_line: u32,
+        start: TextPos,
+        end: TextPos,
         max_bytes: usize,
     ) -> io::Result<Option<String>> {
         let file = std::fs::File::open(path)?;
-        read_lines_bounded(io::BufReader::new(file), start_line, end_line, max_bytes)
+        read_range_bounded(io::BufReader::new(file), start, end, max_bytes)
+    }
+}
+
+/// The selections of a message sent while its agent starts, read when the user sent it
+/// (through `files`: the open documents first), for [`prepare`] once the agent says what it
+/// takes; everything else is read then. At most [`MAX_TOTAL_BYTES`] of text is kept.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    /// Each selection's canonical path and range, and its text (`None`: over its limit, or
+    /// not text).
+    selections: Vec<(PathBuf, TextPos, TextPos, Option<String>)>,
+}
+
+impl Snapshot {
+    /// Read the selections of `attachments` that lie in `roots` (a read error is left to
+    /// [`prepare`], which reads again and says it).
+    pub fn take(attachments: &[Attachment], roots: &[PathBuf], files: &dyn Files) -> Snapshot {
+        let mut left = MAX_TOTAL_BYTES;
+        let mut selections = Vec::new();
+        for a in attachments {
+            let Attachment::Selection {
+                path, start, end, ..
+            } = a
+            else {
+                continue;
+            };
+            let Ok(real) = inside(path, roots) else {
+                continue;
+            };
+            let limit = MAX_FILE_BYTES.min(left) as usize;
+            let text = match limit {
+                0 => None,
+                _ => match files.read_range(&real, *start, *end, limit) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                },
+            };
+            left -= text.as_ref().map_or(0, |t| t.len() as u64);
+            selections.push((real, *start, *end, text));
+        }
+        Snapshot { selections }
+    }
+}
+
+impl Files for Snapshot {
+    fn len(&self, path: &Path) -> io::Result<u64> {
+        Disk.len(path)
+    }
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        Disk.read(path)
+    }
+    fn read_range(
+        &self,
+        path: &Path,
+        start: TextPos,
+        end: TextPos,
+        max_bytes: usize,
+    ) -> io::Result<Option<String>> {
+        match self
+            .selections
+            .iter()
+            .find(|(p, s, e, _)| p == path && *s == start && *e == end)
+        {
+            Some((.., text)) => Ok(text.clone().filter(|t| t.len() <= max_bytes)),
+            None => Disk.read_range(path, start, end, max_bytes),
+        }
     }
 }
 
@@ -298,6 +405,8 @@ pub fn prepare(
                 path,
                 start_line,
                 end_line,
+                start,
+                end,
             } => {
                 let real = match inside(path, roots) {
                     Ok(real) => real,
@@ -323,7 +432,7 @@ pub fn prepare(
                     out.blocks.push(link());
                     continue;
                 }
-                let text = match files.read_lines(&real, *start_line, *end_line, limit) {
+                let text = match files.read_range(&real, *start, *end, limit) {
                     Ok(Some(text)) => text,
                     Ok(None) => {
                         out.notices.push(format!(

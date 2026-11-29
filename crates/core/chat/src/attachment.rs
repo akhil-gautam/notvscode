@@ -25,6 +25,20 @@ pub const MAX_PROBLEM_BYTES: usize = 64 * 1024;
 /// nls `chatPasteProviders` `pastedImageName` (1.143.0 16951; 1.141.0 15645).
 pub const PASTED_IMAGE: &str = "Pasted Image";
 
+/// A place in a document: its 0-based line, and the byte column within that line (past the
+/// line's end: the end of the line).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TextPos {
+    pub line: u32,
+    pub column: u32,
+}
+
+impl TextPos {
+    pub fn new(line: u32, column: u32) -> TextPos {
+        TextPos { line, column }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Attachment {
     File {
@@ -33,12 +47,16 @@ pub enum Attachment {
     Folder {
         path: PathBuf,
     },
-    /// Lines `start_line..=end_line` (1-based) of `path`. Text is read bounded at send time,
-    /// matching VS Code's `attachmentModel.addFile(uri, range)` (no UI-thread copy).
+    /// The range `start..end` of `path`, shown as lines `start_line..=end_line` (1-based).
+    /// Only the range is kept, as VS Code's `attachmentModel.addFile(uri, range)` does: its
+    /// text is read bounded at send time, from the open document (unsaved changes included)
+    /// or else from disk.
     Selection {
         path: PathBuf,
         start_line: u32,
         end_line: u32,
+        start: TextPos,
+        end: TextPos,
     },
     /// Problem lines (`12:5 error: message`) of `path`; `None`: every file's.
     Problems {
@@ -90,6 +108,18 @@ fn content_id(data: &[u8]) -> u64 {
 }
 
 impl Attachment {
+    /// Whole lines `start_line..=end_line` (1-based) of `path`, without the last one's line
+    /// break.
+    pub fn lines(path: PathBuf, start_line: u32, end_line: u32) -> Attachment {
+        Attachment::Selection {
+            path,
+            start_line,
+            end_line,
+            start: TextPos::new(start_line.saturating_sub(1), 0),
+            end: TextPos::new(end_line.saturating_sub(1), u32::MAX),
+        }
+    }
+
     /// The pill's text: the file name; `a.rs:12-20` for a selection (`a.rs:12` for one
     /// line); `All Problems` / `Problems in a.rs` (`chatVariableEntries` 1.143.0 17435 /
     /// 17436); the image's name.
@@ -152,11 +182,15 @@ impl Attachment {
             Attachment::File { path } => format!("file:{}", path.display()),
             Attachment::Folder { path } => format!("folder:{}", path.display()),
             Attachment::Selection {
-                path,
-                start_line,
-                end_line,
-                ..
-            } => format!("selection:{}:{start_line}-{end_line}", path.display()),
+                path, start, end, ..
+            } => format!(
+                "selection:{}:{}:{}-{}:{}",
+                path.display(),
+                start.line,
+                start.column,
+                end.line,
+                end.column
+            ),
             Attachment::Problems { path, .. } => match path {
                 Some(p) => format!("problems:{}", p.display()),
                 None => "problems:".into(),

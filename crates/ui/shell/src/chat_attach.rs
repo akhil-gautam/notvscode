@@ -3,7 +3,7 @@
 //! of the workbench (files, the selection, problems).
 use crate::{folder, workbench::Workbench};
 use gpui::{App, Div, ExternalPaths, prelude::*};
-use nv_agent_panel::{AgentPanel, Attachment};
+use nv_agent_panel::{AgentPanel, Attachment, TextPos};
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_lsp::Severity;
 use std::{
@@ -37,10 +37,16 @@ pub(crate) fn selection_of(wb: &Workbench, cursor_line: bool, cx: &App) -> Optio
     if end > start && last > first && rope.line_to_byte(last) == end {
         last -= 1;
     }
+    let pos = |byte: usize| {
+        let p = rope.offset_to_point(byte);
+        TextPos::new(p.row as u32, p.col as u32)
+    };
     Some(Attachment::Selection {
         path,
         start_line: first as u32 + 1,
         end_line: last as u32 + 1,
+        start: pos(start),
+        end: pos(end),
     })
 }
 

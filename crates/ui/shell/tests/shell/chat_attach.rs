@@ -3,7 +3,7 @@
 use crate::support;
 
 use gpui::TestAppContext;
-use nv_agent_panel::{Attachment, MentionItem, SpecialItem};
+use nv_agent_panel::{Attachment, MentionItem, SpecialItem, TextPos};
 use serde_json::json;
 use std::fs;
 
@@ -99,6 +99,8 @@ fn attach_selection_command_attaches_the_selection_range(cx: &mut TestAppContext
             path: a,
             start_line: 2,
             end_line: 3,
+            start: TextPos::new(1, 0),
+            end: TextPos::new(3, 0),
         }]
     );
 }
@@ -116,8 +118,49 @@ fn attach_selection_with_an_empty_selection_takes_the_cursor_line(cx: &mut TestA
             path: a,
             start_line: 2,
             end_line: 2,
+            start: TextPos::new(1, 0),
+            end: TextPos::new(1, 3),
         }]
     );
+}
+
+#[gpui::test]
+fn a_selection_sends_the_editors_unsaved_text_of_exactly_the_selected_part(
+    cx: &mut TestAppContext,
+) {
+    let rec = nv_fake_agent::Recorder::default();
+    let record = rec.clone();
+    let h = support::setup_chat(cx, move |_| nv_fake_agent::Script {
+        record: Some(record),
+        ..support::steps(json!([{"do": "text", "text": "ok"}]))
+    });
+    let a = h.file("a.txt", "a\nbee\nc\n");
+    h.open(cx, &a);
+    // Line 2 becomes `Xbee`, not saved; then `Xbe` is selected, part of the line.
+    cx.simulate_keystrokes(h.any, "down");
+    cx.simulate_input(h.any, "X");
+    cx.simulate_keystrokes(h.any, "left shift-right shift-right shift-right");
+    dispatch(&h, cx, "workbench.action.chat.attachSelection", json!({}));
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        "a\nbee\nc\n",
+        "it was saved"
+    );
+    cx.simulate_input(h.any, "why");
+    cx.simulate_keystrokes(h.any, "enter");
+    let sent = rec.clone();
+    h.until(cx, "the message is sent", move |_, _| {
+        !sent.get().prompts.is_empty()
+    });
+    let blocks = serde_json::to_value(&rec.get().prompts[0]).unwrap();
+    let texts: Vec<&str> = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "resource")
+        .filter_map(|b| b["resource"]["text"].as_str())
+        .collect();
+    assert_eq!(texts, ["Xbe"], "{blocks}");
 }
 
 #[gpui::test]
@@ -140,6 +183,8 @@ fn the_selection_item_takes_only_a_real_selection(cx: &mut TestAppContext) {
             path: a,
             start_line: 1,
             end_line: 1,
+            start: TextPos::new(0, 0),
+            end: TextPos::new(1, 0),
         })
     );
 }
