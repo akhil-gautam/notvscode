@@ -1,5 +1,6 @@
-//! Inlay hints over the fake server: the hints of the lines on screen (with a viewport and 30
-//! lines more either side, without collapsed regions) are asked for once the server is
+//! Inlay hints over the fake server: the hints of the lines on screen (with a viewport more
+//! either side, split at collapsed regions, then 30 lines more around each range) are asked
+//! for once the server is
 //! ready, again when the editor scrolls or is edited, and when the server asks for a refresh;
 //! a reply for text that has changed is dropped; the hints move with edits until replaced;
 //! `editor.inlayHints.*` and Ctrl+Alt decide what shows; cmd+click and a double click on a
@@ -1045,8 +1046,9 @@ fn the_request_reaches_a_viewport_below_the_screen(cx: &mut TestAppContext) {
     );
 }
 
-/// A collapsed region on screen is not asked for: the ranges split at it, so its hints
-/// neither cost a request nor count against the 1,500 kept.
+/// The inside of a large collapsed region on screen is not asked for: the ranges split at
+/// it, so its hints neither cost a request nor count against the 1,500 kept. The 30 lines
+/// added around each range still reach 30 lines into it from each side, as in the bundle.
 #[gpui::test]
 fn a_collapsed_region_is_not_requested(cx: &mut TestAppContext) {
     let h = setup(cx, &[]);

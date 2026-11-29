@@ -1,8 +1,10 @@
 //! Inlay hints (VS Code `InlayHintsController`). A document whose server has an inlay hint
 //! provider (static or registered) and `editor.inlayHints.enabled` not `off` asks for the
-//! hints of the lines on screen with a viewport and 30 lines more either side (split at
-//! collapsed regions), once on open, then after a pause when
-//! it is scrolled or edited (an edit also asks again after `max(wait, 800ms)`), and when
+//! hints of the lines on screen with a viewport more either side, split at collapsed regions,
+//! then 30 lines more either side of each range (which reach up to 30 lines into a collapsed
+//! region from each side, and cover one under 60 lines whole, as the bundle's do), once on
+//! open, then after a pause when it is scrolled or edited (an edit also asks again after
+//! `max(wait, 800ms)`), and when
 //! the server says `workspace/inlayHint/refresh`. The wait is the adaptive debounce of the
 //! bundle (`nv_lsp::debounce`). A reply replaces the hints inside the ranges it was asked
 //! for and keeps the others; it is dropped if the text changed since the request. The
@@ -574,7 +576,7 @@ impl Workbench {
             return Vec::new();
         };
         // `_getHintsRanges` (WB 2898752): each view's lines plus a viewport above and below,
-        // split at collapsed regions.
+        // split at collapsed regions (the request adds its 30 lines to each range later).
         doc.views()
             .flat_map(|(_, v)| {
                 let v = v.read(cx);

@@ -840,7 +840,9 @@ impl EditorView {
 
     /// [`Self::visible_ranges`] with a viewport's rows (at least 20) above and below, as
     /// `getVisibleRangesPlusViewportAboveBelow` (WB 1752589), which the inlay hints ask for:
-    /// a page up or down finds its hints already there, and a collapsed region asks for none.
+    /// a page up or down finds its hints already there. The lines collapsed regions hide are
+    /// split out. The padding starts from the partly visible rows; the bundle starts from the
+    /// completely visible lines, one line less at each end.
     pub fn visible_ranges_plus_viewport(&self) -> Vec<std::ops::Range<u32>> {
         let rows = &self.visible_rows;
         if rows.is_empty() {
