@@ -24,6 +24,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+libc.workspace = true
 nv_fake_agent.workspace = true
 nv_jsonrpc.workspace = true
 nv_shell_env.workspace = true

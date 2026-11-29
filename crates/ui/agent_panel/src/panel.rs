@@ -3,6 +3,7 @@
 //! run. The session's inputs are pumped on the UI thread; documents open in editors are
 //! reached through the shell's [`Documents`].
 use crate::{
+    chats::{Chat, ChatId, Conversation, Queued},
     colors::ChatColors,
     input::{ChatInput, ChatInputEvent, ChatInputStyle},
     launcher::{Agents, Detection, Launcher},
@@ -62,16 +63,20 @@ fn stop_all(cx: &mut App) {
         .unwrap_or_default();
     for p in &panels {
         p.update(cx, |p, _| {
-            if let Some(s) = p.session_mut() {
-                s.shutdown();
+            for chat in p.chats_mut() {
+                if let Some(s) = chat.session_mut() {
+                    s.shutdown();
+                }
             }
         });
     }
     let deadline = Instant::now() + QUIT_GRACE;
     for p in &panels {
         p.update(cx, |p, _| {
-            if let Some(s) = p.session_mut() {
-                s.stop_by(deadline);
+            for chat in p.chats_mut() {
+                if let Some(s) = chat.session_mut() {
+                    s.stop_by(deadline);
+                }
             }
         });
     }
@@ -147,14 +152,6 @@ impl HostDelegate for Delegate<'_> {
     }
 }
 
-/// The conversation: a thread nobody runs yet (new, or opened from history), or one an agent
-/// is working on.
-#[allow(clippy::large_enum_variant)] // one per panel
-enum Conversation {
-    Idle(Thread),
-    Live(AgentSession),
-}
-
 /// What the panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -203,9 +200,12 @@ pub struct AgentPanel {
     cwd: PathBuf,
     /// The window's workspace folders, when the shell says ([`AgentPanel::set_workspace`]).
     workspace: Option<Vec<PathBuf>>,
-    conversation: Conversation,
-    /// `workbench.action.chat.queueMessage`: sent when the running turn ends.
-    pub(crate) queued: Option<String>,
+    /// The chat the panel shows.
+    pub(crate) current: Chat,
+    /// Live chats the user moved away from while they ran (none until concurrent chats).
+    pub(crate) background: Vec<Chat>,
+    /// The last [`ChatId`] handed out.
+    next_chat: u64,
     pub(crate) notices: Vec<PanelNotice>,
     /// The cwd is a git repository a worktree can branch from ([`AgentPanel::detect_worktrees`]).
     pub(crate) worktrees: bool,
@@ -254,8 +254,6 @@ pub struct AgentPanel {
     /// Focus is in the panel, and in its input ([`AgentPanel::watch_focus`]).
     in_chat: bool,
     in_input: bool,
-    pump: Option<Task<()>>,
-    ticker: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -313,8 +311,9 @@ impl AgentPanel {
             docs,
             store,
             cwd,
-            conversation: Conversation::Idle(thread),
-            queued: None,
+            current: Chat::idle(ChatId(1), thread),
+            background: Vec::new(),
+            next_chat: 1,
             notices: Vec::new(),
             worktrees: false,
             isolate: false,
@@ -342,8 +341,6 @@ impl AgentPanel {
             history: None,
             in_chat: false,
             in_input: false,
-            pump: None,
-            ticker: None,
             _subs: vec![sub],
         }
     }
@@ -502,24 +499,36 @@ impl AgentPanel {
     }
 
     pub fn thread(&self) -> &Thread {
-        match &self.conversation {
-            Conversation::Idle(t) => t,
-            Conversation::Live(s) => s.thread(),
-        }
+        self.current.thread()
     }
 
     pub fn session(&self) -> Option<&AgentSession> {
-        match &self.conversation {
-            Conversation::Live(s) => Some(s),
-            Conversation::Idle(_) => None,
-        }
+        self.current.session()
     }
 
     pub(crate) fn session_mut(&mut self) -> Option<&mut AgentSession> {
-        match &mut self.conversation {
-            Conversation::Live(s) => Some(s),
-            Conversation::Idle(_) => None,
-        }
+        self.current.session_mut()
+    }
+
+    /// The foreground chat's id (tests: a new chat never reuses one).
+    #[doc(hidden)]
+    pub fn current_chat_id(&self) -> ChatId {
+        self.current.id
+    }
+
+    fn next_chat_id(&mut self) -> ChatId {
+        self.next_chat += 1;
+        ChatId(self.next_chat)
+    }
+
+    /// The current chat, then the background ones.
+    pub(crate) fn chats_mut(&mut self) -> impl Iterator<Item = &mut Chat> {
+        std::iter::once(&mut self.current).chain(self.background.iter_mut())
+    }
+
+    /// Chat `id`: the current one, else a background one.
+    pub(crate) fn chat_mut(&mut self, id: ChatId) -> Option<&mut Chat> {
+        self.chats_mut().find(|c| c.id == id)
     }
 
     /// How many worktree preparations this panel has started: a message sent again after a
@@ -654,8 +663,8 @@ impl AgentPanel {
     fn unprepare(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.preparing.take() {
             self.stopped_preparation = Some((p.generation, self.thread().id.clone()));
-            let text = match self.queued.take() {
-                Some(q) => format!("{}\n\n{q}", p.text),
+            let text = match self.current.queued.take() {
+                Some(q) => format!("{}\n\n{}", p.text, q.text),
                 None => p.text,
             };
             self.restore_input(text, cx);
@@ -682,9 +691,11 @@ impl AgentPanel {
         if text.trim().is_empty() {
             return;
         }
-        self.queued = Some(match self.queued.take() {
-            Some(q) => format!("{q}\n\n{text}"),
-            None => text,
+        self.current.queued = Some(Queued {
+            text: match self.current.queued.take() {
+                Some(q) => format!("{}\n\n{text}", q.text),
+                None => text,
+            },
         });
         cx.notify();
     }
@@ -694,7 +705,7 @@ impl AgentPanel {
         // Stopped before it was sent: the message goes back to the input, and the worktree
         // is removed once made.
         self.unprepare(cx);
-        self.queued = None;
+        self.current.queued = None;
         if let Some(s) = self.session_mut() {
             s.cancel();
         }
@@ -735,12 +746,12 @@ impl AgentPanel {
                 at: now_ms(),
             });
         }
-        self.conversation = Conversation::Idle(thread);
+        let id = self.next_chat_id();
+        self.current = Chat::idle(id, thread);
         self.expanded.clear();
         self.markdown_cache.borrow_mut().clear();
         self.hunks_open.clear();
         self.menu = None;
-        self.queued = None;
         self.notices.clear();
         self.page = Page::Chat;
         cx.emit(AgentPanelEvent::ContextChanged);
@@ -845,19 +856,7 @@ impl AgentPanel {
 
     /// Turn a closed session back into its thread, dropping the pump.
     fn stop_session(&mut self) {
-        self.pump = None;
-        self.ticker = None;
-        let conversation = std::mem::replace(
-            &mut self.conversation,
-            Conversation::Idle(Thread::with_id(String::new(), PathBuf::new(), 0)),
-        );
-        self.conversation = match conversation {
-            Conversation::Live(mut s) => {
-                s.shutdown();
-                Conversation::Idle(s.into_thread())
-            }
-            idle => idle,
-        };
+        self.current.stop();
     }
 
     /// Start the picked agent on the thread unless one is running. False (with a notice) if
@@ -900,7 +899,7 @@ impl AgentPanel {
         // A new chat set to a worktree gets it before the agent starts, so it works there.
         // `git worktree add` checks out the whole tree: it runs off the UI thread, and the
         // message (out of the input, as sent) waits for it.
-        if let Conversation::Idle(thread) = &self.conversation
+        if let Conversation::Idle(thread) = &self.current.conversation
             && self.isolate
             && self.worktrees
             && thread.worktree.is_none()
@@ -927,9 +926,9 @@ impl AgentPanel {
                 session.set_workspace(self.workspace.clone());
                 self.notices.clear();
                 self.notices.extend(warning);
-                self.conversation = Conversation::Live(session);
-                self.pump = Some(self.pump(rx, cx));
-                self.ticker = Some(self.ticker(cx));
+                self.current.conversation = Conversation::Live(session);
+                self.current.pump = Some(self.pump(self.current.id, rx, cx));
+                self.current.ticker = Some(self.ticker(cx));
                 true
             }
             Err(e) => {
@@ -1000,7 +999,7 @@ impl AgentPanel {
         };
         match result {
             Ok(()) => {
-                if let Conversation::Idle(current) = &mut self.conversation
+                if let Conversation::Idle(current) = &mut self.current.conversation
                     && current.id == thread.id
                 {
                     *current = thread;
@@ -1021,8 +1020,8 @@ impl AgentPanel {
         if !(self.ensure_session(cx) && self.send(&p.text)) {
             // It could not start (the notice says why): the message goes back to the
             // input, with any queued after it.
-            let text = match self.queued.take() {
-                Some(q) => format!("{}\n\n{q}", p.text),
+            let text = match self.current.queued.take() {
+                Some(q) => format!("{}\n\n{}", p.text, q.text),
                 None => p.text,
             };
             self.restore_input(text, cx);
@@ -1031,10 +1030,16 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn pump(&self, rx: async_channel::Receiver<Input>, cx: &mut Context<Self>) -> Task<()> {
+    /// Feed chat `id`'s session input to [`AgentPanel::handle_input`] on the UI thread.
+    fn pump(
+        &self,
+        id: ChatId,
+        rx: async_channel::Receiver<Input>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Ok(input) = rx.recv().await {
-                if update_panel(&this, cx, |this, cx| this.handle_input(input, cx))
+                if update_panel(&this, cx, |this, cx| this.handle_input(id, input, cx))
                     .await
                     .is_none()
                 {
@@ -1062,10 +1067,14 @@ impl AgentPanel {
         })
     }
 
-    fn handle_input(&mut self, input: Input, cx: &mut Context<Self>) {
+    /// Session input for chat `id`; an unknown chat (stopped, replaced) drops it.
+    fn handle_input(&mut self, id: ChatId, input: Input, cx: &mut Context<Self>) {
         let docs = self.docs.clone();
         let follow = self.at_bottom();
-        let Conversation::Live(session) = &mut self.conversation else {
+        let Some(chat) = self.chat_mut(id) else {
+            return;
+        };
+        let Some(session) = chat.session_mut() else {
             return;
         };
         let events = {
@@ -1076,18 +1085,20 @@ impl AgentPanel {
             match event {
                 HostEvent::FilesChanged(paths) => docs.reload(&paths, cx),
                 HostEvent::TurnEnded(_) => {
-                    if let Some(text) = self.queued.take() {
+                    if let Some(q) = self.current.queued.take() {
                         // The agent is gone (it crashed) if it refuses the message.
-                        let sent = self.session_mut().is_some_and(|s| s.prompt(&text).is_ok());
+                        let sent = self
+                            .session_mut()
+                            .is_some_and(|s| s.prompt(&q.text).is_ok());
                         if !sent {
-                            self.unqueue(text, cx);
+                            self.unqueue(q.text, cx);
                         }
                     }
                 }
                 HostEvent::Closed => {
                     // Closed with no turn to end (it could not start a session).
-                    if let Some(text) = self.queued.take() {
-                        self.unqueue(text, cx);
+                    if let Some(q) = self.current.queued.take() {
+                        self.unqueue(q.text, cx);
                     }
                 }
                 HostEvent::PermissionRequested { .. } => {}

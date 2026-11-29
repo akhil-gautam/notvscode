@@ -1,6 +1,7 @@
 //! The agent panel: VS Code's chat view in the auxiliary bar, driving the user's own agent
 //! CLIs through `nv_agent_host`. The shell hosts [`AgentPanel`] in its aux card, runs the
 //! chat commands on it and supplies its editors as [`Documents`].
+mod chats;
 pub mod codicon;
 pub mod colors;
 pub mod history;
@@ -16,6 +17,7 @@ mod review;
 pub mod todo;
 mod view;
 
+pub use chats::ChatId;
 pub use colors::ChatColors;
 pub use input::{ChatInput, ChatInputEvent, ChatInputStyle};
 pub use launcher::{Agents, Detection, Launcher, ProcessLauncher};

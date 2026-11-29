@@ -3813,6 +3813,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "gpui",
+ "libc",
  "nv_acp",
  "nv_agent_host",
  "nv_agents",

@@ -22,6 +22,54 @@ use std::{
     time::{Duration, Instant},
 };
 
+static ISOLATE: std::sync::Once = std::sync::Once::new();
+static GIT_HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+
+extern "C" fn remove_git_home() {
+    if let Some(home) = GIT_HOME.get() {
+        let _ = std::fs::remove_dir_all(home.path());
+    }
+}
+
+/// Every git of this test binary (the test's and the panel's worktree commands) runs with a
+/// temp HOME, no system config and an empty global config: nothing of the user's (aliases,
+/// credential helpers, `includeIf`, `core.fsmonitor`) reaches a test (pre-audit G-03).
+pub fn isolate() {
+    ISOLATE.call_once(|| {
+        let home = GIT_HOME.get_or_init(|| tempfile::tempdir().unwrap());
+        let global = home.path().join("gitconfig");
+        std::fs::write(&global, "").unwrap();
+        // SAFETY: runs once, before `main` (below), while the process has one thread.
+        unsafe {
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+            libc::atexit(remove_git_home);
+        }
+    });
+}
+
+/// Runs before `main`: `set_var` is not safe once the test threads read the environment.
+#[cfg(target_os = "macos")]
+#[used]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static ISOLATE_BEFORE_MAIN: extern "C" fn() = {
+    extern "C" fn init() {
+        isolate();
+    }
+    init
+};
+
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static ISOLATE_BEFORE_MAIN: extern "C" fn() = {
+    extern "C" fn init() {
+        isolate();
+    }
+    init
+};
+
 pub fn spec(id: &str, name: &str) -> AgentSpec {
     AgentSpec {
         id: id.into(),
@@ -143,6 +191,7 @@ pub fn setup_with(
 
 /// A git repository with one commit, in `dir`.
 pub fn git_repo(dir: &Path) {
+    isolate();
     let git = |args: &[&str]| {
         let ok = std::process::Command::new("git")
             .arg("-C")
