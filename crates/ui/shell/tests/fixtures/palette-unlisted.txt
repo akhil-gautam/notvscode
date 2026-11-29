@@ -314,7 +314,6 @@ workbench.action.chat.submit
 workbench.action.closeGroup
 workbench.action.closeQuickOpen
 workbench.action.configureEditor
-workbench.action.configureLanguageBasedSettings
 workbench.action.exitZenMode
 workbench.action.focusAboveGroupWithoutWrap
 workbench.action.focusBelowGroupWithoutWrap

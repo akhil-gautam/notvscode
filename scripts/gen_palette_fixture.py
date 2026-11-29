@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Generate crates/ui/shell/src/palette_commands.tsv from the installed VS Code bundle.
 
-It reads the app installed at APP (whatever version that is: 1.141.0 when the checked-in file was
-last generated), so the output follows the installed version.
+It reads the app installed at APP (whatever version that is: 1.143.0 when the checked-in file was
+last generated), so the output follows the installed version. The minified names it needs
+(`localize`, `localize2`, `MenuId`, `registerAction2`) are read from their definitions
+(`Bundle.find_symbols`); the HAND_READ / HAND_WHEN offsets are re-read by hand on each version.
 
 The Command Palette ("Show All Commands") of VS Code lists two sources
 (`AbstractCommandsQuickAccessProvider`, `Q$` in the minified bundle):
@@ -346,20 +348,50 @@ class Bundle:
         # False: a `when` that cannot be read raises, so `with_bindings` tries the call sites of
         # the function that holds it. True: it is a warning and the row has no clause.
         self.lenient = False
+        self.find_symbols()
 
     # ---- symbols ------------------------------------------------------------------------
+    def find_symbols(self):
+        """Minified names that change with every VS Code build, read from their definitions:
+        `localize` (`function d(s,o,...e){return F(typeof s=="number"?G(s,o):o,e)}`), `localize2`
+        (the same body returning `{value, original}`), `MenuId` (the class whose static is
+        `CommandPalette=new s("CommandPalette")`) and `registerAction2` (`function V(s){let
+        o=[],e=new s,{f1:t,menu:i,...}=e.desc;...`). 1.141.0 named them d, O, N and B; 1.143.0
+        names them d, H, O and V."""
+        s = self.s
+        loc = re.search(
+            r'function ([\w$]+)\((\w),(\w),\.\.\.(\w)\)\{return ([\w$]+)\(typeof \2=="number"\?([\w$]+)\(\2,\3\):\3,\4\)\}', s
+        )
+        if not loc:
+            raise Unresolved("localize not found")
+        loc2 = re.search(
+            r"function ([\w$]+)\((\w),(\w),\.\.\.(\w)\)\{let (\w);typeof \2==\"number\"\?\5=%s\(\2,\3\):\5=\3;"
+            r"let (\w)=%s\(\5,\4\);return\{value:\6,original:\3" % (re.escape(loc.group(6)), re.escape(loc.group(5))),
+            s,
+        )
+        menu = re.search(r'(?:var |,)([\w$]+)=class (\w)\{static\{this\._instances=new Map\}static\{this\.CommandPalette=new \2\("CommandPalette"\)\}', s)
+        reg = re.search(r"function ([\w$]+)\((\w)\)\{let \w=\[\],(\w)=new \2,\{f1:\w,menu:\w,keybinding:\w,\.\.\.\w\}=\3\.desc;", s)
+        if not (loc2 and menu and reg):
+            raise Unresolved("localize2 / MenuId / registerAction2 not found")
+        self.localize, self.localize2 = loc.group(1), loc2.group(1)
+        self.menu_id, self.register_action = menu.group(1), reg.group(1)
+        self.loc_callees = (("id", self.localize2), ("id", self.localize))
+        self.palette_menu = ("mem", ("id", self.menu_id), "CommandPalette")
+
+    # ---- symbols (lookup) ------------------------------------------------------------------------
     LOCAL_REACH = 4000
 
     def local_string(self, name, pos):
         """The value of a short local `name` when its nearest definition before `pos`, within
-        LOCAL_REACH characters, is a localized string call (`O(n, "text")` / `d(n, "text")`)."""
+        LOCAL_REACH characters, is a localized string call (`localize2(n, "text")` /
+        `localize(n, "text")`)."""
         try:
             node, at = self.definition(name, pos)
         except Unresolved:
             return None
         if not (0 <= pos - at <= self.LOCAL_REACH):
             return None
-        if node[0] != "call" or node[1] not in (("id", "O"), ("id", "d")):
+        if node[0] != "call" or node[1] not in self.loc_callees:
             return None
         try:
             value = self.value(node, at, 1)
@@ -404,6 +436,14 @@ class Bundle:
         if base and len(base) > 1:
             try:
                 node, at = self.definition(base, pos)
+                # A decorated class is assigned twice: `var X=class{...}` and, after the body,
+                # `X=__decorate([...],X)`. The statics are in the first (1.143.0's multi-diff
+                # editor `Ih.ID` and browser editor `el.EDITOR_ID`; the nearest static before the
+                # use belongs to another class).
+                for _ in range(3):
+                    if not (node[0] == "call" and node[2] and node[2][-1] == ("id", base) and at > 0):
+                        break
+                    node, at = self.definition(base, at - 1)
             except Unresolved:
                 node = None
             if node and node[0] == "raw":
@@ -586,7 +626,7 @@ class Bundle:
             return self.value(node[2] if self.truthy(node[1], pos) else node[3], pos, depth + 1)
         if kind == "call":
             callee, args = node[1], node[2]
-            if callee == ("id", "O") or callee == ("id", "d"):
+            if callee in self.loc_callees:
                 idx = self.value(args[0], pos, depth + 1)
                 default = args[1] if len(args) > 1 else None
                 fallback = default[1] if default and default[0] == "str" else None
@@ -594,7 +634,7 @@ class Bundle:
                 rest = [self.text(a, pos, depth + 1) for a in args[2:]]
                 for n, r in enumerate(rest):
                     text = text.replace("{%d}" % n, r)
-                if callee == ("id", "O"):
+                if callee == ("id", self.localize2):
                     return {"value": text, "original": text}
                 return text
             if callee == ("mem", ("id", "Object"), "freeze"):
@@ -1209,7 +1249,7 @@ class Bundle:
 
     def is_palette_menu(self, node):
         """`{id: MenuId.CommandPalette, ...}`"""
-        return node[0] == "obj" and node[1].get("id") == ("mem", ("id", "N"), "CommandPalette")
+        return node[0] == "obj" and node[1].get("id") == self.palette_menu
 
     def static_false(self, node, pos):
         if node is None:
@@ -1338,7 +1378,7 @@ class Bundle:
                     self.warnings.append(f"terminal helper {s[at:at+80]!r}: {e}")
 
         # 2. Action2 with menu: {id: MenuId.CommandPalette}
-        for m in re.finditer(r"id:N\.CommandPalette", s):
+        for m in re.finditer(r"id:%s\.CommandPalette" % re.escape(self.menu_id), s):
             found = self.enclosing(m.start(), lambda d: "id" in d and "title" in d and "menu" in d)
             if not found:
                 # appendMenuItem(N.CommandPalette, ...) shaped entries are handled below
@@ -1350,7 +1390,7 @@ class Bundle:
                 self.warnings.append(f"menu {s[at:at+80]!r}: {e}")
 
         # 3. MenuRegistry.appendMenuItem(MenuId.CommandPalette, {command: {...}, when})
-        for m in re.finditer(r"\.appendMenuItem\(N\.CommandPalette,", s):
+        for m in re.finditer(r"\.appendMenuItem\(%s\.CommandPalette," % re.escape(self.menu_id), s):
             at = m.end()
             try:
                 node, _ = self.p.expr(at)
@@ -1363,7 +1403,7 @@ class Bundle:
 
         # 3a. `new QB({id, precondition, menuOpts: [{menuId: N.CommandPalette, title, when}]})`
         # (undo, redo, select all, the clipboard commands, accessibility help).
-        for m in re.finditer(r"menuId:N\.CommandPalette", s):
+        for m in re.finditer(r"menuId:%s\.CommandPalette" % re.escape(self.menu_id), s):
             found = self.enclosing(m.start(), lambda d: "id" in d and "menuOpts" in d)
             if not found:
                 self.warnings.append(f"menuOpts at {m.start()}: no enclosing object")
@@ -1519,7 +1559,7 @@ class Bundle:
         pre = d.get("precondition")
         opts = d["menuOpts"]
         for opt in opts[1] if opts[0] == "arr" else [opts]:
-            if opt[0] != "obj" or opt[1].get("menuId") != ("mem", ("id", "N"), "CommandPalette"):
+            if opt[0] != "obj" or opt[1].get("menuId") != self.palette_menu:
                 continue
             o = opt[1]
             title = self.strict(o["title"], at, "title")
@@ -1557,31 +1597,35 @@ class Bundle:
 
 
 # Registrations whose `id` is a local of the registering function (`i="workbench.action..."`), which
-# the reader does not follow. Each was read by hand from the bundle: the offsets are of 1.141.0's
+# the reader does not follow. Each was read by hand from the bundle: the offsets are of 1.143.0's
 # workbench.desktop.main.js.
 HAND_READ = [
-    # `registerKeybindingsActions`, offset 8378679: `id:i, title:O(21380,"Open Keyboard Shortcuts"),
-    # category:t` (t = "Preferences"), `menu:[{id:N.CommandPalette}, ...]`, no `when`.
+    # `registerKeybindingsActions`, offset 8536566: `let t=H(22976,"Preferences"),
+    # i="workbench.action.openGlobalKeybindings"; ... id:i, title:H(22965,"Open Keyboard
+    # Shortcuts"), category:t, menu:[{id:O.CommandPalette}, ...]`, no `when`.
     {"id": "workbench.action.openGlobalKeybindings", "category": "Preferences",
      "title": "Open Keyboard Shortcuts", "source": "menu", "state": "always"},
-    # `registerFocusViewAction(view, container.title)` (offset 7575040) runs for every view added
-    # to a container: `id: view.focusCommand.id, title: "Focus on {0} View" (name),
-    # category: container title, menu: [{id: CommandPalette, when: view.when}]`. The views are
-    # `registerViews([{id: "outline", name: "Outline", focusCommand: {id: "outline.focus"}, ...}],
-    # OPe)` (offset 18371568, no `when`) and `ELo` (offset 18589188: `when: xPi` =
-    # `new Z("timelineHasProvider", false)`), in the Explorer container.
+    # `registerFocusViewAction(view, container.title)` (offset 7651325; called from
+    # `onViewDescriptorsAdded`, offset 7644138) runs for every view added to a container:
+    # `id: view.focusCommand ? view.focusCommand.id : view.id + ".focus", title: H(28683,
+    # "Focus on {0} View", name), category: container title, menu: [{id: CommandPalette, when:
+    # view.when}]`. The views are `registerViews([{id: Vx.Id ("outline"), name: H(22807,
+    # "Outline"), focusCommand: {id: "outline.focus"}, ...}], JOe)` (offset 19141502, no `when`)
+    # and `registerViews([new nKo], JOe)` (offset 19365181; `nKo`, offset 19364594, sets no
+    # `when` in 1.143.0, where 1.141.0's `ELo` had `when: timelineHasProvider`), in the Explorer
+    # container (`JOe`, offset 16664913, title H(20360, "Explorer")).
     {"id": "outline.focus", "category": "Explorer", "title": "Focus on Outline View",
      "source": "menu", "state": "always"},
     {"id": "timeline.focus", "category": "Explorer", "title": "Focus on Timeline View",
-     "source": "menu", "state": "conditional", "when": "timelineHasProvider"},
+     "source": "menu", "state": "always"},
 ]
 
 
 # Clauses the reader cannot follow because they are built at run time; each was read by hand from
-# 1.141.0's workbench.desktop.main.js. `Cht(kind)` (offset 2459000) is
-# `T.regex(supportedCodeAction.key, new RegExp("(\\s|^)" + escapeRegExpCharacters(kind.value) + "\\b"))`,
-# `ke.writable` is `ke.readOnly.toNegated()` (offset 678203), and the kinds are `quickfix`,
-# `source.fixAll` and `source.organizeImports` (CodeActionKind, offset 2447740).
+# 1.143.0's workbench.desktop.main.js. `Hbt(kind)` (offset 2488988) is
+# `D.regex(supportedCodeAction.key, new RegExp("(\\s|^)" + escapeRegExpCharacters(kind.value) + "\\b"))`,
+# `No.writable` is `No.readOnly.toNegated()` (offset 680861), and the kinds are `quickfix`,
+# `source.fixAll` and `source.organizeImports` (CodeActionKind `Ks`, offset 2454102).
 HAND_WHEN = {
     "editor.action.autoFix": r"!editorReadonly && supportedCodeAction =~ /(\s|^)quickfix\b/",
     "editor.action.fixAll": r"!editorReadonly && supportedCodeAction =~ /(\s|^)source\.fixAll\b/",
@@ -1600,7 +1644,7 @@ def bundle_f1_ids(b, wanted):
     ids = set()
     for m in re.finditer(r'(?<=super\(\{)id:("[^"\\]*"|[\w$]+)[,}]', s):
         window = s[m.end() : m.end() + 1500]
-        cuts = [c for c in (window.find("B(class"), window.find("super({")) if c >= 0]
+        cuts = [c for c in (window.find(b.register_action + "(class"), window.find("super({")) if c >= 0]
         if "f1:!0" not in (window[: min(cuts)] if cuts else window):
             continue
         token = m.group(1)

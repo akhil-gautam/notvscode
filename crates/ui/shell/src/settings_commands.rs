@@ -208,7 +208,9 @@ const OPEN_COMMANDS: &[(&str, &str, Option<&str>, OpenRun)] = &[
     (
         "workbench.action.configureLanguageBasedSettings",
         "Configure Language Specific Settings...",
-        None,
+        // `registerSettingsActions` (1.143.0 offset 8529388): `id:N9.ID, title:N9.LABEL,
+        // category:Wx ("Preferences"), f1:true`.
+        Some("Preferences"),
         |wb, w, cx| wb.pick_language_for_settings(w, cx),
     ),
 ];
