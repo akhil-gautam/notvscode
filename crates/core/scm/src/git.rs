@@ -74,6 +74,11 @@ const RETRIES: u32 = 10;
 /// cannot be locked or a rebase onto several branches only for the operations with `retry`
 /// (Fetch, Pull and Sync, whose pull phase is a `git pull`; GE ~428000). A command that
 /// failed on a lock changed nothing, so running it again is running the operation again.
+///
+/// Only `git pull` ever has those two codes (VS Code 1.143.0 sets them in `pull`'s catch
+/// alone, GE 393551; `push`'s catch, GE 394321, and the generic table, GE 364817, have no
+/// such pattern), so Sync's push phase is retried on a locked repository only, in the bundle
+/// as here: a flag for the whole Sync would change nothing.
 pub(crate) fn retries(err: &ScmError) -> bool {
     use crate::{GitErrorCode::*, Operation};
     let ScmError::Git { args, .. } = err else {
@@ -425,6 +430,11 @@ mod tests {
         )));
         assert!(!retries(&failed(&["rebase", "a", "b"], multi)));
         assert!(!retries(&failed(&["push", "origin"], "rejected")));
+        // G2F1 M-2: a push's ref lock has no code (GE 394321), in a Sync too.
+        assert!(!retries(&failed(
+            &["push", "origin", "main:main"],
+            ref_lock
+        )));
         assert!(!retries(&ScmError::GitMissing));
     }
 
