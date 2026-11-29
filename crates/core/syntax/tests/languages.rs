@@ -95,8 +95,11 @@ const META: &str = "Dark 2026 colours it through an enclosing meta scope";
 const PLAIN: &str = "VS Code leaves this identifier uncoloured; the tree-sitter query colours it";
 
 /// R2: every VS Code token of `src`, in order, must get VS Code's colour in both default dark
-/// themes from the app's highlight name at the token's first byte (uncaptured text takes
-/// `editor.foreground`), except the `known` deviations, which must keep their app colours.
+/// themes from the app's highlight names over the token's whole byte range: at every
+/// non-whitespace character of it (uncaptured text takes `editor.foreground`), so a colour that
+/// changes inside a token fails. Whitespace is skipped: a space shows no foreground, and VS Code
+/// tokens often carry a trailing space the app leaves uncaptured (`"s "` in C, Go, Java and
+/// Ruby). The `known` deviations must keep their app colours the same way.
 fn colour_golden(lang: &str, src: &str, rows: &[Row], known: &[Known]) {
     let reg = LanguageRegistry::builtin();
     let rope = Rope::from_str(src);
@@ -130,6 +133,20 @@ fn colour_golden(lang: &str, src: &str, rows: &[Row], known: &[Known]) {
             .find(|(r, _)| r.contains(&at))
             .map_or("-", |(_, id)| id.name());
         let got = (colour(&themes[0], at), colour(&themes[1], at));
+        // The same colours at every other non-whitespace character of the token.
+        let split = text.char_indices().skip(1).find_map(|(i, c)| {
+            if c.is_whitespace() {
+                return None;
+            }
+            let here = (colour(&themes[0], at + i), colour(&themes[1], at + i));
+            (here != got).then_some((i, here))
+        });
+        if let Some((i, here)) = split {
+            bad.push(format!(
+                "{text:?}#{nth} ({name}): app {} {} at its first byte, {} {} from byte {i}",
+                got.0, got.1, here.0, here.1
+            ));
+        }
         let want = match known.iter().position(|k| k.0 == text && k.1 == nth) {
             Some(k) => {
                 used[k] = true;
@@ -148,6 +165,14 @@ fn colour_golden(lang: &str, src: &str, rows: &[Row], known: &[Known]) {
         assert!(u, "{lang}: known deviation {k:?} matches no row");
     }
     assert!(bad.is_empty(), "{lang} colours:\n{}", bad.join("\n"));
+}
+
+/// Review M6: the golden checks a token's whole byte range. `int x` is one row here, but the
+/// app colours `int` and `x` differently, which a first-byte check would pass.
+#[test]
+#[should_panic(expected = "from byte")]
+fn the_colour_golden_checks_every_character_of_a_token() {
+    colour_golden("c", "int x;\n", &[("int x", "#569CD6", "#FF7B72")], &[]);
 }
 
 #[test]
