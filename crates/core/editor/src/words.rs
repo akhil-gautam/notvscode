@@ -142,10 +142,12 @@ pub fn delete_word_left_target(line: &str, col: usize, separators: &str) -> usiz
         .unwrap_or(0)
 }
 
-/// `deleteWordRight` end column, mirroring [`delete_word_left_target`].
+/// `deleteWordRight` end column: whitespace after the cursor (one char is enough, unlike the
+/// left side: `_deleteWordRightWhitespace` fires when `i < n`, WB 517586) deletes just the
+/// whitespace; otherwise delete to the end of the next word.
 pub fn delete_word_right_target(line: &str, col: usize, separators: &str) -> usize {
     let ws = whitespace_run_after(line, col);
-    if line[col..col + ws].chars().count() >= 2 {
+    if ws > 0 {
         return col + ws;
     }
     tokens(line, separators)
