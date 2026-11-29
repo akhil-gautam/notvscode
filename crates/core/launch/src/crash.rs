@@ -215,11 +215,43 @@ fn payload_message(info: &PanicHookInfo<'_>) -> String {
     }
 }
 
+/// Reads the current thread's name without touching Rust's thread-local `std::thread::current()`,
+/// which panics during late TLS teardown and would abort inside a panic hook (M-1).
+pub fn current_thread_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: `pthread_self()` is always valid; `buf` is a writable NUL-terminated buffer.
+        let rc = unsafe {
+            libc::pthread_getname_np(
+                libc::pthread_self(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if rc == 0 {
+            let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            if len > 0 {
+                return String::from_utf8_lossy(&buf[..len]).into_owned();
+            }
+        }
+        "<unnamed>".to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        "<unnamed>".to_string()
+    }
+}
+
 /// The hook: report the panic (unless the rate limit says no), then run `previous`.
+///
+/// Note: if `write` panics on the helper thread while the panicking thread holds the stderr
+/// lock (e.g. a panic inside an `eprintln!` `Display` impl), the helper's `previous(info)`
+/// could block on stderr while the hook waits on `join`.
 pub fn make_hook(dir: PathBuf, ctx: CrashContext, write: ReportWriter, previous: Hook) -> Hook {
     let limit = Mutex::new(RateLimit::default());
     Box::new(move |info| {
-        if REPORTING.with(Cell::get) {
+        if REPORTING.try_with(Cell::get).unwrap_or(false) {
             previous(info);
             return;
         }
@@ -233,10 +265,7 @@ pub fn make_hook(dir: PathBuf, ctx: CrashContext, write: ReportWriter, previous:
             .admit(&site, Instant::now());
         if let Admit::Report { suppressed } = admit {
             let message = payload_message(info);
-            let thread = std::thread::current()
-                .name()
-                .unwrap_or("<unnamed>")
-                .to_string();
+            let thread = current_thread_name();
             // Captured here (it is this thread's stack); symbolicated on the helper.
             let backtrace = Backtrace::force_capture();
             let (dir, ctx, write) = (dir.clone(), ctx.clone(), write.clone());

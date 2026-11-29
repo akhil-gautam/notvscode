@@ -4,8 +4,8 @@
 //! found back when it ends (T1-03), and survives a poisoned lock (these tests panic on purpose).
 use chrono::{TimeZone, Utc};
 use nv_launch::crash::{
-    Admit, CrashContext, KEEP_REPORTS, PanicReport, RateLimit, ReportWriter, latest_report,
-    log_dir, make_hook, prune, render, report_file_name, write_report,
+    Admit, CrashContext, KEEP_REPORTS, PanicReport, RateLimit, ReportWriter, current_thread_name,
+    latest_report, log_dir, make_hook, prune, render, report_file_name, write_report,
 };
 use std::{
     fs,
@@ -385,5 +385,45 @@ fn rate_limit_admits_one_per_site_and_five_a_minute() {
         rl.admit("f", t0 + Duration::from_secs(62)),
         Admit::Report { suppressed: 0 },
         "a site left out by the minute's cap was never reported, so it still may be"
+    );
+}
+
+/// M-1: `current_thread_name` reads the OS thread name without touching Rust's TLS
+/// `std::thread::current()`, so it works on named/unnamed threads and during TLS teardown.
+#[test]
+fn current_thread_name_works_without_std_thread_tls() {
+    let named = std::thread::Builder::new()
+        .name("crash-name-test".into())
+        .spawn(current_thread_name)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(named, "crash-name-test");
+
+    let unnamed = std::thread::spawn(current_thread_name).join().unwrap();
+    assert_eq!(unnamed, "<unnamed>");
+
+    // Also verify it does not panic when called inside a TLS destructor during thread teardown.
+    struct RecordOnDrop(std::sync::mpsc::Sender<String>);
+    impl Drop for RecordOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.send(current_thread_name());
+        }
+    }
+    thread_local! {
+        static TEARDOWN: std::cell::RefCell<Option<RecordOnDrop>> = const { std::cell::RefCell::new(None) };
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("tls-drop-test".into())
+        .spawn(move || {
+            TEARDOWN.with(|c| *c.borrow_mut() = Some(RecordOnDrop(tx)));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "tls-drop-test"
     );
 }
