@@ -13,6 +13,8 @@ mod session;
 mod worktree;
 
 pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
+/// Sweep stale `0600` `--mcp-config` files left in the app's cache dir by crashed sessions.
+pub use nv_adapters::mcp_args::sweep_stale_configs as sweep_stale_mcp_configs;
 /// Stop every agent process, whoever holds its session ([`nv_jsonrpc::stop_all`]): the quit.
 pub use nv_jsonrpc::stop_all as stop_all_agents;
 

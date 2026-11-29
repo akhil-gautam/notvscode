@@ -87,18 +87,25 @@ impl McpConfigFile {
             self.path.to_string_lossy().into_owned(),
         ]
     }
-}
 
-impl Drop for McpConfigFile {
-    fn drop(&mut self) {
+    /// Explicitly remove the secrets file now (idempotent; also called by [`Drop`]).
+    pub fn remove(&self) {
         let _ = fs::remove_file(&self.path);
     }
 }
 
+impl Drop for McpConfigFile {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+fn cache_config_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/notvscode/mcp-config"))
+}
+
 fn default_config_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Library/Caches/notvscode/mcp-config"))
-        .unwrap_or_else(|| std::env::temp_dir().join("notvscode-mcp-config"))
+    cache_config_dir().unwrap_or_else(|| std::env::temp_dir().join("notvscode-mcp-config"))
 }
 
 /// Write a `0600` `--mcp-config` JSON file in `dir` for `servers`. Returns `Ok(None)` when
@@ -123,7 +130,11 @@ pub fn write_claude_config_in(
         fs::create_dir_all(dir)?;
     }
 
-    let path = dir.join(format!("mcp-{}.json", uuid::Uuid::new_v4()));
+    let path = dir.join(format!(
+        "mcp-{}-{}.json",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -140,6 +151,85 @@ pub fn write_claude_config_in(
 /// Write a `0600` `--mcp-config` JSON file in the app's cache dir (`$HOME/Library/Caches/notvscode/mcp-config`).
 pub fn write_claude_config(servers: &[McpServer]) -> io::Result<Option<McpConfigFile>> {
     write_claude_config_in(&default_config_dir(), servers)
+}
+
+/// Parse a filename created by this app:
+/// - `mcp-<pid>-<uuid>.json` -> `Some(Some(pid))`
+/// - `mcp-<uuid>.json` (legacy pre-PID format) -> `Some(None)`
+/// - anything else -> `None` (never touched by sweep)
+fn parse_own_config_name(name: &str) -> Option<Option<u32>> {
+    let rest = name.strip_prefix("mcp-")?.strip_suffix(".json")?;
+    if uuid::Uuid::parse_str(rest).is_ok() {
+        return Some(None);
+    }
+    let (pid_str, uuid_str) = rest.split_once('-')?;
+    let pid: u32 = pid_str.parse().ok()?;
+    if uuid::Uuid::parse_str(uuid_str).is_ok() {
+        Some(Some(pid))
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let Ok(pid_t) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: `kill(pid, 0)` sends no signal; it only checks process existence.
+    let rc = unsafe { libc::kill(pid_t, 0) };
+    if rc == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn is_pid_alive(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
+/// Remove stale `--mcp-config` files created by this app in `dir` (regular files only, never
+/// symlinks, directories, or files whose names do not match this app's format, and never files
+/// belonging to a live process).
+pub fn sweep_stale_configs_in(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        // `file_type()` does not follow symlinks; skip directories and symlinks.
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(owner_pid) = parse_own_config_name(&name) else {
+            continue;
+        };
+        if owner_pid.is_some_and(is_pid_alive) {
+            continue;
+        }
+        if fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Remove stale `--mcp-config` files created by this app in its own cache directory
+/// (`$HOME/Library/Caches/notvscode/mcp-config`).
+pub fn sweep_stale_configs() -> usize {
+    cache_config_dir()
+        .map(|dir| sweep_stale_configs_in(&dir))
+        .unwrap_or(0)
 }
 
 /// Codex MCP launch overrides: `-c` TOML flags plus child process environment variables.

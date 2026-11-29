@@ -2,7 +2,8 @@ use nv_acp::schema::v1::{
     EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerSse, McpServerStdio,
 };
 use nv_adapters::mcp_args::{
-    claude_config_json, codex_args, toml_key, toml_string, write_claude_config_in,
+    claude_config_json, codex_args, sweep_stale_configs_in, toml_key, toml_string,
+    write_claude_config_in,
 };
 use serde_json::json;
 use std::fs;
@@ -109,6 +110,69 @@ fn write_claude_config_uses_0600_and_cleans_up_on_drop() {
     // Dropping the handle removes the file.
     drop(cfg);
     assert!(!path.exists(), "config file should be removed on drop");
+}
+
+#[test]
+fn sweep_removes_only_stale_app_files_and_keeps_live_and_unrelated() {
+    let dir = tempfile::tempdir().unwrap();
+    let servers = vec![McpServer::Stdio(McpServerStdio::new("fs", "npx"))];
+
+    // Live file created by this process: must survive the sweep.
+    let live = write_claude_config_in(dir.path(), &servers)
+        .unwrap()
+        .expect("live config");
+
+    // Stale file from a dead PID and a legacy (pre-PID) app file: both must be swept.
+    let dead_pid_file = dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.json");
+    fs::write(&dead_pid_file, "{}").unwrap();
+    let legacy_file = dir
+        .path()
+        .join("mcp-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.json");
+    fs::write(&legacy_file, "{}").unwrap();
+
+    // Unrelated files, malformed names, subdirectories, and symlinks must never be touched.
+    let unrelated = dir.path().join("notes.json");
+    fs::write(&unrelated, "keep").unwrap();
+    let non_uuid = dir.path().join("mcp-custom-name.json");
+    fs::write(&non_uuid, "keep").unwrap();
+    let subdir = dir
+        .path()
+        .join("mcp-999999-66666666-7777-8888-9999-000000000000.json");
+    fs::create_dir(&subdir).unwrap();
+
+    let outside = tempfile::tempdir().unwrap();
+    let outside_target = outside.path().join("secret.txt");
+    fs::write(&outside_target, "do-not-delete").unwrap();
+    #[cfg(unix)]
+    let link = {
+        let p = dir
+            .path()
+            .join("mcp-999999-99999999-8888-7777-6666-555555555555.json");
+        std::os::unix::fs::symlink(&outside_target, &p).unwrap();
+        p
+    };
+
+    let removed = sweep_stale_configs_in(dir.path());
+    assert_eq!(removed, 2, "expected only the 2 stale app files swept");
+    assert!(!dead_pid_file.exists(), "dead-PID app file must be swept");
+    assert!(!legacy_file.exists(), "legacy app file must be swept");
+    assert!(
+        live.path().exists(),
+        "live process config must not be swept"
+    );
+    assert!(unrelated.exists(), "unrelated file must not be swept");
+    assert!(non_uuid.exists(), "non-UUID mcp file must not be swept");
+    assert!(subdir.is_dir(), "directory must not be swept");
+    #[cfg(unix)]
+    {
+        assert!(
+            fs::symlink_metadata(&link).is_ok(),
+            "symlink must not be swept"
+        );
+        assert!(outside_target.exists(), "symlink target must not be swept");
+    }
 }
 
 #[test]

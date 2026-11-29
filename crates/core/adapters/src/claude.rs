@@ -5,7 +5,10 @@
 //! files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::{Launch, Transport},
-    mcp_args::{McpConfigFile, write_claude_config},
+    mcp_args::{
+        McpConfigFile, sweep_stale_configs, sweep_stale_configs_in, write_claude_config,
+        write_claude_config_in,
+    },
     server::{
         Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
         spawn_server, to_value,
@@ -31,7 +34,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     io::{BufReader, PipeReader, PipeWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -85,6 +88,20 @@ pub fn bridge(launch: Arc<dyn Launch>) -> std::io::Result<(PipeReader, PipeWrite
 
 /// [`bridge`], with the Claude Code processes it starts, for the client to stop on quit.
 pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
+    start_in(launch, None)
+}
+
+/// [`start`], storing `--mcp-config` files in `config_dir` when `Some` (tests inject a
+/// tempdir so they never write into `gate-home` or `~/Library`).
+pub fn start_in(launch: Arc<dyn Launch>, config_dir: Option<PathBuf>) -> std::io::Result<Bridged> {
+    match &config_dir {
+        Some(dir) => {
+            sweep_stale_configs_in(dir);
+        }
+        None => {
+            sweep_stale_configs();
+        }
+    }
     let processes = Processes::default();
     let stop = Arc::new(processes.clone());
     let (reader, writer) = spawn_server("claude-bridge", move |peer, rx| {
@@ -93,6 +110,7 @@ pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
             launch,
             sessions: Mutex::new(HashMap::new()),
             processes,
+            config_dir,
         });
         while let Ok(incoming) = rx.recv_blocking() {
             match incoming {
@@ -126,6 +144,7 @@ struct Bridge {
     launch: Arc<dyn Launch>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     processes: Processes,
+    config_dir: Option<PathBuf>,
 }
 
 fn params<T: serde::de::DeserializeOwned>(params: Value, method: &str) -> Result<T, RpcError> {
@@ -139,6 +158,16 @@ impl Bridge {
 
     fn session(&self, id: &str) -> Option<Arc<Session>> {
         self.sessions().get(id).cloned()
+    }
+
+    fn write_mcp_config(
+        &self,
+        servers: &[agent_client_protocol_schema::v1::McpServer],
+    ) -> std::io::Result<Option<McpConfigFile>> {
+        match &self.config_dir {
+            Some(dir) => write_claude_config_in(dir, servers),
+            None => write_claude_config(servers),
+        }
     }
 
     fn request(self: Arc<Self>, method: &str, params_value: Value, responder: Responder) {
@@ -161,7 +190,7 @@ impl Bridge {
                     let id = uuid::Uuid::new_v4().to_string();
                     let mut args = vec!["--session-id".to_string(), id.clone()];
                     thread::spawn(move || {
-                        let mcp_file = match write_claude_config(&req.mcp_servers) {
+                        let mcp_file = match self.write_mcp_config(&req.mcp_servers) {
                             Ok(f) => f,
                             Err(e) => {
                                 responder.respond(Err(RpcError::internal(format!(
@@ -193,7 +222,7 @@ impl Bridge {
                     let id = req.session_id.0.to_string();
                     let mut args = vec!["--resume".to_string(), id.clone()];
                     thread::spawn(move || {
-                        let mcp_file = match write_claude_config(&req.mcp_servers) {
+                        let mcp_file = match self.write_mcp_config(&req.mcp_servers) {
                             Ok(f) => f,
                             Err(e) => {
                                 responder.respond(Err(RpcError::internal(format!(
@@ -291,6 +320,7 @@ impl Bridge {
         let init = session
             .control_with_timeout(json!({"subtype": "initialize"}), START_TIMEOUT)
             .map_err(|e| {
+                session.remove_mcp_config();
                 session.kill();
                 self.sessions().remove(id);
                 RpcError::internal(session.failure(&e))
@@ -383,7 +413,7 @@ struct Session {
     tools: Mutex<HashMap<String, (String, Value)>>,
     commands: Mutex<Vec<AvailableCommand>>,
     models: Mutex<Vec<(String, String, Option<String>)>>,
-    _mcp_config: Option<McpConfigFile>,
+    mcp_config: Mutex<Option<McpConfigFile>>,
 }
 
 fn chunk(text: &str) -> ContentChunk {
@@ -412,7 +442,7 @@ impl Session {
             tools: Mutex::new(HashMap::new()),
             commands: Mutex::new(Vec::new()),
             models: Mutex::new(Vec::new()),
-            _mcp_config: mcp_config,
+            mcp_config: Mutex::new(mcp_config),
         });
         session.stderr.follow(transport.stderr);
         let reader = session.clone();
@@ -421,6 +451,15 @@ impl Session {
             .name("claude-stdout".into())
             .spawn(move || reader.read(stdout));
         session
+    }
+
+    /// Explicitly unlink the `0600` `--mcp-config` file now without waiting for the last
+    /// `Arc<Session>` (2 s kill timer / stdout reader) to drop.
+    fn remove_mcp_config(&self) {
+        self.mcp_config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
     }
 
     fn write(&self, message: &Value) -> Result<(), String> {
@@ -546,6 +585,7 @@ impl Session {
         // Its session id is the replacement's now: it sends nothing more under it, and a turn
         // it was running ends here.
         self.closed.store(true, Ordering::SeqCst);
+        self.remove_mcp_config();
         self.end_turn(Ok(StopReason::Cancelled));
         let s = self.clone();
         thread::spawn(move || {
@@ -602,6 +642,7 @@ impl Session {
             }
         }
         self.alive.store(false, Ordering::SeqCst);
+        self.remove_mcp_config();
         self.stderr.settle(Duration::from_millis(500));
         let status = exit_status(&self.child);
         let what = match status.and_then(|s| s.code()) {
@@ -1005,6 +1046,9 @@ impl Process for Session {
     /// (this runs on the UI thread). A short write is waited out by the caller's retries; the
     /// kill at the deadline breaks a blocked one.
     fn close_input(&self) -> bool {
+        // Unlink the 0600 secrets file synchronously on app quit, even if stdin is wedged or
+        // the process exits before Arc<Session> drops.
+        self.remove_mcp_config();
         let mut stdin = match self.stdin.try_lock() {
             Ok(stdin) => stdin,
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),

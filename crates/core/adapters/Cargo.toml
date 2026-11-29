@@ -17,6 +17,9 @@ serde_json.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 nv_acp.workspace = true
 nv_process.workspace = true

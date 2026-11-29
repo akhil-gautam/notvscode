@@ -41,6 +41,7 @@ impl AgentHostGlobal {
     /// The user's installed CLIs, run unmodified, with chats kept in
     /// [`nv_threads::default_dir`].
     pub fn installed() -> Self {
+        nv_agent_host::sweep_stale_mcp_configs();
         AgentHostGlobal {
             launcher: Rc::new(ProcessLauncher),
             agents: None,

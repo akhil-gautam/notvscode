@@ -717,8 +717,11 @@ fn a_write_in_progress_at_the_stop_still_gets_claude_a_graceful_eof() {
 fn claude_bridge_advertises_mcp_capabilities_and_passes_0600_config_file() {
     use nv_acp::schema::v1::{EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerStdio};
 
+    let cfg_dir = tempfile::tempdir().unwrap();
     let fake = FakeClaude::default();
-    let mut client = Client::new(claude::bridge(Arc::new(fake.clone())).unwrap());
+    let bridged =
+        claude::start_in(Arc::new(fake.clone()), Some(cfg_dir.path().to_path_buf())).unwrap();
+    let mut client = Client::stopping(bridged);
     let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
     // Pre-audit T18-02: Claude bridge advertises http + sse MCP capabilities.
     assert!(init.agent_capabilities.mcp_capabilities.http);
@@ -746,6 +749,11 @@ fn claude_bridge_advertises_mcp_capabilities_and_passes_0600_config_file() {
         .position(|a| a == "--mcp-config")
         .expect("--mcp-config");
     let cfg_path = std::path::PathBuf::from(&args0[flag + 1]);
+    assert!(
+        cfg_path.starts_with(cfg_dir.path()),
+        "test must use injected config dir, not gate-home: {}",
+        cfg_path.display()
+    );
     assert!(cfg_path.exists(), "config file should exist during session");
     for a in &args0 {
         assert!(!a.contains("never-in-argv"));
@@ -764,7 +772,7 @@ fn claude_bridge_advertises_mcp_capabilities_and_passes_0600_config_file() {
         "hdr-never-in-argv"
     );
 
-    // Resumed session also passes --mcp-config.
+    // Resumed session also passes --mcp-config and immediately removes the replaced session's file.
     let load_id = client
         .acp
         .load_session_with(&new.session_id, Path::new("/work/demo"), servers);
@@ -774,6 +782,103 @@ fn claude_bridge_advertises_mcp_capabilities_and_passes_0600_config_file() {
         .iter()
         .position(|a| a == "--mcp-config")
         .expect("--mcp-config on resume");
+    let cfg_path1 = std::path::PathBuf::from(&args1[flag1 + 1]);
     assert!(args1.contains(&"--resume".to_string()));
-    assert!(Path::new(&args1[flag1 + 1]).exists());
+    assert!(cfg_path1.exists());
+    assert!(
+        !cfg_path.exists(),
+        "replaced session's --mcp-config file must be removed immediately (not after 2 s)"
+    );
+
+    // Closing the client removes the active session's --mcp-config file immediately.
+    client
+        .acp
+        .peer()
+        .shutdown_blocking(Duration::from_millis(300));
+    assert!(
+        !cfg_path1.exists(),
+        "closed session's --mcp-config file must be removed on close"
+    );
+}
+
+#[test]
+fn claude_bridge_removes_mcp_config_on_exit_quit_and_sweeps_stale_files() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let stale = cfg_dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.json");
+    let keep = cfg_dir.path().join("keep.json");
+    std::fs::write(&stale, "{}").unwrap();
+    std::fs::write(&keep, "keep").unwrap();
+
+    let servers = vec![McpServer::Stdio(
+        McpServerStdio::new("fs", "npx").env(vec![EnvVariable::new("TOKEN", "secret-val")]),
+    )];
+
+    // 1. Bridge startup sweeps stale files in its cache dir, leaving unrelated files alone.
+    let fake_die = FakeClaude::default();
+    let bridged = claude::start_in(
+        Arc::new(fake_die.clone()),
+        Some(cfg_dir.path().to_path_buf()),
+    )
+    .unwrap();
+    assert!(
+        !stale.exists(),
+        "stale config file must be swept at startup"
+    );
+    assert!(keep.exists(), "unrelated file must be preserved");
+
+    // 2. When the CLI exits on its own, its --mcp-config file is removed immediately.
+    let mut client = Client::stopping(bridged);
+    client.wait(client.acp.initialize()).unwrap();
+    let id = client
+        .acp
+        .new_session_with(Path::new("/work/demo"), servers.clone());
+    let new: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    let args = fake_die.seen.lock().unwrap().launches[0].clone();
+    let flag = args.iter().position(|a| a == "--mcp-config").unwrap();
+    let die_cfg = std::path::PathBuf::from(&args[flag + 1]);
+    assert!(die_cfg.exists());
+
+    assert!(client.prompt(&new.session_id, "die").is_err());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while die_cfg.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "--mcp-config file outlived process exit"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // 3. On app quit (`stop.close()`), the file is removed synchronously even while a
+    //    stdout reader / 5 s deaf process still holds an Arc<Session>.
+    let fake_deaf = FakeClaude {
+        deaf_for: Some(Duration::from_secs(5)),
+        ..FakeClaude::default()
+    };
+    let bridged2 = claude::start_in(
+        Arc::new(fake_deaf.clone()),
+        Some(cfg_dir.path().to_path_buf()),
+    )
+    .unwrap();
+    let stop = bridged2.stop.clone();
+    let mut client2 = Client::stopping(bridged2);
+    client2.wait(client2.acp.initialize()).unwrap();
+    let id2 = client2
+        .acp
+        .new_session_with(Path::new("/work/demo"), servers);
+    let _new2: NewSessionResponse = decode(client2.wait(id2).unwrap()).unwrap();
+    let args2 = fake_deaf.seen.lock().unwrap().launches[0].clone();
+    let flag2 = args2.iter().position(|a| a == "--mcp-config").unwrap();
+    let quit_cfg = std::path::PathBuf::from(&args2[flag2 + 1]);
+    assert!(quit_cfg.exists());
+
+    // Simulate app quit (only `stop.close()` runs before exit, Arc<Session> is still held!).
+    stop.close();
+    assert!(
+        !quit_cfg.exists(),
+        "--mcp-config file must be removed explicitly on quit, not only when Arc<Session> drops"
+    );
 }
