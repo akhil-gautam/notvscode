@@ -140,6 +140,30 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// Refuse an action on `id` if a live chat is using it, showing [`STILL_RUNNING`].
+    /// When `include_current` is true, checks the foreground chat as well as background chats.
+    pub(crate) fn refuse_if_live(
+        &mut self,
+        id: &str,
+        include_current: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let live = (include_current && self.current.is_live() && self.current.thread().id == id)
+            || self
+                .background
+                .iter()
+                .any(|c| c.is_live() && c.thread().id == id);
+        if !live {
+            return false;
+        }
+        self.notices.push(crate::panel::PanelNotice {
+            level: nv_threads::NoticeLevel::Error,
+            text: STILL_RUNNING.to_string(),
+        });
+        cx.notify();
+        true
+    }
+
     /// Delete a past chat; the open one starts over empty. A chat whose agent runs in the
     /// background is not deleted (its session still writes the thread's log): the notice
     /// says to stop it first (pre-audit T10-05).
@@ -147,15 +171,10 @@ impl AgentPanel {
         let Some(store) = self.store().cloned() else {
             return;
         };
+        if self.refuse_if_live(id, false, cx) {
+            return;
+        }
         if let Some(ix) = self.background.iter().position(|c| c.thread().id == id) {
-            if self.background[ix].is_live() {
-                self.notices.push(crate::panel::PanelNotice {
-                    level: nv_threads::NoticeLevel::Error,
-                    text: STILL_RUNNING.to_string(),
-                });
-                cx.notify();
-                return;
-            }
             // Finished, kept for its review: the user deletes it with its pending edits.
             self.background.remove(ix);
         }

@@ -363,3 +363,86 @@ fn no_git_runs_while_untrusted(cx: &mut TestAppContext) {
     });
     assert_eq!(h.read(|p, _| p.page()), Page::History, "listed untrusted");
 }
+
+#[gpui::test]
+fn live_current_chat_worktree_refuses_merge_and_delete(cx: &mut TestAppContext) {
+    let mut h = repo_panel(cx, Rc::new(Recording::default()));
+    h.focus_input();
+    h.type_text("one");
+    h.keys("enter");
+    h.until("the turn ends", |p, _| {
+        !p.is_busy() && p.thread().worktree.is_some() && said(p) == "hi"
+    });
+    let wt = h.read(|p, _| p.thread().worktree.clone().unwrap().path);
+    // Current chat is live (idle, not stopped).
+    show(&mut h);
+
+    act(&mut h, 0, RowAction::MergeBack);
+    assert!(
+        h.read(|p, _| p.worktree_confirmation()).is_none(),
+        "merge confirmation opened for a live current chat's worktree"
+    );
+    assert_eq!(
+        last_notice(&mut h).as_deref(),
+        Some(nv_agent_panel::history::STILL_RUNNING)
+    );
+    assert!(wt.exists());
+
+    act(&mut h, 0, RowAction::Delete);
+    assert!(
+        h.read(|p, _| p.worktree_confirmation()).is_none(),
+        "delete confirmation opened for a live current chat's worktree"
+    );
+    assert_eq!(
+        last_notice(&mut h).as_deref(),
+        Some(nv_agent_panel::history::STILL_RUNNING)
+    );
+    assert!(wt.exists());
+}
+
+#[gpui::test]
+fn live_background_chat_worktree_refuses_merge_and_delete(cx: &mut TestAppContext) {
+    let mut h = repo_panel(cx, Rc::new(Recording::default()));
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        steps(json!([
+            {"do": "sleep", "ms": 1500},
+            {"do": "text", "text": "done"}
+        ])),
+    );
+    h.focus_input();
+    h.type_text("slow");
+    h.keys("enter");
+    h.until("worktree created and running", |p, _| {
+        p.is_busy() && p.thread().worktree.is_some()
+    });
+    let wt = h.read(|p, _| p.thread().worktree.clone().unwrap().path);
+    // Park the running chat in the background.
+    let panel = h.panel.clone();
+    h.cx.update(|w, cx| panel.update(cx, |p, cx| p.new_chat(w, cx)));
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|p, _| p.background_chats()), 1);
+
+    show(&mut h);
+    act(&mut h, 0, RowAction::Delete);
+    assert!(
+        h.read(|p, _| p.worktree_confirmation()).is_none(),
+        "delete confirmation opened for a live background chat's worktree"
+    );
+    assert_eq!(
+        last_notice(&mut h).as_deref(),
+        Some(nv_agent_panel::history::STILL_RUNNING)
+    );
+    assert!(wt.exists());
+
+    act(&mut h, 0, RowAction::MergeBack);
+    assert!(
+        h.read(|p, _| p.worktree_confirmation()).is_none(),
+        "merge confirmation opened for a live background chat's worktree"
+    );
+    assert_eq!(
+        last_notice(&mut h).as_deref(),
+        Some(nv_agent_panel::history::STILL_RUNNING)
+    );
+    assert!(wt.exists());
+}
