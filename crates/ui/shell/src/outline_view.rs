@@ -1492,13 +1492,7 @@ pub(crate) fn register_outline_commands(
     reg: &mut nv_command::Registry<crate::globals::AppHandler>,
 ) {
     use crate::commands::register_on_workbench as register;
-    register(
-        reg,
-        "outline.focus",
-        "Focus on Outline View",
-        Some("Explorer"),
-        Workbench::focus_outline,
-    );
+    // `outline.focus` is the view's focus command (`focus_views`).
     register(
         reg,
         "outline.collapse",

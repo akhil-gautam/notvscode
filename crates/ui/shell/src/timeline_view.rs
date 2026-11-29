@@ -993,13 +993,7 @@ pub(crate) fn register_timeline_commands(
     reg: &mut nv_command::Registry<crate::globals::AppHandler>,
 ) {
     use crate::commands::register_on_workbench as register;
-    register(
-        reg,
-        "timeline.focus",
-        "Focus on Timeline View",
-        Some("Explorer"),
-        Workbench::focus_timeline,
-    );
+    // `timeline.focus` is the view's focus command (`focus_views`).
     register(
         reg,
         "timeline.refresh",

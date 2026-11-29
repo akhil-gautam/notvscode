@@ -26,6 +26,7 @@ pub mod explorer_clipboard;
 pub mod explorer_ops;
 pub mod file_icons;
 pub mod focus_parts;
+pub mod focus_views;
 pub mod folder;
 pub mod folding_provider;
 pub mod format;

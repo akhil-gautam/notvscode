@@ -34,6 +34,7 @@ mod explorer_ops;
 mod explorer_polish;
 mod find_widget;
 mod focus_parts;
+mod focus_views;
 mod folder;
 mod folding_provider;
 mod font_zoom;

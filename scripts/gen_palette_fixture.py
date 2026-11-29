@@ -1618,6 +1618,41 @@ HAND_READ = [
      "source": "menu", "state": "always"},
     {"id": "timeline.focus", "category": "Explorer", "title": "Focus on Timeline View",
      "source": "menu", "state": "always"},
+    # The other views the app implements (crates/ui/shell/src/focus_views.rs), none with a `when`
+    # but the References view:
+    # - Explorer: `createOpenEditorsViewDescriptor` (offset 16662950: `bE.NAME` = H(20692,"Open
+    #   Editors"), `focusCommand: {id: "workbench.files.action.focusOpenEditorsView"}`) and
+    #   `createExplorerViewDescriptor` (`Lx` = "workbench.explorer.fileView", H(20362,"Folders"),
+    #   `focusCommand: {id: "workbench.explorer.fileView.focus"}`);
+    # - Search: `fks` (offset 16804284: `Sx` = "workbench.view.search", H(23886,"Search")) in
+    #   `pYn` (offset 16803766, title H(23886,"Search"));
+    # - Source Control: `dy` = "workbench.scm", H(23707,"Changes") (offset 16987469) in `OOi`
+    #   (offset 16986367, title H(23714,"Source Control"));
+    # - Problems `Xs.MARKERS_VIEW_ID` = "workbench.panel.markers.view" (offset 17332240) in `Dxs`
+    #   (title `MARKERS_PANEL_TITLE_PROBLEMS` = H(21446,"Problems")), Output `Fu` =
+    #   "workbench.panel.output" (offset 17493306, container H(22843,"Output")), Terminal `fu` =
+    #   "terminal" (offset 17811399, container H(24800,"Terminal"));
+    # - References: the built-in references-view extension's `views["references-view"]`:
+    #   `{id: "references-view.tree", name: "Reference Search Results", when:
+    #   "reference-list.isActive"}` in its `viewsContainers.activitybar` "References"
+    #   (extensions/references-view/package.json); its focus command is the workbench's.
+    {"id": "workbench.files.action.focusOpenEditorsView", "category": "Explorer",
+     "title": "Focus on Open Editors View", "source": "menu", "state": "always"},
+    {"id": "workbench.explorer.fileView.focus", "category": "Explorer",
+     "title": "Focus on Folders View", "source": "menu", "state": "always"},
+    {"id": "workbench.view.search.focus", "category": "Search", "title": "Focus on Search View",
+     "source": "menu", "state": "always"},
+    {"id": "workbench.scm.focus", "category": "Source Control", "title": "Focus on Changes View",
+     "source": "menu", "state": "always"},
+    {"id": "workbench.panel.markers.view.focus", "category": "Problems",
+     "title": "Focus on Problems View", "source": "menu", "state": "always"},
+    {"id": "workbench.panel.output.focus", "category": "Output", "title": "Focus on Output View",
+     "source": "menu", "state": "always"},
+    {"id": "terminal.focus", "category": "Terminal", "title": "Focus on Terminal View",
+     "source": "menu", "state": "always"},
+    {"id": "references-view.tree.focus", "category": "References",
+     "title": "Focus on Reference Search Results View", "source": "menu", "state": "conditional",
+     "when": "reference-list.isActive"},
 ]
 
 

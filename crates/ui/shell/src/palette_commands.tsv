@@ -361,6 +361,7 @@ planReviewFeedback.action.clearAll	Chat	Clear	menu	conditional	chatIsEnabled && 
 problems.action.showMultilineMessage	Problems	Show message in multiple lines	menu	conditional	view.workbench.panel.markers.view.visible
 problems.action.showSinglelineMessage	Problems	Show message in single line	menu	conditional	view.workbench.panel.markers.view.visible
 redo		Redo	menu	always	
+references-view.tree.focus	References	Focus on Reference Search Results View	menu	conditional	reference-list.isActive
 remote.tunnel.closeCommandPalette		Open...	menu	conditional	forwardedPortsViewOnlyEnabled
 remote.tunnel.copyAddressCommandPalette		Copy Forwarded Port Address	menu	conditional	forwardedPortsViewOnlyEnabled
 remote.tunnel.forwardCommandPalette		Open...	menu	conditional	forwardedPortsViewOnlyEnabled
@@ -400,6 +401,7 @@ settings.action.showContextMenu	Preferences	Show Setting Context Menu	menu	condi
 settings.action.toggleAiSearch	Preferences	Toggle AI Settings Search	menu	conditional	inSettingsEditor
 showCustomTitleBar		Show Custom Title Bar	menu	conditional	!titleBarVisible
 signals.sounds.help		Help: List Signal Sounds	menu	always	
+terminal.focus	Terminal	Focus on Terminal View	menu	always	
 testing.cancelRun	Test	Cancel Test Run	menu	conditional	testing.isRunning
 testing.clearTestResults	Test	Clear All Results	menu	conditional	testing.hasAnyResults == true
 testing.configureProfile	Test	Configure Test Profiles	menu	always	
@@ -1139,6 +1141,7 @@ workbench.editSessions.actions.resumeFromSerializedPayload	Developer	Resume Chan
 workbench.editSessions.actions.resumeLatest	Cloud Changes	Resume Latest Changes from Cloud	menu	always	
 workbench.editSessions.actions.showEditSessions	Cloud Changes	Show Cloud Changes	menu	always	
 workbench.editSessions.actions.storeCurrent	Cloud Changes	Store Working Changes in Cloud	menu	always	
+workbench.explorer.fileView.focus	Explorer	Focus on Folders View	menu	always	
 workbench.extensions.action.addToWorkspaceFolderIgnoredRecommendations	Extensions	Add Extension to Workspace Folder Ignored Recommendations	menu	conditional	workbenchState == 'folder' && resourceScheme == 'extension'
 workbench.extensions.action.addToWorkspaceFolderRecommendations	Extensions	Add Extension to Workspace Folder Recommendations	menu	conditional	workbenchState == 'folder' && resourceScheme == 'extension'
 workbench.extensions.action.addToWorkspaceIgnoredRecommendations	Extensions	Add Extension to Workspace Ignored Recommendations	menu	conditional	workbenchState == 'workspace' && resourceScheme == 'extension'
@@ -1184,6 +1187,7 @@ workbench.files.action.compareNewUntitledTextFiles	File	Compare New Untitled Tex
 workbench.files.action.compareWithClipboard	File	Compare Active File with Clipboard	menu	conditional	!isSessionsWindow
 workbench.files.action.compareWithSaved	File	Compare Active File with Saved	menu	always	
 workbench.files.action.focusFilesExplorer	File	Focus on Files Explorer	menu	conditional	!isSessionsWindow
+workbench.files.action.focusOpenEditorsView	Explorer	Focus on Open Editors View	menu	always	
 workbench.files.action.refreshFilesExplorer		Refresh Explorer	menu	conditional	!explorerFindProviderActive
 workbench.files.action.saveAllInGroup	File	Save All in Group	menu	conditional	!isSessionsWindow
 workbench.files.action.showActiveFileInExplorer	File	Reveal Active File in Explorer View	menu	conditional	!isSessionsWindow
@@ -1204,6 +1208,8 @@ workbench.notebook.layout.gettingStarted	Developer	Reset notebook getting starte
 workbench.notebook.layout.select	Notebook	Select between Notebook Layouts	menu	conditional	config.notebook.experimental.openGettingStarted
 workbench.output.action.clearOutput	View	Clear Output	menu	always	
 workbench.panel.chat	View	Toggle Chat	menu	conditional	workbench.panel.chat.view.copilot.active
+workbench.panel.markers.view.focus	Problems	Focus on Problems View	menu	always	
+workbench.panel.output.focus	Output	Focus on Output View	menu	always	
 workbench.profiles.actions.cleanupProfiles	Developer	Cleanup Profiles	menu	always	
 workbench.profiles.actions.createFromCurrentProfile	Profiles	Save Current Profile As...	menu	always	
 workbench.profiles.actions.createProfile	Profiles	New Profile...	menu	always	
@@ -1221,6 +1227,7 @@ workbench.remoteTunnel.actions.rename	Remote Tunnels	Rename Tunnel	menu	conditio
 workbench.remoteTunnel.actions.showLog	Remote Tunnels	Show Remote Tunnel Service Log	menu	conditional	remoteTunnelConnection != ''
 workbench.remoteTunnel.actions.turnOff	Remote Tunnels	Turn off Remote Tunnel Access...	menu	conditional	remoteTunnelConnection != '' && remoteTunnelConnection != 'disconnected'
 workbench.remoteTunnel.actions.turnOn	Remote Tunnels	Turn on Remote Tunnel Access...	menu	conditional	remoteTunnelConnection == 'disconnected'
+workbench.scm.focus	Source Control	Focus on Changes View	menu	always	
 workbench.trust.configure	Workspaces	Configure Workspace Trust Settings	menu	conditional	isWorkspaceTrustEnabled && config.security.workspace.trust.enabled
 workbench.trust.manage	Workspaces	Manage Workspace Trust	menu	conditional	isWorkspaceTrustEnabled && config.security.workspace.trust.enabled
 workbench.userData.actions.openSyncBackupsFolder	Settings Sync	Open Local Backups Folder	menu	conditional	syncStatus != 'uninitialized'
@@ -1239,4 +1246,5 @@ workbench.view.extension.test	View	Show Testing	menu	conditional	viewContainer.w
 workbench.view.extensions	View	Show Extensions	menu	conditional	viewContainer.workbench.view.extensions.enabled
 workbench.view.scm	View	Show Changes	menu	conditional	workbench.scm.active
 workbench.view.search	View	Show Search	menu	conditional	workbench.view.search.active
+workbench.view.search.focus	Search	Focus on Search View	menu	always	
 ~remote.forwardedPorts		Open...	menu	conditional	forwardedPortsViewOnlyEnabled

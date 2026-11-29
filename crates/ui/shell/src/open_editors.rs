@@ -888,13 +888,8 @@ impl RowColors {
 
 pub(crate) fn register_open_editors_commands(reg: &mut nv_command::Registry<AppHandler>) {
     use crate::commands::register_on_workbench as register;
-    register(
-        reg,
-        "workbench.files.action.focusOpenEditorsView",
-        "Focus on Open Editors View",
-        Some("File"),
-        Workbench::focus_open_editors,
-    );
+    // `workbench.files.action.focusOpenEditorsView` is the view's focus command
+    // (`focus_views`): category Explorer, the container's title.
     // `handler:(s,o,e)=>{...i.groupedEditors.length ? groups of the context : getGroups(1)}`
     // then `saveAll` of those groups: the context's group, every group without one.
     reg.register(
