@@ -36,6 +36,7 @@ mod snippet_session;
 pub mod sticky;
 mod syntax_slot;
 pub mod testing;
+pub mod transform_case;
 mod view_state;
 pub mod word_definition;
 pub mod word_parts;

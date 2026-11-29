@@ -113,6 +113,14 @@ const EXPECTED: &[&str] = &[
     "editor.action.reverseLines",
     "editor.action.removeDuplicateLines",
     "editor.action.duplicateSelection",
+    // 7A-2 Task 11
+    "editor.action.transformToUppercase",
+    "editor.action.transformToLowercase",
+    "editor.action.transformToTitlecase",
+    "editor.action.transformToSnakecase",
+    "editor.action.transformToCamelcase",
+    "editor.action.transformToPascalcase",
+    "editor.action.transformToKebabcase",
 ];
 
 #[test]
@@ -145,6 +153,13 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.reverseLines",
     "editor.action.removeDuplicateLines",
     "editor.action.duplicateSelection",
+    "editor.action.transformToUppercase",
+    "editor.action.transformToLowercase",
+    "editor.action.transformToTitlecase",
+    "editor.action.transformToSnakecase",
+    "editor.action.transformToCamelcase",
+    "editor.action.transformToPascalcase",
+    "editor.action.transformToKebabcase",
 ];
 
 #[test]

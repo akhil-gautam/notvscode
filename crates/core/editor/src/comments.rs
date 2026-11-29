@@ -576,15 +576,7 @@ fn cursor_after(applied: &Applied, mine: &[usize], cursor: &Cursor) -> SelRange 
                     SelRange::cursor(applied.inverse(*a).end.saturating_sub(back))
                 }
                 // No operation of its own: VS Code keeps the selection as it was.
-                [] => {
-                    let r =
-                        multi_edit::track(applied.spans, sel.start(), sel.end(), Stick::NeverGrows);
-                    if sel.is_reversed() {
-                        SelRange::new(r.end, r.start)
-                    } else {
-                        SelRange::new(r.start, r.end)
-                    }
-                }
+                [] => applied.tracker.track(sel, Stick::NeverGrows),
             }
         }
     }

@@ -30,6 +30,14 @@ const EDIT_COMMANDS: &[&str] = &[
     "editor.action.removeDuplicateLines",
     "editor.action.duplicateSelection",
     "editor.action.trimTrailingWhitespace",
+    // 7A-2 Task 11
+    "editor.action.transformToUppercase",
+    "editor.action.transformToLowercase",
+    "editor.action.transformToTitlecase",
+    "editor.action.transformToSnakecase",
+    "editor.action.transformToCamelcase",
+    "editor.action.transformToPascalcase",
+    "editor.action.transformToKebabcase",
 ];
 
 /// Commands that only move or extend selections.

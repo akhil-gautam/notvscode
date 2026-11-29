@@ -236,11 +236,15 @@ pub(crate) fn trim_trailing_whitespace(ed: &mut Editor, args: &Args) -> R {
     if edits.is_empty() {
         return Ok(());
     }
-    let spans: Vec<(Range<usize>, usize)> = edits.iter().map(|(r, _)| (r.clone(), 0)).collect();
     let primary = *ed.selections.primary();
     own_undo_step(ed, |ed| {
-        ed.edit_then_select(&edits, UndoGroup::Break, |_, _| {
-            Selections::single(multi_edit::track_selection(&rope, &spans, &primary))
+        ed.edit_then_select(&edits, UndoGroup::Break, |new, _| {
+            let tracker = multi_edit::Tracker::new(
+                &rope,
+                new,
+                edits.iter().map(|(r, t)| (r.clone(), t.as_str())),
+            );
+            Selections::single(tracker.track_selection(&primary))
         })
     })
 }

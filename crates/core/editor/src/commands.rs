@@ -2,7 +2,7 @@
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
     Editor, EditorError, comments, editing, find, history, indentation_actions, line_keys,
-    line_ops, lines, movement, multi, snippet_session, word_parts,
+    line_ops, lines, movement, multi, snippet_session, transform_case, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -633,6 +633,49 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Duplicate Selection",
         Edit,
         line_ops::duplicate_selection,
+    ),
+    // 7A-2 Task 11
+    cmd(
+        "editor.action.transformToUppercase",
+        "Transform to Uppercase",
+        Edit,
+        transform_case::transform_to_uppercase,
+    ),
+    cmd(
+        "editor.action.transformToLowercase",
+        "Transform to Lowercase",
+        Edit,
+        transform_case::transform_to_lowercase,
+    ),
+    cmd(
+        "editor.action.transformToTitlecase",
+        "Transform to Title Case",
+        Edit,
+        transform_case::transform_to_titlecase,
+    ),
+    cmd(
+        "editor.action.transformToSnakecase",
+        "Transform to Snake Case",
+        Edit,
+        transform_case::transform_to_snakecase,
+    ),
+    cmd(
+        "editor.action.transformToCamelcase",
+        "Transform to Camel Case",
+        Edit,
+        transform_case::transform_to_camelcase,
+    ),
+    cmd(
+        "editor.action.transformToPascalcase",
+        "Transform to Pascal Case",
+        Edit,
+        transform_case::transform_to_pascalcase,
+    ),
+    cmd(
+        "editor.action.transformToKebabcase",
+        "Transform to Kebab Case",
+        Edit,
+        transform_case::transform_to_kebabcase,
     ),
 ];
 

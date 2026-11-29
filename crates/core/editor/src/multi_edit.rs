@@ -187,13 +187,6 @@ pub(crate) fn new_starts(ops: &[Op]) -> Vec<usize> {
         .collect()
 }
 
-/// The `(range, inserted length)` list [`track`] takes.
-pub(crate) fn spans(ops: &[Op]) -> Vec<(Range<usize>, usize)> {
-    ops.iter()
-        .map(|o| (o.range.clone(), o.text.len()))
-        .collect()
-}
-
 /// The edit list `Editor::edit` takes.
 pub(crate) fn edits(ops: &[Op]) -> Vec<(Range<usize>, String)> {
     ops.iter()
@@ -204,16 +197,14 @@ pub(crate) fn edits(ops: &[Op]) -> Vec<(Range<usize>, String)> {
 /// What a command's `computeCursorState` sees once [`execute_commands`] applied the kept
 /// operations.
 pub(crate) struct Applied<'a> {
-    /// The text before the edit.
-    pub old: &'a Rope,
-    /// The text after it.
+    /// The text after the edit.
     pub new: &'a Rope,
     /// The kept operations, sorted as [`drop_losers`] returns them.
     pub kept: &'a [Op],
     /// Where each kept operation's text starts in `new`.
     pub starts: &'a [usize],
-    /// The kept operations as [`track`] takes them.
-    pub spans: &'a [(Range<usize>, usize)],
+    /// The kept operations as the model's tracked ranges see them.
+    pub tracker: Tracker<'a>,
 }
 
 impl Applied<'_> {
@@ -234,35 +225,110 @@ impl Applied<'_> {
 
     /// `trackSelection(sel)` read back with `getTrackedSelection`.
     pub fn track_selection(&self, sel: &SelRange) -> SelRange {
-        track_selection(self.old, self.spans, sel)
+        self.tracker.track_selection(sel)
     }
 }
 
-/// `trackSelection(sel)` through `spans` (as [`track`] takes them), read back with
-/// `getTrackedSelection`: the stickiness comes from `sel` in the `old` text, the direction is
-/// kept.
-pub(crate) fn track_selection(
-    old: &Rope,
-    spans: &[(Range<usize>, usize)],
-    sel: &SelRange,
-) -> SelRange {
-    let at_end = sel.head == old.line_range(old.byte_to_line(sel.head)).end;
-    let stick = selection_stick(sel.is_empty(), at_end);
-    track_with(spans, sel, stick)
+/// Edits as the model's tracked ranges (the IntervalTree) see them: offsets and lengths in
+/// UTF-16 code units, as VS Code counts them, so the common-length rules of [`track`] apply
+/// to the same text. Selections go in and come out as byte offsets.
+pub(crate) struct Tracker<'a> {
+    old: &'a Rope,
+    new: &'a Rope,
+    spans: Vec<(Range<usize>, usize)>,
 }
 
-/// `sel` through `spans` with the given stickiness, direction kept.
-pub(crate) fn track_with(
-    spans: &[(Range<usize>, usize)],
-    sel: &SelRange,
-    stick: Stick,
-) -> SelRange {
-    let r = track(spans, sel.start(), sel.end(), stick);
-    if sel.is_reversed() {
-        SelRange::new(r.end, r.start)
-    } else {
-        SelRange::new(r.start, r.end)
+impl<'a> Tracker<'a> {
+    /// `edits` are byte ranges into `old` (sorted, not overlapping) and their new texts;
+    /// `new` is the text after them.
+    pub fn new<'e>(
+        old: &'a Rope,
+        new: &'a Rope,
+        edits: impl IntoIterator<Item = (Range<usize>, &'e str)>,
+    ) -> Self {
+        let spans = edits
+            .into_iter()
+            .map(|(r, text)| {
+                let units: usize = text.chars().map(char::len_utf16).sum();
+                (old.byte_to_utf16(r.start)..old.byte_to_utf16(r.end), units)
+            })
+            .collect();
+        Self { old, new, spans }
     }
+
+    /// `sel` through the edits with the given stickiness, direction kept.
+    pub fn track(&self, sel: &SelRange, stick: Stick) -> SelRange {
+        let (s, e) = (
+            self.old.byte_to_utf16(sel.start()),
+            self.old.byte_to_utf16(sel.end()),
+        );
+        let r = track(&self.spans, s, e, stick);
+        let (s, e) = (
+            self.new.utf16_to_byte(r.start),
+            self.new.utf16_to_byte(r.end),
+        );
+        if sel.is_reversed() {
+            SelRange::new(e, s)
+        } else {
+            SelRange::new(s, e)
+        }
+    }
+
+    /// `trackSelection(sel)` read back with `getTrackedSelection`: the stickiness comes from
+    /// `sel` in the old text.
+    pub fn track_selection(&self, sel: &SelRange) -> SelRange {
+        let at_end = sel.head == self.old.line_range(self.old.byte_to_line(sel.head)).end;
+        self.track(sel, selection_stick(sel.is_empty(), at_end))
+    }
+
+    /// A cursor's own markers (`_selTrackedRange`, AlwaysGrows) after an edit that set no
+    /// cursor state; `readSelectionFromMarkers` collapses a cursor that grew to the end.
+    pub fn cursor_marker(&self, sel: &SelRange) -> SelRange {
+        let r = self.track(sel, Stick::AlwaysGrows);
+        if sel.is_empty() {
+            SelRange::cursor(r.end())
+        } else {
+            r
+        }
+    }
+}
+
+/// `pushUndoStop(); executeEdits(edits); pushUndoStop()` with no end cursor state: nothing
+/// when two edits overlap; otherwise one undo step, and the cursors follow their own markers
+/// ([`Tracker::cursor_marker`]). Edits that leave their text as it is are skipped.
+pub(crate) fn execute_edits_to_markers(
+    ed: &mut Editor,
+    edits: Vec<(Range<usize>, String)>,
+) -> Result<(), EditorError> {
+    let ranges: Vec<Range<usize>> = edits.iter().map(|(r, _)| r.clone()).collect();
+    if overlapping(&ranges) {
+        return Ok(());
+    }
+    let old = ed.rope();
+    let mut edits: Vec<(Range<usize>, String)> = edits
+        .into_iter()
+        .filter(|(r, t)| old.slice(r.clone()) != t.as_str())
+        .collect();
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let sels = ed.selections.clone();
+    own_undo_step(ed, |ed| {
+        ed.edit_then_select(&edits, UndoGroup::Break, |new, _| {
+            let tracker = Tracker::new(
+                &old,
+                new,
+                edits.iter().map(|(r, t)| (r.clone(), t.as_str())),
+            );
+            let ranges = sels
+                .ranges()
+                .iter()
+                .map(|s| tracker.cursor_marker(s))
+                .collect();
+            Selections::from_ranges(ranges, sels.primary_index())
+        })
+    })
 }
 
 /// `executeEdits`' check (`Overlapping ranges are not allowed!`, WB `applyEdits`): sorted by
@@ -304,7 +370,6 @@ pub(crate) fn execute_commands(
     if kept.is_empty() {
         return Ok(());
     }
-    let spans = spans(&kept);
     let starts = new_starts(&kept);
     let edits = edits(&kept);
     let sels: Vec<SelRange> = ed.selections.ranges().to_vec();
@@ -312,11 +377,14 @@ pub(crate) fn execute_commands(
     own_undo_step(ed, |ed| {
         ed.edit_then_select(&edits, UndoGroup::Break, |new, _| {
             let applied = Applied {
-                old: &old,
                 new,
                 kept: &kept,
                 starts: &starts,
-                spans: &spans,
+                tracker: Tracker::new(
+                    &old,
+                    new,
+                    kept.iter().map(|o| (o.range.clone(), o.text.as_str())),
+                ),
             };
             let mut ranges = Vec::new();
             let mut new_primary = 0;

@@ -20,7 +20,7 @@
 //! `validatePosition`.
 use crate::editing::own_undo_step;
 use crate::lines::{utf16_len, utf16_to_byte_col};
-use crate::multi_edit::{self, Op, Stick};
+use crate::multi_edit::{self, Op};
 use crate::{Editor, EditorError};
 use nv_command::Args;
 use nv_text::{Rope, SelRange, Selections, UndoGroup};
@@ -562,25 +562,7 @@ pub(crate) fn remove_duplicate_lines(ed: &mut Editor, _: &Args) -> R {
     if whole.is_none() {
         return execute_edits(ed, edits, new_sels, primary);
     }
-    let ranges: Vec<Range<usize>> = edits.iter().map(|(r, _)| r.clone()).collect();
-    if multi_edit::overlapping(&ranges) {
-        return Ok(());
-    }
-    let edits: Vec<(Range<usize>, String)> = edits
-        .into_iter()
-        .filter(|(r, t)| rope.slice(r.clone()) != t.as_str())
-        .collect();
-    let spans: Vec<(Range<usize>, usize)> =
-        edits.iter().map(|(r, t)| (r.clone(), t.len())).collect();
-    own_undo_step(ed, |ed| {
-        ed.edit_then_select(&edits, UndoGroup::Break, |_, _| {
-            let ranges = originals
-                .iter()
-                .map(|s| multi_edit::track_with(&spans, s, Stick::AlwaysGrows))
-                .collect();
-            Selections::from_ranges(ranges, primary)
-        })
-    })
+    multi_edit::execute_edits_to_markers(ed, edits)
 }
 
 // ---- duplicateSelection --------------------------------------------------------------------
