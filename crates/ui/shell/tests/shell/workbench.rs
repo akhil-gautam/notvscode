@@ -57,7 +57,7 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
             &|id| registered.0.contains(id),
         );
         assert!(
-            report.loaded >= 60 && report.loaded < 520,
+            report.loaded >= 60 && report.loaded < 560,
             "loaded = {}",
             report.loaded
         );

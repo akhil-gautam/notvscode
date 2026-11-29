@@ -1041,6 +1041,7 @@ impl Workbench {
             tab_size,
             insert_spaces,
             large_file_optimizations: settings.editor.display.large_file_optimizations,
+            trim_in_regex_and_strings: settings.files.trim_trailing_whitespace_in_regex_and_strings,
             ..EditorOptions::default()
         };
         // A reload goes on from the old editor's version: see `Buffer::starting_at_version`.

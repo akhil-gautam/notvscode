@@ -853,6 +853,9 @@ pub const MAX_PAIR_REACH: usize = 128 * 1024;
 /// `matchBracket(position, 20)` and `findEnclosingBrackets(position, 20)` give up after 20 ms
 /// (`timeoutMs`, `TextModel`); the bound here is the work, so it cannot depend on the machine.
 pub const PAIR_CALL_BUDGET: usize = 512 * 1024;
+/// The most bytes the pair searches of one highlight update or one bracket command read in
+/// all, whatever the cursor count (pre-audit T12-09): once it is spent, no more lookups start.
+pub const BRACKET_CALL_BUDGET: usize = 1 << 20;
 
 /// A bracket pair, buffer bytes.
 pub(crate) type Pair = (Range<usize>, Range<usize>);
@@ -1132,6 +1135,58 @@ pub(crate) fn enclosing_pair(
             break;
         }
         to = start;
+    }
+    let scanned = reader.scanned;
+    cache.scanned += scanned;
+    found
+}
+
+/// The first bracket whose range ends after `pos` (`findNextBracket`, 1.143.0 WB 1480337, AST
+/// path `getFirstBracketAfter` WB 1468785), outside strings and comments. A closer that closes
+/// no opener is an unexpected bracket in VS Code's tree, which it skips. Deviation (pre-audit
+/// T12-08): VS Code reads its pair tree with no distance limit; here the search stops
+/// [`MAX_PAIR_REACH`] bytes after `pos` and within [`PAIR_CALL_BUDGET`].
+pub(crate) fn next_bracket(
+    cache: &mut BracketCache,
+    rope: &Rope,
+    syntax: Option<&mut SyntaxState>,
+    config: &'static BracketConfig,
+    pos: usize,
+) -> Option<Range<usize>> {
+    let table = cache.table(config);
+    if table.tokens.is_empty() || too_big(rope) || pos > rope.len_bytes() {
+        return None;
+    }
+    let mut reader = PairReader {
+        rope,
+        table: &table,
+        syntax,
+        scanned: 0,
+    };
+    let len = rope.len_bytes();
+    let limit = (pos + MAX_PAIR_REACH).min(len);
+    let mut at = rope.line_to_byte(rope.byte_to_line(pos));
+    let mut found = None;
+    'outer: while at < limit && !reader.spent() {
+        let to = (at + PAIR_STEP).min(limit);
+        for (range, t) in reader.lines(at, to) {
+            if range.end <= pos {
+                continue;
+            }
+            if table.is_open(t) || reader.find_open(t, range.start).is_some() {
+                found = Some(range);
+                break 'outer;
+            }
+        }
+        // The first line start at or after `to`.
+        let row = rope.byte_to_line(to);
+        at = if rope.line_to_byte(row) >= to {
+            to
+        } else if row + 1 < rope.len_lines() {
+            rope.line_to_byte(row + 1)
+        } else {
+            len
+        };
     }
     let scanned = reader.scanned;
     cache.scanned += scanned;

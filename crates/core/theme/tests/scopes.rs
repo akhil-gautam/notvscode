@@ -34,9 +34,38 @@ fn dark_2026_overrides_apply() {
     assert_eq!(fg(&t, "string"), Rgba::parse("#A5D6FF"));
 }
 
+/// Bundle: extensions/theme-defaults/themes/dark_vs.json (`punctuation.definition.tag`
+/// #808080) and dark_plus.json (`entity.name.tag.css`, `entity.other.attribute-name.class.css`
+/// #d7ba7d, `support.constant.property-value` #ce9178, `keyword.other.unit` #b5cea8); Dark 2026
+/// changes none of them.
+#[test]
+fn html_and_css_captures_get_dark_plus_colours() {
+    for t in [Theme::dark_modern(), Theme::dark_2026()] {
+        let hex = |s| Rgba::parse(s);
+        assert_eq!(fg(&t, "punctuation.tag"), hex("#808080"), "{}", t.name);
+        assert_eq!(fg(&t, "selector.tag"), hex("#D7BA7D"), "{}", t.name);
+        assert_eq!(fg(&t, "selector.class"), hex("#D7BA7D"), "{}", t.name);
+        assert_eq!(fg(&t, "constant.value"), hex("#CE9178"), "{}", t.name);
+        assert_eq!(fg(&t, "number.unit"), hex("#B5CEA8"), "{}", t.name);
+    }
+}
+
+/// VS Code's grammars scope ordinary identifiers `variable.other.*` (`variable.other.readwrite.js`,
+/// `variable.other.go`, …): Dark 2026 colours `variable` #FFA657 but `variable.other`
+/// #C9D1D9, and Dark Modern colours both #9CDCFE (7A2 pre-audit G-03, checked with VS Code
+/// 1.143.0's tokenizer on `let y = foo(x)`).
+#[test]
+fn variables_colour_like_vs_code_readwrite_identifiers() {
+    assert_eq!(fg(&Theme::dark_2026(), "variable"), Rgba::parse("#C9D1D9"));
+    assert_eq!(
+        fg(&Theme::dark_modern(), "variable"),
+        Rgba::parse("#9CDCFE")
+    );
+}
+
 #[test]
 fn every_capture_has_scopes_and_unknown_is_empty() {
-    assert_eq!(known_captures().count(), 39);
+    assert_eq!(known_captures().count(), 51);
     for c in known_captures() {
         assert!(!scopes_for_capture(c).is_empty(), "{c}");
     }

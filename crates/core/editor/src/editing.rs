@@ -342,6 +342,18 @@ fn surround(ed: &mut Editor, open: char) -> Result<bool, EditorError> {
 /// bracket, and when its closer follows (after spaces or tabs, VS Code's `^\s*}`) the closer
 /// moves to its own line.
 pub fn newline(ed: &mut Editor) -> R {
+    let (edits, offsets) = newline_edits(ed);
+    ed.edit_placing(
+        &edits,
+        &offsets,
+        ed.selections.primary_index(),
+        UndoGroup::Typing,
+    )
+}
+
+/// Enter's edit for every selection (VS Code `_enter`), with how far into its text each
+/// cursor lands. `lineBreakInsert` applies the same edits with the cursors kept in place.
+pub(crate) fn newline_edits(ed: &Editor) -> (Vec<(Range<usize>, String)>, Vec<usize>) {
     let eol = ed.eol();
     let unit = ed.indent_unit();
     let mut edits = Vec::new();
@@ -378,12 +390,7 @@ pub fn newline(ed: &mut Editor) -> R {
         };
         edits.push((r.range(), text));
     }
-    ed.edit_placing(
-        &edits,
-        &offsets,
-        ed.selections.primary_index(),
-        UndoGroup::Typing,
-    )
+    (edits, offsets)
 }
 
 /// Sort and merge overlapping delete ranges, drop empty ones, then delete them.
@@ -419,12 +426,8 @@ fn deletion(ed: &Editor, f: impl Fn(&Editor, usize) -> Range<usize>) -> Vec<Rang
 
 pub fn delete_left(ed: &mut Editor, _: &Args) -> R {
     let ranges = deletion(ed, |ed, o| {
-        // Auto-closed pair: `(|)` deletes both (`autoClosingDelete: auto`).
-        if let (Some(p), Some(n)) = (ed.char_before(o), ed.char_after(o))
-            && ed.language().brackets.single_char_pair(p, n)
-            && ed.autoclosed.contains(&o)
-        {
-            return o - p.len_utf8()..o + n.len_utf8();
+        if let Some(pair) = autoclosed_pair_at(ed, o) {
+            return pair;
         }
         let row = ed.row_of(o);
         let start = ed.line_start(row);
@@ -445,8 +448,21 @@ pub fn delete_right(ed: &mut Editor, _: &Args) -> R {
     delete_ranges(ed, ranges, UndoGroup::Deleting)
 }
 
+/// VS Code `isAutoClosingPairDelete` at a cursor: between an auto-closed pair `(|)` both chars
+/// go (`autoClosingDelete: auto`). `deleteLeft` and `deleteWordLeft` check it first.
+pub(crate) fn autoclosed_pair_at(ed: &Editor, o: usize) -> Option<Range<usize>> {
+    let (p, n) = (ed.char_before(o)?, ed.char_after(o)?);
+    (ed.language().brackets.single_char_pair(p, n) && ed.autoclosed.contains(&o))
+        .then(|| o - p.len_utf8()..o + n.len_utf8())
+}
+
+/// `deleteWordLeft`; an auto-closed pair around the cursor goes first (WB 513904, pre-audit
+/// T9-08).
 pub fn delete_word_left(ed: &mut Editor, _: &Args) -> R {
     let ranges = deletion(ed, |ed, o| {
+        if let Some(pair) = autoclosed_pair_at(ed, o) {
+            return pair;
+        }
         let row = ed.row_of(o);
         let start = ed.line_start(row);
         if o == start {
@@ -460,7 +476,7 @@ pub fn delete_word_left(ed: &mut Editor, _: &Args) -> R {
 }
 
 /// VS Code's `pushUndoStop(); executeCommands(…); pushUndoStop()`.
-fn own_undo_step(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R) -> R {
+pub(crate) fn own_undo_step(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R) -> R {
     ed.buf_mut().break_undo_group();
     let result = f(ed);
     ed.buf_mut().break_undo_group();

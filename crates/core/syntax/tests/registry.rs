@@ -1,4 +1,6 @@
-use nv_syntax::{HIGHLIGHT_NAMES, HighlightId, LanguageRegistry, highlight_id_for_capture};
+use nv_syntax::{
+    HIGHLIGHT_NAMES, HighlightId, LanguageConfig, LanguageRegistry, highlight_id_for_capture,
+};
 use std::path::Path;
 
 #[test]
@@ -12,7 +14,88 @@ fn capture_names_map_by_longest_prefix() {
     assert_eq!(id("_private"), None);
     assert_eq!(id("spell"), None);
     assert_eq!(HighlightId(9999).name(), "");
-    assert_eq!(HIGHLIGHT_NAMES.len(), 39);
+    assert_eq!(HIGHLIGHT_NAMES.len(), 51);
+    assert_eq!(id("variable.local"), Some("variable.local"));
+    assert_eq!(id("module.import"), Some("module.import"));
+    assert_eq!(id("constant.option"), Some("constant.option"));
+    assert_eq!(id("function.command"), Some("function.command"));
+    assert_eq!(id("selector.keyframe"), Some("selector.keyframe"));
+    assert_eq!(id("property.name"), Some("property.name"));
+    assert_eq!(id("constant.character"), Some("constant.character"));
+    assert_eq!(id("punctuation.tag"), Some("punctuation.tag"));
+    assert_eq!(id("selector.class.pseudo"), Some("selector.class"));
+    assert_eq!(id("constant.value"), Some("constant.value"));
+    assert_eq!(id("number.unit"), Some("number.unit"));
+    assert_eq!(id("number.float"), Some("number"));
+    assert_eq!(id("selector"), None);
+}
+
+fn config(
+    id: &'static str,
+    extensions: &'static [&'static str],
+    filenames: &'static [&'static str],
+) -> LanguageConfig {
+    LanguageConfig {
+        id,
+        name: id,
+        extensions,
+        filenames,
+        line_comment: None,
+        grammar: || tree_sitter_json::LANGUAGE.into(),
+        highlights: String::new,
+        block_comment: None,
+        last_pattern_wins: false,
+        filename_patterns: &[],
+        first_line: None,
+    }
+}
+
+/// Bundle: extensions/cpp/package.json lists `.hpp.in` and `.h.in`, extensions/xml
+/// `.csproj.user`, extensions/shellscript `.bashrc` and the file names `PKGBUILD` and
+/// `.envrc`; VS Code matches an extension against the end of the lowercased file name and a
+/// file name ignoring case (WB `bin`).
+#[test]
+fn compound_extensions_dotfiles_and_filename_case_resolve() {
+    let mut reg = LanguageRegistry::new();
+    reg.add(config("A", &["h.in", "bashrc"], &["PKGBUILD"]));
+    reg.add(config("B", &["in"], &[]));
+    let id = |p: &str| reg.for_path(Path::new(p)).map(|l| l.config.id);
+    assert_eq!(id("d/a.h.in"), Some("A"), "the longest dotted suffix wins");
+    assert_eq!(id("x.in"), Some("B"));
+    assert_eq!(
+        id(".bashrc"),
+        Some("A"),
+        "a dotfile named like the extension"
+    );
+    assert_eq!(id("foo.bashrc"), Some("A"));
+    assert_eq!(id("A.H.IN"), Some("A"));
+    assert_eq!(id("PKGBUILD"), Some("A"));
+    assert_eq!(id("pkgbuild"), Some("A"), "file names match ignoring case");
+    assert_eq!(id("bashrc"), None);
+    assert_eq!(id("pkgbuild.txt"), None);
+}
+
+/// Bundle: `comments` in extensions/{rust,typescript-basics,json,markdown-basics,python}/
+/// language-configuration.json and extensions/javascript/javascript-language-configuration.json.
+#[test]
+fn builtin_languages_carry_the_bundle_comment_tokens() {
+    let reg = LanguageRegistry::builtin();
+    let block = |id: &str| reg.by_id(id).unwrap().config.block_comment;
+    for id in [
+        "rust",
+        "typescript",
+        "typescriptreact",
+        "javascript",
+        "javascriptreact",
+        "json",
+    ] {
+        assert_eq!(block(id), Some(("/*", "*/")), "{id}");
+    }
+    assert_eq!(block("markdown"), Some(("<!--", "-->")));
+    assert_eq!(reg.by_id("markdown").unwrap().config.line_comment, None);
+    assert_eq!(block("python"), Some(("\"\"\"", "\"\"\"")));
+    assert_eq!(reg.by_id("python").unwrap().config.line_comment, Some("#"));
+    assert_eq!(block("toml"), None);
 }
 
 #[test]
@@ -68,6 +151,44 @@ fn a_shebang_names_the_language() {
     assert_eq!(id("#!/usr/bin/python"), Some("python"));
     assert_eq!(id("#!/usr/bin/env -S node --flag"), Some("javascript"));
     assert_eq!(id("#! /usr/local/bin/node"), Some("javascript"));
-    assert_eq!(id("#!/bin/sh"), None);
     assert_eq!(id("print('#!/usr/bin/env python')"), None);
+}
+
+/// The bundle's `firstLine` regexes (VS Code 1.143.0: extensions/shellscript, yaml and xml
+/// package.json), tried when the path names no language; the latest registered first, after
+/// the BOM is stripped, with `^` prefixed when missing.
+#[test]
+fn bundle_first_lines_name_shell_yaml_and_xml() {
+    let reg = nv_syntax::LanguageRegistry::builtin();
+    let id = |line: &str| reg.for_first_line(line).map(|l| l.config.id);
+    for line in [
+        "#!/bin/sh",
+        "#!/bin/bash -e",
+        "#!/usr/bin/env zsh",
+        "#!/usr/bin/env fish",
+        "# -*- mode: shell-script -*-",
+        "\u{feff}#!/bin/dash",
+    ] {
+        assert_eq!(id(line), Some("shellscript"), "{line:?}");
+    }
+    assert_eq!(id("#cloud-config"), Some("yaml"));
+    assert_eq!(id("#cloud-config-archive"), Some("yaml"), "a prefix match");
+    assert_eq!(id(" #cloud-config"), None, "anchored at the start");
+    for line in [
+        "<?xml version=\"1.0\"?>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">",
+        "<!doctype svg PUBLIC",
+        "\u{feff}<?xml version=\"1.0\"?>",
+    ] {
+        assert_eq!(id(line), Some("xml"), "{line:?}");
+    }
+    assert_eq!(id("<html>"), None);
+    // `new RegExp` without flags: case-sensitive.
+    assert_eq!(id("<!DOCTYPE svg PUBLIC"), None);
+    // VS Code prefixes `^` to the whole source, which anchors only the first alternative.
+    assert_eq!(id("<html><svg>"), Some("xml"));
+    // The shebang word parser still names python and node first.
+    assert_eq!(id("#!/usr/bin/env python3"), Some("python"));
+    assert_eq!(id("#!/bin/bash"), Some("shellscript"));
+    assert_eq!(id("plain text"), None);
 }

@@ -1,9 +1,6 @@
 breadcrumbs.toggle
 editor.action.addSelectionToPreviousFindMatch
-editor.action.blockComment
-editor.action.duplicateSelection
 editor.action.insertCursorAtEndOfEachLineSelected
-editor.action.jumpToBracket
 editor.action.toggleColumnSelection
 editor.debug.action.toggleBreakpoint
 editor.emmet.action.expandAbbreviation

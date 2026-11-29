@@ -21,7 +21,7 @@ pub use budget::{
 };
 pub use edit::input_edits;
 pub use highlight::{HIGHLIGHT_NAMES, HighlightId, highlight_id_for_capture};
-pub use language::{HighlightQuery, Language, LanguageConfig, LanguageRegistry};
+pub use language::{HighlightQuery, Language, LanguageConfig, LanguageRegistry, reverse_patterns};
 pub use outline::{
     FlatSymbol, Symbol, SymbolKind, document_symbols, flatten, symbol_at_indices,
     symbol_indices_at, symbol_path_at,

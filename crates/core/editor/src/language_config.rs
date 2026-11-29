@@ -269,6 +269,224 @@ static PYTHON: BracketConfig = BracketConfig {
     off_side: true,
 };
 
+/// extensions/html/language-configuration.json (plain quotes; `<!--` is not in strings or
+/// comments; `colorizedBracketPairs: []`).
+static HTML: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        pair("'", "'"),
+        pair("\"", "\""),
+        not_in_string_or_comment("<!--", "-->"),
+    ],
+    surrounding_pairs: &[
+        ('\'', '\''),
+        ('"', '"'),
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('<', '>'),
+    ],
+    auto_close_before: None,
+    brackets: &[("<!--", "-->"), ("{", "}"), ("(", ")")],
+    colorized: Some(&[]),
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/css/language-configuration.json (every pair `notIn` string and comment).
+static CSS: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        not_in_string_or_comment("{", "}"),
+        not_in_string_or_comment("[", "]"),
+        not_in_string_or_comment("(", ")"),
+        not_in_string_or_comment("\"", "\""),
+        not_in_string_or_comment("'", "'"),
+    ],
+    surrounding_pairs: &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"'), ('\'', '\'')],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/yaml/language-configuration.json (every pair plain; `folding.offSide`). The
+/// `dockercompose` language uses the same file.
+static YAML: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        pair("\"", "\""),
+        pair("'", "'"),
+    ],
+    surrounding_pairs: &[('{', '}'), ('[', ']'), ('(', ')'), ('"', '"'), ('\'', '\'')],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: true,
+};
+
+/// extensions/shellscript/language-configuration.json (the three quotes are `notIn` string).
+static SHELL: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+        not_in_string("'", "'"),
+        not_in_string("`", "`"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/xml/xml.language-configuration.json (`colorizedBracketPairs: []`). Deviation:
+/// only a start tag's `<` and `>` are an angle pair. VS Code pairs every `<`…`>` outside
+/// strings and comments, but tree-sitter-xml lexes an end tag's `</` and an empty element's
+/// `/>` as single tokens.
+static XML: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+        not_in_string("'", "'"),
+        not_in_string_or_comment("<!--", "-->"),
+    ],
+    surrounding_pairs: &[
+        ('\'', '\''),
+        ('"', '"'),
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('<', '>'),
+    ],
+    auto_close_before: None,
+    brackets: &[("<!--", "-->"), ("<", ">"), ("{", "}"), ("(", ")")],
+    colorized: Some(&[]),
+    angle_parents: &["STag"],
+    off_side: false,
+};
+
+/// extensions/go/language-configuration.json (`` ` `` and `"` `notIn` string, `'` `notIn`
+/// string and comment).
+static GO: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("`", "`"),
+        not_in_string("\"", "\""),
+        not_in_string_or_comment("'", "'"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/java/language-configuration.json (the quotes and `/**` → ` */` `notIn` string;
+/// `<>` surrounds).
+static JAVA: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+        not_in_string("'", "'"),
+        not_in_string("/**", " */"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('<', '>'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/cpp/language-configuration.json, shared by `c` and `cpp` (pairs in the bundle's
+/// order; `<>` surrounds).
+static C_CPP: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("[", "]"),
+        pair("{", "}"),
+        pair("(", ")"),
+        not_in_string_or_comment("'", "'"),
+        not_in_string("\"", "\""),
+        not_in_string_or_comment("/*", "*/"),
+        not_in_string("/**", " */"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('<', '>'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
+/// extensions/ruby/language-configuration.json (the three quotes `notIn` string).
+static RUBY: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("{", "}"),
+        pair("[", "]"),
+        pair("(", ")"),
+        not_in_string("\"", "\""),
+        not_in_string("'", "'"),
+        not_in_string("`", "`"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
 /// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in
 /// extension), so it gets plain text's.
 pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
@@ -279,6 +497,15 @@ pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
         "json" => &JSON,
         "markdown" => &MARKDOWN,
         "python" => &PYTHON,
+        "html" => &HTML,
+        "css" => &CSS,
+        "yaml" | "dockercompose" => &YAML,
+        "shellscript" => &SHELL,
+        "xml" => &XML,
+        "go" => &GO,
+        "java" => &JAVA,
+        "c" | "cpp" => &C_CPP,
+        "ruby" => &RUBY,
         _ => &PLAIN_TEXT_BRACKETS,
     }
 }

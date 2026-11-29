@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 399 implemented, 605 deferred
-# when keys: 146 implemented, 290 deferred
+# commands: 418 implemented, 586 deferred
+# when keys: 145 implemented, 291 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -28,6 +28,10 @@ implemented cursorHome
 implemented cursorHomeSelect
 implemented cursorLeft
 implemented cursorLeftSelect
+implemented cursorLineEnd
+implemented cursorLineEndSelect
+implemented cursorLineStart
+implemented cursorLineStartSelect
 implemented cursorPageDown
 implemented cursorPageDownSelect
 implemented cursorPageUp
@@ -43,13 +47,22 @@ implemented cursorWordEndRight
 implemented cursorWordEndRightSelect
 implemented cursorWordLeft
 implemented cursorWordLeftSelect
+implemented cursorWordPartLeft
+implemented cursorWordPartLeftSelect
+implemented cursorWordPartRight
+implemented cursorWordPartRightSelect
 implemented deleteAllLeft
+implemented deleteAllRight
 implemented deleteFile
 implemented deleteLeft
 implemented deleteRight
 implemented deleteWordLeft
+implemented deleteWordPartLeft
+implemented deleteWordPartRight
 implemented deleteWordRight
+implemented editor.action.addCommentLine
 implemented editor.action.addSelectionToNextFindMatch
+implemented editor.action.blockComment
 implemented editor.action.changeAll
 implemented editor.action.clipboardCopyAction
 implemented editor.action.clipboardCutAction
@@ -69,6 +82,8 @@ implemented editor.action.insertCursorAbove
 implemented editor.action.insertCursorBelow
 implemented editor.action.insertLineAfter
 implemented editor.action.insertLineBefore
+implemented editor.action.joinLines
+implemented editor.action.jumpToBracket
 implemented editor.action.marker.next
 implemented editor.action.marker.nextInFiles
 implemented editor.action.marker.prev
@@ -84,6 +99,8 @@ implemented editor.action.previousMatchFindAction
 implemented editor.action.previousSelectionMatchFindAction
 implemented editor.action.quickFix
 implemented editor.action.refactor
+implemented editor.action.removeBrackets
+implemented editor.action.removeCommentLine
 implemented editor.action.rename
 implemented editor.action.replaceAll
 implemented editor.action.replaceOne
@@ -99,6 +116,7 @@ implemented editor.action.smartSelect.expand
 implemented editor.action.smartSelect.shrink
 implemented editor.action.startFindReplaceAction
 implemented editor.action.toggleWordWrap
+implemented editor.action.transposeLetters
 implemented editor.action.triggerParameterHints
 implemented editor.action.triggerSuggest
 implemented editor.action.trimTrailingWhitespace
@@ -127,6 +145,7 @@ implemented editor.unfoldAll
 implemented editor.unfoldAllExcept
 implemented editor.unfoldAllMarkerRegions
 implemented editor.unfoldRecursively
+implemented expandLineSelection
 implemented explorer.openAndPassFocus
 implemented explorer.openToSide
 implemented filesExplorer.cancelCut
@@ -158,6 +177,7 @@ implemented keybindings.editor.searchKeybindings
 implemented keybindings.editor.toggleSortByPrecedence
 implemented leaveEditorMessage
 implemented leaveSnippet
+implemented lineBreakInsert
 implemented list.clear
 implemented list.collapse
 implemented list.collapseAll
@@ -451,18 +471,10 @@ deferred cursorColumnSelectPageDown
 deferred cursorColumnSelectPageUp
 deferred cursorColumnSelectRight
 deferred cursorColumnSelectUp
-deferred cursorLineEnd
-deferred cursorLineEndSelect
-deferred cursorLineStart
-deferred cursorLineStartSelect
 deferred cursorWordAccessibilityLeft
 deferred cursorWordAccessibilityLeftSelect
 deferred cursorWordAccessibilityRight
 deferred cursorWordAccessibilityRightSelect
-deferred cursorWordPartLeft
-deferred cursorWordPartLeftSelect
-deferred cursorWordPartRight
-deferred cursorWordPartRightSelect
 deferred debug.copyWatchExpression
 deferred debug.openBreakpointToSide
 deferred debug.openView
@@ -472,9 +484,6 @@ deferred debug.renameWatchExpression
 deferred debug.setVariable
 deferred debug.toggleBreakpoint
 deferred decreaseSearchEditorContextLines
-deferred deleteAllRight
-deferred deleteWordPartLeft
-deferred deleteWordPartRight
 deferred diffEditor.exitCompareMove
 deferred editor.action.accessibilityHelp
 deferred editor.action.accessibilityHelpConfigureAssignedKeybindings
@@ -490,10 +499,8 @@ deferred editor.action.accessibleViewNext
 deferred editor.action.accessibleViewNextCodeBlock
 deferred editor.action.accessibleViewPrevious
 deferred editor.action.accessibleViewPreviousCodeBlock
-deferred editor.action.addCommentLine
 deferred editor.action.announceCursorPosition
 deferred editor.action.autoFix
-deferred editor.action.blockComment
 deferred editor.action.cancelSelectionAnchor
 deferred editor.action.defineKeybinding
 deferred editor.action.dirtydiff.next
@@ -515,8 +522,6 @@ deferred editor.action.inlineSuggest.showNext
 deferred editor.action.inlineSuggest.showPrevious
 deferred editor.action.insertColorWithStandaloneColorPicker
 deferred editor.action.insertCursorAtEndOfEachLineSelected
-deferred editor.action.joinLines
-deferred editor.action.jumpToBracket
 deferred editor.action.linkedEditing
 deferred editor.action.moveSelectionToNextFindMatch
 deferred editor.action.nextCommentThreadAction
@@ -529,8 +534,6 @@ deferred editor.action.pasteAsText
 deferred editor.action.previousCommentThreadAction
 deferred editor.action.previousCommentedRangeAction
 deferred editor.action.previousCommentingRange
-deferred editor.action.removeBrackets
-deferred editor.action.removeCommentLine
 deferred editor.action.revealDefinitionAside
 deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover
@@ -543,7 +546,6 @@ deferred editor.action.submitComment
 deferred editor.action.toggleOvertypeInsertMode
 deferred editor.action.toggleScreenReaderAccessibilityMode
 deferred editor.action.toggleTabFocusMode
-deferred editor.action.transposeLetters
 deferred editor.action.webvieweditor.findNext
 deferred editor.action.webvieweditor.findPrevious
 deferred editor.action.webvieweditor.hideFind
@@ -573,7 +575,6 @@ deferred editor.showSupertypes
 deferred execCopy
 deferred execCut
 deferred execPaste
-deferred expandLineSelection
 deferred expandSectionCodeAction
 deferred extension.node-debug.startWithStopOnEntry
 deferred firstCompressedFolder
@@ -607,7 +608,6 @@ deferred interactive.history.previous
 deferred interactive.scrollToBottom
 deferred interactive.scrollToTop
 deferred lastCompressedFolder
-deferred lineBreakInsert
 deferred list.closeFind
 deferred list.expandSelectionDown
 deferred list.expandSelectionUp

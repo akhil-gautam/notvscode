@@ -174,3 +174,57 @@ fn a_closer_is_found_in_constant_time_for_a_huge_array() {
     assert_eq!(s.has_closer(0, json), Some(true));
     assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
 }
+
+#[test]
+fn yaml_quoted_scalars_plain_scalars_and_comments_are_skipped() {
+    // Plain keys are strings too: VS Code scopes them `string.unquoted.plain.yaml
+    // entity.name.tag.yaml`, a String token, so brackets in keys do not pair either.
+    let src = "k: \"(\" # )\nj: 'x{'\nm: a(b\n";
+    let (skip, _) = regions(src, "yaml", 0..src.len(), &[]);
+    assert_eq!(skip, ["k", "\"(\"", "# )", "j", "'x{'", "m", "a(b"]);
+}
+
+#[test]
+fn shell_strings_comments_and_heredocs_are_skipped() {
+    let src = "echo \"(\" # )\ncat <<EOF\n{\nEOF\n";
+    let (skip, _) = regions(src, "shellscript", 0..src.len(), &[]);
+    assert!(skip.contains(&"\"(\"".to_string()), "{skip:?}");
+    assert!(skip.contains(&"# )".to_string()), "{skip:?}");
+    assert!(skip.iter().any(|s| s.contains('{')), "{skip:?}");
+}
+
+#[test]
+fn xml_start_tag_angles_are_brackets() {
+    let src = "<a b=\"x\">t</a>";
+    let (skip, angles) = regions(src, "xml", 0..src.len(), &["STag"]);
+    assert_eq!(skip, ["\"x\""]);
+    assert_eq!(angles, [0, 8]);
+}
+
+#[test]
+fn go_runes_strings_raw_strings_and_comments_are_skipped() {
+    let src = "x := '(' + \"[\" + `{`  // )\n";
+    let (skip, _) = regions(src, "go", 0..src.len(), &[]);
+    assert_eq!(skip, ["'('", "\"[\"", "`{`", "// )"]);
+}
+
+#[test]
+fn java_chars_strings_and_comments_are_skipped() {
+    let src = "char c = '('; String s = \"[\"; // )\n";
+    let (skip, _) = regions(src, "java", 0..src.len(), &[]);
+    assert_eq!(skip, ["'('", "\"[\"", "// )"]);
+}
+
+#[test]
+fn c_chars_strings_includes_and_comments_are_skipped() {
+    let src = "char c = '('; const char *s = \"[\"; /* ) */ // }\n#include <a(b>\n";
+    let (skip, _) = regions(src, "c", 0..src.len(), &[]);
+    assert_eq!(skip, ["'('", "\"[\"", "/* ) */", "// }", "<a(b>"]);
+}
+
+#[test]
+fn ruby_strings_symbols_regexes_and_comments_are_skipped() {
+    let src = "x = \"(\" + '[' # )\ny = /{/\n";
+    let (skip, _) = regions(src, "ruby", 0..src.len(), &[]);
+    assert_eq!(skip, ["\"(\"", "'['", "# )", "/{/"]);
+}

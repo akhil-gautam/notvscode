@@ -396,6 +396,9 @@ impl Editor {
             "CURSOR_INDEX" => Some(i.to_string()),
             "CURSOR_NUMBER" => Some((i + 1).to_string()),
             "LINE_COMMENT" => self.language().line_comment.map(str::to_string),
+            // `CommentBasedVariableResolver`.
+            "BLOCK_COMMENT_START" => self.language().block_comment.map(|(s, _)| s.to_string()),
+            "BLOCK_COMMENT_END" => self.language().block_comment.map(|(_, e)| e.to_string()),
             _ => None,
         }
     }

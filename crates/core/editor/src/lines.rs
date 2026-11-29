@@ -1,5 +1,5 @@
-//! Whole-line commands: insert line above/below, copy/move/delete lines, indent/outdent,
-//! toggle line comment. They work on *line blocks*: the rows each selection touches, where a
+//! Whole-line commands: insert line above/below, copy/move/delete lines, indent/outdent.
+//! They work on *line blocks*: the rows each selection touches, where a
 //! multi-line selection ending at column 0 does not include that last row (VS Code rule).
 //! Blocks sharing a row are merged; delete and move also merge blocks that touch.
 use crate::{Editor, EditorError};
@@ -256,12 +256,12 @@ pub fn delete_lines(ed: &mut Editor, _: &Args) -> R {
     })
 }
 
-fn utf16_len(s: &str) -> usize {
+pub(crate) fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
 /// Byte column of UTF-16 column `col` in `line`, clamped to its end, never inside a char.
-fn utf16_to_byte_col(line: &str, col: usize) -> usize {
+pub(crate) fn utf16_to_byte_col(line: &str, col: usize) -> usize {
     let mut units = 0;
     for (i, c) in line.char_indices() {
         if units + c.len_utf16() > col {
@@ -336,46 +336,4 @@ pub fn indent_lines(ed: &mut Editor, _: &Args) -> R {
 }
 pub fn outdent_lines(ed: &mut Editor, _: &Args) -> R {
     shift_lines(ed, false)
-}
-
-/// Cmd+/: if every non-blank block row starts with the language's line comment, remove it
-/// (and one following space); otherwise insert `token + " "` at the block's minimum indent.
-/// Blank rows are left alone unless the block is all blank. No-op without a line comment.
-pub fn comment_line(ed: &mut Editor, _: &Args) -> R {
-    let Some(token) = ed.language().line_comment else {
-        return Ok(());
-    };
-    let mut edits = Vec::new();
-    for (rows, _) in line_blocks(ed, false) {
-        let lines: Vec<(usize, String)> = rows.map(|r| (r, ed.line_text(r))).collect();
-        let non_blank: Vec<&(usize, String)> =
-            lines.iter().filter(|(_, l)| !l.trim().is_empty()).collect();
-        let targets: Vec<&(usize, String)> = if non_blank.is_empty() {
-            lines.iter().collect()
-        } else {
-            non_blank
-        };
-        let commented = targets
-            .iter()
-            .all(|(_, l)| l.trim_start_matches([' ', '\t']).starts_with(token));
-        if commented && !targets.iter().all(|(_, l)| l.trim().is_empty()) {
-            for (row, line) in &targets {
-                let at = ed.line_start(*row) + leading_ws(line).len();
-                let rest = &line[leading_ws(line).len() + token.len()..];
-                let len = token.len() + usize::from(rest.starts_with(' '));
-                edits.push((at..at + len, String::new()));
-            }
-        } else {
-            let indent = targets
-                .iter()
-                .map(|(_, l)| leading_ws(l).len())
-                .min()
-                .unwrap_or(0);
-            for (row, _) in &targets {
-                let at = ed.line_start(*row) + indent;
-                edits.push((at..at, format!("{token} ")));
-            }
-        }
-    }
-    ed.edit(&edits, UndoGroup::Break)
 }

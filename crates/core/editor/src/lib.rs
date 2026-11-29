@@ -1,8 +1,10 @@
 //! Editor state and every editor command as a pure function over it, registered under its
 //! VS Code command id. No UI dependencies: the view feeds it offsets and paints its state.
+mod bracket_match;
 pub mod brackets;
 mod clipboard;
 mod commands;
+mod comments;
 pub mod diagnostics;
 mod display_commands;
 mod editing;
@@ -19,10 +21,13 @@ mod injections;
 mod input;
 pub mod language_config;
 pub mod large_file;
+mod line_keys;
+pub mod line_ops;
 mod lines;
 mod mouse;
 mod movement;
 mod multi;
+mod multi_edit;
 pub mod save_actions;
 mod search;
 pub mod semantic;
@@ -32,11 +37,15 @@ mod snippet_session;
 pub mod sticky;
 mod syntax_slot;
 pub mod testing;
+pub mod transform_case;
 mod view_state;
+pub mod word_definition;
+pub mod word_parts;
 pub mod words;
 mod wrapping;
 pub mod zones;
 
+pub use bracket_match::BracketPair;
 pub use brackets::{BracketClass, BracketMark, PAIR_CALL_BUDGET};
 pub use clipboard::ClipboardPayload;
 pub use commands::{COMMANDS, CommandFn, CommandKind, EditorCommand, find_command, registry};

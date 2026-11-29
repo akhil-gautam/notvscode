@@ -83,6 +83,48 @@ const EXPECTED: &[&str] = &[
     "cursorRedo",
     "undo",
     "redo",
+    // 7A-2 Task 7
+    "editor.action.addCommentLine",
+    "editor.action.removeCommentLine",
+    "editor.action.blockComment",
+    // 7A-2 Task 8
+    "cursorLineStart",
+    "cursorLineStartSelect",
+    "cursorLineEnd",
+    "cursorLineEndSelect",
+    "deleteAllRight",
+    "expandLineSelection",
+    "lineBreakInsert",
+    "editor.action.transposeLetters",
+    "editor.action.transpose",
+    // 7A-2 Task 9
+    "cursorWordPartLeft",
+    "cursorWordPartLeftSelect",
+    "cursorWordPartRight",
+    "cursorWordPartRightSelect",
+    "deleteWordPartLeft",
+    "deleteWordPartRight",
+    "cursorWordPartStartLeft",
+    "cursorWordPartStartLeftSelect",
+    // 7A-2 Task 10
+    "editor.action.joinLines",
+    "editor.action.sortLinesAscending",
+    "editor.action.sortLinesDescending",
+    "editor.action.reverseLines",
+    "editor.action.removeDuplicateLines",
+    "editor.action.duplicateSelection",
+    // 7A-2 Task 11
+    "editor.action.transformToUppercase",
+    "editor.action.transformToLowercase",
+    "editor.action.transformToTitlecase",
+    "editor.action.transformToSnakecase",
+    "editor.action.transformToCamelcase",
+    "editor.action.transformToPascalcase",
+    "editor.action.transformToKebabcase",
+    // 7A-2 Task 12
+    "editor.action.jumpToBracket",
+    "editor.action.selectToBracket",
+    "editor.action.removeBrackets",
 ];
 
 #[test]
@@ -106,6 +148,23 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.reindentlines",
     "editor.action.reindentselectedlines",
     "editor.action.detectIndentation",
+    "editor.action.transpose",
+    // Aliases (`registerCommandAlias`) have no binding of their own.
+    "cursorWordPartStartLeft",
+    "cursorWordPartStartLeftSelect",
+    "editor.action.sortLinesAscending",
+    "editor.action.sortLinesDescending",
+    "editor.action.reverseLines",
+    "editor.action.removeDuplicateLines",
+    "editor.action.duplicateSelection",
+    "editor.action.transformToUppercase",
+    "editor.action.transformToLowercase",
+    "editor.action.transformToTitlecase",
+    "editor.action.transformToSnakecase",
+    "editor.action.transformToCamelcase",
+    "editor.action.transformToPascalcase",
+    "editor.action.transformToKebabcase",
+    "editor.action.selectToBracket",
 ];
 
 #[test]
