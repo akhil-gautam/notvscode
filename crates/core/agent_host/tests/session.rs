@@ -999,30 +999,39 @@ fn allow_once_never_becomes_allow_always() {
     assert_eq!(h.said(), "Allowed with always.Done.");
 }
 
-/// Whether process `pid` exists (a zombie counts).
-fn alive(pid: u32) -> bool {
-    std::process::Command::new("/bin/ps")
-        .args(["-o", "pid=", "-p", &pid.to_string()])
-        .output()
-        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+/// Whether process group `pgid` has a member left (a zombie counts): signal 0 to the group.
+fn group_alive(pgid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The process group of the session's first terminal (its command leads it), once the shell
+/// the command started has printed `started` (the terminal fuse runs no `&` or `$!`, so the
+/// test watches the group).
+fn started_group(session: &AgentSession) -> Option<u32> {
+    let id = nv_acp::schema::v1::TerminalId::new("term-1");
+    let shown = session.terminals().snapshot(&id)?;
+    if !shown.output.contains("started\n") {
+        return None;
+    }
+    session.terminals().pid(&id)
 }
 
 #[test]
 fn dropping_a_session_stops_its_terminals() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let file = dir.path().join("pid");
     let script = steps(json!([
-        {"do": "terminal", "id": "t", "command": format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display())}
+        {"do": "terminal", "id": "t", "command": "sh -c 'echo started; sleep 30'; :"}
     ]));
     let mut h = Harness::start(script, dir, None, None);
     h.session.prompt("run").expect("prompt");
     let deadline = Instant::now() + Duration::from_secs(20);
-    let background: u32 = loop {
-        if let Some(pid) = fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-        {
-            break pid;
+    let group: u32 = loop {
+        if let Some(pgid) = started_group(&h.session) {
+            break pgid;
         }
         assert!(Instant::now() < deadline, "the command did not start");
         match h.rx.try_recv() {
@@ -1033,9 +1042,10 @@ fn dropping_a_session_stops_its_terminals() {
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }
     };
+    assert!(group_alive(group), "the group runs");
     drop(h);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(background) {
+    while group_alive(group) {
         assert!(
             Instant::now() < deadline,
             "the terminal outlived its session"
@@ -1050,18 +1060,29 @@ fn a_nested_repository_does_not_cost_the_turns_other_changes_their_review() {
     let cwd = dir.path().canonicalize().expect("canonical");
     git_repo(&cwd);
     let target = cwd.join("main.rs");
-    let nested = "mkdir nested && cd nested && git init -q && echo x > a && git add a \
-                  && git -c user.name=T -c user.email=t@example.com commit -qm n";
+    // The repository appears while the agent waits on a permission prompt, mid-turn (the
+    // terminal fuse runs no `git` from a terminal request).
     let mut h = Harness::start(
         steps(json!([
             {"do": "disk", "path": target, "content": "fn main() { agent() }\n"},
-            {"do": "terminal", "id": "t", "command": nested}
+            {"do": "tool", "id": "t", "title": "git init nested", "kind": "execute"},
+            {"do": "permission", "tool": "t", "title": "git init nested"},
+            {"do": "tool_update", "id": "t", "status": "completed"}
         ])),
         dir,
         None,
         None,
     );
-    h.turn("go");
+    h.session.prompt("go").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    let nested = cwd.join("nested");
+    fs::create_dir(&nested).expect("mkdir");
+    git_repo(&nested);
+    assert!(
+        h.session
+            .answer_permission("t", PermissionChoice::AllowOnce)
+    );
+    h.until("the turn ends", |s| !s.is_busy());
     h.until("the turn's changes are collected", |s| {
         s.review().file(&target).is_some()
     });

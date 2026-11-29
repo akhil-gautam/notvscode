@@ -2,41 +2,33 @@
 mod support;
 
 use gpui::TestAppContext;
-use nv_agent_panel::Page;
+use nv_agent_panel::{AgentPanel, Page};
 use nv_threads::ThreadStore;
 use serde_json::json;
 use support::*;
 
-/// How long a command may take to write its pid once its file exists (`echo $! > file`
-/// creates the file before it writes it).
-const PID_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// A command that starts a second shell in its process group, which prints `started` once it
+/// runs and then sleeps (the terminal fuse runs no `&` or `$!`, so the test watches the group).
+const STARTS_A_SHELL: &str = "sh -c 'echo started; sleep 30'; :";
 
-/// The pid the command wrote into `file`, failing after `wait` instead of spinning for ever
-/// when the shell never writes it.
-fn pid_in(file: &std::path::Path, wait: std::time::Duration) -> i32 {
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        if let Some(pid) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-        {
-            return pid;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the command never wrote its pid"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
+/// The process group of the agent's first terminal (its command leads it), once the shell the
+/// command started has printed `started`.
+fn started_group(p: &AgentPanel) -> Option<u32> {
+    let terminals = p.session()?.terminals();
+    let id = nv_acp::schema::v1::TerminalId::new("term-1");
+    if !terminals.snapshot(&id)?.output.contains("started\n") {
+        return None;
     }
+    terminals.pid(&id)
 }
 
-#[test]
-#[should_panic(expected = "the command never wrote its pid")]
-fn a_pid_that_is_never_written_fails_the_wait() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("pid");
-    std::fs::write(&file, "").unwrap();
-    pid_in(&file, std::time::Duration::from_millis(50));
+/// Whether process group `pgid` has a member left (a zombie counts): signal 0 to the group.
+fn group_alive(pgid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn send(h: &mut Harness, text: &str) {
@@ -245,30 +237,24 @@ fn a_chat_saved_mid_turn_reopens_with_that_turn_ended(cx: &mut TestAppContext) {
 fn quitting_the_app_ends_the_turn_and_stops_what_the_agent_started(cx: &mut TestAppContext) {
     let store_dir = tempfile::tempdir().unwrap();
     let store = ThreadStore::new(store_dir.path());
-    let pid_dir = tempfile::tempdir().unwrap();
-    let file = pid_dir.path().join("pid");
     let mut h = setup_with(
         cx,
         steps(json!([
-            {"do": "terminal", "id": "t", "command": format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display())}
+            {"do": "terminal", "id": "t", "command": STARTS_A_SHELL}
         ])),
         Some(agents()),
         Some(store.clone()),
     );
     send(&mut h, "Run it");
-    h.until("the command runs", |_, _| file.exists());
-    let background = pid_in(&file, PID_WAIT);
+    h.until("the command starts its shell", |p, _| {
+        started_group(p).is_some()
+    });
+    let group = h.read(|p, _| started_group(p)).expect("the group");
+    assert!(group_alive(group), "the group runs");
     let id = h.read(|p, _| p.thread().id.clone());
     h.cx.quit();
-    let alive = || {
-        std::process::Command::new("kill")
-            .args(["-0", &background.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while alive() {
+    while group_alive(group) {
         assert!(
             std::time::Instant::now() < deadline,
             "the command outlived the app"
@@ -283,19 +269,20 @@ fn quitting_the_app_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Test
 fn closing_the_panel_ends_the_turn_and_stops_what_the_agent_started(cx: &mut TestAppContext) {
     let store_dir = tempfile::tempdir().unwrap();
     let store = ThreadStore::new(store_dir.path());
-    let pid_dir = tempfile::tempdir().unwrap();
-    let file = pid_dir.path().join("pid");
     let mut h = setup_with(
         cx,
         steps(json!([
-            {"do": "terminal", "id": "t", "command": format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display())}
+            {"do": "terminal", "id": "t", "command": STARTS_A_SHELL}
         ])),
         Some(agents()),
         Some(store.clone()),
     );
     send(&mut h, "Run it");
-    h.until("the command runs", |_, _| file.exists());
-    let background = pid_in(&file, PID_WAIT);
+    h.until("the command starts its shell", |p, _| {
+        started_group(p).is_some()
+    });
+    let group = h.read(|p, _| started_group(p)).expect("the group");
+    assert!(group_alive(group), "the group runs");
     let id = h.read(|p, _| p.thread().id.clone());
     // The window goes, and with it the panel: its session is dropped, not shut down.
     h.cx.update(|window, _| window.remove_window());
@@ -304,15 +291,8 @@ fn closing_the_panel_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Tes
     // The app releases the panel at the end of its next update.
     let app: &mut TestAppContext = &mut cx;
     app.update(|_| {});
-    let alive = || {
-        std::process::Command::new("kill")
-            .args(["-0", &background.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while alive() {
+    while group_alive(group) {
         assert!(
             std::time::Instant::now() < deadline,
             "the command outlived the panel"

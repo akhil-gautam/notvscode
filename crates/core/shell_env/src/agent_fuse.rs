@@ -18,13 +18,20 @@ const REFUSED_PROGRAM: &str = "/nonexistent/notvscode-refused-agent-binary";
 
 static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Disarms the fuse for this process. Only `agent_host/tests/live.rs` calls it (the static
-/// guard in `nv_agents` enforces that), once `NV_LIVE_AGENTS=1` says the user asked for
-/// their real agents; the variable is set by cargo's config and a process cannot unset it
-/// without `unsafe`.
+/// Disarms the fuse for this process. Only `agent_host/tests/live.rs` (once
+/// `NV_LIVE_AGENTS=1` says the user asked for their real agents) and
+/// `agent_host/tests/fuse_lift.rs` (which scopes the lift and restores it via
+/// [`rearm_for_live_tests`] on exit) may call it; the static guard in `nv_agents` enforces
+/// that. The variable is set by cargo's config and a process cannot unset it without `unsafe`.
 #[cfg(feature = "live-agents")]
 pub fn lift_for_live_tests() {
     LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Re-arms the fuse after a scoped lift in `agent_host/tests/fuse_lift.rs`.
+#[cfg(feature = "live-agents")]
+pub fn rearm_for_live_tests() {
+    LIVE.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `binary` is refused: the fuse is armed and the binary is not an absolute path under the

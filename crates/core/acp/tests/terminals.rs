@@ -22,19 +22,20 @@ fn a_command_runs_with_merged_output_and_its_exit_code() {
     let id = create(
         &t,
         CreateTerminalRequest::new("s", "/bin/sh")
-            .args(vec!["-c".into(), "echo out; echo err >&2; exit 3".into()]),
+            .args(vec!["-c".into(), "echo out; sleep x; exit 3".into()]),
     );
     let exit = t.wait(&id).unwrap();
     assert_eq!(exit.exit_code, Some(3));
     let out = t.output(&id).unwrap();
+    // `sleep x` complains on stderr.
     assert!(
-        out.output.contains("out\n") && out.output.contains("err\n"),
+        out.output.contains("out\n") && out.output.contains("sleep: invalid time interval"),
         "{out:?}"
     );
     assert!(!out.truncated);
     assert_eq!(out.exit_status.unwrap().exit_code, Some(3));
     let snap = t.snapshot(&id).unwrap();
-    assert_eq!(snap.command, "/bin/sh -c echo out; echo err >&2; exit 3");
+    assert_eq!(snap.command, "/bin/sh -c echo out; sleep x; exit 3");
 }
 
 #[test]
@@ -59,13 +60,14 @@ fn output_is_capped_from_the_front_at_a_char_boundary() {
     let t = Terminals::new();
     let id = create(
         &t,
-        CreateTerminalRequest::new("s", "printf 'aaaaaaaaaaéé-end'").output_byte_limit(6u64),
+        CreateTerminalRequest::new("s", "echo 'aaaaaaaaaaéé-end'").output_byte_limit(8u64),
     );
     t.wait(&id).unwrap();
     let out = t.output(&id).unwrap();
     assert!(out.truncated);
-    // 6 bytes from the end would split "é" (2 bytes); the cut moves forward to a boundary.
-    assert_eq!(out.output, "é-end");
+    // 8 bytes from the end would split the first "é" (2 bytes); the cut moves forward to a
+    // boundary.
+    assert_eq!(out.output, "é-end\n");
 }
 
 #[test]
@@ -168,32 +170,38 @@ fn the_fake_agent_runs_a_command_through_the_client() {
     assert_eq!(last.output, "from-terminal\n");
 }
 
-/// Whether process `pid` exists (a zombie counts).
-fn alive(pid: u32) -> bool {
-    std::process::Command::new("/bin/ps")
-        .args(["-o", "pid=", "-p", &pid.to_string()])
-        .output()
-        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+/// A command that starts a second shell in its process group, which prints `started` once it
+/// runs and then sleeps (the terminal fuse runs no `&` or `$!`, so the test watches the group).
+const STARTS_A_SHELL: &str = "sh -c 'echo started; sleep 30'; :";
+
+/// Whether process group `pgid` has a member left (a zombie counts): signal 0 to the group.
+fn group_alive(pgid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
-/// The pid a command wrote to `file`, once it is there.
-fn pid_in(file: &Path) -> u32 {
+/// The process group of terminal `id`'s command (it leads it), once the shell it started has
+/// printed `started`.
+fn started_group(t: &Terminals, id: &TerminalId) -> u32 {
+    let pgid = t.pid(id).expect("the command's pid");
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(pid) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-        {
-            return pid;
-        }
-        assert!(std::time::Instant::now() < deadline, "no pid");
+    while !t.output(id).unwrap().output.contains("started\n") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shell never started"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert!(group_alive(pgid), "the group runs");
+    pgid
 }
 
-fn gone(pid: u32) -> bool {
+fn gone(pgid: u32) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while alive(pid) {
+    while group_alive(pgid) {
         if std::time::Instant::now() > deadline {
             return false;
         }
@@ -204,18 +212,10 @@ fn gone(pid: u32) -> bool {
 
 #[test]
 fn kill_and_release_stop_what_the_command_started() {
-    let dir = tempfile::tempdir().unwrap();
     let t = Terminals::new();
     for release in [false, true] {
-        let file = dir.path().join(format!("pid-{release}"));
-        let id = create(
-            &t,
-            CreateTerminalRequest::new(
-                "s",
-                format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display()),
-            ),
-        );
-        let background = pid_in(&file);
+        let id = create(&t, CreateTerminalRequest::new("s", STARTS_A_SHELL));
+        let group = started_group(&t, &id);
         let started = std::time::Instant::now();
         if release {
             t.release(&id).unwrap();
@@ -223,33 +223,37 @@ fn kill_and_release_stop_what_the_command_started() {
             t.kill(&id).unwrap();
             t.wait(&id).unwrap();
         }
-        assert!(gone(background), "release: {release}");
+        assert!(gone(group), "release: {release}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
 
+/// Unfused (the app), a command finds programs on the login shell's `PATH` the terminals were
+/// made with, and the agent's own variables come last, so they win. Read from the environment
+/// the terminals build, not by running a command: armed (here), the test fuse replaces it with
+/// its own fixed one (`terminal_fuse.rs`).
 #[test]
-fn commands_find_programs_on_the_login_shell_path() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let tool = dir.path().join("nv-test-tool");
-    std::fs::write(&tool, "#!/bin/sh\necho found\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let t = Terminals::with_path(format!("{}:/usr/bin:/bin", dir.path().display()));
-    for req in [
-        CreateTerminalRequest::new("s", "nv-test-tool"),
-        CreateTerminalRequest::new("s", "/bin/sh").args(vec!["-c".into(), "nv-test-tool".into()]),
-    ] {
-        let id = create(&t, req);
-        t.wait(&id).unwrap();
-        assert_eq!(t.output(&id).unwrap().output, "found\n");
-    }
-    // The agent's own env still wins.
-    let id = create(
-        &t,
-        CreateTerminalRequest::new("s", "echo $PATH")
-            .env(vec![EnvVariable::new("PATH", "/usr/bin:/bin")]),
+fn commands_get_the_login_shell_path_and_the_agents_env_wins() {
+    let t = Terminals::with_path("/login/bin:/usr/bin:/bin");
+    let env = t.environment(
+        &CreateTerminalRequest::new("s", "pwd").env(vec![EnvVariable::new("GREETING", "hi")]),
     );
-    t.wait(&id).unwrap();
-    assert_eq!(t.output(&id).unwrap().output, "/usr/bin:/bin\n");
+    let last = |name: &str| {
+        env.iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(last("PATH").as_deref(), Some("/login/bin:/usr/bin:/bin"));
+    assert_eq!(
+        env.last(),
+        Some(&("GREETING".to_string(), "hi".to_string()))
+    );
+    assert!(
+        Terminals::new()
+            .environment(&CreateTerminalRequest::new("s", "pwd"))
+            .iter()
+            .all(|(n, _)| n != "PATH"),
+        "no PATH of its own: the client's"
+    );
 }

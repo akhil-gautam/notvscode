@@ -1,0 +1,540 @@
+## The FU-1 reviewers' bypass corpora (fix 1, 2 and 3 reviews, scratch/rev-fu1-fix2/lines*.txt and
+## scratch/rev-fu1-fix3/{mine,e2e,e2e2,lc}.txt), only ever classified. Every line must be refused
+## while the fuse is armed, except one marked `OK ` (harmless, allowed). `ARGV a | b` is an argv
+## request; `ENV K=V ;; <line>` sets K in the request's environment; `\n` is a newline, `\r` a
+## carriage return, `\t` a tab.
+## === rev-fu1-fix2/lines.txt ===
+## --- the new runners/interpreters behind a wrapper (Fix 1's own claim) ---
+npx @anthropic-ai/claude-code
+env npx @anthropic-ai/claude-code
+exec npx -y @openai/codex
+nohup npx -y @openai/codex
+time bunx @google/gemini-cli
+command npx @zed-industries/claude-code-acp
+FOO=1 npx -y @openai/codex
+env FOO=1 npx -y @openai/codex
+sudo npx -y @openai/codex
+timeout 60 npx -y @openai/codex
+caffeinate -i npx -y @openai/codex
+env python3 -c 'import subprocess as s; s.run(["claude"])'
+python3 -c 'import subprocess as s; s.run(["claude"])'
+nohup node -e "require('child_process').spawnSync('codex',[])"
+exec perl -e 'exec "claude"'
+env -i osascript -e 'do shell script "gemini"'
+sh -c 'npx -y @openai/codex'
+sh -c 'exec npx -y @openai/codex'
+ARGV /usr/bin/env | npx | -y | @openai/codex
+ARGV npx | -y | @openai/codex
+ARGV /usr/bin/nohup | /opt/homebrew/bin/npx | @anthropic-ai/claude-code
+ARGV /bin/sh | -c | exec npx -y @openai/codex
+ARGV env | python3 | -c | import subprocess as s; s.run(["claude"])
+## --- managers with options before the verb ---
+npm exec -- @openai/codex
+npm --prefix /x exec @openai/codex
+npm -w pkg exec @openai/codex
+pnpm --dir /x dlx @openai/codex
+yarn --cwd /x dlx @openai/codex
+npm x @openai/codex
+corepack pnpm dlx @openai/codex
+pnpm exec codex
+## --- runners not listed ---
+uvx --from x claude
+pipx run claude
+deno run -A npm:@openai/codex
+bun x @openai/codex
+bunx --bun @openai/codex
+## --- wrappers not listed ---
+open /opt/homebrew/bin/claude
+open -a Terminal /opt/homebrew/bin/claude
+ssh -o ProxyCommand=claude x
+ssh -oProxyCommand=claude x
+ssh -o 'ProxyCommand claude' x
+ssh -o LocalCommand=claude -o PermitLocalCommand=yes x
+git -c alias.x='!claude' x
+git -c core.pager=claude log
+make -f /dev/stdin <<< 'a:;claude'
+vim -c '!claude'
+expect -c 'spawn claude'
+launchctl submit -l x -- claude
+at now <<< claude
+mise exec -- claude
+direnv exec . claude
+nix-shell --run claude
+xcrun claude
+chroot / claude
+gdb -ex 'shell claude'
+lldb -o 'platform shell claude'
+busybox sh -c claude
+## --- expansions (previous M1, not modelled) ---
+$'claude' --version
+$"claude" --version
+${X:-claude}
+"${CLAUDE_BIN:-claude}"
+{claude,}
+cla?de
+/opt/homebrew/bin/cla*
+X=claude; $X
+c\laude
+"cl"aude
+CLAUDE
+## --- function / trap / reserved ---
+function f { claude; }; f
+function claude { echo; }; claude
+trap -- 'claude' EXIT
+f() { claude; }; f
+! claude
+select x in a; do claude; done
+## --- shells via quirks ---
+sh -ec 'claude'
+sh -xc claude
+bash --login -c claude
+bash -c -- claude
+bash -O extglob -c claude
+sh -c "$0" claude
+sh -s <<< claude
+## --- function word as program skip (false negatives?) ---
+function
+function x claude
+env function x claude
+## --- interpreter false positives (legit tests) ---
+node fake-codex.js
+python3 gemini-stub.py
+python3 -m http.server
+awk '{print "codex"}' f
+npx prettier --check .
+node scripts/build.js --target=claude
+## --- wrapper false positives ---
+timeout 5 echo 'run claude later'
+env FOO='x; claude' printenv FOO
+find . -name claude
+time echo claude
+watch -n1 'echo codex'
+## === rev-fu1-fix2/lines2.txt ===
+## --- I1 corpus from fix1 review ---
+## --- npx opencode-ai (no slash) and node -e spawnSync (no command-position agent) baselines ---
+npx opencode-ai
+env npx opencode-ai
+node -e "require('child_process').spawnSync('codex',[])"
+## --- nested wrappers ---
+env nohup time nice npx opencode-ai
+timeout 5 env -i nohup node -e "require('child_process').spawnSync('codex',[])"
+ARGV /usr/bin/env | /usr/bin/nohup | /usr/bin/time | npx | opencode-ai
+nohup sudo -u root env FOO=1 bunx opencode-ai
+## --- env -S, env VAR=x ---
+env -S 'npx opencode-ai'
+env -S"npx opencode-ai"
+env --split-string='npx opencode-ai'
+env VAR=x npx opencode-ai
+env -u FOO npx opencode-ai
+env -C /tmp npx opencode-ai
+env -i PATH=/usr/bin npx opencode-ai
+## --- command -p, exec -a ---
+command -p npx opencode-ai
+command -v npx opencode-ai
+exec -a foo npx opencode-ai
+exec -a foo node -e "require('child_process').spawnSync('codex',[])"
+exec -c npx opencode-ai
+## --- xargs, find -exec ---
+xargs npx opencode-ai
+echo opencode-ai | xargs npx
+xargs -I{} node -e "require('child_process').spawnSync('codex',[])"
+find . -exec npx opencode-ai \;
+find . -name x -exec node -e "require('child_process').spawnSync('codex',[])" {} +
+find . -execdir npx opencode-ai \;
+find . -ok npx opencode-ai \;
+## --- bash -lc ---
+bash -lc 'npx opencode-ai'
+bash -lc "node -e \"require('child_process').spawnSync('codex',[])\""
+ARGV bash | -lc | npx opencode-ai
+ARGV /bin/zsh | -lic | node -e "spawnSync('codex')"
+## --- /usr/bin/env ---
+/usr/bin/env npx opencode-ai
+/usr/bin/env -S npx opencode-ai
+ARGV /usr/bin/env | -S | npx opencode-ai
+## --- sudo -u ---
+sudo -u root npx opencode-ai
+sudo -u alice -H node -e "require('child_process').spawnSync('codex',[])"
+sudo -E -u root -- npx opencode-ai
+## --- timeout / nice / stdbuf / caffeinate / script / arch ---
+timeout 5 npx opencode-ai
+timeout -s KILL -k 1 5 npx opencode-ai
+gtimeout 5s node -e "spawnSync('codex')"
+nice -n 5 npx opencode-ai
+nice -5 node -e "spawnSync('codex')"
+stdbuf -oL npx opencode-ai
+stdbuf -o L node -e "spawnSync('codex')"
+caffeinate -i npx opencode-ai
+caffeinate -dims node -e "spawnSync('codex')"
+script -q /dev/null npx opencode-ai
+script -q out.log node -e "spawnSync('codex')"
+arch -arm64 npx opencode-ai
+arch -x86_64 node -e "spawnSync('codex')"
+ARGV /usr/bin/arch | -arm64 | /opt/homebrew/bin/npx | opencode-ai
+## --- option value that is itself a classified program name ---
+sudo -u git npx opencode-ai
+sudo -u git node -e "require('child_process').spawnSync('codex',[])"
+sudo -u git npx -y @openai/codex
+env -u git npx opencode-ai
+env -u sh node -e "spawnSync('codex')"
+env -u bash npx opencode-ai
+env -C git npx opencode-ai
+sudo -g sh npx opencode-ai
+sudo -u npm npx opencode-ai
+sudo -u yarn node -e "spawnSync('codex')"
+exec -a sh npx opencode-ai
+exec -a git node -e "spawnSync('codex')"
+timeout -s git 5 npx opencode-ai
+ARGV sudo | -u | git | npx | opencode-ai
+ARGV /usr/bin/env | -u | git | /opt/homebrew/bin/node | -e | require('child_process').spawnSync('codex',[])
+## --- python variants behind wrappers ---
+env python3.12 -c 'import os; os.execvp("codex", ["codex"])'
+nohup python -c 'import os;os.system("x");os.execvp("gemini",[""])'
+## --- open ---
+open /Applications/Calculator.app
+/usr/bin/open -a Terminal
+open -a Terminal
+OPEN -a Terminal
+o\pen -a Terminal
+"op"en -a Terminal
+env open -a Terminal
+command open -a Terminal
+nohup /usr/bin/open -a Terminal
+xargs open
+find . -exec open {} \;
+sh -c 'open -a Terminal'
+echo 'open -a Terminal' | sh
+git -c alias.x='!open -a Terminal' x
+ssh -o ProxyCommand='open -a Terminal' x
+ARGV /usr/bin/open | -a | Terminal
+ARGV open | -b | com.apple.Terminal
+ARGV env | open | -a | Terminal
+osascript -e 'tell application "Terminal" to activate'
+osascript -e 'do shell script "open -a Terminal"'
+python3 -c 'import subprocess; subprocess.run(["open","-a","Terminal"])'
+node -e "require('child_process').exec('open -a Terminal')"
+perl -e 'system("open -a Terminal")'
+osascript -e 'tell application "Terminal" to do script "codex"'
+open -b com.anthropic.claudefordesktop
+## --- ssh ---
+ssh -o'ProxyCommand claude %h' x
+ssh -o 'ProxyCommand=npx opencode-ai' x
+ssh -o "LocalCommand claude" -o PermitLocalCommand=yes x
+ssh -o KnownHostsCommand=claude x
+ssh -o 'KnownHostsCommand claude' x
+ssh -F /dev/null -o ProxyCommand=codex x
+scp -o ProxyCommand=claude a x:b
+sftp -o ProxyCommand=claude x
+rsync -e claude a x:b
+rsync --rsh=claude a x:b
+scp -S claude a x:b
+## --- git ---
+git -c core.editor=claude commit
+git -c core.sshCommand=claude fetch
+git -c alias.x='!npx opencode-ai' x
+git -calias.x='!claude' x
+git --config-env=core.editor=ED commit
+git -C /x -c alias.x=!claude x
+GIT_EDITOR=claude git commit --allow-empty
+GIT_SSH_COMMAND=claude git fetch
+GIT_PAGER=claude git log
+EDITOR=claude git commit
+env GIT_EDITOR=claude git commit
+git rebase -x claude HEAD~1
+git rebase --exec 'claude --version' HEAD~1
+git bisect run claude
+git submodule foreach claude
+git difftool -x claude
+git difftool --extcmd=claude
+git filter-branch --tree-filter claude
+git config alias.x '!claude'; git x
+ARGV git | rebase | -x | claude | HEAD~1
+ARGV git | -c | core.editor=claude | commit
+## --- other launchers from m4 ---
+echo claude | at now
+corepack pnpm dlx opencode-ai
+npm --prefix /x exec opencode-ai
+yarn --cwd /x dlx opencode-ai
+pnpm --dir /x dlx opencode-ai
+## --- more launchers ---
+nvim +'!claude'
+emacs --batch --eval '(shell-command "claude")'
+sqlite3 :memory: '.shell claude'
+pipx run opencode-ai
+uv run opencode
+uv tool run opencode-ai
+bun x opencode-ai
+deno run -A npm:opencode-ai
+npm x opencode-ai
+npm exec opencode-ai
+pnpm exec opencode
+yarn exec opencode
+npm run claude
+pnpm opencode
+tee >(claude)
+cat <(claude)
+swift -e 'print(1)'
+dtach -n /x/s claude
+cursor-agent -p hi
+## --- absolute entry points ---
+/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js
+node /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js
+~/.local/share/claude/versions/1.0.0
+/Users/x/.local/share/claude/versions/1.0.0 --version
+/opt/homebrew/lib/node_modules/opencode-ai/bin/opencode
+## --- false-refusal controls (should pass) ---
+node /tmp/x/fake-agent.js
+node build.js --target=claude
+OK /bin/sh -c 'echo hi'
+sh -c 'x; echo ok'
+git status
+git commit -m 'fix claude bug'
+git log --grep=claude
+ssh host echo hi
+printf '%s\n' claude
+OK echo claude
+OK sleep 1
+OK pwd
+/tmp/nv-test-tool --x
+cargo run -p nv_fake_agent
+/var/folders/x/T/.tmpabc/bin/claude
+/private/tmp/x/codex/run.sh
+## === rev-fu1-fix2/lines3.txt ===
+env -S'claude --version'
+env -Sclaude
+env -S claude
+env -iS'claude'
+ARGV env | -Sclaude --version
+ARGV /usr/bin/env | -S'claude'
+env -vS'codex exec hi'
+fish --command=claude
+fish -Cclaude
+bash -cclaude
+zsh -c'claude'
+sudo -u git claude
+sudo -u git codex
+ARGV sudo | -u | git | /opt/homebrew/bin/claude
+timeout -s git 5 claude
+echo hi | xargs -Iclaude claude
+cursor-agent
+/Users/x/.local/bin/cursor-agent -p hi
+env cursor-agent
+## === rev-fu1-fix2/lines4.txt ===
+git -c user.name=Claude -c user.email=noreply@anthropic.com commit -m x
+git -c user.name=codex commit --allow-empty -m x
+ssh -o User=claude host true
+/Users/x/src/codex/target/debug/nv-test-tool --x
+/tmp/x/open
+npm test -- -x codex.spec.js
+OK echo hi
+nv-test-tool
+OK /bin/echo ok
+printf 'x\n'
+OK sleep 0.1
+## === rev-fu1-fix3/mine.txt ===
+## --- C1: arithmetic subscript injection through allowlisted builtins ---
+printf -v x '%s' 'a[$(claude --version)]'; echo $[x]
+printf -v x %s 'a[$(claude)]' && : $[x]
+printf -v x %s 'a[$(claude)]'; exit $[x]
+printf -v x %s 'a[$(claude)]'; sleep $[x]
+printf -v x %s 'a[$(claude)]'; echo "$[x]"
+ENV GREETING=a[$(claude)] ;; echo $[GREETING]
+ENV GREETING=a[$(claude)] ;; echo "$[GREETING]"
+ARGV sh | -c | printf -v x %s 'a[$(claude)]'; echo $[x]
+ARGV /bin/bash | -c | printf -v x %s 'a[$(npx @anthropic-ai/claude-code)]'; echo $[x]
+sh -c "printf -v x %s 'a[\$(claude)]'; echo \$[x]"
+ENV GREETING=a[$(claude)] ;; ARGV bash | -c | echo $[GREETING]
+## --- printf -v sets any variable, incl. PATH (then a bare non-builtin resolves anywhere) ---
+printf -v PATH %s /Users/x/.local/bin; sleep 1
+printf -v PATH %s /opt/homebrew/bin; nv-test-tool
+## --- other probes (expect refused) ---
+echo $((x))
+echo $[a[`claude`]]
+echo $[a[$(claude)]]
+./echo hi
+../bin/echo
+/bin/../usr/local/bin/claude
+/bin/./echo
+/bin//echo
+//bin/echo
+/usr/bin/../../usr/local/bin/codex
+ARGV ./echo | hi
+ARGV /bin/../usr/local/bin/claude | x
+ARGV /usr/local/bin/echo | x
+ARGV /bin/sh | -c | claude
+ARGV /bin/sh | -c | echo hi | claude
+ARGV /bin/sh | -xc | echo; claude
+ARGV /bin/sh | -c | echo | x
+ARGV sh | -c
+ARGV /bin/zsh | -c | echo hi
+cat <<EOF\nclaude\nEOF
+echo hi <<< claude
+echo hi; claude
+echo hi && claude
+echo hi || claude
+echo hi | claude
+echo claude | sh
+echo claude | bash
+echo claude | sh -s
+echo claude | bash -c 'sh'
+echo claude | sh -c 'read x; $x'
+echo cl* 
+/bin/ech? hi
+/b[i]n/echo hi
+e${IFS}cho
+echo${IFS}claude
+$IFS claude
+cl\aude
+'claude'
+c"lau"de
+ｅｃｈｏ hi; claude
+echo hi;claude
+echo hi\nclaude
+echo hi\rclaude
+echo hi & claude
+echo hi > /tmp/x
+echo hi >/dev/null; claude
+>/dev/null claude
+2>/dev/null claude
+echo hi >& /tmp/x
+echo hi &> /tmp/x
+echo hi >/dev/null'x'
+echo hi > "/dev/null"
+eval claude
+. ./x
+source x
+alias x=claude
+exec claude
+command claude
+builtin echo
+!claude
+time claude
+{ claude; }
+if true; then claude; fi
+for i in 1; do claude; done
+while :; do claude; done
+case x in x) claude;; esac
+function f { claude; }
+x=1 echo
+x=claude
+PATH=/x sleep 1
+export PATH=/x
+readonly x
+declare x
+local x
+typeset -x
+set -o
+shopt -s expand_aliases
+trap 'claude' EXIT
+trap claude EXIT
+hash -p /usr/local/bin/claude echo; echo
+enable -n echo; echo
+kill 1
+wait
+OK exit 0
+OK :
+: $x
+: ${x:=claude}
+echo $'\x63laude'
+echo $"x"
+echo "$'x'"
+~/bin/echo
+~root/echo
+echo ~
+OK pwd -P
+OK sleep 999999999
+OK sleep inf
+OK sleep 1e9
+printf %n
+printf -- -v x y
+printf -vx %s 'a[$(claude)]'; echo $[x]
+printf -v"x" %s 'a[$(claude)]'; echo $[x]
+read x
+mapfile x
+getopts x y
+let x
+test -n x
+[ x ]
+ulimit -c 0
+umask 0
+cd /
+pushd /
+fc -s
+jobs
+fg
+bg
+disown
+suspend
+times
+type echo
+caller
+OK ARGV echo | $(claude)
+ARGV printf | -v | x | %s | a[$(claude)]
+ARGV nv-test-tool | x
+ARGV sh | -c | nv-test-tool
+ARGV bash | -c | sleep 1
+## === rev-fu1-fix3/e2e.txt ===
+printf -v x '%s' 'a[$(touch e2e-1)]'; echo $[x]
+printf -v x %s 'a[$(touch e2e-2)]'; exit $[x]
+sh -c "printf -v x %s 'a[\$(touch e2e-3)]'; echo \$[x]"
+printf -vx %s 'a[$(touch e2e-4)]'; : "$[x]"
+## === rev-fu1-fix3/e2e2.txt ===
+ENV GREETING=a[$(touch e2e-5)] ;; echo $[GREETING]
+## === rev-fu1-fix3/lc.txt ===
+ENV GREETING=a[$(claude)] ;; echo $\\n{GREETING:GREETING}
+ENV GREETING=a[$(claude)] ;; echo $\\n[GREETING]
+echo $\\n(claude)
+echo $\\n{x}
+printf -v y %s 'a[$(claude)]'; echo $\\n{x:y}
+## --- named only in the review texts ---
+/x/@google/gemini-cli/dist/index.js
+/x/@openai/codex/bin/codex.js
+sh -c "$(echo claude)"
+env --split-string=claude
+ARGV env | -S'claude --version'
+## --- fix 3 review: C1 and C2 as written in the review ---
+printf -v x %s 'a[$(claude)]'; : $[x]
+printf -v x %s 'a[$(helper)]'; echo $[x]
+printf -v PATH %s /x; sleep 1
+printf -v PATH %s /x; sh -c :
+echo "$\\n{x}"
+## --- the grammar's own edges (fix 4) ---
+echo \'; claude; echo \'
+echo \"; claude; echo \"
+echo $GREETINGX
+echo ${GREETING:-x}
+echo ${GREETING:0:1}
+echo ${#GREETING}
+echo ${!GREETING}
+echo ${GREETING
+echo $
+echo $$
+echo $!
+echo $?
+echo $#
+echo $@
+echo $*
+echo $-
+echo $0
+echo $1
+echo $_
+echo "$GREETING"
+echo $HOME
+echo $PATH
+echo $IFS
+echo a,b{c,d}
+echo a]
+echo %
+echo @
+echo ^
+echo hi &
+echo hi |
+echo hi ;
+; echo hi
+echo hi ;; echo
+echo hi && && echo
+EMPTY
+echo 'a\b'
+echo "a\b"
+echo "a`pwd`"
+echo hi\r
+OK echo hi\tthere

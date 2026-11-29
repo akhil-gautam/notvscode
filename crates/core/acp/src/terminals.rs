@@ -10,6 +10,7 @@ use crate::{
         WaitForTerminalExitResponse,
     },
 };
+use nv_agents::terminal_fuse::Verdict;
 use nv_jsonrpc::RpcError;
 use std::{
     collections::HashMap,
@@ -149,6 +150,22 @@ impl Terminals {
         }
     }
 
+    /// The variables a command gets on top of the client's own environment, in order (a later
+    /// one wins): the login shell's (`JAVA_HOME`, `GOPATH`, proxies: what a terminal tab has),
+    /// then the agent's `PATH` ([`with_path`](Self::with_path)), then the request's. While the
+    /// test fuse is armed a command gets the fuse's fixed environment instead, and nothing of
+    /// this or the client's (`nv_agents::terminal_fuse::confined_env`).
+    pub fn environment(&self, req: &CreateTerminalRequest) -> Vec<(String, String)> {
+        let mut vars: Vec<(String, String)> = nv_shell_env::resolved()
+            .map(|env| env.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        if let Some(path) = &self.path_var {
+            vars.push(("PATH".to_string(), path.clone()));
+        }
+        vars.extend(req.env.iter().map(|v| (v.name.clone(), v.value.clone())));
+        vars
+    }
+
     fn get(&self, id: &TerminalId) -> Result<Arc<Proc>, RpcError> {
         self.procs
             .lock()
@@ -166,23 +183,27 @@ impl Terminals {
         req: &CreateTerminalRequest,
         default_cwd: &Path,
     ) -> Result<TerminalId, RpcError> {
-        // The test fuse (P7-FU-1): while it is armed, a command that may start an agent CLI is
-        // refused before anything is spawned.
-        if let Some(why) = nv_agents::terminal_fuse::refused_terminal(
+        // The test fuse (P7-FU-1): while it is armed, a command off its allowlist is refused
+        // before anything is spawned, and an allowed one runs in the fuse's fixed environment.
+        let confined = match nv_agents::terminal_fuse::terminal_verdict(
             &req.command,
             &req.args,
-            req.env.iter().map(|v| v.value.as_str()),
+            req.env.iter().map(|v| (v.name.as_str(), v.value.as_str())),
         ) {
-            let message = format!(
-                "the test fuse refused the terminal command `{}`: {why} ({}=1)",
-                display_command(&req.command, &req.args),
-                nv_agents::NO_REAL_AGENTS_VAR
-            );
-            tracing::warn!("{message}");
-            // An internal error, as when the command cannot be started (ACP gives the -32000s
-            // their own meanings).
-            return Err(RpcError::internal(message));
-        }
+            Verdict::Refused(why) => {
+                let message = format!(
+                    "the test fuse refused the terminal command `{}`: {why} ({}=1)",
+                    display_command(&req.command, &req.args),
+                    nv_agents::NO_REAL_AGENTS_VAR
+                );
+                tracing::warn!("{message}");
+                // An internal error, as when the command cannot be started (ACP gives the
+                // -32000s their own meanings).
+                return Err(RpcError::internal(message));
+            }
+            Verdict::Unarmed => None,
+            Verdict::Confined(env) => Some(env),
+        };
         let mut cmd = if req.args.is_empty() {
             let mut c = Command::new("/bin/sh");
             c.arg("-c").arg(&req.command);
@@ -197,19 +218,18 @@ impl Terminals {
             Some(p) => default_cwd.join(p),
             None => default_cwd.to_path_buf(),
         };
-        // The login shell's environment (`JAVA_HOME`, `GOPATH`, proxies: what a terminal tab
-        // has), then the agent's `PATH` and the request's variables.
-        nv_shell_env::apply(&mut cmd);
+        match confined {
+            Some(env) => {
+                cmd.env_clear().envs(env);
+            }
+            None => {
+                cmd.envs(self.environment(req));
+            }
+        }
         cmd.current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(path) = &self.path_var {
-            cmd.env("PATH", path);
-        }
-        for var in &req.env {
-            cmd.env(&var.name, &var.value);
-        }
         let mut child = nv_process::spawn(&mut cmd)
             .map_err(|e| RpcError::internal(format!("cannot run {}: {e}", req.command)))?;
         let limit = req
@@ -306,6 +326,14 @@ impl Terminals {
             }
             Err(e) => reply.err(e),
         }
+    }
+
+    /// The process id of terminal `id`'s command, which leads its own process group (so it is
+    /// also the group's id), until the terminal is released.
+    pub fn pid(&self, id: &TerminalId) -> Option<u32> {
+        let p = self.get(id).ok()?;
+        let child = p.child.lock().unwrap_or_else(|e| e.into_inner());
+        child.as_ref().map(nv_process::GroupChild::id)
     }
 
     /// Block until terminal `id` exits (tests, shutdown).
