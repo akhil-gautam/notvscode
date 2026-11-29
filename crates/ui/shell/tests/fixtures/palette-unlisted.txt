@@ -315,7 +315,6 @@ workbench.action.chat.submit
 workbench.action.closeGroup
 workbench.action.closeQuickOpen
 workbench.action.configureEditor
-workbench.action.configureLanguageBasedSettings
 workbench.action.exitZenMode
 workbench.action.focusAboveGroupWithoutWrap
 workbench.action.focusBelowGroupWithoutWrap
@@ -367,7 +366,6 @@ workbench.explorer.fileView.removeView
 workbench.explorer.fileView.toggleVisibility
 workbench.explorer.openEditorsView.removeView
 workbench.explorer.openEditorsView.toggleVisibility
-workbench.files.action.focusOpenEditorsView
 workbench.output.action.switchBetweenOutputs
 workbench.output.action.toggleAutoScroll
 workbench.panel.markers

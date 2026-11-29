@@ -24,10 +24,7 @@ const COMMANDS: &[(&str, Option<&str>)] = &[
     ("workbench.action.openRawDefaultSettings", None),
     ("workbench.action.openWorkspaceSettings", None),
     ("workbench.action.openWorkspaceSettingsFile", None),
-    (
-        "workbench.action.configureLanguageBasedSettings",
-        Some("Configure Language Specific Settings..."),
-    ),
+    ("workbench.action.configureLanguageBasedSettings", None),
     ("workbench.action.openAccessibilitySettings", None),
     ("settings.action.search", None),
     ("settings.action.clearSearchResults", None),

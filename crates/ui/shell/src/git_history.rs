@@ -388,14 +388,16 @@ impl Workbench {
             window,
             cx,
         );
-        // `git.useCommitInputAsStashMessage`: the commit input's text starts the box.
+        // `git.useCommitInputAsStashMessage`: the commit input's text starts the box, unless it
+        // is the untouched `commitTemplate` (MERGE_MSG, SQUASH_MSG or `commit.template`):
+        // `(!commitTemplate || value !== commitTemplate) && (c = value)` (1.143.0 GE 682122).
         let use_input = self
             .settings
             .value("git.useCommitInputAsStashMessage")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let text = self.scm_input_text(cx);
-        if use_input && !text.is_empty() {
+        if use_input && !text.is_empty() && text != self.scm.input.template {
             self.set_quick_text(&text, cx);
         }
     }

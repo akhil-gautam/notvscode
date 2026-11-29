@@ -332,19 +332,18 @@ fn the_relative_times_are_built_once_not_per_drawn_row(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn focus_on_timeline_view_is_in_the_palette_while_a_provider_is_registered(
-    cx: &mut TestAppContext,
-) {
-    use nv_keymap::WhenExpr;
+fn focus_on_timeline_view_is_in_the_palette_without_a_provider(cx: &mut TestAppContext) {
+    // 1.143.0's Timeline view descriptor (`nKo`, WB 19364594) has no `when` (1.141.0's had
+    // `timelineHasProvider`), so its focus command is listed with or without one.
     let h = open_timeline(cx);
-    let row = |h: &Harness, cx: &mut TestAppContext, id: &str| {
-        let when = nv_shell::palette_commands::when_of(id).expect("the row has a clause");
-        WhenExpr::parse(when).unwrap().eval(&h.context(cx))
+    let listed = |h: &Harness, cx: &mut TestAppContext, id: &str| {
+        nv_shell::palette_commands::when_holds(id, &h.context(cx))
     };
-    assert!(row(&h, cx, "timeline.focus"));
+    assert_eq!(nv_shell::palette_commands::when_of("timeline.focus"), None);
+    assert!(listed(&h, cx, "timeline.focus"));
     set_settings(&h, cx, r#"{"git.enabled": false}"#);
-    assert!(!row(&h, cx, "timeline.focus"));
-    // The Outline's row has no clause: always listed.
+    assert!(listed(&h, cx, "timeline.focus"));
+    // The Outline's row has no clause either: always listed.
     assert_eq!(nv_shell::palette_commands::when_of("outline.focus"), None);
 }
 
@@ -608,11 +607,12 @@ fn the_explorer_context_menu_has_open_timeline_for_files_only() {
     use nv_keymap::{ContextKeys, Keymap};
     use nv_shell::context_menus::{EXPLORER_CONTEXT, MENU_ITEMS, build_menu};
     use nv_widgets::context_menu::Entry;
-    let rows = |folder: bool| {
+    let rows = |folder: bool, provider: bool| {
         let mut k = ContextKeys::new();
         k.set_bool("explorerResourceIsFolder", folder);
         k.set_bool("isFileSystemResource", true);
         k.set_bool("explorerResourceIsRoot", false);
+        k.set_bool("timelineHasProvider", provider);
         let mut r = nv_command::Registry::new();
         nv_shell::commands::register_workbench_commands(&mut r);
         build_menu(MENU_ITEMS, EXPLORER_CONTEXT, &k, &r, &Keymap::new())
@@ -623,8 +623,10 @@ fn the_explorer_context_menu_has_open_timeline_for_files_only() {
             })
             .collect::<Vec<_>>()
     };
-    assert!(rows(false).contains(&"Open Timeline".to_string()));
-    assert!(!rows(true).contains(&"Open Timeline".to_string()));
+    assert!(rows(false, true).contains(&"Open Timeline".to_string()));
+    assert!(!rows(true, true).contains(&"Open Timeline".to_string()));
+    // No timeline provider (WB 19365472: `... && timelineHasProvider`).
+    assert!(!rows(false, false).contains(&"Open Timeline".to_string()));
 }
 
 #[gpui::test]

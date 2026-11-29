@@ -191,6 +191,15 @@ fn the_palette_lists_only_what_vs_code_lists(cx: &mut TestAppContext) {
             None if is_git_extension(id) => None,
             None => Some(format!("{id} ({label:?}) is not in VS Code's palette")),
             Some(r) if r.hidden => Some(format!("{id} is hidden in VS Code's palette")),
+            // With no folder open the Explorer's empty view carries the Folders view's focus
+            // command under its own name (`DO.NAME`, 1.143.0 WB 16661100); the fixture is read
+            // from the Folders view's descriptor.
+            Some(_)
+                if id == "workbench.explorer.fileView.focus"
+                    && label == nv_shell::focus_views::NO_FOLDER_FOCUS_TITLE =>
+            {
+                None
+            }
             Some(r) if &r.label != label => {
                 Some(format!("{id}: {label:?}, VS Code shows {:?}", r.label))
             }
@@ -343,5 +352,86 @@ fn the_fixture_has_the_symbol_navigation_actions() {
             .get(id)
             .unwrap_or_else(|| panic!("{id} is not in the fixture"));
         assert_eq!((&row.label[..], row.hidden), (label, false), "{id}");
+    }
+}
+
+/// The git extension's commands the app registers outside the remote, clone, history and blame
+/// modules are listed under the extension's `commandPalette` clauses (VS Code 1.143.0
+/// `extensions/git/package.json`), with its titles; a command with no `commandPalette` entry
+/// (`git.checkoutDetached`) is always listed.
+#[gpui::test]
+fn the_git_extensions_other_commands_are_listed_by_its_palette_clauses(cx: &mut TestAppContext) {
+    use nv_shell::git_remote::palette_lists;
+    let registered = registered(cx);
+    let mut ctx = nv_keymap::ContextKeys::new();
+    ctx.set_bool("config.git.enabled", true);
+    ctx.set_bool("git.missing", false);
+    ctx.set("gitOpenRepositoryCount", "1");
+    for (id, label) in [
+        ("git.init", "Git: Initialize Repository"),
+        ("git.refresh", "Git: Refresh"),
+        ("git.openChange", "Git: Open Changes"),
+        ("git.stage", "Git: Stage Changes"),
+        ("git.stageAll", "Git: Stage All Changes"),
+        ("git.stageAllMerge", "Git: Stage All Merge Changes"),
+        ("git.unstage", "Git: Unstage Changes"),
+        ("git.unstageAll", "Git: Unstage All Changes"),
+        ("git.clean", "Git: Discard Changes"),
+        ("git.cleanAll", "Git: Discard All Changes"),
+        ("git.commit", "Git: Commit"),
+        ("git.checkout", "Git: Checkout to..."),
+        ("git.checkoutDetached", "Git: Checkout to (Detached)..."),
+        ("git.branch", "Git: Create Branch..."),
+        ("git.branchFrom", "Git: Create Branch From..."),
+    ] {
+        assert_eq!(registered.get(id).map(String::as_str), Some(label), "{id}");
+        assert!(is_git_extension(id), "{id}");
+        assert!(palette_lists(id, &ctx), "{id} is listed in a repository");
+    }
+    // No repository open: Initialize Repository and the detached checkout only.
+    ctx.set("gitOpenRepositoryCount", "0");
+    assert!(!palette_lists("git.commit", &ctx));
+    assert!(palette_lists("git.init", &ctx));
+    assert!(palette_lists("git.checkoutDetached", &ctx));
+    // Git disabled: still the detached checkout, which has no clause.
+    ctx.set_bool("config.git.enabled", false);
+    assert!(!palette_lists("git.init", &ctx));
+    assert!(palette_lists("git.checkoutDetached", &ctx));
+}
+
+/// The extension gives those commands `enablement: !operationInProgress` (all but
+/// `git.openChange`), and the palette keeps only enabled items (`getMenuActions(O.CommandPalette)
+/// … .filter(r => r instanceof MenuItemAction && r.enabled)`, 1.143.0 WB 16657433): while a git
+/// operation runs they drop out.
+#[test]
+fn the_git_extensions_other_commands_drop_out_while_an_operation_runs() {
+    use nv_shell::git_remote::palette_lists;
+    let mut ctx = nv_keymap::ContextKeys::new();
+    ctx.set_bool("config.git.enabled", true);
+    ctx.set_bool("git.missing", false);
+    ctx.set("gitOpenRepositoryCount", "1");
+    let gated = [
+        "git.init",
+        "git.refresh",
+        "git.stage",
+        "git.stageAll",
+        "git.stageAllMerge",
+        "git.unstage",
+        "git.unstageAll",
+        "git.clean",
+        "git.cleanAll",
+        "git.commit",
+        "git.checkout",
+        "git.checkoutDetached",
+        "git.branch",
+        "git.branchFrom",
+    ];
+    for running in [false, true] {
+        ctx.set_bool("operationInProgress", running);
+        for id in gated {
+            assert_eq!(palette_lists(id, &ctx), !running, "{id}, running {running}");
+        }
+        // Open Changes has no enablement.
+        assert!(palette_lists("git.openChange", &ctx), "running {running}");
     }
 }
