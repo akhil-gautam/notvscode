@@ -19,10 +19,15 @@
 //!   to `/dev/null` or between descriptors are refused, as is input that does not parse.
 //!   `eval`, `source`, `.`, `alias`, reserved words and wrappers (`env`, `exec`, `sudo`, …)
 //!   are not on the allowlist.
-//! - The request's environment may set only [`ALLOWED_ENV`], with a `PATH` of `/bin` and
-//!   `/usr/bin` only: a bare name is not looked up elsewhere, and no variable makes the shell
-//!   run code of its own (`BASH_ENV`, an exported function).
-use std::{fmt, path::Path};
+//! - The request's environment may set only [`ALLOWED_ENV`] (not `PATH`).
+//! - A request the armed fuse lets run gets a fixed environment and inherits nothing
+//!   ([`confined_env`]; `Terminals::create` clears the child's environment and sets exactly
+//!   that): `PATH` is [`CONFINED_PATH`], `HOME` and `TMPDIR` are this process's, and then
+//!   the request's allowlisted variables. So a bare program name (`echo` in an argv request,
+//!   `sleep` or `sh` in a line) is looked up in `/bin` and `/usr/bin` only, never on the
+//!   login shell's `PATH` or the terminals' own, and no variable of the login shell or of
+//!   the test process reaches the shell (`BASH_ENV`, `ENV`, `BASH_FUNC_*`).
+use std::{ffi::OsString, fmt, path::Path};
 
 /// Why a terminal command is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,22 +60,17 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// The programs a request may run while the fuse is armed: the ones the tree's tests run
-/// (`nv-test-tool` is the fixture `acp/tests/terminals.rs` puts on `PATH`; `:` and `exit`
-/// are the shell's).
-pub const ALLOWED_PROGRAMS: &[&str] = &[
-    "echo",
-    "printf",
-    "pwd",
-    "sleep",
-    ":",
-    "exit",
-    "nv-test-tool",
-];
+/// The programs a request may run while the fuse is armed: the ones the tree's tests run (`:`
+/// and `exit` are the shell's).
+pub const ALLOWED_PROGRAMS: &[&str] = &["echo", "printf", "pwd", "sleep", ":", "exit"];
 
-/// The variables a request's environment may set while the fuse is armed (`PATH` only to
-/// `/bin` and `/usr/bin`).
-pub const ALLOWED_ENV: &[&str] = &["GREETING", "PATH"];
+/// The variables a request's environment may set while the fuse is armed: the ones the tree's
+/// tests set.
+pub const ALLOWED_ENV: &[&str] = &["GREETING"];
+
+/// The whole `PATH` of a command the armed fuse lets run: a bare name is found here or not at
+/// all.
+pub const CONFINED_PATH: &str = "/bin:/usr/bin";
 
 /// Shells whose exact `-c <script>` runs the script.
 const SHELLS: &[&str] = &["sh", "bash"];
@@ -104,6 +104,35 @@ pub fn agent_programs() -> Vec<String> {
         .collect()
 }
 
+/// The fuse's decision on a terminal request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The fuse is not armed: the request runs as the client builds it.
+    Unarmed,
+    /// Armed, and refused: nothing may be spawned.
+    Refused(Refusal),
+    /// Armed, and allowed: the command runs in exactly this environment (name, value), and
+    /// inherits nothing else ([`confined_env`]).
+    Confined(Vec<(String, OsString)>),
+}
+
+/// The fuse's decision on the terminal request `command` + `args` that sets the variables
+/// `env` (name, value), with the fuse's state read once.
+pub fn terminal_verdict<'a>(
+    command: &str,
+    args: &[String],
+    env: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Verdict {
+    if !nv_shell_env::agent_fuse::armed() {
+        return Verdict::Unarmed;
+    }
+    let env: Vec<(&str, &str)> = env.into_iter().collect();
+    match refused_request(command, args, env.iter().copied()) {
+        Some(why) => Verdict::Refused(why),
+        None => Verdict::Confined(confined_env(env)),
+    }
+}
+
 /// Whether the fuse refuses the terminal request `command` + `args` that sets the variables
 /// `env` (name, value): `None` when the fuse is not armed.
 pub fn refused_terminal<'a>(
@@ -111,10 +140,30 @@ pub fn refused_terminal<'a>(
     args: &[String],
     env: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<Refusal> {
-    if !nv_shell_env::agent_fuse::armed() {
-        return None;
+    match terminal_verdict(command, args, env) {
+        Verdict::Refused(why) => Some(why),
+        Verdict::Unarmed | Verdict::Confined(_) => None,
     }
-    refused_request(command, args, env)
+}
+
+/// The whole environment of a command the armed fuse lets run: `PATH` is [`CONFINED_PATH`],
+/// `HOME` and `TMPDIR` are this process's (cargo's config sets the test HOME), and then come
+/// the variables of `env` whose names are on [`ALLOWED_ENV`]; nothing else.
+pub fn confined_env<'a>(
+    env: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<(String, OsString)> {
+    let mut out = vec![("PATH".to_string(), OsString::from(CONFINED_PATH))];
+    for name in ["HOME", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(name) {
+            out.push((name.to_string(), value));
+        }
+    }
+    out.extend(
+        env.into_iter()
+            .filter(|(name, _)| ALLOWED_ENV.contains(name))
+            .map(|(name, value)| (name.to_string(), OsString::from(value))),
+    );
+    out
 }
 
 /// Whether the armed fuse refuses the request (what [`refused_terminal`] decides, whatever
@@ -125,7 +174,7 @@ pub fn refused_request<'a>(
     args: &[String],
     env: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<Refusal> {
-    if let Some((name, _)) = env.into_iter().find(|(n, v)| !env_allowed(n, v)) {
+    if let Some((name, _)) = env.into_iter().find(|(n, _)| !ALLOWED_ENV.contains(n)) {
         return Some(Refusal::Env(name.to_string()));
     }
     if args.is_empty() {
@@ -136,11 +185,6 @@ pub fn refused_request<'a>(
         Some(script) => refused_line(script, 1),
         None => refused_program(command),
     }
-}
-
-fn env_allowed(name: &str, value: &str) -> bool {
-    ALLOWED_ENV.contains(&name)
-        && (name != "PATH" || value.split(':').all(|d| d == "/bin" || d == "/usr/bin"))
 }
 
 /// The script of `program args` when it is exactly a shell's `-c <script>`.

@@ -227,28 +227,32 @@ fn kill_and_release_stop_what_the_command_started() {
     }
 }
 
+/// Unfused (the app), a command finds programs on the login shell's `PATH` the terminals were
+/// made with, and the agent's own variables come last, so they win. Read from the environment
+/// the terminals build, not by running a command: armed (here), the test fuse replaces it with
+/// its own fixed one (`terminal_fuse.rs`).
 #[test]
-fn commands_find_programs_on_the_login_shell_path() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let tool = dir.path().join("nv-test-tool");
-    std::fs::write(&tool, "#!/bin/sh\necho found\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let t = Terminals::with_path(format!("{}:/usr/bin:/bin", dir.path().display()));
-    for req in [
-        CreateTerminalRequest::new("s", "nv-test-tool"),
-        CreateTerminalRequest::new("s", "/bin/sh").args(vec!["-c".into(), "nv-test-tool".into()]),
-    ] {
-        let id = create(&t, req);
-        t.wait(&id).unwrap();
-        assert_eq!(t.output(&id).unwrap().output, "found\n");
-    }
-    // The agent's own env still wins.
-    let id = create(
-        &t,
-        CreateTerminalRequest::new("s", "echo $PATH")
-            .env(vec![EnvVariable::new("PATH", "/usr/bin:/bin")]),
+fn commands_get_the_login_shell_path_and_the_agents_env_wins() {
+    let t = Terminals::with_path("/login/bin:/usr/bin:/bin");
+    let env = t.environment(
+        &CreateTerminalRequest::new("s", "pwd").env(vec![EnvVariable::new("GREETING", "hi")]),
     );
-    t.wait(&id).unwrap();
-    assert_eq!(t.output(&id).unwrap().output, "/usr/bin:/bin\n");
+    let last = |name: &str| {
+        env.iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(last("PATH").as_deref(), Some("/login/bin:/usr/bin:/bin"));
+    assert_eq!(
+        env.last(),
+        Some(&("GREETING".to_string(), "hi".to_string()))
+    );
+    assert!(
+        Terminals::new()
+            .environment(&CreateTerminalRequest::new("s", "pwd"))
+            .iter()
+            .all(|(n, _)| n != "PATH"),
+        "no PATH of its own: the client's"
+    );
 }

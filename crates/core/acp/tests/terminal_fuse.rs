@@ -1,8 +1,10 @@
 //! P7-FU-1: while the test fuse is armed, a terminal request that runs anything off the fuse's
-//! allowlist (an agent CLI, or any other program) is refused and nothing is spawned. Every
+//! allowlist (an agent CLI, or any other program) is refused and nothing is spawned; one it
+//! allows runs in the fuse's fixed environment, whose `PATH` is `/bin:/usr/bin`. Every
 //! program here that is not on the allowlist is a marker script under the temp dir that
-//! records that it ran; no command names a real agent's path, and `PATH` holds only the
-//! markers and the system directories, so even an unfused run starts only the markers. The
+//! records that it ran; no command names a real agent's path, and the terminals' `PATH` holds
+//! only the markers and the system directories, so even an unfused run starts only the
+//! markers. The
 //! static guard in `nv_agents` allows this file's refused literals one by one
 //! (`ALLOWED_IN_FUSE_TEST` in `agents/tests/guard.rs`).
 #![cfg(unix)]
@@ -206,6 +208,33 @@ fn armed_a_request_whose_environment_is_off_the_allowlist_is_refused() {
         .create(&allowed, &m.root())
         .expect("an allowed variable runs");
     assert_eq!(t.wait(&id).unwrap().exit_code, Some(0));
+    m.settle(&t);
+    assert_eq!(m.ran(), Vec::<String>::new());
+}
+
+/// Armed, a bare name is looked up in `/bin` and `/usr/bin` only (review I1), not on the
+/// terminals' own `PATH`: here that is the markers' dir alone, which holds none of the
+/// allowlisted programs, so a bare `sleep` or `sh` is found only because the fuse's fixed
+/// environment says where.
+#[test]
+fn armed_a_bare_name_is_found_only_in_bin_and_usr_bin() {
+    let m = Markers::new();
+    let t = Terminals::with_path(m.root().join("bin").display().to_string());
+    for req in [
+        CreateTerminalRequest::new("s", "sleep").args(vec!["0".into()]),
+        CreateTerminalRequest::new("s", "sleep 0 && sh -c 'sleep 0'"),
+    ] {
+        let shown = req.command.clone();
+        let id = t
+            .create(&req, &m.root())
+            .unwrap_or_else(|e| panic!("{shown:?} did not start: {e:?}"));
+        assert_eq!(
+            t.wait(&id).unwrap().exit_code,
+            Some(0),
+            "{shown:?}: {:?}",
+            t.output(&id).unwrap().output
+        );
+    }
     m.settle(&t);
     assert_eq!(m.ran(), Vec::<String>::new());
 }

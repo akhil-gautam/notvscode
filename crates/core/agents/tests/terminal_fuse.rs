@@ -5,8 +5,12 @@
 //! commands are only read.
 use nv_agents::{
     builtin_agents,
-    terminal_fuse::{ALLOWED_PROGRAMS, Refusal, agent_programs, refused_request, refused_terminal},
+    terminal_fuse::{
+        ALLOWED_ENV, ALLOWED_PROGRAMS, Refusal, Verdict, agent_programs, confined_env,
+        refused_request, refused_terminal, terminal_verdict,
+    },
 };
+use std::ffi::OsString;
 
 fn line(l: &str) -> Option<Refusal> {
     refused_request(l, &[], [])
@@ -60,24 +64,12 @@ fn the_names_are_the_registrys_builtin_binaries_and_adapters() {
 }
 
 /// The allowlist is the programs the tree's tests run through a terminal request, and no more:
-/// `pwd`, `echo`, `printf`, `sleep`, the shell's `:` and `exit`, and `nv-test-tool` (the
-/// fixture `acp/tests/terminals.rs` puts on `PATH`).
+/// `pwd`, `echo`, `printf`, `sleep`, and the shell's `:` and `exit`.
 #[test]
 fn the_allowlist_is_the_trees_test_programs() {
     let mut got = ALLOWED_PROGRAMS.to_vec();
     got.sort();
-    assert_eq!(
-        got,
-        [
-            ":",
-            "echo",
-            "exit",
-            "nv-test-tool",
-            "printf",
-            "pwd",
-            "sleep"
-        ]
-    );
+    assert_eq!(got, [":", "echo", "exit", "printf", "pwd", "sleep"]);
     // Harmless programs no test runs stay off it.
     for l in [
         "cat x",
@@ -87,6 +79,7 @@ fn the_allowlist_is_the_trees_test_programs() {
         "test -f x",
         "[ -f x ]",
         "kill 1",
+        "nv-test-tool",
     ] {
         assert!(line(l).is_some(), "{l:?}");
     }
@@ -103,12 +96,11 @@ fn every_command_the_trees_tests_run_is_allowed() {
         "sleep 30",
         "printf 'aaaaaaaaaaéé-end'",
         "echo $GREETING && pwd",
-        "echo $PATH",
         "sleep 30 & echo $!; sleep 30; :",
         "echo claude && echo ok",
-        "nv-test-tool",
-        "echo \"login=$NV_LOGIN_ONLY markers=[$VSCODE_RESOLVING_ENVIRONMENT$NV_RESOLVING_ENVIRONMENT] path=$PATH\"",
+        "echo $GREETING",
         "sh -c 'echo x; sh -c :'",
+        "sleep 0 && sh -c 'sleep 0'",
     ] {
         assert_eq!(line(l), None, "{l:?}");
     }
@@ -116,16 +108,12 @@ fn every_command_the_trees_tests_run_is_allowed() {
         &["/bin/sh", "-c", "echo out; echo err >&2; exit 3"][..],
         &["/nonexistent/tool", "x"],
         &["echo", "hello from the shell"],
-        &["/bin/sh", "-c", "nv-test-tool"],
+        &["sleep", "0"],
     ] {
         assert_eq!(argv(a), None, "{a:?}");
     }
     assert_eq!(
         refused_request("echo $GREETING && pwd", &[], [("GREETING", "hi")]),
-        None
-    );
-    assert_eq!(
-        refused_request("echo $PATH", &[], [("PATH", "/usr/bin:/bin")]),
         None
     );
     // Harmless shapes around them: separators, `/dev/null` and descriptor redirections,
@@ -339,22 +327,23 @@ fn an_argv_requests_arguments_are_not_run() {
     assert_eq!(argv(&["claude", "--version"]), agent("claude"));
 }
 
-/// The request's own environment is read too: only the names the tree's tests set, and a
-/// `PATH` of `/bin` and `/usr/bin` only (so a bare allowlisted name cannot be looked up
-/// elsewhere).
+/// The request's own environment is read too: only the names the tree's tests set. `PATH` is
+/// not one of them (the fuse sets it itself).
 #[test]
 fn the_requests_environment_is_allowlisted_too() {
-    for env in [
-        &[("GREETING", "hi")][..],
-        &[("PATH", "/usr/bin:/bin")],
-        &[("PATH", "/bin")],
-    ] {
-        assert_eq!(refused_request("echo hi", &[], env.iter().copied()), None);
-    }
+    assert_eq!(ALLOWED_ENV, ["GREETING"]);
+    assert_eq!(
+        refused_request("echo hi", &[], [("GREETING", "a[$(claude)]")]),
+        None
+    );
     for (name, value) in [
+        ("PATH", "/usr/bin:/bin"),
+        ("PATH", "/bin"),
         ("PATH", "/tmp/x:/usr/bin"),
-        ("PATH", ":/usr/bin"),
         ("PATH", ""),
+        ("HOME", "/x"),
+        ("TMPDIR", "/x"),
+        ("greeting", "hi"),
         ("BASH_ENV", "/tmp/x"),
         ("ENV", "/tmp/x"),
         ("BASH_FUNC_echo%%", "() { claude; }"),
@@ -427,5 +416,56 @@ fn armed_a_request_and_its_environment_are_checked() {
     assert_eq!(
         refused_terminal("echo hi", &[], [("BASH_ENV", "/x")]),
         Some(Refusal::Env("BASH_ENV".into()))
+    );
+}
+
+/// Armed, an allowed request runs in a fixed environment of its own (review I1): a `PATH` of
+/// `/bin` and `/usr/bin` only, so a bare name is found nowhere else; this process's `HOME`
+/// (the test HOME cargo's config sets) and `TMPDIR`; and the request's allowlisted
+/// variables. Nothing else is inherited, from the login shell or this process.
+#[test]
+fn armed_an_allowed_request_runs_in_a_fixed_environment() {
+    let home = std::env::var_os("HOME").expect("cargo's config sets HOME for tests");
+    let mut fixed = vec![
+        ("PATH".to_string(), OsString::from("/bin:/usr/bin")),
+        ("HOME".to_string(), home),
+    ];
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        fixed.push(("TMPDIR".into(), tmp));
+    }
+    assert_eq!(
+        terminal_verdict("echo hi", &[], []),
+        Verdict::Confined(fixed.clone())
+    );
+    let mut with_greeting = fixed.clone();
+    with_greeting.push(("GREETING".into(), "hi".into()));
+    assert_eq!(
+        terminal_verdict("echo $GREETING", &[], [("GREETING", "hi")]),
+        Verdict::Confined(with_greeting.clone())
+    );
+    assert_eq!(
+        terminal_verdict("sleep", &["0".into()], [("GREETING", "hi")]),
+        Verdict::Confined(with_greeting.clone())
+    );
+    // Only the allowlisted names of the request are passed, even when asked directly: the
+    // request cannot replace `PATH`, `HOME` or `TMPDIR`, or add anything.
+    assert_eq!(
+        confined_env([
+            ("PATH", "/x"),
+            ("HOME", "/x"),
+            ("TMPDIR", "/x"),
+            ("BASH_ENV", "/x"),
+            ("BASH_FUNC_echo%%", "() { :; }"),
+            ("GREETING", "hi"),
+        ]),
+        with_greeting
+    );
+    assert_eq!(
+        terminal_verdict("claude", &[], []),
+        Verdict::Refused(Refusal::Agent("claude".into()))
+    );
+    assert_eq!(
+        terminal_verdict("echo hi", &[], [("PATH", "/bin")]),
+        Verdict::Refused(Refusal::Env("PATH".into()))
     );
 }
