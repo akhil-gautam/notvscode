@@ -160,6 +160,28 @@ fn focus_on_folders_view_shows_the_explorer_and_expands_the_pane(cx: &mut TestAp
 #[gpui::test]
 fn focus_on_a_panel_or_side_bar_view_shows_it_focused(cx: &mut TestAppContext) {
     let h = support::setup(cx);
+    // Problems, from a window whose panel is hidden: shown, and with no markers the panel has
+    // the focus (`MarkersView.focus`).
+    h.window
+        .update(cx, |wb, window, cx| {
+            assert!(!wb.panel_focus.contains_focused(window, cx))
+        })
+        .unwrap();
+    run(&h, cx, "workbench.panel.markers.view.focus");
+    h.window
+        .update(cx, |wb, window, cx| {
+            assert!(wb.panel_visible);
+            assert_eq!(wb.panel_view, PanelView::Problems);
+            assert!(wb.panel_focus.contains_focused(window, cx));
+        })
+        .unwrap();
+    // Output, after the focus has left the panel.
+    run(&h, cx, "workbench.view.search.focus");
+    h.window
+        .update(cx, |wb, window, cx| {
+            assert!(!wb.panel_focus.contains_focused(window, cx))
+        })
+        .unwrap();
     run(&h, cx, "workbench.panel.output.focus");
     h.window
         .update(cx, |wb, window, cx| {
@@ -168,12 +190,8 @@ fn focus_on_a_panel_or_side_bar_view_shows_it_focused(cx: &mut TestAppContext) {
             assert!(wb.panel_focus.contains_focused(window, cx));
         })
         .unwrap();
-    run(&h, cx, "workbench.panel.markers.view.focus");
-    h.window
-        .update(cx, |wb, _, _| {
-            assert_eq!(wb.panel_view, PanelView::Problems)
-        })
-        .unwrap();
+    // Source Control with no repository: the view shows (its welcome content has nothing the
+    // app focuses).
     run(&h, cx, "workbench.scm.focus");
     h.window
         .update(cx, |wb, _, _| {
@@ -181,4 +199,82 @@ fn focus_on_a_panel_or_side_bar_view_shows_it_focused(cx: &mut TestAppContext) {
             assert_eq!(wb.sidebar_view, SidebarView::Scm);
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn focus_on_changes_view_focuses_the_commit_input(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    support::git::init_repo(&h.dir);
+    h.file("a.txt", "a\n");
+    support::git::commit_all(&h.dir, "first");
+    support::git::open_folder(&h, cx, &h.dir);
+    run(&h, cx, "workbench.view.search.focus");
+    h.window
+        .update(cx, |wb, window, cx| {
+            assert_eq!(wb.sidebar_view, SidebarView::Search);
+            assert!(!wb.scm_input_focused(window, cx));
+        })
+        .unwrap();
+    assert!(
+        palette(&h, cx)
+            .iter()
+            .any(|r| r == "Source Control: Focus on Changes View")
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    run(&h, cx, "workbench.scm.focus");
+    h.window
+        .update(cx, |wb, window, cx| {
+            assert!(wb.sidebar_visible);
+            assert_eq!(wb.sidebar_view, SidebarView::Scm);
+            assert!(wb.scm_input_focused(window, cx), "the input has the focus");
+        })
+        .unwrap();
+}
+
+/// The References view's row is listed once the view is active (`when: reference-list.isActive`)
+/// and brings the view back, focused.
+#[gpui::test]
+fn focus_on_reference_search_results_view_once_the_view_is_active(cx: &mut TestAppContext) {
+    let h = support::fake::setup(cx, &[]);
+    let a = h.file("a.rs", "fn foo\nfoo\n");
+    h.open(cx, &a);
+    support::fake::ready(&h, cx);
+    // The cursor on the second `foo`.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(8)))
+                })
+            });
+        })
+        .unwrap();
+    const ROW: &str = "References: Focus on Reference Search Results View";
+    assert!(!palette(&h, cx).iter().any(|r| r == ROW));
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.simulate_keystrokes(h.any, "shift-alt-f12");
+    support::fake::until(cx, "the result", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.references_view().is_some_and(|v| v.message().is_some())
+            })
+            .unwrap()
+    });
+    assert!(h.context_true(cx, "reference-list.isActive"));
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    assert!(
+        !h.context_true(cx, "sideBarFocus"),
+        "the editor has the focus"
+    );
+    let rows = palette(&h, cx);
+    assert!(rows.iter().any(|r| r == ROW), "{rows:?}");
+    cx.simulate_keystrokes(h.any, "escape");
+    run(&h, cx, "references-view.tree.focus");
+    h.window
+        .update(cx, |wb, _, _| {
+            assert!(wb.sidebar_visible);
+            assert_eq!(wb.sidebar_view, SidebarView::References);
+        })
+        .unwrap();
+    assert!(h.context_true(cx, "sideBarFocus"), "the view has the focus");
 }
