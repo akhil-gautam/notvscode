@@ -601,7 +601,22 @@ pub const FOLD_LANGUAGES: &[FoldLanguage] = &[
         )),
         block_comment_start: Some("/*"),
     },
+    // extensions/cpp/language-configuration.json, shared by `c` and `cpp`.
+    pragma_region("c"),
+    pragma_region("cpp"),
 ];
+
+const fn pragma_region(id: &'static str) -> FoldLanguage {
+    FoldLanguage {
+        id,
+        off_side: false,
+        markers: Some((
+            r"^\s*#\s*pragma\s+region\b",
+            r"^\s*#\s*pragma\s+endregion\b",
+        )),
+        block_comment_start: Some("/*"),
+    }
+}
 
 const fn yaml(id: &'static str) -> FoldLanguage {
     FoldLanguage {

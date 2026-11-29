@@ -68,3 +68,32 @@ fn java_outline_lists_members_like_jdtls() {
         "V:Class\n  v(String...):Method\n  w(int[]):Method\nR:Struct\n"
     );
 }
+
+#[test]
+fn c_outline_lists_macros_types_functions_and_variables() {
+    let src = "#define N 10\n#define SQ(x) ((x)*(x))\nstruct s { int a, b; };\nenum e { ONE, TWO };\ntypedef struct { int z; } T;\nint g = 1;\nint proto(int);\nstatic int f(const char *x) { int local = 0; return 0; }\n";
+    assert_eq!(
+        outline(src, "c"),
+        "N:Constant\nSQ:Function\ns:Struct\n  a:Field\n  b:Field\ne:Enum\n  ONE:EnumMember\n  TWO:EnumMember\nT:Struct\n  z:Field\ng:Variable\nproto:Function\nf:Function\n"
+    );
+    let syms = symbols(src, "c");
+    let f = syms.last().unwrap();
+    assert_eq!(&src[f.selection_range.clone()], "f");
+    assert!(src[f.range.clone()].starts_with("static int f("));
+}
+
+#[test]
+fn cpp_outline_nests_namespaces_and_classes() {
+    let src = "namespace n {\nclass A {\npublic:\n  A();\n  ~A();\n  int x;\n  void m() const {}\n};\n}\nvoid A::m() const {}\ntemplate <typename T> T id(T v) { return v; }\n";
+    assert_eq!(
+        outline(src, "cpp"),
+        "n:Namespace\n  A:Class\n    A:Constructor\n    ~A:Method\n    x:Field\n    m:Method\nA::m:Method\nid:Function\n"
+    );
+    assert_eq!(
+        outline(
+            "namespace { int k; }\nstruct P { int q; void r(); };\n",
+            "cpp"
+        ),
+        "(anonymous namespace):Namespace\n  k:Variable\nP:Struct\n  q:Field\n  r:Method\n"
+    );
+}

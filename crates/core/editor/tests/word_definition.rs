@@ -101,3 +101,19 @@ fn xml_words_keep_hyphens_and_stop_at_colons() {
     assert_eq!(word("v -1.5e3 #id", 11, "xml"), Some("id"));
     assert_eq!(word("50%", 1, "xml"), Some("50"));
 }
+
+/// Checked against VS Code 1.143.0's `getWordAtText` (scratch/7a2-c1/wordcheck.js).
+#[test]
+fn c_and_cpp_words_keep_dollar_signs() {
+    for lang in ["c", "cpp"] {
+        assert_eq!(word("int $x = a->b;", 5, lang), Some("$x"), "{lang}");
+        assert_eq!(word("int $x = a->b;", 12, lang), Some("b"), "{lang}");
+        assert_eq!(word("std::vector", 7, lang), Some("vector"), "{lang}");
+        assert_eq!(word("x = 1.5f;", 5, lang), Some("1.5f"), "{lang}");
+    }
+    assert_eq!(
+        word("int $x", 5, "rust"),
+        Some("x"),
+        "the default splits at `$`"
+    );
+}

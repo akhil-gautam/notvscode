@@ -90,6 +90,8 @@ fn every_fold_marker_compiles_and_matches_a_region_comment() {
         ("xml", "  <!-- #region a -->", "<!-- #endregion -->"),
         ("go", "//region a", "// #endregion"),
         ("java", "// <editor-fold desc=\"a\">", "// </editor-fold>"),
+        ("c", "#pragma region a", "  #  pragma endregion"),
+        ("cpp", "# pragma region", "#pragma endregion x"),
     ];
     for row in FOLD_LANGUAGES {
         let Some((start, end)) = row.markers else {
@@ -218,4 +220,35 @@ fn go_and_java_fold_rows_match_the_bundle() {
         )),
         Some("/*"),
     );
+}
+
+#[test]
+fn c_and_cpp_share_the_bundle_config() {
+    assert!(std::ptr::eq(bracket_config("c"), bracket_config("cpp")));
+    let c = bracket_config("c");
+    let block = pair("c", "/*");
+    assert_eq!(block.close, "*/");
+    assert!(block.not_in_string && block.not_in_comment);
+    let doc = pair("c", "/**");
+    assert_eq!(doc.close, " */");
+    assert!(doc.not_in_string && !doc.not_in_comment);
+    let quote = pair("c", "'");
+    assert!(quote.not_in_string && quote.not_in_comment);
+    assert_eq!(c.auto_closing_pairs[0].open, "[", "the bundle's order");
+    assert_eq!(c.surround_close('<'), Some('>'));
+}
+
+#[test]
+fn c_and_cpp_fold_rows_match_the_bundle() {
+    for id in ["c", "cpp"] {
+        assert_fold_row(
+            id,
+            false,
+            Some((
+                r"^\s*#\s*pragma\s+region\b",
+                r"^\s*#\s*pragma\s+endregion\b",
+            )),
+            Some("/*"),
+        );
+    }
 }

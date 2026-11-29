@@ -249,7 +249,7 @@ pub fn document_symbols(state: &mut SyntaxState) -> Vec<Symbol> {
         "markdown" => markdown_symbols(&cx, root, &mut out),
         "css" => css_symbols(&cx, root, &mut out),
         "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python"
-        | "go" | "java" => walk(&cx, root, None, 0, &mut out),
+        | "go" | "java" | "c" | "cpp" => walk(&cx, root, None, 0, &mut out),
         _ => {}
     }
     out
@@ -361,6 +361,8 @@ fn walk(cx: &Cx, node: Node, parent: Option<SymbolKind>, depth: usize, out: &mut
             "python" => python_symbol(cx, child, parent),
             "go" => go_symbol(cx, child),
             "java" => java_symbol(cx, child),
+            "c" => c_symbol(cx, child, false),
+            "cpp" => c_symbol(cx, child, true),
             _ => js_symbol(cx, child, parent, depth),
         };
         match found {
@@ -526,6 +528,169 @@ fn java_param_type(cx: &Cx, param: Node, ty: Node) -> String {
         .map(|d| cx.text(d))
         .unwrap_or_default();
     format!("{}{}", cx.text(ty), dims)
+}
+
+/// C and C++, shaped like clangd: macros, types with their fields or enumerators, functions,
+/// prototypes and file-scope variables; in C++ also namespaces and classes whose member
+/// functions are methods (constructors when named after the class), and `A::m` definitions
+/// as methods. Function bodies are not walked.
+fn c_symbol(cx: &Cx, node: Node, cpp: bool) -> Option<Found> {
+    use SymbolKind::*;
+    let one = |s: Symbol| Some(Found::Many(vec![s]));
+    match node.kind() {
+        "preproc_def" => one(named(cx, Constant, node, "name")?),
+        "preproc_function_def" => one(named(cx, Function, node, "name")?),
+        "function_definition" => {
+            let (name, kind) = c_function_name(cx, node, cpp)?;
+            one(symbol(kind, cx.text(name), node, name))
+        }
+        "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier" => {
+            c_type(cx, node, None).map(|s| Found::Many(vec![s]))
+        }
+        "type_definition" => {
+            let name = c_leaf(node.child_by_field_name("declarator")?)?;
+            let ty = node.child_by_field_name("type");
+            let s = match ty.and_then(|t| c_type(cx, t, Some((node, name)))) {
+                Some(s) => s,
+                None => symbol(Class, cx.text(name), node, name),
+            };
+            one(s)
+        }
+        "declaration" | "field_declaration" => {
+            let mut many = Vec::new();
+            if let Some(s) = node
+                .child_by_field_name("type")
+                .and_then(|t| c_type(cx, t, None))
+            {
+                many.push(s);
+            }
+            let in_class = cpp && c_class_name(cx, node).is_some();
+            let mut cursor = node.walk();
+            for d in node.children_by_field_name("declarator", &mut cursor) {
+                let Some(name) = c_leaf(d) else { continue };
+                let kind = if c_is_function(d) {
+                    if in_class {
+                        c_member_kind(cx, node, name)
+                    } else if name.kind() == "qualified_identifier" {
+                        Method
+                    } else {
+                        Function
+                    }
+                } else if node.kind() == "field_declaration" || in_class {
+                    Field
+                } else {
+                    // File or namespace scope: function bodies are not walked.
+                    Variable
+                };
+                many.push(symbol(kind, cx.text(name), node, name));
+            }
+            Some(Found::Many(many))
+        }
+        "enumerator" => one(named(cx, EnumMember, node, "name")?),
+        "namespace_definition" if cpp => {
+            let s = match node.child_by_field_name("name") {
+                Some(name) => symbol(Namespace, cx.text(name), node, name),
+                None => {
+                    let start = node.start_byte();
+                    Symbol {
+                        selection_range: start..start,
+                        ..symbol(Namespace, "(anonymous namespace)".into(), node, node)
+                    }
+                }
+            };
+            Some(Found::Symbol(s))
+        }
+        "compound_statement" => Some(Found::Many(Vec::new())),
+        _ => None,
+    }
+}
+
+/// A struct, union, enum or class with a body, as a symbol whose children are its members.
+/// `typedef_name` names an anonymous body after the typedef (`typedef struct { … } T;`).
+fn c_type(cx: &Cx, ty: Node, typedef_name: Option<(Node, Node)>) -> Option<Symbol> {
+    use SymbolKind::*;
+    let body = ty.child_by_field_name("body")?;
+    let kind = match ty.kind() {
+        "struct_specifier" | "union_specifier" => Struct,
+        "enum_specifier" => Enum,
+        "class_specifier" => Class,
+        _ => return None,
+    };
+    let mut s = match (typedef_name, ty.child_by_field_name("name")) {
+        (Some((decl, name)), _) => symbol(kind, cx.text(name), decl, name),
+        (None, Some(name)) => symbol(kind, cx.text(name), ty, name),
+        (None, None) => return None,
+    };
+    walk(cx, body, Some(kind), 1, &mut s.children);
+    Some(s)
+}
+
+/// The function's name node, following `declarator` fields, and its kind.
+fn c_function_name<'t>(cx: &Cx, node: Node<'t>, cpp: bool) -> Option<(Node<'t>, SymbolKind)> {
+    let name = c_leaf(node.child_by_field_name("declarator")?)?;
+    let kind = if cpp && c_class_name(cx, node).is_some() {
+        c_member_kind(cx, node, name)
+    } else if name.kind() == "qualified_identifier" {
+        SymbolKind::Method
+    } else {
+        SymbolKind::Function
+    };
+    Some((name, kind))
+}
+
+/// Follows `declarator` fields through pointer, reference, array, function and parenthesized
+/// declarators to the name.
+fn c_leaf(mut d: Node) -> Option<Node> {
+    for _ in 0..MAX_DEPTH {
+        match d.kind() {
+            "identifier"
+            | "field_identifier"
+            | "type_identifier"
+            | "qualified_identifier"
+            | "destructor_name"
+            | "operator_name"
+            | "primitive_type" => return Some(d),
+            _ => {
+                d = d
+                    .child_by_field_name("declarator")
+                    .or_else(|| d.named_child(0))?;
+            }
+        }
+    }
+    None
+}
+
+/// Whether a declarator declares a function (its chain reaches a function declarator).
+fn c_is_function(mut d: Node) -> bool {
+    for _ in 0..MAX_DEPTH {
+        if d.kind() == "function_declarator" {
+            return true;
+        }
+        match d.child_by_field_name("declarator") {
+            Some(next) => d = next,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The name of the class or struct whose body directly holds `member`.
+fn c_class_name(cx: &Cx, member: Node) -> Option<String> {
+    let list = member
+        .parent()
+        .filter(|p| p.kind() == "field_declaration_list")?;
+    let class = list.parent()?;
+    matches!(class.kind(), "class_specifier" | "struct_specifier")
+        .then(|| class.child_by_field_name("name").map(|n| cx.text(n)))
+        .flatten()
+}
+
+fn c_member_kind(cx: &Cx, member: Node, name: Node) -> SymbolKind {
+    if c_class_name(cx, member).is_some_and(|c| c == cx.text(name)) {
+        SymbolKind::Constructor
+    } else {
+        SymbolKind::Method
+    }
 }
 
 fn python_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {

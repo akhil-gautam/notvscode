@@ -142,7 +142,7 @@ impl LanguageRegistry {
     }
 
     /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML, HTML, CSS, YAML,
-    /// Compose, Shell Script, XML, Go, Java.
+    /// Compose, Shell Script, XML, Go, Java, C, C++.
     pub fn builtin() -> Self {
         let mut reg = Self::new();
         for config in crate::language::builtin_configs() {
@@ -529,6 +529,42 @@ const JAVA_EXTRA: &str = r#"
 (scoped_identifier [(identifier) "."] @module.import)
 "#;
 
+/// Appended (the C and C++ queries are reversed, so these come first). VS Code's C grammar:
+/// control words and preprocessor directives `keyword.control` (#C586C0); `static`, `const`,
+/// `extern`, `volatile`, `inline`, `register` `storage.modifier` (#569CD6 in both themes);
+/// built-in types `storage.type.built-in.primitive` (#569CD6 / #FF7B72); character and
+/// `<…>` include literals strings; `NULL`, `true`, `false` `constant.language`; parameters
+/// `variable.parameter`; `->` uncoloured punctuation.
+const C_EXTRA: &str = r##"
+["if" "else" "for" "while" "do" "switch" "case" "default" "return" "break" "continue" "goto"] @keyword.control
+["#include" "#define" "#if" "#ifdef" "#ifndef" "#else" "#elif" "#elifdef" "#elifndef" "#endif" (preproc_directive)] @keyword.control
+["static" "const" "extern" "volatile" "inline" "register"] @keyword.storage.modifier
+[(primitive_type) (sized_type_specifier)] @keyword.storage.type
+[(char_literal) (system_lib_string)] @string
+[(null) (true) (false)] @constant.builtin
+(escape_sequence) @escape
+(parameter_declaration declarator: (identifier) @variable.parameter)
+(parameter_declaration declarator: (pointer_declarator declarator: (identifier) @variable.parameter))
+(parameter_declaration declarator: (pointer_declarator declarator: (pointer_declarator declarator: (identifier) @variable.parameter)))
+(field_expression "->" @punctuation)
+"##;
+/// Appended after `C_EXTRA`. VS Code's C++ grammar: `try`/`catch`/`throw`, `new`/`delete`
+/// (`keyword.operator.new/delete`) and `using` #C586C0; `virtual`, `override`, `constexpr`
+/// and a reference `&` `storage.modifier`; namespace names `entity.name.namespace` /
+/// `entity.name.scope-resolution` (a type); `auto` a built-in type; the class after `new`
+/// a function call.
+const CPP_EXTRA: &str = r#"
+["try" "catch" "throw" "new" "delete" "using"] @keyword.control
+["virtual" "override" "constexpr"] @keyword.storage.modifier
+(reference_declarator "&" @keyword.storage.modifier)
+(namespace_identifier) @type
+(field_declaration_list (access_specifier) . ":" @keyword)
+(template_parameter_list ["<" ">"] @punctuation)
+(auto) @keyword.storage.type
+(new_expression type: (type_identifier) @function)
+(parameter_declaration declarator: (reference_declarator (identifier) @variable.parameter))
+"#;
+
 fn rust_highlights() -> String {
     format!("{RUST_EXTRA}{}", tree_sitter_rust::HIGHLIGHTS_QUERY)
 }
@@ -589,6 +625,16 @@ fn go_highlights() -> String {
 }
 fn java_highlights() -> String {
     format!("{}{JAVA_EXTRA}", tree_sitter_java::HIGHLIGHTS_QUERY)
+}
+fn c_highlights() -> String {
+    format!("{}{C_EXTRA}", tree_sitter_c::HIGHLIGHT_QUERY)
+}
+fn cpp_highlights() -> String {
+    format!(
+        "{}{}{C_EXTRA}{CPP_EXTRA}",
+        tree_sitter_c::HIGHLIGHT_QUERY,
+        tree_sitter_cpp::HIGHLIGHT_QUERY
+    )
 }
 
 fn builtin_configs() -> Vec<LanguageConfig> {
@@ -947,6 +993,39 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("//"),
             grammar: || tree_sitter_java::LANGUAGE.into(),
             highlights: java_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: true,
+            filename_patterns: &[],
+            first_line: None,
+        },
+        // extensions/cpp/package.json (`.h` is C++), language-configuration.json. Both
+        // queries open with `(identifier) @variable`, so their later patterns must win.
+        LanguageConfig {
+            id: "c",
+            name: "C",
+            extensions: &["c", "i"],
+            filenames: &[],
+            line_comment: Some("//"),
+            grammar: || tree_sitter_c::LANGUAGE.into(),
+            highlights: c_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: true,
+            filename_patterns: &[],
+            first_line: None,
+        },
+        // The C++ query extends the C one, so the C query goes first.
+        LanguageConfig {
+            id: "cpp",
+            name: "C++",
+            extensions: &[
+                "cpp", "cppm", "cc", "ccm", "cxx", "cxxm", "c++", "c++m", "hpp", "hh", "hxx",
+                "h++", "h", "ii", "ino", "inl", "ipp", "ixx", "mpp", "mxx", "tpp", "txx", "hpp.in",
+                "h.in",
+            ],
+            filenames: &[],
+            line_comment: Some("//"),
+            grammar: || tree_sitter_cpp::LANGUAGE.into(),
+            highlights: cpp_highlights,
             block_comment: Some(("/*", "*/")),
             last_pattern_wins: true,
             filename_patterns: &[],

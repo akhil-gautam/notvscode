@@ -214,3 +214,10 @@ fn java_chars_strings_and_comments_are_skipped() {
     let (skip, _) = regions(src, "java", 0..src.len(), &[]);
     assert_eq!(skip, ["'('", "\"[\"", "// )"]);
 }
+
+#[test]
+fn c_chars_strings_includes_and_comments_are_skipped() {
+    let src = "char c = '('; const char *s = \"[\"; /* ) */ // }\n#include <a(b>\n";
+    let (skip, _) = regions(src, "c", 0..src.len(), &[]);
+    assert_eq!(skip, ["'('", "\"[\"", "/* ) */", "// }", "<a(b>"]);
+}

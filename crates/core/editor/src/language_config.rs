@@ -435,6 +435,33 @@ static JAVA: BracketConfig = BracketConfig {
     off_side: false,
 };
 
+/// extensions/cpp/language-configuration.json, shared by `c` and `cpp` (pairs in the bundle's
+/// order; `<>` surrounds).
+static C_CPP: BracketConfig = BracketConfig {
+    auto_closing_pairs: &[
+        pair("[", "]"),
+        pair("{", "}"),
+        pair("(", ")"),
+        not_in_string_or_comment("'", "'"),
+        not_in_string("\"", "\""),
+        not_in_string_or_comment("/*", "*/"),
+        not_in_string("/**", " */"),
+    ],
+    surrounding_pairs: &[
+        ('{', '}'),
+        ('[', ']'),
+        ('(', ')'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('<', '>'),
+    ],
+    auto_close_before: None,
+    brackets: &[("{", "}"), ("[", "]"), ("(", ")")],
+    colorized: None,
+    angle_parents: &[],
+    off_side: false,
+};
+
 /// The configuration for a VS Code language id. TOML has none in VS Code 1.139.1 (no built-in
 /// extension), so it gets plain text's.
 pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
@@ -452,6 +479,7 @@ pub fn bracket_config(language_id: &str) -> &'static BracketConfig {
         "xml" => &XML,
         "go" => &GO,
         "java" => &JAVA,
+        "c" | "cpp" => &C_CPP,
         _ => &PLAIN_TEXT_BRACKETS,
     }
 }

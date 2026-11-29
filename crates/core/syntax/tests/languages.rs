@@ -87,6 +87,13 @@ type Known = (
     &'static str,
 );
 
+/// Dark 2026 colours the token through an enclosing `meta.block` / `meta.parens` scope
+/// (#C9D1D9); a capture carries one scope, not the TextMate scope stack.
+const META: &str = "Dark 2026 colours it through an enclosing meta scope";
+/// VS Code's TextMate grammar leaves the identifier uncoloured; the tree-sitter query colours
+/// it by its node (`variable`, `property`, `constant`, `type`).
+const PLAIN: &str = "VS Code leaves this identifier uncoloured; the tree-sitter query colours it";
+
 /// R2: every VS Code token of `src`, in order, must get VS Code's colour in both default dark
 /// themes from the app's highlight name at the token's first byte (uncaptured text takes
 /// `editor.foreground`), except the `known` deviations, which must keep their app colours.
@@ -177,7 +184,15 @@ fn reverse_patterns_reverses_top_level_blocks_and_keeps_each_block_intact() {
 #[test]
 fn reversing_a_real_query_keeps_pattern_and_capture_counts() {
     let reg = LanguageRegistry::builtin();
-    for id in ["rust", "python", "javascript", "typescript"] {
+    for id in [
+        "rust",
+        "python",
+        "javascript",
+        "typescript",
+        "java",
+        "c",
+        "cpp",
+    ] {
         let lang = reg.by_id(id).unwrap();
         let text = (lang.config.highlights)();
         let ts = lang.ts_language();
@@ -1202,4 +1217,308 @@ fn go_and_java_resolve_and_report_their_abi() {
     assert_eq!(abi("java"), 14);
     assert!(reg.by_id("java").unwrap().config.last_pattern_wins);
     assert!(!reg.by_id("go").unwrap().config.last_pattern_wins);
+}
+
+const C_SRC: &str = "#include <stdio.h>\n#define N 10\n/* c */\nstruct s { int a; };\nstatic int f(const char *x) {\n  printf(\"hi %d\\n\", 'c');\n  for (int i = 0; i < N; i++) { if (x) return 1; }\n  return NULL == 0;\n}\n";
+
+#[test]
+fn c_tokens_get_dark_plus_names() {
+    let spans = names(C_SRC, "c");
+    for (text, name) in [
+        ("/* c */", "comment"),
+        ("<stdio.h>", "string"),
+        ("'c'", "string"),
+        ("int", "keyword.storage.type"),
+        ("char", "keyword.storage.type"),
+        ("for", "keyword.control"),
+        ("if", "keyword.control"),
+        ("return", "keyword.control"),
+        ("#include", "keyword.control"),
+        ("#define", "keyword.control"),
+        ("struct", "keyword"),
+        ("static", "keyword.storage.modifier"),
+        ("const", "keyword.storage.modifier"),
+        ("NULL", "constant.builtin"),
+        ("x", "variable.parameter"),
+        ("\\n", "escape"),
+    ] {
+        assert!(has(&spans, text, name), "{text} {name}: {spans:?}");
+    }
+    // These two pin `last_pattern_wins`.
+    assert!(has_prefix(&spans, "printf", "function"), "{spans:?}");
+    assert!(has_prefix(&spans, "f", "function"), "{spans:?}");
+    assert!(has_prefix(&spans, "s", "type"), "{spans:?}");
+}
+
+#[test]
+fn c_colours_match_vs_code_in_both_dark_themes() {
+    const MACRO: &str = "VS Code colours a #define name entity.name.function.preprocessor \
+                         (#569CD6); tree-sitter-c's query gives an all-caps name `constant`";
+    // Pre-audit T5-05.
+    const PREPROC_ARG: &str = "a macro body is one opaque preproc_arg node";
+    const PLACEHOLDER: &str = "VS Code colours a printf placeholder constant.other.placeholder; \
+                               a string literal's contents are one node";
+    colour_golden(
+        "c",
+        C_SRC,
+        &[
+            ("#", "#C586C0", "#C586C0"),       // punctuation.definition.directive.c
+            ("include", "#C586C0", "#C586C0"), // keyword.control.directive.include.c
+            ("<", "#CE9178", "#A5D6FF"),       // punctuation.definition.string.begin.c
+            ("stdio.h", "#CE9178", "#A5D6FF"), // string.quoted.other.lt-gt.include.c
+            (">", "#CE9178", "#A5D6FF"),       // punctuation.definition.string.end.c
+            ("#", "#C586C0", "#C586C0"),       // punctuation.definition.directive.c
+            ("define", "#C586C0", "#C586C0"),  // keyword.control.directive.define.c
+            ("N", "#569CD6", "#569CD6"),       // entity.name.function.preprocessor.c
+            ("10", "#B5CEA8", "#B5CEA8"),      // constant.numeric.decimal.c
+            ("/*", "#6A9955", "#8B949E"),      // punctuation.definition.comment.begin.c
+            ("c ", "#6A9955", "#8B949E"),      // comment.block.c
+            ("*/", "#6A9955", "#8B949E"),      // punctuation.definition.comment.end.c
+            ("struct", "#569CD6", "#FF7B72"),  // storage.type.struct.c
+            ("s ", "#CCCCCC", "#BBBEBF"),      // source.c
+            ("{", "#CCCCCC", "#C9D1D9"),       // punctuation.section.block.begin.bracket.curly.c
+            ("int", "#569CD6", "#FF7B72"),     // storage.type.built-in.primitive.c
+            ("a", "#CCCCCC", "#C9D1D9"),       // meta.block.c
+            (";", "#CCCCCC", "#C9D1D9"),       // punctuation.terminator.statement.c
+            ("}", "#CCCCCC", "#C9D1D9"),       // punctuation.section.block.end.bracket.curly.c
+            (";", "#CCCCCC", "#BBBEBF"),       // punctuation.terminator.statement.c
+            ("static", "#569CD6", "#569CD6"),  // storage.modifier.c
+            ("int", "#569CD6", "#FF7B72"),     // storage.type.built-in.primitive.c
+            ("f", "#DCDCAA", "#D2A8FF"),       // entity.name.function.c
+            ("(", "#CCCCCC", "#BBBEBF"), // punctuation.section.parameters.begin.bracket.round.c
+            ("const", "#569CD6", "#569CD6"), // storage.modifier.c
+            ("char", "#569CD6", "#FF7B72"), // storage.type.built-in.primitive.c
+            ("*", "#D4D4D4", "#D4D4D4"), // keyword.operator.c
+            ("x", "#9CDCFE", "#FFA657"), // variable.parameter.probably.c
+            (")", "#CCCCCC", "#BBBEBF"), // punctuation.section.parameters.end.bracket.round.c
+            ("{", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.begin.bracket.curly.c
+            ("printf", "#DCDCAA", "#D2A8FF"), // entity.name.function.c
+            ("(", "#CCCCCC", "#C9D1D9"), // punctuation.section.arguments.begin.bracket.round.c
+            ("\"", "#CE9178", "#A5D6FF"), // punctuation.definition.string.begin.c
+            ("hi ", "#CE9178", "#A5D6FF"), // string.quoted.double.c
+            ("%d", "#9CDCFE", "#FF7B72"), // constant.other.placeholder.c
+            ("\\n", "#D7BA7D", "#D7BA7D"), // constant.character.escape.c
+            ("\"", "#CE9178", "#A5D6FF"), // punctuation.definition.string.end.c
+            (",", "#CCCCCC", "#C9D1D9"), // punctuation.separator.delimiter.c
+            ("'", "#CE9178", "#A5D6FF"), // punctuation.definition.string.begin.c
+            ("c", "#CE9178", "#A5D6FF"), // string.quoted.single.c
+            ("'", "#CE9178", "#A5D6FF"), // punctuation.definition.string.end.c
+            (")", "#CCCCCC", "#C9D1D9"), // punctuation.section.arguments.end.bracket.round.c
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.c
+            ("for", "#C586C0", "#C586C0"), // keyword.control.c
+            ("(", "#CCCCCC", "#C9D1D9"), // punctuation.section.parens.begin.bracket.round.c
+            ("int", "#569CD6", "#FF7B72"), // storage.type.built-in.primitive.c
+            ("i ", "#CCCCCC", "#C9D1D9"), // meta.parens.block.c
+            ("=", "#D4D4D4", "#D4D4D4"), // keyword.operator.assignment.c
+            ("0", "#B5CEA8", "#B5CEA8"), // constant.numeric.decimal.c
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.c
+            ("i ", "#CCCCCC", "#C9D1D9"), // meta.parens.block.c
+            ("<", "#D4D4D4", "#D4D4D4"), // keyword.operator.comparison.c
+            ("N", "#CCCCCC", "#C9D1D9"), // meta.parens.block.c
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.c
+            ("i", "#CCCCCC", "#C9D1D9"), // meta.parens.block.c
+            ("++", "#D4D4D4", "#D4D4D4"), // keyword.operator.increment.c
+            (")", "#CCCCCC", "#C9D1D9"), // punctuation.section.parens.end.bracket.round.c
+            ("{", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.begin.bracket.curly.c
+            ("if", "#C586C0", "#C586C0"), // keyword.control.c
+            ("(", "#CCCCCC", "#C9D1D9"), // punctuation.section.parens.begin.bracket.round.c
+            ("x", "#CCCCCC", "#C9D1D9"), // meta.parens.block.c
+            (")", "#CCCCCC", "#C9D1D9"), // punctuation.section.parens.end.bracket.round.c
+            ("return", "#C586C0", "#C586C0"), // keyword.control.c
+            ("1", "#B5CEA8", "#B5CEA8"), // constant.numeric.decimal.c
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.c
+            ("}", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.end.bracket.curly.c
+            ("return", "#C586C0", "#C586C0"), // keyword.control.c
+            ("NULL", "#569CD6", "#569CD6"), // constant.language.c
+            ("==", "#D4D4D4", "#D4D4D4"), // keyword.operator.comparison.c
+            ("0", "#B5CEA8", "#B5CEA8"), // constant.numeric.decimal.c
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.c
+            ("}", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.end.bracket.curly.c
+        ],
+        &[
+            ("N", 0, "#4FC1FF", "#79C0FF", MACRO),
+            ("10", 0, "#CCCCCC", "#BBBEBF", PREPROC_ARG),
+            ("s ", 0, "#4EC9B0", "#4EC9B0", PLAIN),
+            ("{", 0, "#CCCCCC", "#BBBEBF", META),
+            ("a", 0, "#9CDCFE", "#C9D1D9", PLAIN),
+            (";", 0, "#CCCCCC", "#BBBEBF", META),
+            ("}", 0, "#CCCCCC", "#BBBEBF", META),
+            ("{", 1, "#CCCCCC", "#BBBEBF", META),
+            ("(", 1, "#CCCCCC", "#BBBEBF", META),
+            ("%d", 0, "#CE9178", "#A5D6FF", PLACEHOLDER),
+            (",", 0, "#CCCCCC", "#BBBEBF", META),
+            (")", 1, "#CCCCCC", "#BBBEBF", META),
+            (";", 2, "#CCCCCC", "#BBBEBF", META),
+            ("(", 2, "#CCCCCC", "#BBBEBF", META),
+            ("i ", 0, "#9CDCFE", "#C9D1D9", PLAIN),
+            (";", 3, "#CCCCCC", "#BBBEBF", META),
+            ("i ", 1, "#9CDCFE", "#C9D1D9", PLAIN),
+            ("N", 1, "#4FC1FF", "#79C0FF", PLAIN),
+            (";", 4, "#CCCCCC", "#BBBEBF", META),
+            ("i", 0, "#9CDCFE", "#C9D1D9", PLAIN),
+            (")", 2, "#CCCCCC", "#BBBEBF", META),
+            ("{", 2, "#CCCCCC", "#BBBEBF", META),
+            ("(", 3, "#CCCCCC", "#BBBEBF", META),
+            ("x", 1, "#9CDCFE", "#C9D1D9", PLAIN),
+            (")", 3, "#CCCCCC", "#BBBEBF", META),
+            (";", 5, "#CCCCCC", "#BBBEBF", META),
+            ("}", 1, "#CCCCCC", "#BBBEBF", META),
+            (";", 6, "#CCCCCC", "#BBBEBF", META),
+            ("}", 2, "#CCCCCC", "#BBBEBF", META),
+        ],
+    );
+}
+
+const CPP_SRC: &str = "#include <vector>\nnamespace n {\nclass A : public B {\npublic:\n  template <typename T> T f(const std::string &s) const { auto x = new T(); return nullptr; }\n};\n}\nint main() { std::vector<int> v; this->x; }\n";
+
+#[test]
+fn cpp_tokens_get_dark_plus_names() {
+    let spans = names(CPP_SRC, "cpp");
+    for (text, name) in [
+        ("class", "keyword"),
+        ("namespace", "keyword"),
+        ("template", "keyword"),
+        ("public", "keyword"),
+        ("return", "keyword.control"),
+        ("new", "keyword.control"),
+        ("#include", "keyword.control"),
+        ("int", "keyword.storage.type"),
+        ("auto", "keyword.storage.type"),
+        ("nullptr", "constant.builtin"),
+        ("this", "variable.builtin"),
+        ("n", "type"),
+        ("std", "type"),
+        ("s", "variable.parameter"),
+    ] {
+        assert!(has(&spans, text, name), "{text} {name}: {spans:?}");
+    }
+    assert!(has_prefix(&spans, "main", "function"), "{spans:?}");
+    assert!(has_prefix(&spans, "f", "function"), "{spans:?}");
+    assert!(has_prefix(&spans, "A", "type"), "{spans:?}");
+    assert!(has_prefix(&spans, "string", "type"), "{spans:?}");
+}
+
+#[test]
+fn cpp_colours_match_vs_code_in_both_dark_themes() {
+    const MISPARSE: &str = "VS Code's C++ grammar reads `std::vector<int> v` as a comparison \
+                            (`vector` a variable); tree-sitter parses a template type";
+    colour_golden(
+        "cpp",
+        CPP_SRC,
+        &[
+            ("#", "#C586C0", "#C586C0"),       // punctuation.definition.directive.cpp
+            ("include", "#C586C0", "#C586C0"), // keyword.control.directive.include.cpp
+            ("<", "#CE9178", "#A5D6FF"),       // punctuation.definition.string.begin.cpp
+            ("vector", "#CE9178", "#A5D6FF"),  // string.quoted.other.lt-gt.include.cpp
+            (">", "#CE9178", "#A5D6FF"),       // punctuation.definition.string.end.cpp
+            ("namespace", "#569CD6", "#FF7B72"), // storage.type.namespace.definition.cpp
+            ("n", "#4EC9B0", "#4EC9B0"),       // entity.name.namespace.cpp
+            ("{", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.begin.bracket.curly.namespace.cpp
+            ("class", "#569CD6", "#FF7B72"), // storage.type.class.cpp
+            ("A", "#4EC9B0", "#4EC9B0"), // entity.name.type.class.cpp
+            (":", "#CCCCCC", "#C9D1D9"), // punctuation.separator.colon.inheritance.cpp
+            ("public", "#569CD6", "#FF7B72"), // storage.type.modifier.access.public.cpp
+            ("B", "#4EC9B0", "#4EC9B0"), // entity.name.type.cpp
+            ("{", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.begin.bracket.curly.class.cpp
+            ("public", "#569CD6", "#FF7B72"), // storage.type.modifier.access.control.public.cpp
+            (":", "#569CD6", "#FF7B72"), // punctuation.separator.colon.access.control.cpp
+            ("template", "#569CD6", "#FF7B72"), // storage.type.template.cpp
+            ("<", "#CCCCCC", "#C9D1D9"), // punctuation.section.angle-brackets.begin.template.definition.cpp
+            ("typename", "#569CD6", "#FF7B72"), // storage.type.template.argument.typename.cpp
+            ("T", "#4EC9B0", "#4EC9B0"), // entity.name.type.template.cpp
+            (">", "#CCCCCC", "#C9D1D9"), // punctuation.section.angle-brackets.end.template.definition.cpp
+            ("T", "#4EC9B0", "#4EC9B0"), // entity.name.type.cpp
+            ("f", "#DCDCAA", "#D2A8FF"), // entity.name.function.definition.cpp
+            ("(", "#CCCCCC", "#C9D1D9"), // punctuation.section.parameters.begin.bracket.round.cpp
+            ("const", "#569CD6", "#569CD6"), // storage.modifier.specifier.const.cpp
+            ("std", "#4EC9B0", "#4EC9B0"), // entity.name.scope-resolution.parameter.cpp
+            ("::", "#CCCCCC", "#C9D1D9"), // punctuation.separator.scope-resolution.parameter.cpp
+            ("string", "#4EC9B0", "#4EC9B0"), // entity.name.type.parameter.cpp
+            ("&", "#569CD6", "#569CD6"), // storage.modifier.reference.cpp
+            ("s", "#9CDCFE", "#FFA657"), // variable.parameter.cpp
+            (")", "#CCCCCC", "#C9D1D9"), // punctuation.section.parameters.end.bracket.round.cpp
+            ("const", "#569CD6", "#569CD6"), // storage.modifier.specifier.functional.post-parameters.const.cpp
+            ("{", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.begin.bracket.curly.function.definition.cpp
+            ("auto", "#569CD6", "#FF7B72"), // storage.type.built-in.primitive.cpp
+            ("x", "#9CDCFE", "#C9D1D9"), // variable.other.unknown.x.cpp
+            ("=", "#D4D4D4", "#D4D4D4"), // keyword.operator.assignment.cpp
+            ("new", "#C586C0", "#C586C0"), // keyword.operator.new.cpp
+            ("T", "#DCDCAA", "#D2A8FF"), // entity.name.function.call.cpp
+            ("(", "#CCCCCC", "#C9D1D9"), // punctuation.section.arguments.begin.bracket.round.function.call.upper-case.cpp
+            (")", "#CCCCCC", "#C9D1D9"), // punctuation.section.arguments.begin.bracket.round.function.call.upper-case.cpp
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.cpp
+            ("return", "#C586C0", "#C586C0"), // keyword.control.return.cpp
+            ("nullptr", "#569CD6", "#569CD6"), // constant.language.nullptr.cpp
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.cpp
+            ("}", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.end.bracket.curly.function.definition.cpp
+            ("}", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.end.bracket.curly.class.cpp
+            (";", "#CCCCCC", "#C9D1D9"), // punctuation.terminator.statement.cpp
+            ("}", "#CCCCCC", "#C9D1D9"), // punctuation.section.block.end.bracket.curly.namespace.cpp
+            ("int", "#569CD6", "#FF7B72"), // storage.type.built-in.primitive.cpp
+            ("main", "#DCDCAA", "#D2A8FF"), // entity.name.function.definition.cpp
+            ("(", "#CCCCCC", "#BBBEBF"), // punctuation.section.parameters.begin.bracket.round.cpp
+            (")", "#CCCCCC", "#BBBEBF"), // punctuation.section.parameters.end.bracket.round.cpp
+            ("{", "#CCCCCC", "#BBBEBF"), // punctuation.section.block.begin.bracket.curly.function.definition.cpp
+            ("std", "#4EC9B0", "#4EC9B0"), // entity.name.scope-resolution.cpp
+            ("::", "#CCCCCC", "#BBBEBF"), // punctuation.separator.scope-resolution.cpp
+            ("vector", "#9CDCFE", "#C9D1D9"), // variable.other.unknown.vector.cpp
+            ("<", "#D4D4D4", "#D4D4D4"), // keyword.operator.comparison.cpp
+            ("int", "#569CD6", "#FF7B72"), // storage.type.built-in.primitive.cpp
+            (">", "#D4D4D4", "#D4D4D4"), // keyword.operator.comparison.cpp
+            ("v", "#9CDCFE", "#C9D1D9"), // variable.other.unknown.v.cpp
+            (";", "#CCCCCC", "#BBBEBF"), // punctuation.terminator.statement.cpp
+            ("this", "#569CD6", "#79C0FF"), // variable.language.this.cpp
+            ("->", "#CCCCCC", "#BBBEBF"), // punctuation.separator.pointer-access.cpp
+            ("x", "#9CDCFE", "#C9D1D9"), // variable.other.property.cpp
+            (";", "#CCCCCC", "#BBBEBF"), // punctuation.terminator.statement.cpp
+            ("}", "#CCCCCC", "#BBBEBF"), // punctuation.section.block.end.bracket.curly.function.definition.cpp
+        ],
+        &[
+            ("{", 0, "#CCCCCC", "#BBBEBF", META),
+            (":", 0, "#CCCCCC", "#BBBEBF", META),
+            ("{", 1, "#CCCCCC", "#BBBEBF", META),
+            ("<", 1, "#CCCCCC", "#BBBEBF", META),
+            (">", 1, "#CCCCCC", "#BBBEBF", META),
+            ("(", 0, "#CCCCCC", "#BBBEBF", META),
+            ("::", 0, "#CCCCCC", "#BBBEBF", META),
+            (")", 0, "#CCCCCC", "#BBBEBF", META),
+            ("{", 2, "#CCCCCC", "#BBBEBF", META),
+            ("(", 1, "#CCCCCC", "#BBBEBF", META),
+            (")", 1, "#CCCCCC", "#BBBEBF", META),
+            (";", 0, "#CCCCCC", "#BBBEBF", META),
+            (";", 1, "#CCCCCC", "#BBBEBF", META),
+            ("}", 0, "#CCCCCC", "#BBBEBF", META),
+            ("}", 1, "#CCCCCC", "#BBBEBF", META),
+            (";", 2, "#CCCCCC", "#BBBEBF", META),
+            ("}", 2, "#CCCCCC", "#BBBEBF", META),
+            ("vector", 1, "#4EC9B0", "#4EC9B0", MISPARSE),
+        ],
+    );
+}
+
+#[test]
+fn c_and_cpp_resolve_and_report_their_abi() {
+    let reg = LanguageRegistry::builtin();
+    let id = |p: &str| reg.for_path(Path::new(p)).map(|l| l.config.id);
+    // Extensions match ignoring case, as in VS Code.
+    for p in ["a.c", "a.i", "a.C"] {
+        assert_eq!(id(p), Some("c"), "{p}");
+    }
+    for p in [
+        "a.h",
+        "a.hpp",
+        "a.cc",
+        "a.cxx",
+        "a.inl",
+        "a.mpp",
+        "cfg.h.in",
+        "cfg.hpp.in",
+        "A.HPP",
+        "x.c++",
+    ] {
+        assert_eq!(id(p), Some("cpp"), "{p}");
+    }
+    let abi = |id: &str| reg.by_id(id).unwrap().ts_language().abi_version();
+    assert_eq!(abi("c"), 15);
+    assert_eq!(abi("cpp"), 14);
 }
