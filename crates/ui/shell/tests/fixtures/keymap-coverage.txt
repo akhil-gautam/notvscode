@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 424 implemented, 580 deferred
-# when keys: 146 implemented, 290 deferred
+# commands: 429 implemented, 575 deferred
+# when keys: 147 implemented, 289 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -69,6 +69,7 @@ implemented deleteWordRight
 implemented editor.action.addCommentLine
 implemented editor.action.addSelectionToNextFindMatch
 implemented editor.action.blockComment
+implemented editor.action.cancelSelectionAnchor
 implemented editor.action.changeAll
 implemented editor.action.clipboardCopyAction
 implemented editor.action.clipboardCutAction
@@ -85,6 +86,7 @@ implemented editor.action.goToImplementation
 implemented editor.action.goToReferences
 implemented editor.action.indentLines
 implemented editor.action.insertCursorAbove
+implemented editor.action.insertCursorAtEndOfEachLineSelected
 implemented editor.action.insertCursorBelow
 implemented editor.action.insertLineAfter
 implemented editor.action.insertLineBefore
@@ -96,6 +98,7 @@ implemented editor.action.marker.prev
 implemented editor.action.marker.prevInFiles
 implemented editor.action.moveLinesDownAction
 implemented editor.action.moveLinesUpAction
+implemented editor.action.moveSelectionToNextFindMatch
 implemented editor.action.nextMatchFindAction
 implemented editor.action.nextSelectionMatchFindAction
 implemented editor.action.outdentLines
@@ -114,9 +117,11 @@ implemented editor.action.revealDefinition
 implemented editor.action.selectAll
 implemented editor.action.selectAllMatches
 implemented editor.action.selectEditor
+implemented editor.action.selectFromAnchorToCursor
 implemented editor.action.selectHighlights
 implemented editor.action.selectNextStickyScrollLine
 implemented editor.action.selectPreviousStickyScrollLine
+implemented editor.action.setSelectionAnchor
 implemented editor.action.showHover
 implemented editor.action.smartSelect.expand
 implemented editor.action.smartSelect.shrink
@@ -500,7 +505,6 @@ deferred editor.action.accessibleViewPrevious
 deferred editor.action.accessibleViewPreviousCodeBlock
 deferred editor.action.announceCursorPosition
 deferred editor.action.autoFix
-deferred editor.action.cancelSelectionAnchor
 deferred editor.action.defineKeybinding
 deferred editor.action.dirtydiff.next
 deferred editor.action.dirtydiff.previous
@@ -520,9 +524,7 @@ deferred editor.action.inlineSuggest.jump
 deferred editor.action.inlineSuggest.showNext
 deferred editor.action.inlineSuggest.showPrevious
 deferred editor.action.insertColorWithStandaloneColorPicker
-deferred editor.action.insertCursorAtEndOfEachLineSelected
 deferred editor.action.linkedEditing
-deferred editor.action.moveSelectionToNextFindMatch
 deferred editor.action.nextCommentThreadAction
 deferred editor.action.nextCommentedRangeAction
 deferred editor.action.nextCommentingRange
@@ -538,8 +540,6 @@ deferred editor.action.scrollDownHover
 deferred editor.action.scrollLeftHover
 deferred editor.action.scrollRightHover
 deferred editor.action.scrollUpHover
-deferred editor.action.selectFromAnchorToCursor
-deferred editor.action.setSelectionAnchor
 deferred editor.action.showContextMenu
 deferred editor.action.submitComment
 deferred editor.action.toggleOvertypeInsertMode
@@ -1111,6 +1111,7 @@ when-implemented scmInputIsInLastPosition
 when-implemented scmRepository
 when-implemented searchViewletFocus
 when-implemented searchViewletVisible
+when-implemented selectionAnchorSet
 when-implemented settingFirstRowFocus
 when-implemented settingRowFocus
 when-implemented settingsTocRowFocus
@@ -1390,7 +1391,6 @@ when-deferred scopedVoiceChatGettingReady
 when-deferred scopedVoiceChatInProgress
 when-deferred searchInputBoxFocus
 when-deferred searchState
-when-deferred selectionAnchorSet
 when-deferred sideBySideEditorActive
 when-deferred simpleSuggestWidgetExplicitlyInvoked
 when-deferred simpleSuggestWidgetFirstSuggestionFocused

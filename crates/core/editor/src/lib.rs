@@ -29,6 +29,7 @@ mod mouse;
 mod movement;
 mod multi;
 mod multi_edit;
+mod multi_extras;
 pub mod save_actions;
 mod search;
 pub mod semantic;

@@ -15,7 +15,7 @@ pub fn select_all(ed: &mut Editor, _: &Args) -> R {
 }
 
 /// The word at `offset` (VS Code `getConfiguredWordAtPosition`).
-fn word_at(ed: &Editor, offset: usize) -> Option<Range<usize>> {
+pub(crate) fn word_at(ed: &Editor, offset: usize) -> Option<Range<usize>> {
     let row = ed.row_of(offset);
     let start = ed.line_start(row);
     let seps = &ed.options.word_separators;
@@ -25,7 +25,7 @@ fn word_at(ed: &Editor, offset: usize) -> Option<Range<usize>> {
 /// VS Code `MultiCursorSession.create`: a single empty selection searches its word whole-word
 /// and case-sensitively, and that word is the first match; otherwise the primary selection's
 /// text is searched with the find widget's options (off: we have no find widget yet).
-fn begin_session(ed: &mut Editor) -> bool {
+pub(crate) fn begin_session(ed: &mut Editor) -> bool {
     if ed.find_session.is_some() {
         return true;
     }
@@ -51,7 +51,7 @@ fn begin_session(ed: &mut Editor) -> bool {
 
 /// VS Code searches after its last selection, the one added last. Our selections are kept
 /// in document order, so outside a session that is the last one that is not the primary.
-fn last_selection(selections: &Selections) -> Range<usize> {
+pub(crate) fn last_selection(selections: &Selections) -> Range<usize> {
     let primary = selections.primary_index();
     selections
         .ranges()
@@ -64,14 +64,14 @@ fn last_selection(selections: &Selections) -> Range<usize> {
 }
 
 /// VS Code `isValidMatch` with the word separators: no word char right outside the match.
-fn is_whole_word(ed: &Editor, m: &Range<usize>) -> bool {
+pub(crate) fn is_whole_word(ed: &Editor, m: &Range<usize>) -> bool {
     let seps = &ed.options.word_separators;
     let edge =
         |c: Option<char>| c.is_none_or(|c| words::classify(c, seps) != words::CharClass::Regular);
     edge(ed.char_before(m.start)) && edge(ed.char_after(m.end))
 }
 
-fn find(ed: &Editor, range: Range<usize>, limit: usize) -> Vec<Range<usize>> {
+pub(crate) fn find(ed: &Editor, range: Range<usize>, limit: usize) -> Vec<Range<usize>> {
     let Some(session) = &ed.find_session else {
         return Vec::new();
     };
@@ -134,7 +134,7 @@ pub fn add_selection_to_next_find_match(ed: &mut Editor, _: &Args) -> R {
 
 /// VS Code `ZHo`: the first selection's text equals every other selection's (case-insensitive,
 /// as the find widget's default), and no other selection is empty.
-fn same_text(ed: &Editor) -> bool {
+pub(crate) fn same_text(ed: &Editor) -> bool {
     let text = |r: &SelRange| ed.rope().slice(r.range()).to_lowercase();
     let ranges = ed.selections.ranges();
     let primary = ed.selections.primary();

@@ -276,6 +276,8 @@ pub struct Editor {
     pub(crate) external_selection_ranges: Option<(u64, Vec<Vec<Range<usize>>>)>,
     /// Column selection state (kept while version and selections still match).
     pub(crate) column_select: Option<crate::column_select::ColumnSelectState>,
+    /// Selection anchor byte offset (7A-2 Task 18), mapped through edits via `Assoc::After` (T18-07).
+    pub(crate) selection_anchor: Option<usize>,
 }
 
 impl Editor {
@@ -393,6 +395,7 @@ impl Editor {
             smart_select: None,
             external_selection_ranges: None,
             column_select: None,
+            selection_anchor: None,
         }
     }
 
@@ -1040,6 +1043,7 @@ impl Editor {
         self.map_diagnostics(changes);
         self.map_semantic_tokens(changes);
         self.map_zones(changes);
+        self.map_anchor(changes);
         self.map_injections(changes, text_after);
         self.map_snippet(changes);
         self.fold_after_change(changes, text_after);
