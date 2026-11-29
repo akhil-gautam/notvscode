@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#
+# notvscode's command-line launcher (`notvscode.app/Contents/Resources/bin/notvscode`), as
+# VS Code's `Contents/Resources/app/bin/code` finds its app (plan 7E Task 7).
+#
+# VS Code runs cli.js in the foreground, which starts the app detached (`open -n -g -a`) unless
+# it has to wait. The app binary is its own CLI here (it hands a launch to a running instance
+# and exits), so this script decides the same thing:
+# - `-w/--wait`, `--verbose`, `-v/--version`, `-h/--help` run the binary in the foreground
+#   (it prints, or waits until the files close);
+# - anything else starts it detached and returns at once. `nohup`: the app must outlive the
+#   shell's process group. `open` is not used: with the app running it drops the arguments.
+#
+# NOTVSCODE_LAUNCHER_DRY_RUN=1 prints `exec <BIN> <args>` or `spawn <BIN> <args>` instead.
+
+function app_realpath() {
+	SOURCE=$1
+	while [ -h "$SOURCE" ]; do
+		DIR=$(dirname "$SOURCE")
+		SOURCE=$(readlink "$SOURCE")
+		[[ $SOURCE != /* ]] && SOURCE=$DIR/$SOURCE
+	done
+	SOURCE_DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
+	echo "${SOURCE_DIR%%${SOURCE_DIR#*.app}}"
+}
+
+APP_PATH="$(app_realpath "${BASH_SOURCE[0]}")"
+if [ -z "$APP_PATH" ]; then
+	# VS Code echoes this to stdout; stderr here (a declared deviation, pre-audit T7-02).
+	echo "Unable to determine app path from symlink : ${BASH_SOURCE[0]}" >&2
+	exit 1
+fi
+BIN="$APP_PATH/Contents/MacOS/notvscode"
+
+# A lone `-` with piped stdin (cli.js, pre-audit T3-11/T7-05): stdin goes into
+# `$TMPDIR/code-stdin-XXX`, which opens like any file. Done here because a detached app has
+# no stdin.
+ARGS=()
+STDIN_FILE=
+for arg in "$@"; do
+	if [ "$arg" = "-" ] && [ -z "$STDIN_FILE" ]; then
+		if [ ! -t 0 ]; then
+			STDIN_FILE=$(mktemp "${TMPDIR:-/tmp}/code-stdin-XXX") || exit 1
+			cat > "$STDIN_FILE"
+			echo "Reading from stdin via: $STDIN_FILE"
+			ARGS+=("$STDIN_FILE")
+		fi
+		continue
+	fi
+	ARGS+=("$arg")
+done
+
+FOREGROUND=
+for arg in "${ARGS[@]}"; do
+	case "$arg" in
+		--) break ;;
+		--wait|--verbose|--version|--help) FOREGROUND=1 ;;
+		--*) ;;
+		# A short-option cluster (`-nw`) waits or prints like its letters.
+		-*[wvh]*) FOREGROUND=1 ;;
+	esac
+done
+
+if [ -n "$NOTVSCODE_LAUNCHER_DRY_RUN" ]; then
+	if [ -n "$FOREGROUND" ]; then printf 'exec'; else printf 'spawn'; fi
+	printf ' %q' "$BIN" "${ARGS[@]}"
+	printf '\n'
+	exit 0
+fi
+
+if [ -n "$FOREGROUND" ]; then
+	exec "$BIN" "${ARGS[@]}"
+fi
+nohup "$BIN" "${ARGS[@]}" >/dev/null 2>&1 &
+disown
+exit 0
