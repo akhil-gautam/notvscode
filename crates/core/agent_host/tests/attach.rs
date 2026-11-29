@@ -158,7 +158,6 @@ fn a_symlink_out_of_the_workspace_is_outside() {
                 path: r.w.join("link"),
                 start_line: 1,
                 end_line: 1,
-                text: "secret".into(),
             },
         ],
         EMBED,
@@ -329,21 +328,22 @@ fn folder_is_a_link_with_trailing_slash() {
 fn selection_embeds_or_fences() {
     let r = root();
     let a = r.w.join("a.rs");
-    fs::write(&a, "x\n".repeat(30)).unwrap();
+    let mut lines: Vec<&str> = vec!["x"; 30];
+    lines[11] = "let x = 1;";
+    fs::write(&a, format!("{}\n", lines.join("\n"))).unwrap();
     let sel = Attachment::Selection {
         path: a.clone(),
         start_line: 12,
-        end_line: 20,
-        text: "let x = 1;".into(),
+        end_line: 12,
     };
     let p = run(std::slice::from_ref(&sel), EMBED, &r, &Counting::default());
     let (text_, uri, _) = resource_text(&p.blocks[0]);
     assert_eq!(text_, "let x = 1;");
-    assert!(uri.ends_with("#L12-20"), "{uri}");
+    assert!(uri.ends_with("#L12-12"), "{uri}");
 
     let p = run(&[sel], Caps::default(), &r, &Counting::default());
     let t = text(&p.blocks[0]);
-    assert!(t.starts_with(&format!("`{}:12-20`", a.display())), "{t}");
+    assert!(t.starts_with(&format!("`{}:12-12`", a.display())), "{t}");
     assert!(t.contains("```\nlet x = 1;\n```"), "{t}");
 }
 
@@ -351,13 +351,12 @@ fn selection_embeds_or_fences() {
 fn a_selection_with_a_fence_gets_a_longer_fence() {
     let r = root();
     let a = r.w.join("a.md");
-    fs::write(&a, "").unwrap();
+    fs::write(&a, "```\ncode\n```\n").unwrap();
     let p = run(
         &[Attachment::Selection {
             path: a,
             start_line: 1,
             end_line: 3,
-            text: "```\ncode\n```".into(),
         }],
         Caps::default(),
         &r,
@@ -479,4 +478,84 @@ fn approximate_size_counts_the_payload() {
     let p = run(&[image("a.png", 3 << 20)], ALL, &r, &Counting::default());
     // Base64 is 4/3 of the bytes.
     assert_eq!(approximate_size(&p.blocks), 4 << 20);
+}
+
+#[test]
+fn large_selection_is_linked_and_not_fenced_in_full() {
+    let r = root();
+    let a = r.w.join("huge.log");
+    let line = "0123456789abcdef\n";
+    let content = line.repeat(30_000); // ~510 KB > MAX_FILE_BYTES
+    fs::write(&a, &content).unwrap();
+    let sel = Attachment::Selection {
+        path: a.clone(),
+        start_line: 1,
+        end_line: 30_000,
+    };
+    let p = prepare(
+        &[sel],
+        EMBED,
+        "Claude Code",
+        std::slice::from_ref(&r.w),
+        &Disk,
+    );
+    assert_eq!(p.blocks.len(), 1);
+    let (_, uri, _) = link(&p.blocks[0]);
+    assert!(uri.ends_with("#L1-30000"), "{uri}");
+    assert!(
+        !p.notices.is_empty(),
+        "expected a notice for oversized selection"
+    );
+}
+
+#[test]
+fn problems_are_capped_in_prepare() {
+    let r = root();
+    let lines: Vec<String> = (0..500)
+        .map(|i| format!("src/f{i}.rs {i}:1 error: something went wrong"))
+        .collect();
+    let p = run(
+        &[Attachment::Problems { path: None, lines }],
+        EMBED,
+        &r,
+        &Counting::default(),
+    );
+    let body = text(&p.blocks[0]);
+    let count = body.lines().count();
+    assert!(
+        count <= 202,
+        "problems were not capped in prepare: {count} lines"
+    );
+}
+
+#[test]
+fn selections_share_the_total_embed_budget() {
+    let r = root();
+    let line = "a".repeat(99) + "\n"; // 100 bytes per line
+    let chunk = line.repeat(2_500); // 250 KB per file
+    let sels: Vec<Attachment> = (0..5)
+        .map(|i| {
+            let p = r.w.join(format!("s{i}.txt"));
+            fs::write(&p, &chunk).unwrap();
+            Attachment::Selection {
+                path: p,
+                start_line: 1,
+                end_line: 2_500,
+            }
+        })
+        .collect();
+    let p = prepare(
+        &sels,
+        EMBED,
+        "Claude Code",
+        std::slice::from_ref(&r.w),
+        &Disk,
+    );
+    assert_eq!(p.blocks.len(), 5);
+    for b in &p.blocks[..4] {
+        resource_text(b);
+    }
+    let (_, uri, _) = link(&p.blocks[4]);
+    assert!(uri.ends_with("s4.txt#L1-2500"), "{uri}");
+    assert_eq!(p.notices.len(), 1);
 }

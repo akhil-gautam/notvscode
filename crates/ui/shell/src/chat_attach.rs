@@ -41,7 +41,6 @@ pub(crate) fn selection_of(wb: &Workbench, cursor_line: bool, cx: &App) -> Optio
         path,
         start_line: first as u32 + 1,
         end_line: last as u32 + 1,
-        text: rope.slice(start..end).into_owned(),
     })
 }
 
@@ -68,11 +67,12 @@ pub(crate) fn problems_of(wb: &Workbench, path: Option<&Path>) -> Vec<String> {
             m.message
         )
     };
-    match path {
+    let raw: Vec<String> = match path {
         Some(p) => store
             .markers(p)
             .into_iter()
             .filter(|m| m.severity != Severity::Hint)
+            .take(nv_chat::attachment::MAX_PROBLEMS)
             .map(line)
             .collect(),
         None => store
@@ -91,8 +91,10 @@ pub(crate) fn problems_of(wb: &Workbench, path: Option<&Path>) -> Vec<String> {
                     .map(move |m| format!("{name} {}", line(m)))
                     .collect::<Vec<_>>()
             })
+            .take(nv_chat::attachment::MAX_PROBLEMS)
             .collect(),
-    }
+    };
+    nv_chat::attachment::cap_problems(raw)
 }
 
 /// The workspace's files for `query`, best first: Quick Open's index and scorer, recently

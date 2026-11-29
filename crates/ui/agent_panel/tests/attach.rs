@@ -285,7 +285,6 @@ fn selection_item_attaches_the_active_selection(cx: &mut TestAppContext) {
         path: t.path("src/main.rs"),
         start_line: 2,
         end_line: 3,
-        text: "b\nc".into(),
     };
     *t.docs.selection.borrow_mut() = Some(sel.clone());
     t.h.type_text("#sel");

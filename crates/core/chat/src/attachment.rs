@@ -17,6 +17,10 @@ pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// All of a message's images together (ours). Base64 makes them 4/3 larger: 20 MiB of images
 /// is about 27 MiB of prompt, well under `nv_jsonrpc`'s 64 MiB line limit.
 pub const MAX_TOTAL_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// At most this many problem lines attached per `#problems` pill (ours; VS Code caps problems).
+pub const MAX_PROBLEMS: usize = 200;
+/// At most this many bytes of problem text per `#problems` pill (ours).
+pub const MAX_PROBLEM_BYTES: usize = 64 * 1024;
 
 /// nls `chatPasteProviders` `pastedImageName` (1.143.0 16951; 1.141.0 15645).
 pub const PASTED_IMAGE: &str = "Pasted Image";
@@ -29,12 +33,12 @@ pub enum Attachment {
     Folder {
         path: PathBuf,
     },
-    /// Lines `start_line..=end_line` (1-based) of `path`, and their text.
+    /// Lines `start_line..=end_line` (1-based) of `path`. Text is read bounded at send time,
+    /// matching VS Code's `attachmentModel.addFile(uri, range)` (no UI-thread copy).
     Selection {
         path: PathBuf,
         start_line: u32,
         end_line: u32,
-        text: String,
     },
     /// Problem lines (`12:5 error: message`) of `path`; `None`: every file's.
     Problems {
@@ -46,6 +50,21 @@ pub enum Attachment {
         mime: String,
         data: Vec<u8>,
     },
+}
+
+/// Cap problem lines to [`MAX_PROBLEMS`] and [`MAX_PROBLEM_BYTES`].
+pub fn cap_problems(lines: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for line in lines.into_iter().take(MAX_PROBLEMS) {
+        let add = line.len() + 1;
+        if bytes + add > MAX_PROBLEM_BYTES {
+            break;
+        }
+        bytes += add;
+        out.push(line);
+    }
+    out
 }
 
 fn file_name(path: &Path) -> String {
@@ -176,6 +195,13 @@ pub struct AttachmentSet {
 
 impl AttachmentSet {
     pub fn add(&mut self, a: Attachment) -> AddResult {
+        let a = match a {
+            Attachment::Problems { path, lines } => Attachment::Problems {
+                path,
+                lines: cap_problems(lines),
+            },
+            other => other,
+        };
         let key = a.key();
         if self.items.iter().any(|x| x.key() == key) {
             return AddResult::Duplicate;

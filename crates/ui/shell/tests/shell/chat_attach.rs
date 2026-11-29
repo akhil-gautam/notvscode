@@ -99,7 +99,6 @@ fn attach_selection_command_attaches_the_selection_range(cx: &mut TestAppContext
             path: a,
             start_line: 2,
             end_line: 3,
-            text: "b\nc\n".into(),
         }]
     );
 }
@@ -117,7 +116,6 @@ fn attach_selection_with_an_empty_selection_takes_the_cursor_line(cx: &mut TestA
             path: a,
             start_line: 2,
             end_line: 2,
-            text: "bee".into(),
         }]
     );
 }
@@ -142,7 +140,6 @@ fn the_selection_item_takes_only_a_real_selection(cx: &mut TestAppContext) {
             path: a,
             start_line: 1,
             end_line: 1,
-            text: "a\n".into(),
         })
     );
 }

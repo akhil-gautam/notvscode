@@ -12,7 +12,6 @@ fn selection(p: &str, start: u32, end: u32) -> Attachment {
         path: p.into(),
         start_line: start,
         end_line: end,
-        text: "x".into(),
     }
 }
 
@@ -156,4 +155,24 @@ fn has_files_counts_files_and_ranges_only() {
     let mut files = AttachmentSet::default();
     files.add(file("/w/a.rs"));
     assert!(files.has_files());
+}
+
+#[test]
+fn problems_are_capped_when_attached() {
+    let mut set = AttachmentSet::default();
+    let lines: Vec<String> = (0..500)
+        .map(|i| format!("src/f{i}.rs {i}:1 error: something went wrong"))
+        .collect();
+    assert_eq!(
+        set.add(Attachment::Problems { path: None, lines }),
+        AddResult::Added
+    );
+    let Attachment::Problems { lines, .. } = &set.items()[0] else {
+        panic!("not problems");
+    };
+    assert!(
+        lines.len() <= 200,
+        "problems were not capped: {} lines",
+        lines.len()
+    );
 }

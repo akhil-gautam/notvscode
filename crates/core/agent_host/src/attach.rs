@@ -12,7 +12,9 @@ use nv_acp::{
     },
     text_block,
 };
-use nv_chat::attachment::{Attachment, MAX_IMAGE_BYTES, MAX_TOTAL_IMAGE_BYTES};
+use nv_chat::attachment::{
+    Attachment, MAX_IMAGE_BYTES, MAX_PROBLEM_BYTES, MAX_PROBLEMS, MAX_TOTAL_IMAGE_BYTES,
+};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -58,6 +60,65 @@ pub trait Files {
     fn len(&self, path: &Path) -> io::Result<u64>;
     /// The file's bytes; called only for a file [`Files::len`] put within the limits.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    /// Read 1-based inclusive line range `start_line..=end_line`, bounded to `max_bytes`.
+    /// Returns `Ok(Some(text))` if it fits and is UTF-8 text, `Ok(None)` if it exceeds
+    /// `max_bytes` or is binary / non-UTF-8.
+    fn read_lines(
+        &self,
+        path: &Path,
+        start_line: u32,
+        end_line: u32,
+        max_bytes: usize,
+    ) -> io::Result<Option<String>> {
+        let bytes = self.read(path)?;
+        read_lines_bounded(io::Cursor::new(bytes), start_line, end_line, max_bytes)
+    }
+}
+
+/// Stream 1-based inclusive lines `start_line..=end_line` from `reader`, stopping as soon as
+/// `end_line` ends or the collected slice would exceed `max_bytes`. Never allocates past
+/// `max_bytes` even on a multi-hundred-MB single-line file.
+fn read_lines_bounded<R: io::BufRead>(
+    mut reader: R,
+    start_line: u32,
+    end_line: u32,
+    max_bytes: usize,
+) -> io::Result<Option<String>> {
+    if start_line == 0 || end_line < start_line {
+        return Ok(Some(String::new()));
+    }
+    let mut out = Vec::new();
+    let mut line: u32 = 1;
+    while line <= end_line {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        let nl = buf.iter().position(|&b| b == b'\n');
+        let take = nl.map_or(buf.len(), |pos| pos + 1);
+        if line >= start_line {
+            let chunk = &buf[..take];
+            // Allow one extra trailing newline (stripped below) before rejecting on max_bytes.
+            if out.len() + chunk.len() > max_bytes.saturating_add(2) {
+                return Ok(None);
+            }
+            out.extend_from_slice(chunk);
+        }
+        if nl.is_some() {
+            line += 1;
+        }
+        reader.consume(take);
+    }
+    if out.last() == Some(&b'\n') {
+        out.pop();
+        if out.last() == Some(&b'\r') {
+            out.pop();
+        }
+    }
+    if out.len() > max_bytes || out.iter().take(8192).any(|&b| b == 0) {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(out).ok())
 }
 
 /// The real disk.
@@ -75,6 +136,16 @@ impl Files for Disk {
             .take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)?;
         Ok(bytes)
+    }
+    fn read_lines(
+        &self,
+        path: &Path,
+        start_line: u32,
+        end_line: u32,
+        max_bytes: usize,
+    ) -> io::Result<Option<String>> {
+        let file = std::fs::File::open(path)?;
+        read_lines_bounded(io::BufReader::new(file), start_line, end_line, max_bytes)
     }
 }
 
@@ -227,7 +298,6 @@ pub fn prepare(
                 path,
                 start_line,
                 end_line,
-                text,
             } => {
                 let real = match inside(path, roots) {
                     Ok(real) => real,
@@ -236,11 +306,41 @@ pub fn prepare(
                         continue;
                     }
                 };
-                if caps.embedded_context && embedded + text.len() as u64 <= MAX_TOTAL_BYTES {
-                    embedded += text.len() as u64;
-                    let uri = format!("{}#L{start_line}-{end_line}", file_uri(&real));
+                let name = name_of(&real);
+                let uri = format!("{}#L{start_line}-{end_line}", file_uri(&real));
+                let link = || {
+                    ContentBlock::ResourceLink(ResourceLink::new(
+                        format!("{name}:{start_line}-{end_line}"),
+                        uri.clone(),
+                    ))
+                };
+                let remaining = MAX_TOTAL_BYTES.saturating_sub(embedded);
+                let limit = MAX_FILE_BYTES.min(remaining) as usize;
+                if limit == 0 {
+                    out.notices.push(format!(
+                        "{name}:{start_line}-{end_line} is large; the agent gets a link instead."
+                    ));
+                    out.blocks.push(link());
+                    continue;
+                }
+                let text = match files.read_lines(&real, *start_line, *end_line, limit) {
+                    Ok(Some(text)) => text,
+                    Ok(None) => {
+                        out.notices.push(format!(
+                            "{name}:{start_line}-{end_line} is large; the agent gets a link instead."
+                        ));
+                        out.blocks.push(link());
+                        continue;
+                    }
+                    Err(e) => {
+                        out.notices.push(format!("Could not read {name}: {e}"));
+                        continue;
+                    }
+                };
+                embedded += text.len() as u64;
+                if caps.embedded_context {
                     out.blocks
-                        .push(text_resource(text.clone(), uri, Some(mime_of(&real))));
+                        .push(text_resource(text, uri, Some(mime_of(&real))));
                 } else {
                     let fence = if text.contains("```") { "````" } else { "```" };
                     out.blocks.push(text_block(format!(
@@ -254,11 +354,25 @@ pub fn prepare(
                     Some(p) => format!("Problems in {}:", p.display()),
                     None => "Problems:".to_string(),
                 };
+                let remaining = MAX_TOTAL_BYTES.saturating_sub(embedded) as usize;
+                let cap_bytes = MAX_PROBLEM_BYTES.min(remaining);
                 let mut text = head;
-                for l in lines {
+                let mut included = 0usize;
+                for l in lines.iter().take(MAX_PROBLEMS) {
+                    if text.len() + 1 + l.len() > cap_bytes {
+                        break;
+                    }
                     text.push('\n');
                     text.push_str(l);
+                    included += 1;
                 }
+                let omitted = lines.len().saturating_sub(included);
+                if omitted > 0 {
+                    out.notices.push(format!(
+                        "{omitted} more problems were omitted due to limit."
+                    ));
+                }
+                embedded += text.len() as u64;
                 out.blocks.push(text_block(text));
             }
             Attachment::Image { name, mime, data } => {
