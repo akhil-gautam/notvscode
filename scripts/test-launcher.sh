@@ -7,11 +7,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAUNCHER="$ROOT/packaging/macos/bin/notvscode"
 TMP_BASE="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)}"
-TMP_BASE="${TMP_BASE%/}"
-if [ -z "$TMP_BASE" ] || [ "$TMP_BASE" = "/tmp" ] || [ "$TMP_BASE" = "/private/tmp" ]; then
-	echo "test-launcher.sh: TMPDIR must be set to a non-/tmp directory" >&2
-	exit 2
+while [ "${TMP_BASE#//}" != "$TMP_BASE" ]; do TMP_BASE="${TMP_BASE#/}"; done
+if [ -n "$TMP_BASE" ]; then
+	TMP_BASE="$(cd -P -- "$TMP_BASE" 2>/dev/null && pwd -P || true)"
 fi
+case "$TMP_BASE/" in
+	/|/tmp/*|/private/tmp/*)
+		echo "test-launcher.sh: TMPDIR must be set to an existing non-/tmp directory" >&2
+		exit 2
+		;;
+esac
 X="$(mktemp -d "$TMP_BASE/notvscode-launcher.XXXXXX")"
 trap 'rm -rf "$X"' EXIT
 # The physical path: `cd -P` in the launcher resolves /var to /private/var.
