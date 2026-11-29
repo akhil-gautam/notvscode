@@ -84,6 +84,9 @@ const TERMINAL_CALLS: &[&str] = &["CreateTerminalRequest::new(", "Step::Terminal
 /// The text files a test may hold a fake agent's script or a recording in.
 const TEST_TEXT: &[&str] = &["rs", "json", "jsonl", "sh"];
 
+/// Maximum total bytes scanned across `#[cfg(test)]` modules in a single `src` file.
+const MAX_CFG_TEST_SCAN_BYTES: usize = 1_000_000;
+
 /// What in `text` (the source at `rel`, a path under `crates/`) starts or may start a real
 /// agent. Comments are skipped. `is_test` is a file under `tests/`.
 fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
@@ -107,11 +110,22 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
         );
     }
     if !is_test {
-        // A `#[cfg(test)]` module in `src` is a test too.
+        // A `#[cfg(test)]` module in `src` is a test too: read the whole module (no 4000-byte
+        // cap), bounded in total per file.
         let b = code.as_bytes();
+        let mut remaining = MAX_CFG_TEST_SCAN_BYTES;
+        let mut scanned_until = 0usize;
         for (at, _) in code.match_indices("#[cfg(test)]") {
+            if at < scanned_until || remaining == 0 {
+                continue;
+            }
             if let Some(open) = code[at..].find('{') {
-                let end = closing(b, at + open + 1);
+                let mut end = closing_within(b, at + open + 1, remaining);
+                while !code.is_char_boundary(end) {
+                    end -= 1;
+                }
+                remaining = remaining.saturating_sub(end - at);
+                scanned_until = end;
                 out.extend(
                     agent_terminal_requests(&code[at..end])
                         .into_iter()
@@ -360,12 +374,19 @@ fn terminal_request_spans(code: &str) -> Vec<(usize, usize)> {
 /// The index just after the bracket that closes the one open at `from` (strings skipped), or
 /// `from` + 4000 at most.
 fn closing(b: &[u8], from: usize) -> usize {
-    let cap = (from + 4000).min(b.len());
+    closing_within(b, from, 4000)
+}
+
+/// Like [`closing`], bounded to `max_bytes` bytes after `from`.
+fn closing_within(b: &[u8], from: usize, max_bytes: usize) -> usize {
+    let cap = from.saturating_add(max_bytes).min(b.len());
     let mut depth = 0usize;
     let mut i = from;
     while i < cap {
         match b[i] {
             b'"' => i = string_end(b, i),
+            b'\'' if b.get(i + 2) == Some(&b'\'') => i += 2,
+            b'\'' if b.get(i + 1) == Some(&b'\\') && b.get(i + 3) == Some(&b'\'') => i += 3,
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 if depth == 0 {
@@ -754,6 +775,18 @@ fn a_terminal_request_in_a_src_test_module_a_variable_or_a_helper_is_caught() {
         t("let nested = \"x; claude\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": \"pwd\"}]))")
             .is_empty()
     );
+}
+
+/// Fix 2 (review m2): a `#[cfg(test)]` module in `src` longer than 4000 bytes is still
+/// scanned in full (no 4000-byte cap, bounded total).
+#[test]
+fn a_src_test_module_longer_than_4000_bytes_is_scanned_in_full() {
+    let padding = "    fn pad() { let _ = 1; }\n".repeat(200);
+    assert!(padding.len() > 4000);
+    let module = format!(
+        "#[cfg(test)]\nmod tests {{\n{padding}    fn late() {{\n        let s = json!([{{\"do\": \"terminal\", \"id\": \"t\", \"command\": \"claude\"}}]);\n    }}\n}}\n"
+    );
+    assert!(!plant("core/x/src/lib.rs", &module, false).is_empty());
 }
 
 #[test]
