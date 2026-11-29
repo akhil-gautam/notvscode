@@ -312,6 +312,7 @@ workbench.action.chat.openModelPicker
 workbench.action.chat.queueMessage
 workbench.action.chat.skipTool
 workbench.action.chat.submit
+workbench.action.chat.worktrees
 workbench.action.closeGroup
 workbench.action.closeQuickOpen
 workbench.action.configureEditor

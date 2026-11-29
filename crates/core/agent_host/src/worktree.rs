@@ -128,6 +128,13 @@ pub fn session_worktrees(repo_cwd: &Path, store: Option<&ThreadStore>) -> Vec<Se
         .collect()
 }
 
+/// The branch the main checkout of `repo_cwd`'s repository is on (what a merge back merges
+/// into); `None` when detached or not a repository.
+pub fn current_branch(repo_cwd: &Path) -> Option<String> {
+    let repo = Repo::discover(repo_cwd)?;
+    repo.worktree_branch(repo.root())
+}
+
 /// What [`delete_session_worktree`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeleteOutcome {

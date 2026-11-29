@@ -353,6 +353,19 @@ impl Documents for WorkbenchDocuments {
         }
     }
 
+    /// A chat's worktree opens in a new window (or the window that has it comes forward), as
+    /// VS Code opens a worktree: this window's folder, and so its chats, stay (pre-audit
+    /// T12-02).
+    fn open_folder(&self, path: &Path, window: &mut Window, cx: &mut App) {
+        let Some(wb) = self.0.upgrade() else {
+            return;
+        };
+        let anchor = Some(window.window_bounds());
+        wb.update(cx, |wb, cx| {
+            wb.open_folder_in_new_window(path.to_path_buf(), anchor, window, cx)
+        });
+    }
+
     fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App) {
         let Some(wb) = self.0.upgrade() else {
             return;
@@ -435,7 +448,7 @@ pub fn register_chat_commands(reg: &mut Registry<AppHandler>) {
         Rc::new(|_, _window, cx| open_chat(cx)),
     )
     .expect("unique");
-    let actions: [(&'static str, &'static str, PanelAction); 11] = [
+    let actions: [(&'static str, &'static str, PanelAction); 12] = [
         ("workbench.action.chat.submit", "Send", |p, _, cx| {
             p.submit(cx)
         }),
@@ -476,6 +489,12 @@ pub fn register_chat_commands(reg: &mut Registry<AppHandler>) {
             "workbench.action.chat.openModePicker",
             "Open Mode Picker",
             |p, _, cx| p.open_mode_picker(cx),
+        ),
+        // Ours: VS Code has no session worktrees page.
+        (
+            "workbench.action.chat.worktrees",
+            "Manage Worktrees",
+            |p, _, cx| p.show_worktrees(cx),
         ),
     ];
     for (id, title, action) in actions {

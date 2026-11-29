@@ -17,6 +17,7 @@ codicons! {
     ADD = "add", 0xEA60;
     AGENT = "agent", 0xEC67;
     ARROW_DOWN = "arrow-down", 0xEA9A;
+    ARROW_LEFT = "arrow-left", 0xEA9B;
     ARROW_SWAP = "arrow-swap", 0xEBCB;
     ARROW_UP = "arrow-up", 0xEAA1;
     ARROW_UP_COMPACT = "arrow-up-compact", 0xECEB;
@@ -42,7 +43,12 @@ codicons! {
     ERROR = "error", 0xEA87;
     EYE = "eye", 0xEA70;
     FILE = "file", 0xEA7B;
+    FILE_CODE = "file-code", 0xEAE9;
+    FILE_MEDIA = "file-media", 0xEAEA;
+    FOLDER = "folder", 0xEA83;
+    FOLDER_OPENED = "folder-opened", 0xEAF7;
     GIT_COMPARE = "git-compare", 0xEAFD;
+    GIT_MERGE = "git-merge", 0xEAFE;
     GLOBE = "globe", 0xEB01;
     GO_TO_FILE = "go-to-file", 0xEA94;
     HISTORY = "history", 0xEA82;

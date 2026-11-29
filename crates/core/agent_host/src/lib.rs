@@ -23,5 +23,6 @@ pub use session::{
 };
 pub use worktree::{
     DeleteOutcome, MergeBack, SessionWorktree, WorktreeError, branch_name, create_worktree,
-    delete_session_worktree, merge_back, remove_worktree, session_worktrees, worktree_available,
+    current_branch, delete_session_worktree, merge_back, remove_worktree, session_worktrees,
+    worktree_available,
 };

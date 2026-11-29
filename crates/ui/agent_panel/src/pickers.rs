@@ -26,6 +26,8 @@ pub enum PickerId {
 /// The isolation picker's options.
 const WORKSPACE: &str = "workspace";
 const WORKTREE: &str = "worktree";
+/// The isolation menu's last row: not an option, it opens the worktrees page (ours).
+pub const MANAGE_WORKTREES: &str = "manage-worktrees";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerOption {
@@ -108,6 +110,11 @@ impl AgentPanel {
                         id: WORKTREE.into(),
                         // Once made, the worktree's branch.
                         name: worktree.map_or_else(|| "Worktree".into(), |w| w.branch.clone()),
+                        enabled: true,
+                    },
+                    PickerOption {
+                        id: MANAGE_WORKTREES.into(),
+                        name: "Manage worktrees…".into(),
                         enabled: true,
                     },
                 ],
@@ -245,6 +252,7 @@ impl AgentPanel {
         }
         match picker {
             PickerId::Agent => self.set_agent(option, cx),
+            PickerId::Isolation if option == MANAGE_WORKTREES => self.show_worktrees(cx),
             PickerId::Isolation => self.isolate = option == WORKTREE,
             PickerId::Mode => self.pick_mode(option, window, cx),
             PickerId::Config(id) => {

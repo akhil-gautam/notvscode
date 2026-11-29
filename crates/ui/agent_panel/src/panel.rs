@@ -120,6 +120,8 @@ pub trait Documents {
     fn settled(&self, _paths: &[PathBuf], _cx: &mut App) {}
     /// Show `path` in an editor, at `line` (1-based) when given.
     fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App);
+    /// Open the folder `path` (a chat's worktree) in a window of its own.
+    fn open_folder(&self, _path: &Path, _window: &mut Window, _cx: &mut App) {}
 }
 
 /// No editors: everything goes to disk.
@@ -166,6 +168,8 @@ impl HostDelegate for Delegate<'_> {
 pub enum Page {
     Chat,
     History,
+    /// The chats' session worktrees ([`AgentPanel::show_worktrees`]).
+    Worktrees,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +254,7 @@ pub struct AgentPanel {
     /// Why the worktree could not be made, shown once the chat starts without it.
     worktree_warning: Option<PanelNotice>,
     pub(crate) page: Page,
+    pub(crate) worktree_page: crate::worktrees_ui::WorktreePage,
     pub(crate) scroll: ScrollHandle,
     /// Working sections the user folded or unfolded, by (entry, block).
     pub(crate) expanded: HashMap<(usize, usize), bool>,
@@ -344,6 +349,7 @@ impl AgentPanel {
             workspace: None,
             worktree_warning: None,
             page: Page::Chat,
+            worktree_page: Default::default(),
             scroll: ScrollHandle::new(),
             expanded: HashMap::new(),
             markdown_cache: RefCell::new(HashMap::new()),
@@ -562,6 +568,11 @@ impl AgentPanel {
 
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    /// The window is trusted (Workspace Trust): chats may start and git may run.
+    pub fn trusted(&self) -> bool {
+        self.trusted
     }
 
     pub(crate) fn docs(&self) -> Rc<dyn Documents> {

@@ -489,3 +489,44 @@ fn the_edit_menu_acts_on_the_chat_input(cx: &mut TestAppContext) {
     assert_eq!(h.text(cx), "file text\n");
     assert!(!h.edited(cx));
 }
+
+#[gpui::test]
+fn manage_worktrees_is_a_chat_command(_: &mut TestAppContext) {
+    let mut reg = nv_command::Registry::new();
+    nv_shell::chat::register_chat_commands(&mut reg);
+    let entry = reg
+        .get("workbench.action.chat.worktrees")
+        .expect("registered");
+    assert_eq!(entry.meta.title, "Manage Worktrees");
+    assert_eq!(entry.meta.category, Some("Chat"));
+}
+
+#[gpui::test]
+fn a_chat_worktree_opens_in_a_new_window(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let folder = h.dir.join("wt");
+    fs::create_dir_all(&folder).unwrap();
+    let before = cx.update(|cx| cx.windows().len());
+    let folder_before = h.window.update(cx, |wb, _, _| wb.folder.clone()).unwrap();
+    let wb = h
+        .window
+        .update(cx, |_, _, cx| cx.entity().downgrade())
+        .unwrap();
+    h.any
+        .update(cx, |_, window, cx| {
+            use nv_agent_panel::Documents;
+            nv_shell::chat::WorkbenchDocuments(wb).open_folder(&folder, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        before + 1,
+        "no new window"
+    );
+    assert_eq!(
+        h.window.update(cx, |wb, _, _| wb.folder.clone()).unwrap(),
+        folder_before,
+        "this window's folder changed (its chats would stop)"
+    );
+}

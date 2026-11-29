@@ -231,6 +231,7 @@ impl Render for AgentPanel {
                 Some(self.render_input_part(window, cx)),
             ),
             Page::History => (self.render_history(cx), None),
+            Page::Worktrees => (self.render_worktrees(cx), None),
         };
         div()
             .id("agent-panel")

@@ -159,6 +159,14 @@ impl AgentPanel {
             // Finished, kept for its review: the user deletes it with its pending edits.
             self.background.remove(ix);
         }
+        // Its worktree goes too, unless it has work (pre-audit T12-03).
+        let worktree = if self.thread().id == id {
+            Some(self.thread().clone())
+        } else {
+            store.load(id).ok()
+        }
+        .filter(|t| t.worktree.is_some())
+        .map(|t| t.cwd);
         if self.thread().id == id {
             // Stopped before its file goes, so nothing writes the log afterwards. The user is
             // in the list: they stay there.
@@ -170,6 +178,9 @@ impl AgentPanel {
         self.forget_finished(id);
         if let Err(e) = store.delete(id) {
             tracing::warn!("delete thread {id}: {e}");
+        }
+        if let Some(repo) = worktree {
+            self.delete_chat_worktree(id.to_string(), repo, cx);
         }
         if let Some(list) = &mut self.history {
             list.retain(|t| t.id != id);

@@ -6,7 +6,7 @@ use gpui::{
     WindowHandle, div, prelude::*, px,
 };
 use nv_agent_host::{AgentRef, AgentSession, Input};
-use nv_agent_panel::{AgentPanel, Agents, ChatColors, Launcher, NoEditors};
+use nv_agent_panel::{AgentPanel, Agents, ChatColors, Documents, Launcher, NoEditors};
 use nv_agents::{AgentSpec, Detected, Protocol};
 use nv_fake_agent::{Script, Step, Turn, in_process};
 use nv_jsonrpc::Peer;
@@ -219,6 +219,18 @@ pub fn setup_in(
     store: Option<ThreadStore>,
     cwd: impl FnOnce(&Path) -> PathBuf,
 ) -> Harness {
+    setup_docs(cx, script, agents, store, cwd, Rc::new(NoEditors))
+}
+
+/// [`setup_in`] with the editors `docs` (a fake that records what the panel asks of them).
+pub fn setup_docs(
+    cx: &mut TestAppContext,
+    script: Script,
+    agents: Option<Agents>,
+    store: Option<ThreadStore>,
+    cwd: impl FnOnce(&Path) -> PathBuf,
+    docs: Rc<dyn Documents>,
+) -> Harness {
     // The fake agent answers from its own threads.
     cx.executor().allow_parking();
     cx.update(|cx| nv_icons::register(cx).expect("codicons"));
@@ -229,7 +241,7 @@ pub fn setup_in(
     let l = launcher.clone();
     let window = cx.add_window(move |window, cx| {
         let panel = cx.new(|cx| {
-            let mut p = AgentPanel::new(colors(), cwd, store, l, Rc::new(NoEditors), cx);
+            let mut p = AgentPanel::new(colors(), cwd, store, l, docs, cx);
             p.watch_focus(window, cx);
             if let Some(agents) = agents {
                 p.set_agents(agents, cx);
