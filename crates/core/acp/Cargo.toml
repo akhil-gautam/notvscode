@@ -21,6 +21,7 @@ tracing.workspace = true
 nv_fake_agent.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

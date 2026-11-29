@@ -2,7 +2,8 @@
 //! refused and nothing is spawned. Every program named like an agent here is a marker script
 //! under the temp dir that records that it ran; no command names a real agent's path, and
 //! `PATH` holds only the markers and the system directories, so even an unfused run starts
-//! only the markers. The static guard in `nv_agents` allows this file by name.
+//! only the markers. The static guard in `nv_agents` allows this file's agent-naming
+//! literals one by one (`ALLOWED_IN_FUSE_TEST` in `agents/tests/guard.rs`).
 #![cfg(unix)]
 use nv_acp::{
     AcpClient, ClientEvent, Terminals, classify, decode,
@@ -13,7 +14,13 @@ use nv_acp::{
 };
 use nv_jsonrpc::Peer;
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use std::{
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 /// A temp dir with marker scripts `bin/claude`, `bin/codex` and `usr/local/bin/codex`; each
 /// writes `ran-<name>` next to `bin` when it runs.
@@ -41,7 +48,34 @@ impl Markers {
             .unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The control: not named like an agent, it stamps `settled` (see `settle`).
+        let control = root.join("control/settle");
+        std::fs::create_dir_all(control.parent().unwrap()).unwrap();
+        std::fs::write(
+            &control,
+            format!(
+                "#!/bin/sh\necho ok > '{}'\n",
+                root.join("settled").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o755)).unwrap();
         Markers { dir }
+    }
+    /// Start the control marker through `t` after the requests under test, and wait (20 s at
+    /// most, then panic) until it has stamped. A marker that a refused request had started
+    /// before it would have stamped by then too, so `ran` can be read without a fixed sleep.
+    fn settle(&self, t: &Terminals) {
+        let control = self.root().join("control/settle");
+        let req = CreateTerminalRequest::new("s", control.to_string_lossy().into_owned())
+            .args(vec!["now".into()]);
+        let id = t.create(&req, &self.root()).expect("the control runs");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.root().join("settled").exists() {
+            assert!(Instant::now() < deadline, "the control marker never ran");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.wait(&id).unwrap();
     }
     fn root(&self) -> PathBuf {
         self.dir.path().canonicalize().unwrap()
@@ -113,9 +147,51 @@ fn armed_an_agent_terminal_command_is_refused_and_nothing_runs() {
             "{err:?}"
         );
     }
-    // Give a spawned marker time to write its stamp: none was spawned.
-    std::thread::sleep(Duration::from_millis(300));
+    m.settle(&t);
     assert_eq!(m.ran(), Vec::<String>::new());
+}
+
+/// The refusal is logged at `warn` (review M2), with the command and the agent.
+#[test]
+fn armed_a_refusal_is_logged() {
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+    impl Write for Captured {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let m = Markers::new();
+    let t = m.terminals();
+    let log = Captured::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let refused = tracing::subscriber::with_default(subscriber, || {
+        t.create(
+            &CreateTerminalRequest::new("s", "claude --version"),
+            &m.root(),
+        )
+    });
+    assert!(refused.is_err());
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|l| l.contains("the test fuse refused"))
+        .unwrap_or_else(|| panic!("no refusal logged: {text:?}"));
+    assert!(
+        line.contains("WARN")
+            && line.contains("`claude --version`")
+            && line.contains("agent CLI `claude`"),
+        "{line:?}"
+    );
 }
 
 #[test]
@@ -184,7 +260,7 @@ fn armed_a_fake_agents_terminal_request_for_an_agent_is_answered_with_the_refusa
         text.contains("terminal failed") && text.contains("the test fuse refused"),
         "{text:?}"
     );
-    std::thread::sleep(Duration::from_millis(300));
+    m.settle(&terminals);
     assert_eq!(m.ran(), Vec::<String>::new());
 }
 
