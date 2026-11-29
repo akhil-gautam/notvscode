@@ -27,7 +27,13 @@ if [ ! -x "$BIN" ]; then
 	exit 2
 fi
 
-BUNDLE_OUT="$(mktemp -d -t notvscode-bundle)"
+TMP_BASE="${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)}"
+TMP_BASE="${TMP_BASE%/}"
+if [ -z "$TMP_BASE" ] || [ "$TMP_BASE" = "/tmp" ] || [ "$TMP_BASE" = "/private/tmp" ]; then
+	echo "test-bundle.sh: TMPDIR must be set to a non-/tmp directory" >&2
+	exit 2
+fi
+BUNDLE_OUT="$(mktemp -d "$TMP_BASE/notvscode-bundle.XXXXXX")"
 trap 'rm -rf "$BUNDLE_OUT"' EXIT
 
 fail() {
