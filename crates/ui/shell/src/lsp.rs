@@ -385,27 +385,15 @@ impl Workbench {
                     diagnostics,
                     ..
                 } => {
-                    // WB 17318472 `currentResourceGotAddedToMarkersData`: the active file
-                    // had no problems listed and now has some.
-                    let active = self
-                        .active_document()
-                        .is_some_and(|d| d.path.as_deref() == Some(path.as_path()));
-                    let listed = |wb: &Self| {
-                        wb.diagnostics().is_some_and(|d| {
-                            d.markers(&path)
-                                .iter()
-                                .any(|m| m.severity != nv_lsp::Severity::Hint)
-                        })
-                    };
-                    let had = active && listed(self);
+                    // No reveal here: `onDidChangeModel`'s `autoReveal` (1.143.0 WB 17318256)
+                    // needs `isCurrentResourceGotAddedToMarkersData` (WB 17319308), which reads
+                    // the model after the change and so is false when the active file gains
+                    // problems (true only when they all went, and that reveal does nothing).
                     if let Some(lsp) = &mut self.lsp {
                         lsp.diagnostics.set(&path, &owner(server_id), &diagnostics);
                     }
                     self.show_diagnostics(&path, cx);
                     self.markers_changed(cx);
-                    if active && !had && listed(self) {
-                        self.problems_auto_reveal(&path);
-                    }
                 }
                 HubEvent::Stopped { server_id } => {
                     let changed = match &mut self.lsp {

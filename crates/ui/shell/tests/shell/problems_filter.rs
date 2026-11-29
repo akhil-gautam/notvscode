@@ -377,42 +377,44 @@ fn rows_find_their_file_and_marker_when_the_filter_hides_earlier_files(cx: &mut 
     assert_eq!(lookup(&h, cx, &b, 9).1, None);
 }
 
-/// WB 17318472 `onDidChangeModel`: when the active file had no problems and the change brings
-/// some (`currentResourceGotAddedToMarkersData`), the view reveals it as on an editor change.
-/// Later changes to a file that already had problems leave the view alone.
+/// Problems arriving for the open file leave the view alone. `onDidChangeModel` (1.143.0 WB
+/// 17318256) runs `autoReveal` only when `isCurrentResourceGotAddedToMarkersData` (WB 17319308)
+/// holds, and that reads the model after the change (`getResourceForCurrentActiveResource`,
+/// WB 17322213): the file's new problems are already there, so it is false. It is true only
+/// when the active file's problems all went, and then `revealMarkers(null, false)` does
+/// nothing (WB 17325287). So the row is neither expanded nor scrolled to, nor selected.
 #[gpui::test]
-fn auto_reveal_follows_the_first_problems_of_the_active_file(cx: &mut TestAppContext) {
+fn the_first_problems_of_the_active_file_do_not_reveal_it(cx: &mut TestAppContext) {
     let (h, _, _) = problems(cx);
     let c = h.file("c.rs", "clean\n");
     h.open(cx, &c);
+    cx.run_until_parked();
     let collapsed = |h: &Harness, cx: &mut TestAppContext, path: &PathBuf| {
         h.window
             .update(cx, |wb, _, _| wb.problems.collapsed.contains(path))
             .unwrap()
     };
-    let fold = |h: &Harness, cx: &mut TestAppContext, path: &PathBuf| {
-        let path = path.clone();
+    let selected = |h: &Harness, cx: &mut TestAppContext| {
         h.window
-            .update(cx, |wb, _, _| {
-                wb.problems.collapsed.insert(path);
-            })
-            .unwrap();
+            .update(cx, |wb, _, _| wb.problems.selected.clone())
+            .unwrap()
     };
-    // The row's state is left from before (collapsed); the file's first problem arrives.
-    fold(&h, cx, &c);
+    // The row is collapsed (a reveal would expand it), and the file's first problem arrives.
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.problems.collapsed.insert(c.clone());
+        })
+        .unwrap();
+    let before = selected(&h, cx);
     support::fake::set_text(&h, cx, "an error\n");
     until(cx, "c.rs's error", |cx| counts(&h, cx).total() == 4);
-    assert!(!collapsed(&h, cx, &c), "revealed when its problems arrive");
-    assert!(
-        rows(&h, cx).contains(&ProblemRow::Marker(c.clone(), 0)),
-        "its problem is listed"
-    );
-    // It already has problems: another one changes nothing.
-    fold(&h, cx, &c);
-    support::fake::set_text(&h, cx, "an error\nsome warning here\n");
-    until(cx, "c.rs's warning", |cx| counts(&h, cx).total() == 5);
     assert!(
         collapsed(&h, cx, &c),
-        "a file that had problems is not revealed again"
+        "not revealed when its problems arrive"
+    );
+    assert_eq!(selected(&h, cx), before, "nothing selected");
+    assert!(
+        rows(&h, cx).contains(&ProblemRow::File(c.clone())),
+        "its row is listed"
     );
 }
