@@ -3790,10 +3790,12 @@ name = "nv_agent_host"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "libc",
  "nv_acp",
  "nv_adapters",
  "nv_agents",
+ "nv_chat",
  "nv_fake_agent",
  "nv_fs",
  "nv_git",

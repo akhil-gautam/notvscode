@@ -127,15 +127,23 @@ pub enum PromptError {
     /// The agent is gone.
     Closed,
     Empty,
+    /// The message and its attachments would be larger than the agent's connection takes
+    /// (about this many MB): refused rather than dropped on the way.
+    TooLarge(usize),
 }
 
 impl std::fmt::Display for PromptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            PromptError::Busy => "a request is already running",
-            PromptError::Closed => "the agent has stopped",
-            PromptError::Empty => "the message is empty",
-        })
+        match self {
+            PromptError::Busy => f.write_str("a request is already running"),
+            PromptError::Closed => f.write_str("the agent has stopped"),
+            PromptError::Empty => f.write_str("the message is empty"),
+            PromptError::TooLarge(mb) => write!(
+                f,
+                "it is too large to send ({mb} MB; the limit is {} MB)",
+                crate::attach::MAX_PROMPT_BYTES / (1024 * 1024)
+            ),
+        }
     }
 }
 
@@ -438,7 +446,47 @@ impl AgentSession {
     /// Send the user's message. It is recorded at once; it reaches the agent when its session
     /// is ready and, in a git repository, after the working tree is checkpointed.
     pub fn prompt(&mut self, text: &str) -> Result<(), PromptError> {
-        if text.trim().is_empty() {
+        self.prompt_prepared(text, crate::attach::Prepared::default())
+            .map(|_| ())
+    }
+
+    /// The folders an attachment may come from: the session's directory and folder, the
+    /// workspace folders, and the thread's worktree.
+    pub fn attachment_roots(&self) -> Vec<PathBuf> {
+        [self.cwd.clone(), self.folder.clone()]
+            .into_iter()
+            .chain(self.workspace.iter().flatten().cloned())
+            .chain(self.thread.worktree.as_ref().map(|w| w.path.clone()))
+            .collect()
+    }
+
+    /// [`AgentSession::prompt`] with attachments: their blocks follow the text. Files are
+    /// read here (bounded: [`crate::attach::MAX_TOTAL_BYTES`] of text, one size check per
+    /// file); notices say what was not sent.
+    pub fn prompt_with(
+        &mut self,
+        text: &str,
+        attachments: &[nv_chat::attachment::Attachment],
+    ) -> Result<Vec<String>, PromptError> {
+        let caps = crate::attach::Caps::of(self.info.as_ref());
+        let prepared = crate::attach::prepare(
+            attachments,
+            caps,
+            &self.agent.name,
+            &self.attachment_roots(),
+            &crate::attach::Disk,
+        );
+        self.prompt_prepared(text, prepared)
+    }
+
+    /// Send the text and the prepared attachments ([`crate::attach::prepare`], which may run
+    /// off this thread). Returns the attachment notices.
+    pub fn prompt_prepared(
+        &mut self,
+        text: &str,
+        prepared: crate::attach::Prepared,
+    ) -> Result<Vec<String>, PromptError> {
+        if text.trim().is_empty() && prepared.labels.is_empty() {
             return Err(PromptError::Empty);
         }
         if self.status == Status::Closed {
@@ -447,15 +495,25 @@ impl AgentSession {
         if self.is_busy() {
             return Err(PromptError::Busy);
         }
-        self.record(ThreadEvent::UserMessage {
-            text: text.to_string(),
-            at: now_ms(),
-        });
         // The transcript goes with every message until a turn has used it (a first turn that
         // fails, say on sign-in, leaves it for the retry).
         let mut blocks: Vec<ContentBlock> =
             self.handoff.clone().map(text_block).into_iter().collect();
         blocks.push(text_block(text));
+        blocks.extend(prepared.blocks);
+        let size = crate::attach::approximate_size(&blocks);
+        if size > crate::attach::MAX_PROMPT_BYTES {
+            return Err(PromptError::TooLarge(size.div_ceil(1024 * 1024)));
+        }
+        self.record(ThreadEvent::UserMessage {
+            text: text.to_string(),
+            at: now_ms(),
+        });
+        if !prepared.labels.is_empty() {
+            self.record(ThreadEvent::Attachments {
+                labels: prepared.labels,
+            });
+        }
         self.queued = Some(blocks);
         self.turn += 1;
         self.before = None;
@@ -470,7 +528,7 @@ impl AgentSession {
                 });
         }
         self.send_queued();
-        Ok(())
+        Ok(prepared.notices)
     }
 
     /// `workbench.action.chat.cancel`: stop the turn. Pending permission prompts are answered

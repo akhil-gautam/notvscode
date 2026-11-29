@@ -1,5 +1,7 @@
 //! `AgentSession::spawn` is behind the test fuse (P7-SAFE-1): a binary outside the temp dirs
 //! is "not found" (`NV_TEST_NO_REAL_AGENTS=1` is forced for every test by `.cargo/config.toml`).
+// Every git this binary runs is isolated from the real config, before `main` (G-03).
+mod support;
 use nv_agent_host::AgentSession;
 use nv_agents::builtin_agents;
 use nv_threads::Thread;

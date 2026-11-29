@@ -4,6 +4,7 @@
 //! machine: the owner feeds it the [`Input`]s from its channel and the user's actions, on one
 //! thread. Documents open in editors are reached through a [`HostDelegate`]. No UI
 //! dependencies.
+pub mod attach;
 mod delegate;
 mod review;
 mod session;

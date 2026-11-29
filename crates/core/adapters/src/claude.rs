@@ -824,7 +824,7 @@ fn user_content(block: &ContentBlock) -> Option<Value> {
             "source": {"type": "base64", "media_type": i.mime_type, "data": i.data},
         }),
         ContentBlock::ResourceLink(l) => {
-            json!({"type": "text", "text": format!("@{}", l.uri.trim_start_matches("file://"))})
+            json!({"type": "text", "text": format!("@{}", crate::file_uri_path(&l.uri))})
         }
         ContentBlock::Resource(r) => match &r.resource {
             EmbeddedResourceResource::TextResourceContents(t) => json!({

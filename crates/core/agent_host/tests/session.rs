@@ -1,4 +1,6 @@
 //! The agent host against the scripted fake agent, in process.
+// Every git this binary runs is isolated from the real config, before `main` (G-03).
+mod support;
 use nv_agent_host::{
     AgentRef, AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, PromptError, Status,
     exit_message,
@@ -1238,4 +1240,186 @@ fn a_refused_prompt_says_why_in_words() {
     );
     assert_eq!(PromptError::Closed.to_string(), "the agent has stopped");
     assert_eq!(PromptError::Empty.to_string(), "the message is empty");
+}
+
+fn recording(script: Script) -> (Script, nv_fake_agent::Recorder) {
+    let rec = nv_fake_agent::Recorder::default();
+    (
+        Script {
+            record: Some(rec.clone()),
+            ..script
+        },
+        rec,
+    )
+}
+
+#[test]
+fn prompt_with_sends_text_then_attachments() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let a = h.cwd().join("a.rs");
+    fs::write(&a, "fn a() {}\n").unwrap();
+    let notices = h
+        .session
+        .prompt_with(
+            "look",
+            &[nv_chat::attachment::Attachment::File { path: a.clone() }],
+        )
+        .expect("prompt");
+    assert!(notices.is_empty(), "{notices:?}");
+    h.until("the turn ends", |s| !s.is_busy());
+    let prompts = rec.get().prompts;
+    assert_eq!(prompts.len(), 1);
+    let blocks = &prompts[0];
+    assert_eq!(blocks.len(), 2);
+    match &blocks[0] {
+        nv_acp::schema::v1::ContentBlock::Text(t) => assert_eq!(t.text, "look"),
+        other => panic!("the text comes first: {other:?}"),
+    }
+    match &blocks[1] {
+        nv_acp::schema::v1::ContentBlock::Resource(r) => match &r.resource {
+            nv_acp::schema::v1::EmbeddedResourceResource::TextResourceContents(t) => {
+                assert_eq!(t.text, "fn a() {}\n");
+                assert!(t.uri.ends_with("/a.rs"), "{}", t.uri);
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("then the file: {other:?}"),
+    }
+}
+
+#[test]
+fn prompt_with_records_attachment_labels() {
+    let mut h = Harness::new(steps(json!([{"do": "text", "text": "ok"}])));
+    let a = h.cwd().join("a.rs");
+    fs::write(&a, "x").unwrap();
+    h.session
+        .prompt_with("look", &[nv_chat::attachment::Attachment::File { path: a }])
+        .expect("prompt");
+    h.until("the turn ends", |s| !s.is_busy());
+    let last_user = h
+        .session
+        .thread()
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Entry::User {
+                text, attachments, ..
+            } => Some((text.clone(), attachments.clone())),
+            _ => None,
+        })
+        .expect("a user entry");
+    assert_eq!(last_user, ("look".to_string(), vec!["a.rs".to_string()]));
+}
+
+#[test]
+fn prompt_with_returns_notices() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "secret").unwrap();
+    let notices = h
+        .session
+        .prompt_with(
+            "look",
+            &[
+                nv_chat::attachment::Attachment::File { path: secret },
+                nv_chat::attachment::Attachment::Image {
+                    name: "Pasted Image".into(),
+                    mime: "image/png".into(),
+                    data: vec![1, 2, 3],
+                },
+            ],
+        )
+        .expect("prompt");
+    assert_eq!(
+        notices,
+        [
+            "secret.txt is outside the workspace and was not attached.",
+            "Image not sent because Fake Agent does not support images: Pasted Image",
+        ]
+    );
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(rec.get().prompts[0].len(), 1, "only the text went");
+}
+
+#[test]
+fn an_agent_that_takes_images_gets_them() {
+    let (script, rec) = recording(Script {
+        image: true,
+        ..steps(json!([{"do": "text", "text": "ok"}]))
+    });
+    let mut h = Harness::new(script);
+    let notices = h
+        .session
+        .prompt_with(
+            "",
+            &[nv_chat::attachment::Attachment::Image {
+                name: "Pasted Image".into(),
+                mime: "image/png".into(),
+                data: vec![1, 2, 3],
+            }],
+        )
+        .expect("an attachments-only message is sent");
+    assert!(notices.is_empty());
+    h.until("the turn ends", |s| !s.is_busy());
+    let blocks = &rec.get().prompts[0];
+    assert!(
+        matches!(&blocks[1], nv_acp::schema::v1::ContentBlock::Image(i) if i.data == "AQID"),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_file_in_a_workspace_folder_is_inside() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let other = tempfile::tempdir().unwrap();
+    let b = other.path().canonicalize().unwrap().join("b.rs");
+    fs::write(&b, "b").unwrap();
+    h.session
+        .set_workspace(Some(vec![h.cwd(), other.path().to_path_buf()]));
+    let notices = h
+        .session
+        .prompt_with("look", &[nv_chat::attachment::Attachment::File { path: b }])
+        .expect("prompt");
+    assert!(notices.is_empty(), "{notices:?}");
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(rec.get().prompts[0].len(), 2);
+}
+
+#[test]
+fn a_prompt_over_the_line_limit_is_refused() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let huge = nv_agent_host::attach::Prepared {
+        blocks: vec![nv_acp::text_block(
+            "x".repeat(nv_agent_host::attach::MAX_PROMPT_BYTES),
+        )],
+        notices: Vec::new(),
+        labels: vec!["huge.txt".into()],
+    };
+    let err = h
+        .session
+        .prompt_prepared("look", huge)
+        .expect_err("refused");
+    assert!(matches!(err, PromptError::TooLarge(49)), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "it is too large to send (49 MB; the limit is 48 MB)"
+    );
+    assert!(!h.session.is_busy());
+    assert!(
+        !h.session
+            .thread()
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::User { .. })),
+        "nothing was recorded"
+    );
+    // The session still works.
+    h.turn("hello");
+    assert_eq!(rec.get().prompts.len(), 1);
 }

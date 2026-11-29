@@ -352,3 +352,57 @@ fn a_message_sent_while_the_next_agent_starts_belongs_to_its_run() {
     let replayed = thread(&t.events());
     assert_eq!(replayed.entries, t.entries);
 }
+
+#[test]
+fn attachments_event_decorates_the_last_user_entry() {
+    let labels = vec!["a.rs".to_string(), "a.rs:12-20".to_string()];
+    let t = thread(&[
+        started(),
+        user("first"),
+        text("ok"),
+        ended(Stop::EndTurn),
+        user("second"),
+        ThreadEvent::Attachments {
+            labels: labels.clone(),
+        },
+        text("ok"),
+    ]);
+    let users: Vec<&Vec<String>> = t
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::User { attachments, .. } => Some(attachments),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, [&Vec::<String>::new(), &labels]);
+    // The labels survive a save and a load (the event list a log replays).
+    assert_eq!(thread(&t.events()).entries, t.entries);
+    assert!(
+        t.events()
+            .iter()
+            .any(|e| matches!(e, ThreadEvent::Attachments { labels: l } if *l == labels))
+    );
+}
+
+#[test]
+fn old_logs_load_unchanged() {
+    // A log written before attachments existed: no `attachments` field, no event.
+    let line = r#"{"t":"user_message","text":"hi","at":3}"#;
+    let e: ThreadEvent = serde_json::from_str(line).expect("parse");
+    let t = thread(&[started(), e]);
+    match &t.entries[0] {
+        Entry::User { attachments, .. } => assert!(attachments.is_empty()),
+        other => panic!("{other:?}"),
+    }
+    // A user entry without attachments serializes as before.
+    let json = serde_json::to_string(&t.entries[0]).expect("serialize");
+    assert!(!json.contains("attachments"), "{json}");
+    assert_eq!(
+        serde_json::to_string(&ThreadEvent::Attachments {
+            labels: vec!["a.rs".into()]
+        })
+        .expect("serialize"),
+        r#"{"t":"attachments","labels":["a.rs"]}"#
+    );
+}

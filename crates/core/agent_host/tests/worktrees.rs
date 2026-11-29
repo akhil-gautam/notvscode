@@ -10,52 +10,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Once, OnceLock},
 };
 
-static ISOLATE: Once = Once::new();
-static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-
-extern "C" fn remove_home() {
-    if let Some(home) = HOME.get() {
-        let _ = fs::remove_dir_all(home.path());
-    }
-}
-
-fn isolate() {
-    ISOLATE.call_once(|| {
-        let home = HOME.get_or_init(|| tempfile::tempdir().unwrap());
-        let global = home.path().join("gitconfig");
-        fs::write(&global, "").unwrap();
-        // SAFETY: runs once, before `main`, while the process has one thread.
-        unsafe {
-            std::env::set_var("HOME", home.path());
-            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
-            std::env::set_var("GIT_CONFIG_GLOBAL", &global);
-            libc::atexit(remove_home);
-        }
-    });
-}
-
-#[cfg(target_os = "macos")]
-#[used]
-#[unsafe(link_section = "__DATA,__mod_init_func")]
-static ISOLATE_BEFORE_MAIN: extern "C" fn() = {
-    extern "C" fn init() {
-        isolate();
-    }
-    init
-};
-
-#[cfg(target_os = "linux")]
-#[used]
-#[unsafe(link_section = ".init_array")]
-static ISOLATE_BEFORE_MAIN: extern "C" fn() = {
-    extern "C" fn init() {
-        isolate();
-    }
-    init
-};
+mod support;
+use support::isolate;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     isolate();

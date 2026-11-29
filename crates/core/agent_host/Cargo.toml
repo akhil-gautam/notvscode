@@ -7,9 +7,11 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+base64.workspace = true
 nv_acp.workspace = true
 nv_adapters.workspace = true
 nv_agents.workspace = true
+nv_chat.workspace = true
 nv_fs.workspace = true
 nv_git.workspace = true
 nv_jsonrpc.workspace = true
