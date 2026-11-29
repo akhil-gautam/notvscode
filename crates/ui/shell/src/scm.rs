@@ -112,9 +112,18 @@ pub struct Scm {
     /// The first-good-operation question was reached this session (the bundle's `once`).
     pub(crate) autofetch_asked: bool,
     pub(crate) sync: std::cell::RefCell<crate::scm_sync::SyncCache>,
+    /// Cancelled when the window goes: a git read that talks to a remote (`ls-remote`) ends
+    /// with it, as the remote operations do (G2F1 M-5).
+    pub(crate) window_cancel: nv_process::CancelToken,
     /// Bumped whenever the status is replaced, so what is derived from it (the tab
     /// decorations) is recomputed then and only then.
     revision: u64,
+}
+
+impl Drop for Scm {
+    fn drop(&mut self) {
+        self.window_cancel.cancel();
+    }
 }
 
 impl Scm {

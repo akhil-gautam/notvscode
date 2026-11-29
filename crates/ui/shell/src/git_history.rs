@@ -732,16 +732,34 @@ impl Workbench {
     /// `getRemoteRefs(remote, {tags: true})` and the tag picker over it. `GetRemoteRefs` is a
     /// read (GE 428925: `readOnly`, no progress): it runs beside a remote operation, shows no
     /// progress and refreshes nothing.
+    /// The tag picker of `remote`, its `ls-remote` read started at once (a test hook).
+    #[doc(hidden)]
+    pub fn pick_remote_tag_for_test(
+        &mut self,
+        remote: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_remote_tag(remote, window, cx)
+    }
+
+    /// The token the window's going cancels (a test hook).
+    #[doc(hidden)]
+    pub fn scm_window_cancel_token(&self) -> nv_process::CancelToken {
+        self.scm.window_cancel.clone()
+    }
+
     fn pick_remote_tag(&mut self, remote: String, window: &mut Window, cx: &mut Context<Self>) {
         let name = remote.clone();
+        let window_cancel = self.scm.window_cancel.clone();
         self.run_git_read(
             move |repo| {
-                // Its stderr lines go to the Git log only, and nothing cancels it.
+                // Its stderr lines go to the Git log only; the window's going cancels it.
                 let mut on_line = |_: &str| {};
                 repo.remote_tags(
                     &name,
                     &mut nv_scm::Progress {
-                        cancel: nv_process::CancelToken::new(),
+                        cancel: window_cancel,
                         on_line: &mut on_line,
                     },
                 )
