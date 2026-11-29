@@ -92,8 +92,8 @@ enum Form {
 /// What the guard reads of one terminal request.
 #[derive(Debug, PartialEq)]
 enum Read {
-    /// What the fuse would get: the command and its arguments.
-    Request(String, Vec<String>),
+    /// What the fuse would get: the command, its arguments and the variables it sets.
+    Request(String, Vec<String>, Vec<(String, String)>),
     /// A request whose command or arguments are not literals the guard can find (the text).
     Unreadable(String),
     /// A request that runs past the bounds the guard reads within (its start).
@@ -230,11 +230,12 @@ fn terminal_violations(rel: &Path, code: &str, fuse_test: bool) -> Vec<String> {
                  on, {REQUEST_LOOKBACK_BYTES} back) ({text:?}), so it is not read in full",
                 rel.display()
             )),
-            Read::Request(command, args) => {
+            Read::Request(command, args, env) => {
                 if fuse_test && (named(&command) || args.iter().any(named)) {
                     continue;
                 }
-                if let Some(why) = refused_request(&command, &args, []) {
+                let env = env.iter().map(|(n, v)| (n.as_str(), v.as_str()));
+                if let Some(why) = refused_request(&command, &args, env) {
                     out.push(format!(
                         "the test fuse refuses the terminal request {command:?} {args:?}: {why}; \
                          a test runs only {ALLOWED_PROGRAMS:?} (markers under the temp dir in \
@@ -358,16 +359,29 @@ fn lift_test_calls(code: &str) -> Vec<String> {
     out
 }
 
-/// Where each test attribute in `code` is: `#[test]` or one whose path ends in `::test`.
+/// Where each test attribute in `code` is (its `#`): `#[test]`, or one whose path ends in
+/// `::test` (with arguments or not), however it is spaced (`# [ test ]`, `#[gpui :: test]`).
 fn test_attributes(code: &str) -> Vec<usize> {
-    let mut at: Vec<usize> = code
-        .match_indices("#[test]")
-        .chain(code.match_indices("::test]"))
-        .chain(code.match_indices("::test("))
-        .map(|(i, _)| i)
-        .collect();
-    at.sort();
-    at
+    let b = code.as_bytes();
+    let mut out = Vec::new();
+    for (at, _) in code.match_indices('#') {
+        let Some(body) = code[at + 1..].trim_start().strip_prefix('[') else {
+            continue;
+        };
+        let open = code.len() - body.len();
+        let Some(end) = closing(b, open) else {
+            continue;
+        };
+        let attribute: String = code[open..end - 1]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let path = attribute.split('(').next().unwrap_or_default();
+        if path == "test" || path.ends_with("::test") {
+            out.push(at);
+        }
+    }
+    out
 }
 
 /// The attributes on the item whose attribute is at `at`: those before it and up to its `fn`.
@@ -410,30 +424,45 @@ fn terminal_requests(code: &str) -> Vec<Read> {
         let span = &code[start..end];
         // The end of the bracket open at `span[from]`, which closes within the span.
         let inside = |from: usize| closing(b, start + from).map_or(span.len(), |c| c - start);
-        let (command, args) = match form {
+        let (command, args, env) = match form {
             Form::Create => {
                 let open = span.find('(').map_or(span.len(), |o| o + 1);
                 let close = inside(open);
                 let inner = &span[open..close.saturating_sub(1).max(open)];
-                let args = span[close..].find(".args(").map(|a| {
-                    let from = close + a + ".args(".len();
-                    &span[from..inside(from).saturating_sub(1).max(from)]
-                });
-                (split_top(inner).get(1).copied(), args)
+                let chained = |call: &str| {
+                    span[close..].find(call).map(|a| {
+                        let from = close + a + call.len();
+                        &span[from..inside(from).saturating_sub(1).max(from)]
+                    })
+                };
+                (
+                    split_top(inner).get(1).copied(),
+                    chained(".args("),
+                    chained(".env("),
+                )
             }
-            Form::Step => (field(span, "command", false), field(span, "args", false)),
+            Form::Step => (
+                field(span, "command", false),
+                field(span, "args", false),
+                None,
+            ),
             Form::Json => match field(span, "command", true) {
                 // A mention (`log.contains("terminal/create")`): no request without a command.
                 None => continue,
-                command => (command, field(span, "args", true)),
+                command => (command, field(span, "args", true), field(span, "env", true)),
             },
         };
         let commands = command.and_then(|c| resolve(c, code, start, 0));
         let args = args.map_or(Some(Vec::new()), |a| resolve_list(a, code, start));
-        match (commands, args) {
-            (Some(commands), Some(args)) => {
-                out.extend(commands.into_iter().map(|c| Read::Request(c, args.clone())))
-            }
+        let env = env.map_or(Some(Vec::new()), |e| {
+            resolve_env(e, code, start, form == Form::Json)
+        });
+        match (commands, args, env) {
+            (Some(commands), Some(args), Some(env)) => out.extend(
+                commands
+                    .into_iter()
+                    .map(|c| Read::Request(c, args.clone(), env.clone())),
+            ),
             _ => out.push(Read::Unreadable(span.chars().take(120).collect())),
         }
     }
@@ -616,6 +645,47 @@ fn resolve_list(expr: &str, code: &str, at: usize) -> Option<Vec<String>> {
         .map(|e| match resolve(e, code, at, 0)?.as_slice() {
             [one] => Some(one.clone()),
             _ => None,
+        })
+        .collect()
+}
+
+/// The variables (name, value) of a request's `env`: `vec![EnvVariable::new(name, value), …]`
+/// in Rust, `[{"name": …, "value": …}, …]` in JSON (`json`). Each name must be a literal the
+/// guard can find, since the fuse decides on names; a value it cannot find is kept as written.
+/// `None` when the list is not one the guard can read.
+fn resolve_env(expr: &str, code: &str, at: usize, json: bool) -> Option<Vec<(String, String)>> {
+    let expr = unwrapped(expr);
+    if expr == "Vec::new()" {
+        return Some(Vec::new());
+    }
+    let inner = expr
+        .strip_prefix("vec!")
+        .unwrap_or(expr)
+        .strip_prefix('[')?
+        .strip_suffix(']')?;
+    let one = |e: &str| match resolve(e, code, at, 0)?.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    };
+    split_top(inner)
+        .into_iter()
+        .map(|e| {
+            let (name, value) = if json {
+                let object = e.strip_prefix('{')?.strip_suffix('}')?;
+                (
+                    field(object, "name", true)?,
+                    field(object, "value", true).unwrap_or_default(),
+                )
+            } else {
+                let pair = unwrapped(e)
+                    .strip_prefix("EnvVariable::new(")?
+                    .strip_suffix(')')?;
+                match split_top(pair).as_slice() {
+                    [name, value] => (*name, *value),
+                    _ => return None,
+                }
+            };
+            Some((one(name)?, one(value).unwrap_or_else(|| value.to_string())))
         })
         .collect()
 }
@@ -905,6 +975,31 @@ fn walk(crates: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (tests, src)
 }
 
+/// The violations of every file [`walk`] finds under `crates`, each prefixed with its path.
+fn scan(crates: &Path) -> Vec<String> {
+    let (tests, src) = walk(crates);
+    let mut bad = Vec::new();
+    for (files, is_test) in [(tests, true), (src, false)] {
+        for f in files {
+            let rel = f.strip_prefix(crates).unwrap_or(&f).to_path_buf();
+            let text = match std::fs::read_to_string(&f) {
+                Ok(text) => text,
+                Err(e) => {
+                    bad.push(format!(
+                        "{}: not UTF-8 text the guard can read ({e}), so it is not checked",
+                        rel.display()
+                    ));
+                    continue;
+                }
+            };
+            for v in violations(&rel, &text, is_test) {
+                bad.push(format!("{}: {v}", rel.display()));
+            }
+        }
+    }
+    bad
+}
+
 #[test]
 fn no_source_reaches_the_real_agents() {
     // crates/core/agents -> crates
@@ -916,16 +1011,7 @@ fn no_source_reaches_the_real_agents() {
     let (tests, src) = walk(&crates);
     assert!(tests.len() > 100, "found only {} test files", tests.len());
     assert!(src.len() > 100, "found only {} src files", src.len());
-    let mut bad = Vec::new();
-    for (files, is_test) in [(tests, true), (src, false)] {
-        for f in files {
-            let rel = f.strip_prefix(&crates).unwrap_or(&f).to_path_buf();
-            let text = std::fs::read_to_string(&f).unwrap_or_default();
-            for v in violations(&rel, &text, is_test) {
-                bad.push(format!("{}: {v}", rel.display()));
-            }
-        }
-    }
+    let bad = scan(&crates);
     assert!(
         bad.is_empty(),
         "sources that may run a real agent:\n{}",
@@ -1085,6 +1171,13 @@ fn a_terminal_request_off_the_allowlist_or_unreadable_is_caught() {
         r#"CreateTerminalRequest::new("s", "env echo hi")"#,
         r#"CreateTerminalRequest::new("s", "echo hi > out")"#,
         r#"Step::Terminal { id: "t".into(), command: "ls".into(), args: vec![] }"#,
+        // The request's environment, read as the fuse reads it (review m2).
+        r#"CreateTerminalRequest::new("s", "echo hi").env(vec![EnvVariable::new("BASH_ENV", "/x")])"#,
+        r#"CreateTerminalRequest::new("s", "echo hi").env(vec![EnvVariable::new("GREETING", "hi"), EnvVariable::new("PATH", "/bin")])"#,
+        r#"CreateTerminalRequest::new("s", "echo hi").env(vars)"#,
+        r#"CreateTerminalRequest::new("s", "echo hi").env(vec![EnvVariable::new(name, "x")])"#,
+        r#"{"method":"terminal/create","params":{"sessionId":"s","command":"echo","args":["hi"],"env":[{"name":"BASH_ENV","value":"/x"}]}}"#,
+        r#"{"method":"terminal/create","params":{"command":"echo hi","env":[{"value":"/x"}]}}"#,
         // The grammar (fix 4): `&`, `$!`, a variable off the list, `$[…]`.
         r#"json!([{"do": "terminal", "id": "t", "command": "sleep 30 & echo $!"}])"#,
         r#"CreateTerminalRequest::new("s", "echo $PATH")"#,
@@ -1106,6 +1199,8 @@ fn a_terminal_request_off_the_allowlist_or_unreadable_is_caught() {
         "let nested = \"sh -c 'echo started; sleep 30'; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": nested}]))",
         "const RUN: &str = \"sh -c 'echo started; sleep 30'; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": RUN}]))",
         r#"CreateTerminalRequest::new("s", "echo $GREETING").env(vec![EnvVariable::new("GREETING", "hi")])"#,
+        r#"CreateTerminalRequest::new("s", "echo hi").env(vec![EnvVariable::new("GREETING", value)])"#,
+        r#"{"method":"terminal/create","params":{"command":"echo $GREETING","env":[{"name":"GREETING","value":"hi"}]}}"#,
         // A helper's parameter, read at each of its calls.
         "fn term(c: &str) -> CreateTerminalRequest { CreateTerminalRequest::new(\"s\", c) }\nlet a = term(\"pwd\");\nlet b = term(\"echo hi\");",
     ] {
@@ -1115,6 +1210,35 @@ fn a_terminal_request_off_the_allowlist_or_unreadable_is_caught() {
         "fn term(c: &str) -> CreateTerminalRequest { CreateTerminalRequest::new(\"s\", c) }\nlet a = term(\"pwd\");\nlet b = term(\"cat x\");",
     );
     assert!(helper.iter().any(|v| v.contains("\"cat x\"")), "{helper:?}");
+    let env = t(
+        r#"CreateTerminalRequest::new("s", "echo hi").env(vec![EnvVariable::new("BASH_ENV", "/x")])"#,
+    );
+    assert!(
+        env.iter().any(|v| v.contains("it sets `BASH_ENV`")),
+        "{env:?}"
+    );
+}
+
+/// A test text the guard cannot read is a failure naming the file (review m5), not an empty
+/// file: a JSON fixture with a byte that is not UTF-8 could hold a request.
+#[test]
+fn a_test_text_that_is_not_utf8_fails_naming_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = dir.path().join("core/x/tests/fixtures");
+    std::fs::create_dir_all(&fixtures).unwrap();
+    std::fs::write(
+        fixtures.join("bad.json"),
+        b"[{\"do\": \"terminal\", \"id\": \"t\", \"command\": \"claude\"}] \xff",
+    )
+    .unwrap();
+    std::fs::write(fixtures.join("good.json"), b"[]").unwrap();
+    let bad = scan(dir.path());
+    assert!(
+        bad.len() == 1
+            && bad[0].contains("core/x/tests/fixtures/bad.json")
+            && bad[0].contains("not UTF-8"),
+        "{bad:?}"
+    );
 }
 
 #[test]
@@ -1358,6 +1482,31 @@ fn the_lift_test_is_one_test_that_calls_only_the_fuse() {
         "#[test] fn a() {}\n#[test]\nfn b() {}",
         "more than one test",
     );
+    // However the attribute is spaced (review m4): Rust reads them all as `#[test]`.
+    for attribute in [
+        "#[ test ]",
+        "#[test ]",
+        "#[ test]",
+        "# [test]",
+        "#\t[\ttest\t]",
+        "#[\ntest\n]",
+        "#[ tokio :: test ]",
+        "#[gpui :: test( iterations = 2 )]",
+        "#[ ::core::prelude::v1::test ]",
+    ] {
+        flagged(
+            &format!("{REAL}\n{attribute}\nfn other() {{}}\n"),
+            "more than one test",
+        );
+    }
+    // Not a test: an inner attribute, a `#[testing]`, a test-like word inside a path.
+    for other in ["#![test]", "#[testing]", "#[cfg(test)]", "#[my_test]"] {
+        let v = lift(&format!("{REAL}\n{other}\nconst X: u8 = 0;\n"));
+        assert!(
+            !v.iter().any(|v| v.contains("more than one test")),
+            "{other}: {v:?}"
+        );
+    }
     // The review's second tests (G, H, I), each next to the real one.
     for other in [
         r#"#[test] fn other() { nv_agents::probe_version(Path::new("claude"), Duration::from_secs(1)); }"#,
