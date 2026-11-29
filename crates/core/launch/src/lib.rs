@@ -3,5 +3,6 @@
 //! takes the directories it touches, so nothing here reads the user's HOME by itself.
 pub mod cli;
 pub mod crash;
+pub mod install;
 pub mod logfile;
 pub mod urls;

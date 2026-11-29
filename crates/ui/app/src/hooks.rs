@@ -267,3 +267,13 @@ pub fn crash_context(v: &VersionInfo, os_version: &str) -> CrashContext {
         arch: std::env::consts::ARCH.to_string(),
     }
 }
+
+/// The shell command's production environment (plan 7E Task 8): the link in `/usr/local/bin`,
+/// the bundle this binary runs from, `osascript` for privileges. Only `main` installs it.
+pub fn shell_command_env(exe: &Path) -> nv_shell::shell_command::ShellCommandEnv {
+    nv_shell::shell_command::ShellCommandEnv {
+        link_dir: PathBuf::from("/usr/local/bin"),
+        app_root: nv_launch::install::app_root(exe),
+        elevate: std::sync::Arc::new(nv_launch::install::Osascript),
+    }
+}

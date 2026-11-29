@@ -1,7 +1,7 @@
 use gpui::App;
 use notvscode_launch::hooks::{
-    Decision, VersionInfo, crash_context, decide, log_setup, startup_words, stdin_file,
-    wait_for_marker, wait_marker, with_extra_words, without_stdin_dash,
+    Decision, VersionInfo, crash_context, decide, log_setup, shell_command_env, startup_words,
+    stdin_file, wait_for_marker, wait_marker, with_extra_words, without_stdin_dash,
 };
 use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
 use nv_launch::cli;
@@ -76,6 +76,9 @@ fn main() {
     application.on_reopen(nv_window::reopen);
     application.run(move |cx: &mut App| {
         nv_shell::init(cx);
+        // Shell Command: Install 'notvscode' command in PATH (the real /usr/local/bin).
+        let exe = std::env::current_exe().unwrap_or_default();
+        nv_shell::shell_command::set_env(shell_command_env(&exe), cx);
         if trust_disabled {
             nv_shell::trust::disable_workspace_trust(cx);
         }
