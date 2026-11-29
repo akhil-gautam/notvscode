@@ -59,10 +59,11 @@ const PLACEHOLDER: &str = "Select a command";
 /// A scroll is heard again once its reports stop for this long.
 const SCROLL_COALESCE: Duration = Duration::from_millis(50);
 
-/// A document inside a coalescing window: the lines on screen when it was last heard, and
-/// whether a report came since the window's timer last looked.
+/// A document inside a coalescing window: the lines each of its views showed when it was
+/// last heard, and whether a report came since the window's timer last looked. Every view
+/// counts: a scroll in a split's other view leaves the primary's lines as they were.
 pub(crate) struct ScrollWindow {
-    lines: std::ops::Range<u32>,
+    lines: Vec<std::ops::Range<u32>>,
     moved: bool,
 }
 
@@ -310,7 +311,8 @@ impl Workbench {
     /// The editor of document `id` scrolled or was resized. A smooth scroll reports it every
     /// frame, and each feature re-arms a timer when it hears: the first report is heard at
     /// once, and the rest are heard once, after [`SCROLL_COALESCE`] without a report, and only
-    /// when the lines on screen are not the ones last heard. One task serves the whole window.
+    /// when the lines on screen (in any view) are not the ones last heard. One task serves the
+    /// whole window.
     pub(crate) fn scrolled(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
         self.scroll_coalesce.events += 1;
         if let Some(window) = self.scroll_coalesce.pending.get_mut(&id) {
@@ -356,10 +358,11 @@ impl Workbench {
         .detach();
     }
 
-    fn scroll_lines(&self, id: DocId, cx: &Context<Self>) -> std::ops::Range<u32> {
+    /// The lines each view of document `id` shows.
+    fn scroll_lines(&self, id: DocId, cx: &Context<Self>) -> Vec<std::ops::Range<u32>> {
         self.doc(id)
-            .map(|d| d.primary_view().read(cx).visible_lines())
-            .unwrap_or(0..0)
+            .map(|d| d.views().map(|(_, v)| v.read(cx).visible_lines()).collect())
+            .unwrap_or_default()
     }
 
     fn scroll_heard(&mut self, id: DocId, cx: &mut Context<Self>) {

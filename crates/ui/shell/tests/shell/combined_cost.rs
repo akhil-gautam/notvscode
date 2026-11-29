@@ -991,9 +991,8 @@ fn combined_cost_a_closed_view_is_released(cx: &mut TestAppContext) {
     assert!(s.b.upgrade().is_none(), "P7: the closed view B is released");
 }
 
-/// T-1 P3's B-1 row, on its own so it can wait for its fix.
+/// T-1 P3's B-1 row: a scroll in the split's other view is heard at its end.
 #[gpui::test]
-#[ignore = "B-1"]
 fn combined_cost_split_scroll_is_heard_at_its_end(cx: &mut TestAppContext) {
     let s = Scenario::new(cx);
     p3_split_scroll_heard_at_its_end(&s, cx);
