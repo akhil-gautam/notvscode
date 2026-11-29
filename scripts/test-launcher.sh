@@ -24,6 +24,7 @@ cat > "$APP/Contents/MacOS/notvscode" <<'EOF'
 printf 'ran'
 printf ' [%s]' "$@"
 printf '\n'
+exit "${FAKE_EXIT:-0}"
 EOF
 chmod 755 "$APP/Contents/MacOS/notvscode"
 cp "$LAUNCHER" "$APP/Contents/Resources/bin/notvscode"
@@ -72,6 +73,19 @@ expect stdin_dash_becomes_a_temp_file \
 	"Reading from stdin via: $STDIN_FILE
 spawn $BIN $STDIN_FILE a.rs" "$OUT"
 expect stdin_file_holds_the_input "piped" "$(cat "$STDIN_FILE")"
+
+# M-5: with -w (foreground), the launcher removes its stdin temp file after the binary exits
+# (both on success and on failure).
+WAIT_STDIN_TMP="$X/wait-stdin-tmp"
+mkdir -p "$WAIT_STDIN_TMP"
+printf 'piped\n' | TMPDIR="$WAIT_STDIN_TMP" "$LINK" -w - >/dev/null
+expect stdin_file_removed_after_wait "" "$(ls "$WAIT_STDIN_TMP"/code-stdin-* 2>/dev/null || true)"
+set +e
+printf 'piped\n' | TMPDIR="$WAIT_STDIN_TMP" FAKE_EXIT=7 "$LINK" -w - >/dev/null
+WAIT_FAIL_CODE=$?
+set -e
+expect wait_failure_preserves_exit_code "7" "$WAIT_FAIL_CODE"
+expect stdin_file_removed_after_wait_failure "" "$(ls "$WAIT_STDIN_TMP"/code-stdin-* 2>/dev/null || true)"
 
 # Not inside a .app: exit 1 and the message on stderr (pre-audit T7-02, T7-07: never /tmp).
 cp "$LAUNCHER" "$X/plain/notvscode"

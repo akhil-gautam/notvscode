@@ -69,6 +69,11 @@ if [ -n "$NOTVSCODE_LAUNCHER_DRY_RUN" ]; then
 fi
 
 if [ -n "$FOREGROUND" ]; then
+	if [ -n "$STDIN_FILE" ]; then
+		trap 'rm -f "$STDIN_FILE"' EXIT
+		"$BIN" "${ARGS[@]}"
+		exit $?
+	fi
 	exec "$BIN" "${ARGS[@]}"
 fi
 nohup "$BIN" "${ARGS[@]}" >/dev/null 2>&1 &
