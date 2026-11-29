@@ -22,5 +22,6 @@ pub use session::{
     PermissionPrompt, PromptError, Status, Usage, exit_message,
 };
 pub use worktree::{
-    WorktreeError, branch_name, create_worktree, remove_worktree, worktree_available,
+    DeleteOutcome, MergeBack, SessionWorktree, WorktreeError, branch_name, create_worktree,
+    delete_session_worktree, merge_back, remove_worktree, session_worktrees, worktree_available,
 };
