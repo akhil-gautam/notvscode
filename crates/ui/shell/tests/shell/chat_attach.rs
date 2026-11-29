@@ -304,3 +304,83 @@ fn explorer_drop_on_chat_attaches_file_and_folder(cx: &mut TestAppContext) {
         ]
     );
 }
+
+#[gpui::test]
+fn deleting_a_file_drops_its_selection_and_file_pills(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let a = h.file("a.txt", "one\ntwo\nthree\n");
+    let b = h.file("b.txt", "stay\n");
+    let sub = h.dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let c = h.file("sub/c.txt", "alpha\nbeta\n");
+
+    // Open `a.txt`, make it dirty, and attach both a selection pill and a file pill.
+    h.open(cx, &a);
+    cx.simulate_keystrokes(h.any, "down");
+    cx.simulate_input(h.any, "X");
+    cx.simulate_keystrokes(h.any, "left shift-right");
+    dispatch(&h, cx, "workbench.action.chat.attachSelection", json!({}));
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": a }),
+    );
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": b }),
+    );
+    h.open(cx, &c);
+    cx.simulate_keystrokes(h.any, "shift-down");
+    dispatch(&h, cx, "workbench.action.chat.attachSelection", json!({}));
+    assert_eq!(attachments(&h, cx).len(), 4);
+
+    // Delete `a.txt` on disk (even while its buffer is open and dirty): both pills drop.
+    fs::remove_file(&a).unwrap();
+    let changed = vec![a.clone()];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&changed, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !attachments(&h, cx)
+            .iter()
+            .any(|att| matches!(att, Attachment::Selection { path, .. } | Attachment::File { path } if path == &a)),
+        "deleting a.txt must drop its selection and file pills: {:?}",
+        attachments(&h, cx)
+    );
+    assert_eq!(attachments(&h, cx).len(), 2, "b.txt and sub/c.txt remain");
+
+    // Delete ancestor folder `sub/`: selection pill for `sub/c.txt` drops.
+    fs::remove_dir_all(&sub).unwrap();
+    let changed = vec![sub.clone()];
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&changed, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        attachments(&h, cx),
+        [Attachment::File { path: b.clone() }],
+        "deleting ancestor folder must drop selection pill inside it"
+    );
+
+    // Delete `b.txt` and trigger a rescan: remaining file pill drops and context key updates.
+    fs::remove_file(&b).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        attachments(&h, cx).is_empty(),
+        "rescan must drop deleted b.txt"
+    );
+    assert!(!h.context_true(cx, "chatHasFileAttachments"));
+}

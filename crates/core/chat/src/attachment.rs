@@ -199,6 +199,17 @@ impl Attachment {
         }
     }
 
+    /// The file or folder path for file-backed attachments (File, Folder, Selection), matching
+    /// VS Code's `$I.toUri` (`workbench.desktop.main.js` 1.143.0 offset 4182203).
+    pub fn file_path(&self) -> Option<&Path> {
+        match self {
+            Attachment::File { path }
+            | Attachment::Folder { path }
+            | Attachment::Selection { path, .. } => Some(path),
+            Attachment::Problems { .. } | Attachment::Image { .. } => None,
+        }
+    }
+
     fn image_bytes(&self) -> usize {
         match self {
             Attachment::Image { data, .. } => data.len(),
@@ -260,6 +271,13 @@ impl AttachmentSet {
 
     pub fn remove(&mut self, index: usize) -> Option<Attachment> {
         (index < self.items.len()).then(|| self.items.remove(index))
+    }
+
+    /// Retain only attachments for which `keep` returns true. Returns true if any were removed.
+    pub fn retain(&mut self, keep: impl FnMut(&Attachment) -> bool) -> bool {
+        let before = self.items.len();
+        self.items.retain(keep);
+        self.items.len() != before
     }
 
     pub fn take(&mut self) -> Vec<Attachment> {

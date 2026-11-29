@@ -2,7 +2,7 @@
 //! commands, Explorer and Finder drops on the chat, and what the panel's `#` / `@` picker asks
 //! of the workbench (files, the selection, problems).
 use crate::{folder, workbench::Workbench};
-use gpui::{App, Div, ExternalPaths, prelude::*};
+use gpui::{App, Context, Div, ExternalPaths, prelude::*};
 use nv_agent_panel::{AgentPanel, Attachment, TextPos};
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_lsp::Severity;
@@ -254,4 +254,19 @@ pub fn register_attach_commands(reg: &mut Registry<AppHandler>) {
         }),
     )
     .expect("unique");
+}
+
+impl Workbench {
+    /// Drop chat attachment pills whose file or folder was deleted on disk (m-8; VS Code
+    /// `ChatAttachmentModel._watchAttachment`, 1.143.0 `workbench.desktop.main.js` offset
+    /// 10356898).
+    pub(crate) fn chat_files_changed(
+        &mut self,
+        paths: &[PathBuf],
+        rescan: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_panel
+            .update(cx, |p, cx| p.drop_deleted_attachments(paths, rescan, cx));
+    }
 }

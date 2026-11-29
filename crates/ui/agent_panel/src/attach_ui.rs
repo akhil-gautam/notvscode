@@ -121,6 +121,28 @@ impl AgentPanel {
         }
     }
 
+    /// Drop File, Folder, and Selection pills whose file or folder was deleted on disk, as
+    /// VS Code's `ChatAttachmentModel._watchAttachment` does (1.143.0
+    /// `workbench.desktop.main.js` offset 10356898: `r.contains(t, 2)` -> `updateContext`).
+    pub fn drop_deleted_attachments(
+        &mut self,
+        paths: &[PathBuf],
+        rescan: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attachments.is_empty() || (!rescan && paths.is_empty()) {
+            return;
+        }
+        let changed = self.attachments.retain(|a| match a.file_path() {
+            Some(p) if rescan || paths.iter().any(|c| path_matches_change(p, c)) => p.exists(),
+            _ => true,
+        });
+        if changed {
+            cx.emit(AgentPanelEvent::ContextChanged);
+            cx.notify();
+        }
+    }
+
     /// The open mention picker.
     pub fn mention(&self) -> Option<&MentionState> {
         self.mention_state.as_ref()
@@ -407,5 +429,26 @@ impl AgentPanel {
             );
         }
         Some(deferred(list).with_priority(1).into_any_element())
+    }
+}
+
+fn path_matches_change(attachment: &std::path::Path, changed: &std::path::Path) -> bool {
+    if attachment == changed || attachment.starts_with(changed) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fn norm(p: &std::path::Path) -> &std::path::Path {
+            p.strip_prefix("/private")
+                .or_else(|_| p.strip_prefix("/"))
+                .unwrap_or(p)
+        }
+        let a = norm(attachment);
+        let c = norm(changed);
+        a == c || a.starts_with(c)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
     }
 }
