@@ -605,6 +605,41 @@ fn new_file_from_the_explorer_menu_creates_it_in_the_clicked_folder(cx: &mut Tes
     assert!(ws.join("src/new.rs").exists());
 }
 
+/// `files.openTimeline` is in the Explorer menu only while a timeline provider is registered
+/// (1.143.0 WB 19365472: `when: D.and(En.HasResource, Yzo)`, `Yzo` = `timelineHasProvider`,
+/// WB 19336237). With `git.enabled: false` the git provider is not.
+#[gpui::test]
+fn open_timeline_needs_a_timeline_provider(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    workspace(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(r#"{"git.enabled": false}"#))
+                .unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    right_click_selector(&h, cx, "explorer-row-2");
+    assert_eq!(
+        menu(&h, cx).unwrap(),
+        [
+            "Open to the Side ⌃Enter",
+            "Reveal in Finder ⌥⌘R",
+            "|",
+            "Cut ⌘X",
+            "Copy ⌘C",
+            "|",
+            "Copy Path ⌥⌘C",
+            "Copy Relative Path ⇧⌥⌘C",
+            "|",
+            "Rename... Enter",
+            "Delete ⌘Backspace",
+        ]
+    );
+}
+
 #[gpui::test]
 fn copy_path_from_the_explorer_menu_copies_the_rows_path(cx: &mut TestAppContext) {
     let h = setup(cx);

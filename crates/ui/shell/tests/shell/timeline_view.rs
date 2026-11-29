@@ -607,11 +607,12 @@ fn the_explorer_context_menu_has_open_timeline_for_files_only() {
     use nv_keymap::{ContextKeys, Keymap};
     use nv_shell::context_menus::{EXPLORER_CONTEXT, MENU_ITEMS, build_menu};
     use nv_widgets::context_menu::Entry;
-    let rows = |folder: bool| {
+    let rows = |folder: bool, provider: bool| {
         let mut k = ContextKeys::new();
         k.set_bool("explorerResourceIsFolder", folder);
         k.set_bool("isFileSystemResource", true);
         k.set_bool("explorerResourceIsRoot", false);
+        k.set_bool("timelineHasProvider", provider);
         let mut r = nv_command::Registry::new();
         nv_shell::commands::register_workbench_commands(&mut r);
         build_menu(MENU_ITEMS, EXPLORER_CONTEXT, &k, &r, &Keymap::new())
@@ -622,8 +623,10 @@ fn the_explorer_context_menu_has_open_timeline_for_files_only() {
             })
             .collect::<Vec<_>>()
     };
-    assert!(rows(false).contains(&"Open Timeline".to_string()));
-    assert!(!rows(true).contains(&"Open Timeline".to_string()));
+    assert!(rows(false, true).contains(&"Open Timeline".to_string()));
+    assert!(!rows(true, true).contains(&"Open Timeline".to_string()));
+    // No timeline provider (WB 19365472: `... && timelineHasProvider`).
+    assert!(!rows(false, false).contains(&"Open Timeline".to_string()));
 }
 
 #[gpui::test]

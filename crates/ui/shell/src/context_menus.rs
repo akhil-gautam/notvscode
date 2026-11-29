@@ -578,13 +578,16 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "timelineItem =~ /git:file:commit\\b/",
         "",
     ),
+    // `when: D.and(En.HasResource, Yzo)` (1.143.0 WB 19365472), `Yzo` = `timelineHasProvider`
+    // (WB 19336237). `!explorerResourceIsFolder` stays (there is no folder timeline), standing
+    // for the bundle's `resourceSet` with `isFileSystemResource`.
     cmd(
         EXPLORER_CONTEXT,
         "files.openTimeline",
         "Open Timeline",
         "4_timeline",
         1.,
-        "!explorerResourceIsFolder && isFileSystemResource",
+        "!explorerResourceIsFolder && isFileSystemResource && timelineHasProvider",
         "",
     ),
     // MenuId.ExplorerContext
