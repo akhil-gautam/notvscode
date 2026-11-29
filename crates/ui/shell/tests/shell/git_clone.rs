@@ -553,13 +553,16 @@ fn a_second_clone_while_one_runs_waits_its_turn(cx: &mut TestAppContext) {
     let origin = bare_origin(root.path());
     let server = stalled_server();
     begin_clone(&h, cx, &server.url, &parent);
-    // FW-4: no refusal (the extension has none): it runs once the first one ends.
+    // FW-4: no refusal (the extension has none): it runs once the first one ends. G2F1 M-7:
+    // its progress shows while it waits, as each clone of the extension shows its own.
     begin_clone(&h, cx, &origin.display().to_string(), &parent);
+    // Newest first.
     assert_eq!(
-        notifications(&h, cx).len(),
-        1,
-        "only the first clone's progress: {:?}",
-        notifications(&h, cx)
+        notifications(&h, cx),
+        [
+            format!("Cloning git repository \"{}\"...", origin.display()),
+            format!("Cloning git repository \"{}\"...", server.url),
+        ]
     );
     cancel_and_finish(&h, cx);
     server.closed.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -568,6 +571,53 @@ fn a_second_clone_while_one_runs_waits_its_turn(cx: &mut TestAppContext) {
         parent.join("origin").join(".git").exists(),
         "the second clone ran"
     );
+}
+
+/// G2F1 M-7: the Cancel button of a waiting clone's notification takes that clone out of the
+/// queue; the running one goes on.
+#[gpui::test]
+fn cancelling_a_waiting_clone_takes_it_out_of_the_queue(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    let parent = root.path().join("clones");
+    std::fs::create_dir(&parent).unwrap();
+    let origin = bare_origin(root.path());
+    let server = stalled_server();
+    begin_clone(&h, cx, &server.url, &parent);
+    begin_clone(&h, cx, &origin.display().to_string(), &parent);
+    let waiting_message = format!("Cloning git repository \"{}\"...", origin.display());
+    let waiting = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .find(|n| n.raw_message() == waiting_message)
+                .expect("the waiting clone's notification")
+                .id()
+        })
+        .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_notification_action(waiting, 0, window, cx)
+        })
+        .unwrap();
+    assert_eq!(
+        notifications(&h, cx),
+        [format!("Cloning git repository \"{}\"...", server.url)],
+        "the waiting clone's notification closed"
+    );
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.clone_cancel_token())
+            .unwrap()
+            .is_some_and(|t| !t.is_cancelled()),
+        "the running clone goes on"
+    );
+    cancel_and_finish(&h, cx);
+    server.closed.recv_timeout(Duration::from_secs(10)).unwrap();
+    cx.run_until_parked();
+    assert!(!parent.join("origin").exists(), "the cancelled clone never ran");
 }
 
 #[gpui::test]

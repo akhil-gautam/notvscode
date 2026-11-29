@@ -491,7 +491,12 @@ impl Workbench {
         );
         let keep = n.has_active_progress();
         if let Some(command) = command {
-            self.run_command(&command, window, cx);
+            if command == crate::git_clone::CANCEL_CLONE_COMMAND {
+                // Each clone's button cancels that clone (a waiting one too).
+                self.cancel_clone_of(id, cx);
+            } else {
+                self.run_command(&command, window, cx);
+            }
         }
         if let Some(run) = run {
             self.run_notification_closure(run, window, cx);
