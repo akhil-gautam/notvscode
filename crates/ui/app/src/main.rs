@@ -195,11 +195,23 @@ fn claim_instance(args: &[OsString]) -> Option<Instance> {
     }
 }
 
+/// Base directory for the git askpass scripts, or `None` for a pinned parity window
+/// (`NOTVSCODE_WINDOW_BOUNDS`), which must not write under `~/Library/Application Support/notvscode`
+/// (without them git falls back to `true` via `nv_git::askpass::env`).
+fn git_askpass_base(
+    env_var: impl Fn(&str) -> Option<OsString>,
+    settings_path: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if env_var(nv_window::BOUNDS_ENV).is_some() {
+        return None;
+    }
+    settings_path.and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
 /// Install the empty askpass scripts beside the user's settings; without them git falls back
-/// to `true` (`nv_git::askpass::env`).
+/// to `true` (`nv_git::askpass::env`). Skipped in pinned parity windows (`NOTVSCODE_WINDOW_BOUNDS`).
 fn install_git_askpass() {
-    let Some(base) =
-        nv_settings::user_settings_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    let Some(base) = git_askpass_base(|k| std::env::var_os(k), nv_settings::user_settings_path())
     else {
         return;
     };
@@ -384,6 +396,27 @@ fn record_wait_child_pid_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_window_skips_git_askpass_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_support = tmp.path().join("Library/Application Support/notvscode");
+        let settings_path = app_support.join("settings.json");
+
+        for val in ["36,41,1440,900", ""] {
+            let base = git_askpass_base(
+                |k| (k == nv_window::BOUNDS_ENV).then(|| OsString::from(val)),
+                Some(settings_path.clone()),
+            );
+            assert_eq!(
+                base, None,
+                "pinned window (BOUNDS={val:?}) must skip install_git_askpass"
+            );
+        }
+
+        let base = git_askpass_base(|_| None, Some(settings_path));
+        assert_eq!(base.as_deref(), Some(app_support.as_path()));
+    }
 
     #[test]
     fn wait_child_pid_seam_is_disabled_in_release_builds() {
