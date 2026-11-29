@@ -175,12 +175,22 @@ fn agent_terminal_requests(code: &str) -> Vec<(String, String)> {
             if is_label(&span[..at]) {
                 continue;
             }
-            if let Some(Refusal::Agent(name)) = agent_in_command_line(&lit, &names) {
-                let v = format!(
-                    "a terminal request runs the agent CLI `{name}` ({lit:?}); a test runs \
-                     a marker under the temp dir, by path, in {TERMINAL_ALLOWED} only"
-                );
-                out.push((lit, v));
+            match agent_in_command_line(&lit, &names) {
+                Some(Refusal::Agent(name)) => {
+                    let v = format!(
+                        "a terminal request runs the agent CLI `{name}` ({lit:?}); a test runs \
+                         a marker under the temp dir, by path, in {TERMINAL_ALLOWED} only"
+                    );
+                    out.push((lit, v));
+                }
+                Some(Refusal::LaunchServices) => {
+                    let v = format!(
+                        "a terminal request invokes `open` ({lit:?}), which launches through \
+                         LaunchServices outside the test HOME"
+                    );
+                    out.push((lit, v));
+                }
+                _ => {}
             }
         }
     }
@@ -631,6 +641,9 @@ fn a_terminal_request_that_runs_an_agent_cli_is_caught() {
         // Wrapped package runners and inline interpreters (review I1).
         r#"json!([{"do": "terminal", "id": "t", "command": "env npx @anthropic-ai/claude-code"}])"#,
         r#"CreateTerminalRequest::new("s", "nohup node -e \"spawnSync('codex',[])\"")"#,
+        // `open` (LaunchServices) and `git -c` / `ssh` launchers (review m4).
+        r#"CreateTerminalRequest::new("s", "open -a Terminal")"#,
+        r#"json!([{"do": "terminal", "id": "t", "command": "git -c alias.x='!claude' x"}])"#,
     ] {
         assert!(!t("core/x/tests/x.rs", planted).is_empty(), "{planted}");
     }

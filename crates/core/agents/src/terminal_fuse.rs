@@ -23,6 +23,8 @@ use std::{fmt, path::Path};
 pub enum Refusal {
     /// The command may start this builtin agent's binary (its file name).
     Agent(String),
+    /// The command invokes `open`, which launches through LaunchServices outside the test HOME.
+    LaunchServices,
     /// The command nests deeper than the check follows, so it is refused unread.
     TooDeep,
 }
@@ -31,6 +33,12 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::Agent(name) => write!(f, "it may start the agent CLI `{name}`"),
+            Refusal::LaunchServices => {
+                write!(
+                    f,
+                    "it invokes `open` (LaunchServices escapes the test HOME)"
+                )
+            }
             Refusal::TooDeep => write!(f, "it nests commands too deeply to check"),
         }
     }
@@ -133,6 +141,14 @@ const WRAPPERS: &[&str] = &[
     "screen",
     "tmux",
     "ssh",
+    "launchctl",
+    "xcrun",
+    "chroot",
+    "mise",
+    "direnv",
+    "busybox",
+    "corepack",
+    "at",
 ];
 
 /// Programs that run code given inline (`-c`, `-e`) or as a script: refused when an argument
@@ -154,6 +170,9 @@ const INTERPRETERS: &[&str] = &[
     "tclsh",
     "pwsh",
     "rscript",
+    "expect",
+    "gdb",
+    "lldb",
 ];
 
 /// Package runners that download and run a package: refused when an argument holds an
@@ -251,10 +270,18 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
     let Some((program, args)) = words.get(start..).and_then(|w| w.split_first()) else {
         return Scan::Clear;
     };
-    if let Some(name) = agent_named(program, names) {
+    if let Some(name) = agent_named(program, names).or_else(|| {
+        program
+            .contains('/')
+            .then(|| agent_word(program, names))
+            .flatten()
+    }) {
         return Scan::Hit(Refusal::Agent(name));
     }
     let base = file_name(program).to_ascii_lowercase();
+    if base == "open" {
+        return Scan::Hit(Refusal::LaunchServices);
+    }
     let hit = |r: Option<Refusal>| r.map_or(Scan::Clear, Scan::Hit);
     if base == "eval" {
         return hit(scan_line(&args.join(" "), names, depth + 1));
@@ -263,12 +290,18 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
         // `trap '<command line>' SIGNAL…`
         return hit(args.iter().find_map(|a| scan_line(a, names, depth + 1)));
     }
+    if base == "git" {
+        // `git -c alias.x='!claude' x`, `git -c core.pager=claude`: config values can run commands.
+        return hit(git_config_commands(args).find_map(|v| {
+            let cmd = v.strip_prefix('!').unwrap_or(v);
+            scan_line(cmd, names, depth + 1)
+        }));
+    }
     let runs_package = RUNNERS.contains(&base.as_str())
         || (MANAGERS.contains(&base.as_str())
             && args
                 .iter()
-                .find(|a| !a.starts_with('-'))
-                .is_some_and(|a| matches!(a.as_str(), "dlx" | "exec" | "x")));
+                .any(|a| matches!(a.as_str(), "dlx" | "exec" | "x")));
     if runs_package || base.starts_with("python") || INTERPRETERS.contains(&base.as_str()) {
         return hit(args
             .iter()
@@ -312,8 +345,17 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
     if let Some(r) = args.iter().find_map(|a| scan_line(a, names, depth + 1)) {
         return Scan::Hit(r);
     }
+    // `ssh -o ProxyCommand=claude x`, `-oProxyCommand=…`, `LocalCommand=…`: the RHS runs locally.
+    if base == "ssh"
+        && let Some(r) = args
+            .iter()
+            .filter_map(|a| a.split_once('=').map(|(_, v)| v))
+            .find_map(|v| scan_line(v, names, depth + 1))
+    {
+        return Scan::Hit(r);
+    }
     // The wrapped command, when it is itself classified (a shell, wrapper, runner, manager,
-    // interpreter, `eval` or `trap`): `env sh -c '…'`, `env npx @anthropic-ai/claude-code`.
+    // interpreter, `eval`, `trap`, `open` or `git`): `env sh -c '…'`, `env npx @anthropic-ai/claude-code`.
     let nested = args.iter().position(|a| {
         !is_assignment(a) && is_classified_program(&file_name(a).to_ascii_lowercase())
     });
@@ -323,16 +365,40 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
             other => return other,
         }
     }
-    if base == "xargs" {
+    if matches!(base.as_str(), "xargs" | "at") {
         return Scan::Stdin;
     }
     Scan::Clear
 }
 
+/// Values of `git -c key=value` (or `-ckey=value`) configuration overrides.
+fn git_config_commands(args: &[String]) -> impl Iterator<Item = &str> {
+    let mut values = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "-c" {
+            if let Some(kv) = args.get(i + 1)
+                && let Some((_, v)) = kv.split_once('=')
+            {
+                values.push(v);
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = args[i].strip_prefix("-c")
+            && let Some((_, v)) = rest.split_once('=')
+        {
+            values.push(v);
+        }
+        i += 1;
+    }
+    values.into_iter()
+}
+
 /// Whether `base` (a lowercased program file name) has its own rule in [`scan_simple`] and
 /// therefore must be re-dispatched when it appears behind a wrapper.
 fn is_classified_program(base: &str) -> bool {
-    matches!(base, "eval" | "trap")
+    matches!(base, "eval" | "trap" | "open" | "git")
         || SHELLS.contains(&base)
         || WRAPPERS.contains(&base)
         || RUNNERS.contains(&base)

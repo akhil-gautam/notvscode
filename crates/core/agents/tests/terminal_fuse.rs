@@ -311,3 +311,72 @@ fn runners_and_interpreters_behind_wrappers_are_refused() {
         assert_eq!(line(l), None, "{l:?}");
     }
 }
+
+/// Fix 2 (review m4): `open` (LaunchServices), `ssh` ProxyCommand/LocalCommand, `git -c`,
+/// other launchers, manager options before the verb, and agent entry-point paths.
+#[test]
+fn open_and_launchers_from_review_are_refused() {
+    for l in [
+        "open /opt/homebrew/bin/claude",
+        "open -a Terminal",
+        "open .",
+        "/usr/bin/open https://example.com",
+        "env open /tmp/x",
+        "sh -c 'open -a Calculator'",
+    ] {
+        assert_eq!(line(l), Some(Refusal::LaunchServices), "{l:?}");
+    }
+    assert_eq!(
+        argv(&["/usr/bin/open", "-a", "Terminal"]),
+        Some(Refusal::LaunchServices)
+    );
+    assert_eq!(argv(&["env", "open", "."]), Some(Refusal::LaunchServices));
+    for (l, name) in [
+        ("ssh -o ProxyCommand=claude x", "claude"),
+        ("ssh -oProxyCommand=claude x", "claude"),
+        ("ssh -o LocalCommand=codex x", "codex"),
+        ("git -c alias.x='!claude' x", "claude"),
+        ("git -c core.pager=claude diff", "claude"),
+        ("git -c core.editor=codex commit", "codex"),
+        ("env git -c alias.x='!gemini' x", "gemini"),
+        ("expect -c 'spawn claude'", "claude"),
+        ("launchctl submit -- claude", "claude"),
+        ("at now <<< claude", "claude"),
+        ("mise exec -- claude", "claude"),
+        ("direnv exec . claude", "claude"),
+        ("xcrun claude", "claude"),
+        ("chroot / claude", "claude"),
+        ("gdb -ex 'shell claude'", "claude"),
+        ("lldb -o 'platform shell claude'", "claude"),
+        ("busybox sh -c claude", "claude"),
+        ("npm --prefix /x exec @openai/codex", "codex"),
+        ("pnpm --dir /x dlx @anthropic-ai/claude-code", "claude"),
+        ("yarn --cwd /x dlx @google/gemini-cli", "gemini"),
+        ("corepack pnpm dlx @openai/codex", "codex"),
+        (
+            "/opt/node_modules/@anthropic-ai/claude-code/cli.js",
+            "claude",
+        ),
+        ("~/.local/share/claude/versions/1.0.0", "claude"),
+        ("/x/@google/gemini-cli/dist/index.js", "gemini"),
+        ("/x/@openai/codex/bin/codex.js", "codex"),
+    ] {
+        assert_eq!(line(l), agent(name), "{l:?}");
+    }
+    assert_eq!(
+        argv(&["ssh", "-o", "ProxyCommand=claude", "x"]),
+        agent("claude")
+    );
+    assert_eq!(
+        argv(&["git", "-c", "alias.x=!claude", "x"]),
+        agent("claude")
+    );
+    for l in [
+        "git status",
+        "git commit -m claude",
+        "git log -S codex",
+        "ssh -o ProxyCommand='nc host 22' host",
+    ] {
+        assert_eq!(line(l), None, "{l:?}");
+    }
+}
