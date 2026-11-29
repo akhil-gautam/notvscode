@@ -313,3 +313,48 @@ fn a_filter_text_that_differs_from_the_label_only_by_case_is_the_label() {
     let mut plain = model(&rope2, 2, 0..2, vec![item("foo")]);
     assert_eq!(hit.score, plain.filter(&rope2, 2)[0].score);
 }
+
+#[test]
+fn snippet_order_top_bottom_inline() {
+    use nv_lsp::completion::SnippetOrder;
+
+    let rope = Rope::from_str("");
+    let mk = |label: &str, kind: CompletionItemKind, sort: &str| CompletionItem {
+        kind: Some(kind),
+        sort_text: Some(sort.into()),
+        ..item(label)
+    };
+    let items = vec![
+        mk("aaa", CompletionItemKind::FUNCTION, "1"),
+        mk("bbb", CompletionItemKind::SNIPPET, "2"),
+        mk("ccc", CompletionItemKind::METHOD, "3"),
+    ];
+    let mut m = model(&rope, 0, 0..0, items);
+    assert_eq!(m.snippet_order, SnippetOrder::Inline);
+
+    let names = |m: &mut CompletionModel, rope: &Rope, cur: usize| -> Vec<String> {
+        let hits = m.filter(rope, cur).to_vec();
+        hits.iter()
+            .map(|h| m.items()[h.index].item.label.clone())
+            .collect()
+    };
+
+    assert_eq!(names(&mut m, &rope, 0), ["aaa", "bbb", "ccc"]);
+    m.snippet_order = SnippetOrder::Top;
+    assert_eq!(names(&mut m, &rope, 0), ["bbb", "aaa", "ccc"]);
+    m.snippet_order = SnippetOrder::Bottom;
+    assert_eq!(names(&mut m, &rope, 0), ["aaa", "ccc", "bbb"]);
+
+    // With word "b" over Function "b" and Snippet "xa_b" (worse score, word-start match on `_b`):
+    let rope_b = Rope::from_str("b");
+    let items2 = vec![
+        mk("b", CompletionItemKind::FUNCTION, "1"),
+        mk("xa_b", CompletionItemKind::SNIPPET, "2"),
+    ];
+    let mut m2 = model(&rope_b, 1, 0..1, items2);
+    assert_eq!(names(&mut m2, &rope_b, 1), ["b", "xa_b"]);
+    m2.snippet_order = SnippetOrder::Bottom;
+    assert_eq!(names(&mut m2, &rope_b, 1), ["b", "xa_b"]);
+    m2.snippet_order = SnippetOrder::Top;
+    assert_eq!(names(&mut m2, &rope_b, 1), ["xa_b", "b"]);
+}

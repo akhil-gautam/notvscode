@@ -916,7 +916,7 @@ impl Workbench {
                 .map(|v| (d, v))
         }) {
             write_editor_context(window, focused, &mut view, cx);
-            self.write_lsp_context(doc.id, &mut view);
+            self.write_lsp_context(doc.id, &mut view, cx);
             // The widgets' keys hold only in the editor that shows them (VS Code binds each
             // in that editor's scoped context).
             self.write_suggest_context(doc.id, focused, &mut view, cx);
