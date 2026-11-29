@@ -96,6 +96,8 @@ enum Read {
     Request(String, Vec<String>),
     /// A request whose command or arguments are not literals the guard can find (the text).
     Unreadable(String),
+    /// A request that runs past the bounds the guard reads within (its start).
+    TooLong(String),
 }
 
 /// The text files a test may hold a fake agent's script or a recording in.
@@ -119,29 +121,36 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
     let mut out = Vec::new();
     if is_test && rel != Path::new(LIVE) {
         out.extend(terminal_violations(
+            rel,
             &code,
             rel == Path::new(TERMINAL_ALLOWED),
         ));
     }
     if !is_test {
         // A `#[cfg(test)]` module in `src` is a test too: read the whole module (no 4000-byte
-        // cap), bounded in total per file.
+        // cap), bounded in total per file. Past the bound, the file fails.
         let b = code.as_bytes();
         let mut remaining = MAX_CFG_TEST_SCAN_BYTES;
         let mut scanned_until = 0usize;
         for (at, _) in code.match_indices("#[cfg(test)]") {
-            if at < scanned_until || remaining == 0 {
+            if at < scanned_until {
                 continue;
             }
-            if let Some(open) = code[at..].find('{') {
-                let mut end = closing_within(b, at + open + 1, remaining);
-                while !code.is_char_boundary(end) {
-                    end -= 1;
-                }
-                remaining = remaining.saturating_sub(end - at);
-                scanned_until = end;
-                out.extend(terminal_violations(&code[at..end], false));
-            }
+            let Some(open) = code[at..].find('{') else {
+                continue;
+            };
+            let Some(end) = closing_within(b, at + open + 1, remaining.saturating_sub(open + 1))
+            else {
+                out.push(format!(
+                    "{}: a `#[cfg(test)]` module runs past the guard's scan budget \
+                     ({MAX_CFG_TEST_SCAN_BYTES} bytes per file), so it is not read in full",
+                    rel.display()
+                ));
+                break;
+            };
+            remaining -= end - at;
+            scanned_until = end;
+            out.extend(terminal_violations(rel, &code[at..end], false));
         }
     }
     if rel != Path::new(LIVE) && rel != Path::new(LIFT_TEST) && !in_set(LIFT_HOMES) {
@@ -189,11 +198,16 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
 /// The terminal requests in `code` that the armed fuse would refuse, or whose command the
 /// guard cannot read, as violations. `fuse_test`: the fuse's own test, which may make the
 /// requests in [`ALLOWED_IN_FUSE_TEST`] and ones built at run time (its markers' paths).
-fn terminal_violations(code: &str, fuse_test: bool) -> Vec<String> {
+fn terminal_violations(rel: &Path, code: &str, fuse_test: bool) -> Vec<String> {
     let named = |s: &String| ALLOWED_IN_FUSE_TEST.contains(&s.as_str());
     let mut out = Vec::new();
     for read in terminal_requests(code) {
         match read {
+            Read::TooLong(text) => out.push(format!(
+                "{}: a terminal request longer than the guard reads ({REQUEST_SCAN_BYTES} bytes \
+                 on, {REQUEST_LOOKBACK_BYTES} back) ({text:?}), so it is not read in full",
+                rel.display()
+            )),
             Read::Request(command, args) => {
                 if fuse_test && (named(&command) || args.iter().any(named)) {
                     continue;
@@ -221,18 +235,25 @@ fn terminal_violations(code: &str, fuse_test: bool) -> Vec<String> {
 fn terminal_requests(code: &str) -> Vec<Read> {
     let b = code.as_bytes();
     let mut out = Vec::new();
-    for (start, end, form) in terminal_request_spans(code) {
+    for span in terminal_request_spans(code) {
+        let (start, end, form) = match span {
+            Ok(span) => span,
+            Err(at) => {
+                out.push(Read::TooLong(code[at..].chars().take(120).collect()));
+                continue;
+            }
+        };
         let span = &code[start..end];
+        // The end of the bracket open at `span[from]`, which closes within the span.
+        let inside = |from: usize| closing(b, start + from).map_or(span.len(), |c| c - start);
         let (command, args) = match form {
             Form::Create => {
                 let open = span.find('(').map_or(span.len(), |o| o + 1);
-                let close = closing(b, start + open) - start;
+                let close = inside(open);
                 let inner = &span[open..close.saturating_sub(1).max(open)];
                 let args = span[close..].find(".args(").map(|a| {
                     let from = close + a + ".args(".len();
-                    &span[from..(closing(b, start + from) - start)
-                        .saturating_sub(1)
-                        .max(from)]
+                    &span[from..inside(from).saturating_sub(1).max(from)]
                 });
                 (split_top(inner).get(1).copied(), args)
             }
@@ -403,12 +424,12 @@ fn resolve(expr: &str, code: &str, at: usize, depth: usize) -> Option<Vec<String
     let mut out = Vec::new();
     for value in bindings(code, expr) {
         found = true;
-        out.extend(resolve(value, code, at, depth + 1)?);
+        out.extend(resolve(value?, code, at, depth + 1)?);
     }
     if let Some(calls) = helper_arguments(code, at, expr) {
         found = true;
         for (call, value) in calls {
-            out.extend(resolve(value, code, call, depth + 1)?);
+            out.extend(resolve(value?, code, call, depth + 1)?);
         }
     }
     found.then_some(out)
@@ -435,8 +456,9 @@ fn resolve_list(expr: &str, code: &str, at: usize) -> Option<Vec<String>> {
         .collect()
 }
 
-/// The values bound to `name` by `let`, `let mut`, `const` or `static` in `code`.
-fn bindings<'a>(code: &'a str, name: &str) -> Vec<&'a str> {
+/// The values bound to `name` by `let`, `let mut`, `const` or `static` in `code` (`None`: a
+/// statement longer than the guard reads).
+fn bindings<'a>(code: &'a str, name: &str) -> Vec<Option<&'a str>> {
     let b = code.as_bytes();
     let mut out = Vec::new();
     for keyword in ["let ", "let mut ", "const ", "static "] {
@@ -456,8 +478,10 @@ fn bindings<'a>(code: &'a str, name: &str) -> Vec<&'a str> {
                 continue;
             }
             let from = after + eq + 1;
-            let end = statement_end(b, from);
-            out.push(code[from..end].trim().trim_end_matches(';').trim());
+            out.push(
+                statement_end(b, from)
+                    .map(|end| code[from..end].trim().trim_end_matches(';').trim()),
+            );
         }
     }
     out
@@ -475,9 +499,9 @@ fn is_ident(s: &str) -> bool {
 }
 
 /// The index after the `;` that ends the statement going on at `from` (brackets and strings
-/// skipped), or `from` + 4000 at most.
-fn statement_end(b: &[u8], from: usize) -> usize {
-    let cap = (from + 4000).min(b.len());
+/// skipped), if it is within [`REQUEST_SCAN_BYTES`].
+fn statement_end(b: &[u8], from: usize) -> Option<usize> {
+    let cap = from.saturating_add(REQUEST_SCAN_BYTES).min(b.len());
     let mut depth = 0usize;
     let mut i = from;
     while i < cap {
@@ -485,17 +509,22 @@ fn statement_end(b: &[u8], from: usize) -> usize {
             b'"' => i = string_end(b, i),
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b';' if depth == 0 => return i + 1,
+            b';' if depth == 0 => return Some(i + 1),
             _ => {}
         }
         i += 1;
     }
-    cap
+    None
 }
 
 /// When `name` is a parameter of the `fn` the request at `code[at]` sits in (the nearest `fn`
-/// before it), that argument at each of the helper's calls, with where the call is.
-fn helper_arguments<'a>(code: &'a str, at: usize, name: &str) -> Option<Vec<(usize, &'a str)>> {
+/// before it), that argument at each of the helper's calls, with where the call is (`None`:
+/// a call longer than the guard reads).
+fn helper_arguments<'a>(
+    code: &'a str,
+    at: usize,
+    name: &str,
+) -> Option<Vec<(usize, Option<&'a str>)>> {
     let b = code.as_bytes();
     let def = code[..at]
         .match_indices("fn ")
@@ -511,7 +540,7 @@ fn helper_arguments<'a>(code: &'a str, at: usize, name: &str) -> Option<Vec<(usi
     if helper.is_empty() || b.get(open) != Some(&b'(') {
         return None;
     }
-    let params = &code[open + 1..closing(b, open + 1).saturating_sub(1).max(open + 1)];
+    let params = &code[open + 1..closing(b, open + 1)?.saturating_sub(1).max(open + 1)];
     let index = split_top(params).iter().position(|p| {
         let pattern = p.split(':').next().unwrap_or("").trim();
         pattern.strip_prefix("mut ").unwrap_or(pattern).trim() == name
@@ -523,8 +552,11 @@ fn helper_arguments<'a>(code: &'a str, at: usize, name: &str) -> Option<Vec<(usi
             .filter(|&i| i != def + 3 && (i == 0 || !is_ident_byte(b[i - 1])))
             .filter_map(|i| {
                 let from = i + call.len();
-                let args = &code[from..closing(b, from).saturating_sub(1).max(from)];
-                split_top(args).get(index).map(|a| (i, *a))
+                let Some(close) = closing(b, from) else {
+                    return Some((i, None));
+                };
+                let args = &code[from..close.saturating_sub(1).max(from)];
+                split_top(args).get(index).map(|a| (i, Some(*a)))
             })
             .collect(),
     )
@@ -532,16 +564,17 @@ fn helper_arguments<'a>(code: &'a str, at: usize, name: &str) -> Option<Vec<(usi
 
 /// Byte spans of the terminal requests in `code`, with how each is written: a Rust call or
 /// struct with its brackets (and a builder chain after it, `.args(..)`), or the JSON object
-/// around `"do": "terminal"` or `"terminal/create"`.
-fn terminal_request_spans(code: &str) -> Vec<(usize, usize, Form)> {
+/// around `"do": "terminal"` or `"terminal/create"`. `Err(at)`: the request at `at` runs past
+/// the bounds the guard reads within.
+fn terminal_request_spans(code: &str) -> Vec<Result<(usize, usize, Form), usize>> {
     let b = code.as_bytes();
     let mut spans = Vec::new();
     for &(call, form) in TERMINAL_CALLS {
         for (at, _) in code.match_indices(call) {
             let mut end = closing(b, at + call.len());
             // `.args(vec![..])`, `.env(..)`: the rest of the request.
-            loop {
-                let rest = &code[end..];
+            while let Some(e) = end {
+                let rest = &code[e..];
                 let trimmed = rest.trim_start();
                 let Some(chain) = trimmed.strip_prefix('.') else {
                     break;
@@ -555,9 +588,9 @@ fn terminal_request_spans(code: &str) -> Vec<(usize, usize, Form)> {
                 {
                     break;
                 }
-                end = closing(b, end + (rest.len() - chain.len()) + open + 1);
+                end = closing(b, e + (rest.len() - chain.len()) + open + 1);
             }
-            spans.push((at, end, form));
+            spans.push(end.map(|end| (at, end, form)).ok_or(at));
         }
     }
     for (at, m) in code
@@ -577,19 +610,28 @@ fn terminal_request_spans(code: &str) -> Vec<(usize, usize, Form)> {
         // `"terminal/create"` is the inside of a string: its object goes on after the quote.
         let after =
             at + m.len() + usize::from(b.get(at + m.len()) == Some(&b'"') && m != "\"terminal\"");
-        spans.push((opening(b, at), closing(b, after), Form::Json));
+        spans.push(match (opening(b, at), closing(b, after)) {
+            (Some(start), Some(end)) => Ok((start, end, Form::Json)),
+            _ => Err(at),
+        });
     }
     spans
 }
 
-/// The index just after the bracket that closes the one open at `from` (strings skipped), or
-/// `from` + 4000 at most.
-fn closing(b: &[u8], from: usize) -> usize {
-    closing_within(b, from, 4000)
+/// How far the guard reads for one terminal request or statement: past it, the text fails.
+const REQUEST_SCAN_BYTES: usize = 4000;
+
+/// How far back the guard looks for the start of a JSON request.
+const REQUEST_LOOKBACK_BYTES: usize = 2000;
+
+/// The index just after the bracket that closes the one open at `from` (strings skipped), if
+/// it is within [`REQUEST_SCAN_BYTES`].
+fn closing(b: &[u8], from: usize) -> Option<usize> {
+    closing_within(b, from, REQUEST_SCAN_BYTES)
 }
 
-/// Like [`closing`], bounded to `max_bytes` bytes after `from`.
-fn closing_within(b: &[u8], from: usize, max_bytes: usize) -> usize {
+/// Like [`closing`], within `max_bytes` bytes after `from`.
+fn closing_within(b: &[u8], from: usize, max_bytes: usize) -> Option<usize> {
     let cap = from.saturating_add(max_bytes).min(b.len());
     let mut depth = 0usize;
     let mut i = from;
@@ -601,7 +643,7 @@ fn closing_within(b: &[u8], from: usize, max_bytes: usize) -> usize {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 if depth == 0 {
-                    return i + 1;
+                    return Some(i + 1);
                 }
                 depth -= 1;
             }
@@ -609,12 +651,12 @@ fn closing_within(b: &[u8], from: usize, max_bytes: usize) -> usize {
         }
         i += 1;
     }
-    cap
+    None
 }
 
-/// The index of the bracket open around `at` (2000 bytes back at most).
-fn opening(b: &[u8], at: usize) -> usize {
-    let floor = at.saturating_sub(2000);
+/// The index of the bracket open around `at`, if it is within [`REQUEST_LOOKBACK_BYTES`].
+fn opening(b: &[u8], at: usize) -> Option<usize> {
+    let floor = at.saturating_sub(REQUEST_LOOKBACK_BYTES);
     let mut depth = 0usize;
     let mut i = at;
     while i > floor {
@@ -623,14 +665,14 @@ fn opening(b: &[u8], at: usize) -> usize {
             b')' | b']' | b'}' => depth += 1,
             b'(' | b'[' | b'{' => {
                 if depth == 0 {
-                    return i;
+                    return Some(i);
                 }
                 depth -= 1;
             }
             _ => {}
         }
     }
-    floor
+    None
 }
 
 /// The index of the `"` that ends the string starting at `b[start]` (or the last index).
@@ -990,6 +1032,57 @@ fn a_src_test_module_longer_than_4000_bytes_is_scanned_in_full() {
         "#[cfg(test)]\nmod tests {{\n{padding}    fn late() {{\n        let s = json!([{{\"do\": \"terminal\", \"id\": \"t\", \"command\": \"claude\"}}]);\n    }}\n}}\n"
     );
     assert!(!plant("core/x/src/lib.rs", &module, false).is_empty());
+}
+
+/// A bound the guard reads within is never a silent skip (review I2): past it, the file fails,
+/// named, whatever follows.
+#[test]
+fn a_text_past_the_guards_bounds_fails_naming_the_file() {
+    let budget = |v: &[String]| {
+        v.iter()
+            .any(|v| v.contains("core/x/src/lib.rs") && v.contains("scan budget"))
+    };
+    let module = |pad: &str| format!("#[cfg(test)]\nmod tests {{\n{pad}    fn ok() {{}}\n}}\n");
+    let pad = "    fn pad() { let _ = 1; }\n".repeat(40_000);
+    assert!(pad.len() > 1_000_000);
+    // One module longer than the budget, harmless: still a failure.
+    assert!(budget(&plant("core/x/src/lib.rs", &module(&pad), false)));
+    // Two modules that fit alone, but not together.
+    let half = &pad[..600_000 - 600_000 % 28];
+    let two = format!("{}{}", module(half), module(half));
+    assert!(budget(&plant("core/x/src/lib.rs", &two, false)));
+    // Within the budget: no failure.
+    assert!(plant("core/x/src/lib.rs", &module(half), false).is_empty());
+
+    let request = |v: &[String]| {
+        v.iter()
+            .any(|v| v.contains("core/x/tests/x.rs") && v.contains("longer than the guard reads"))
+    };
+    let t = |text: &str| plant("core/x/tests/x.rs", text, true);
+    let filler = format!("\"pad\": \"{}\"", "x".repeat(5000));
+    // Cut after its start: its command is past the cap.
+    assert!(request(&t(&format!(
+        r#"json!([{{"do": "terminal", {filler}, "command": "cat x"}}])"#
+    ))));
+    // Its start is too far before the `"do"`.
+    assert!(request(&t(&format!(
+        r#"json!([{{"command": "cat x", {filler}, "do": "terminal"}}])"#
+    ))));
+    assert!(request(&t(&format!(
+        r#"{{"method": "terminal/create", {filler}, "params": {{"command": "cat x"}}}}"#
+    ))));
+    assert!(request(&t(&format!(
+        r#"CreateTerminalRequest::new("s", "echo").args(vec![{}"cat".into()])"#,
+        " ".repeat(5000)
+    ))));
+    // A long harmless request within the cap is read.
+    let short = format!("\"pad\": \"{}\"", "x".repeat(1000));
+    assert!(
+        t(&format!(
+            r#"json!([{{"do": "terminal", {short}, "command": "pwd"}}])"#
+        ))
+        .is_empty()
+    );
 }
 
 #[test]
