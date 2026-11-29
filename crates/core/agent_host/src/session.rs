@@ -574,7 +574,7 @@ impl AgentSession {
                     let _ = tx.send_blocking(Input(InputKind::Checkpoint { turn, result }));
                 });
         }
-        self.send_queued();
+        self.send_queued(None);
         Ok(prepared.notices)
     }
 
@@ -794,7 +794,7 @@ impl AgentSession {
                         Ok(cp) => self.before = Some(cp),
                         Err(e) => tracing::warn!("checkpoint failed: {e}"),
                     }
-                    self.send_queued();
+                    self.send_queued(Some(&mut out));
                 }
             }
             InputKind::TurnDiff { files, skipped } => {
@@ -1066,7 +1066,7 @@ impl AgentSession {
                 Ok(r) => {
                     self.modes = r.modes;
                     self.config_options = r.config_options.unwrap_or_default();
-                    self.bind(r.session_id);
+                    self.bind(r.session_id, out);
                 }
                 Err(e) => self.fail_start(&e, out),
             },
@@ -1080,7 +1080,7 @@ impl AgentSession {
                             self.session_id = Some(s);
                         }
                         self.status = Status::Ready;
-                        self.send_queued();
+                        self.send_queued(Some(out));
                     }
                     Err(e) => {
                         tracing::info!("session/load failed: {e}");
@@ -1151,13 +1151,13 @@ impl AgentSession {
         }
     }
 
-    fn bind(&mut self, session: SessionId) {
+    fn bind(&mut self, session: SessionId, out: &mut Vec<HostEvent>) {
         self.record(ThreadEvent::SessionBound {
             session_id: session.0.to_string(),
         });
         self.session_id = Some(session);
         self.status = Status::Ready;
-        self.send_queued();
+        self.send_queued(Some(out));
     }
 
     /// The agent could not start a session: say why (sign-in problems in the words of the
@@ -1184,7 +1184,7 @@ impl AgentSession {
         out.push(HostEvent::Closed);
     }
 
-    fn send_queued(&mut self) {
+    fn send_queued(&mut self, out: Option<&mut Vec<HostEvent>>) {
         if self.status != Status::Ready || self.awaiting_checkpoint {
             return;
         }
@@ -1200,11 +1200,19 @@ impl AgentSession {
             let size = crate::attach::approximate_size(&blocks);
             if size > crate::attach::MAX_PROMPT_BYTES {
                 let e = PromptError::TooLarge(size.div_ceil(1024 * 1024));
+                let message = format!("The message was not sent: {e}.");
+                self.before = None;
                 self.record(ThreadEvent::Notice {
                     level: NoticeLevel::Error,
-                    text: format!("The message was not sent: {e}."),
+                    text: message.clone(),
                     at: now_ms(),
                 });
+                self.end_turn(Stop::Error {
+                    message: message.clone(),
+                });
+                if let Some(out) = out {
+                    out.push(HostEvent::TurnEnded(Stop::Error { message }));
+                }
                 return;
             }
         }

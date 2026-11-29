@@ -1589,3 +1589,53 @@ fn set_mcp_defs_filters_using_agent_mcp_capabilities() {
         "notices: {notices:?}"
     );
 }
+
+#[test]
+fn deferred_attachments_over_limit_end_the_turn_with_error() {
+    use nv_agent_host::attach::MAX_PROMPT_BYTES;
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let big_file = dir.path().join("big.txt");
+    fs::write(&big_file, vec![b'b'; 200 * 1024]).expect("write");
+    let text = "a".repeat(MAX_PROMPT_BYTES - 100 * 1024);
+
+    // First message before `initialize` arrives: text alone fits, attachments are deferred.
+    let mut h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        assert_eq!(s.status(), Status::Starting);
+        s.prompt_with(&text, &[Attachment::File { path: big_file }])
+            .expect("deferred prompt accepted");
+        assert!(s.is_busy());
+    });
+
+    assert_eq!(h.session.status(), Status::Ready);
+    assert!(
+        !h.session.is_busy(),
+        "deferred TooLarge left the turn open forever"
+    );
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, HostEvent::TurnEnded(Stop::Error { .. }))),
+        "expected HostEvent::TurnEnded(Stop::Error), got {:?}",
+        h.events
+    );
+    assert!(
+        h.session.thread().entries.iter().any(|e| matches!(
+            e,
+            Entry::Notice {
+                level: NoticeLevel::Error,
+                text,
+                ..
+            } if text.contains("The message was not sent")
+        )),
+        "expected error notice in thread"
+    );
+    assert!(rec.get().prompts.is_empty(), "oversize prompt was sent");
+
+    // Session is usable again for a normal turn.
+    h.turn("hello");
+    assert!(!h.session.is_busy());
+    assert_eq!(rec.get().prompts.len(), 1);
+}
