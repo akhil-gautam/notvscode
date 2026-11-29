@@ -249,3 +249,65 @@ fn wrappers_runners_interpreters_and_adapters_are_read() {
         assert_eq!(line(l), None, "{l:?}");
     }
 }
+
+/// Fix 2 (review I1): package runners (`npx`, `bunx`, `pnpm dlx`, `uvx`, …) and inline
+/// interpreters (`python3 -c`, `node -e`, `osascript`, …) are also refused behind any
+/// wrapper (`env`, `time`, `nohup`, `nice`, `timeout`, `command`, `exec`, `sudo`, …), as a
+/// shell line and as an argv list.
+#[test]
+fn runners_and_interpreters_behind_wrappers_are_refused() {
+    for (l, name) in [
+        ("env npx @anthropic-ai/claude-code", "claude"),
+        ("time bunx @google/gemini-cli", "gemini"),
+        (
+            "env python3 -c 'import subprocess as s; s.run([\"claude\"])'",
+            "claude",
+        ),
+        (
+            "nohup node -e \"require('child_process').spawnSync('codex',[])\"",
+            "codex",
+        ),
+        ("env -i osascript -e 'do shell script \"gemini\"'", "gemini"),
+        ("nice -n 10 pnpm dlx @openai/codex", "codex"),
+        ("timeout 5 uvx claude-code", "claude"),
+        ("command npx @anthropic-ai/claude-code", "claude"),
+        ("exec uvx @google/gemini-cli", "gemini"),
+        ("sudo -u x bunx @anthropic-ai/claude-code", "claude"),
+        ("env trap 'claude' EXIT", "claude"),
+        ("uvx @anthropic-ai/claude-code", "claude"),
+    ] {
+        assert_eq!(line(l), agent(name), "{l:?}");
+    }
+    assert_eq!(
+        argv(&[
+            "/usr/bin/nohup",
+            "/opt/homebrew/bin/npx",
+            "@anthropic-ai/claude-code"
+        ]),
+        agent("claude")
+    );
+    assert_eq!(
+        argv(&[
+            "env",
+            "python3",
+            "-c",
+            "import subprocess as s; s.run([\"claude\"])"
+        ]),
+        agent("claude")
+    );
+    assert_eq!(
+        argv(&["time", "bunx", "@google/gemini-cli"]),
+        agent("gemini")
+    );
+    assert_eq!(
+        argv(&["sudo", "-u", "x", "pnpm", "dlx", "@openai/codex"]),
+        agent("codex")
+    );
+    for l in [
+        "env npx prettier --check .",
+        "nohup python3 -c 'print(1)'",
+        "env FOO=bar/node printenv FOO",
+    ] {
+        assert_eq!(line(l), None, "{l:?}");
+    }
+}

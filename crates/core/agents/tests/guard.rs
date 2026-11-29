@@ -628,6 +628,9 @@ fn a_terminal_request_that_runs_an_agent_cli_is_caught() {
         r#"CreateTerminalRequest::new("s", "claude -p hi")"#,
         r#"CreateTerminalRequest::new("s", "/bin/sh").args(vec!["-c".into(), "exec codex".into()])"#,
         r##"CreateTerminalRequest::new("s", r#"echo "$(claude)""#)"##,
+        // Wrapped package runners and inline interpreters (review I1).
+        r#"json!([{"do": "terminal", "id": "t", "command": "env npx @anthropic-ai/claude-code"}])"#,
+        r#"CreateTerminalRequest::new("s", "nohup node -e \"spawnSync('codex',[])\"")"#,
     ] {
         assert!(!t("core/x/tests/x.rs", planted).is_empty(), "{planted}");
     }

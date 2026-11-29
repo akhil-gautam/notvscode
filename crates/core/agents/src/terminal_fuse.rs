@@ -158,7 +158,7 @@ const INTERPRETERS: &[&str] = &[
 
 /// Package runners that download and run a package: refused when an argument holds an
 /// agent's name as a word (`npx @anthropic-ai/claude-code`).
-const RUNNERS: &[&str] = &["npx", "bunx", "pnpx"];
+const RUNNERS: &[&str] = &["npx", "bunx", "pnpx", "uvx"];
 
 /// Package managers whose `dlx`, `exec` or `x` runs a package.
 const MANAGERS: &[&str] = &["npm", "pnpm", "yarn"];
@@ -312,10 +312,10 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
     if let Some(r) = args.iter().find_map(|a| scan_line(a, names, depth + 1)) {
         return Scan::Hit(r);
     }
-    // The wrapped command, when it is itself a shell or a wrapper: `env sh -c '…'`.
+    // The wrapped command, when it is itself classified (a shell, wrapper, runner, manager,
+    // interpreter, `eval` or `trap`): `env sh -c '…'`, `env npx @anthropic-ai/claude-code`.
     let nested = args.iter().position(|a| {
-        let b = file_name(a).to_ascii_lowercase();
-        b == "eval" || SHELLS.contains(&b.as_str()) || WRAPPERS.contains(&b.as_str())
+        !is_assignment(a) && is_classified_program(&file_name(a).to_ascii_lowercase())
     });
     if let Some(j) = nested {
         match scan_simple(&args[j..], names, depth + 1) {
@@ -327,6 +327,18 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
         return Scan::Stdin;
     }
     Scan::Clear
+}
+
+/// Whether `base` (a lowercased program file name) has its own rule in [`scan_simple`] and
+/// therefore must be re-dispatched when it appears behind a wrapper.
+fn is_classified_program(base: &str) -> bool {
+    matches!(base, "eval" | "trap")
+        || SHELLS.contains(&base)
+        || WRAPPERS.contains(&base)
+        || RUNNERS.contains(&base)
+        || MANAGERS.contains(&base)
+        || base.starts_with("python")
+        || INTERPRETERS.contains(&base)
 }
 
 /// The agent in `names` that `word` names, by its file name ignoring ASCII case.
