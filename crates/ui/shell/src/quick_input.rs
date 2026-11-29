@@ -41,6 +41,8 @@ pub enum QuickKind {
     Sources(crate::notifications::SourcePick),
     /// The status bar's pickers: language mode, end of line, indentation, tab size.
     Items(crate::pickers::ItemsPick),
+    /// `editor.action.insertSnippet` picker.
+    Snippet(crate::snippets::SnippetPick),
 }
 
 /// What an input box's text is for.
@@ -458,6 +460,10 @@ impl Workbench {
             self.refresh_items_pick(&query, cx);
             return;
         }
+        if let QuickKind::Snippet(_) = &q.kind {
+            self.refresh_snippet_pick(&query, cx);
+            return;
+        }
         if let QuickKind::Sources(_) = &q.kind {
             let (items, ids) = self.source_rows(&query);
             if let Some(QuickKind::Sources(pick)) = self.quick.as_mut().map(|q| &mut q.kind) {
@@ -518,6 +524,7 @@ impl Workbench {
             QuickKind::Language(_) => self.accept_language_row(row, window, cx),
             QuickKind::Sources(_) => self.accept_source_row(row, window, cx),
             QuickKind::Items(_) => self.accept_items_row(row, window, cx),
+            QuickKind::Snippet(_) => self.accept_snippet_row(row, window, cx),
             QuickKind::Editors(pick) => {
                 if let Some(picked) = pick.rows.get(row).copied() {
                     self.close_quick(window, cx);

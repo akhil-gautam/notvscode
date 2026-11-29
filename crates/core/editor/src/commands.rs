@@ -1,8 +1,9 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
-    Editor, EditorError, bracket_match, comments, editing, find, history, indentation_actions,
-    line_keys, line_ops, lines, movement, multi, snippet_session, transform_case, word_parts,
+    Editor, EditorError, bracket_match, column_select, comments, editing, find, history,
+    indentation_actions, line_keys, line_ops, lines, movement, multi, multi_extras,
+    snippet_session, transform_case, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -695,6 +696,110 @@ pub const COMMANDS: &[EditorCommand] = &[
         "Remove Brackets",
         Edit,
         bracket_match::remove_brackets,
+    ),
+    // 7A-2 Task 14
+    cmd(
+        "cursorColumnSelectLeft",
+        "Column Selection Left",
+        Movement,
+        column_select::left,
+    ),
+    cmd(
+        "cursorColumnSelectRight",
+        "Column Selection Right",
+        Movement,
+        column_select::right,
+    ),
+    cmd(
+        "cursorColumnSelectUp",
+        "Column Selection Up",
+        Movement,
+        column_select::up,
+    ),
+    cmd(
+        "cursorColumnSelectDown",
+        "Column Selection Down",
+        Movement,
+        column_select::down,
+    ),
+    cmd(
+        "cursorColumnSelectPageUp",
+        "Column Selection Page Up",
+        Movement,
+        column_select::page_up,
+    ),
+    cmd(
+        "cursorColumnSelectPageDown",
+        "Column Selection Page Down",
+        Movement,
+        column_select::page_down,
+    ),
+    cmd(
+        "editor.action.toggleColumnSelection",
+        "Toggle Column Selection Mode",
+        Movement,
+        column_select::toggle,
+    ),
+    // 7A-2 Task 18: multi-cursor extras and selection anchor
+    cmd(
+        "editor.action.addSelectionToPreviousFindMatch",
+        "Add Selection to Previous Find Match",
+        FindMatch,
+        multi_extras::add_selection_to_previous_find_match,
+    ),
+    cmd(
+        "editor.action.moveSelectionToNextFindMatch",
+        "Move Last Selection to Next Find Match",
+        FindMatch,
+        multi_extras::move_selection_to_next_find_match,
+    ),
+    cmd(
+        "editor.action.moveSelectionToPreviousFindMatch",
+        "Move Last Selection to Previous Find Match",
+        FindMatch,
+        multi_extras::move_selection_to_previous_find_match,
+    ),
+    cmd(
+        "editor.action.insertCursorAtEndOfEachLineSelected",
+        "Add Cursors to Line Ends",
+        Movement,
+        multi_extras::insert_cursor_at_end_of_each_line_selected,
+    ),
+    cmd(
+        "editor.action.addCursorsToBottom",
+        "Add Cursors to Bottom",
+        Movement,
+        multi_extras::add_cursors_to_bottom,
+    ),
+    cmd(
+        "editor.action.addCursorsToTop",
+        "Add Cursors to Top",
+        Movement,
+        multi_extras::add_cursors_to_top,
+    ),
+    cmd(
+        "editor.action.setSelectionAnchor",
+        "Set Selection Anchor",
+        Movement,
+        multi_extras::set_selection_anchor,
+    ),
+    cmd(
+        "editor.action.goToSelectionAnchor",
+        "Go to Selection Anchor",
+        Movement,
+        multi_extras::go_to_selection_anchor,
+    ),
+    cmd(
+        "editor.action.selectFromAnchorToCursor",
+        "Select from Anchor to Cursor",
+        Movement,
+        multi_extras::select_from_anchor_to_cursor,
+    ),
+    cmd(
+        "editor.action.cancelSelectionAnchor",
+        "Cancel Selection Anchor",
+        Movement,
+        multi_extras::cancel_selection_anchor,
     ),
 ];
 

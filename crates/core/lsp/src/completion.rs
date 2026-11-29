@@ -271,6 +271,15 @@ impl Match {
     }
 }
 
+/// `editor.snippetSuggestions` (bundle option 130) without `"none"`, which filters snippets out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SnippetOrder {
+    Top,
+    Bottom,
+    #[default]
+    Inline,
+}
+
 /// `CompletionModel`: a completion reply's suggestions and those that match the text
 /// typed since, best first.
 #[derive(Clone, Debug)]
@@ -280,6 +289,8 @@ pub struct CompletionModel {
     options: FuzzyOptions,
     /// `editor.suggest.filterGraceful`.
     pub graceful: bool,
+    /// `editor.snippetSuggestions` ordering.
+    pub snippet_order: SnippetOrder,
     matches: Vec<Match>,
     /// Where the last filter ran: a cursor further on filters only what matched before
     /// (`_refilterKind` 2).
@@ -295,6 +306,7 @@ impl CompletionModel {
             incomplete,
             options,
             graceful: true,
+            snippet_order: SnippetOrder::Inline,
             matches: Vec::new(),
             filtered_at: None,
         }
@@ -368,9 +380,24 @@ impl CompletionModel {
             };
             matches.push(Match { index, score, word });
         }
-        // `_compareCompletionItems`: score, then (with no locality bonus) the server's
-        // order; a stable sort keeps that.
-        matches.sort_by_key(|m| std::cmp::Reverse(m.score.score));
+        // `_compareCompletionItems`, `_compareCompletionItemsSnippetsUp`,
+        // `_compareCompletionItemsSnippetsDown`: snippet ordering first (when Top/Bottom),
+        // then score descending, then (via stable sort) provider order.
+        let items = &self.items;
+        let order = self.snippet_order;
+        matches.sort_by(|a, b| {
+            let a_snip = items[a.index].item.kind == Some(CompletionItemKind::SNIPPET);
+            let b_snip = items[b.index].item.kind == Some(CompletionItemKind::SNIPPET);
+            match (order, a_snip, b_snip) {
+                (SnippetOrder::Top, true, false) | (SnippetOrder::Bottom, false, true) => {
+                    Ordering::Less
+                }
+                (SnippetOrder::Top, false, true) | (SnippetOrder::Bottom, true, false) => {
+                    Ordering::Greater
+                }
+                _ => b.score.score.cmp(&a.score.score),
+            }
+        });
         self.matches = matches;
         &self.matches
     }

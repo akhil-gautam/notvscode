@@ -93,6 +93,7 @@ fn main() {
         if let Some(path) = nv_settings::user_settings_path() {
             nv_shell::load_user_settings(cx, path);
         }
+        nv_shell::snippets::load_user_snippets(cx, nv_shell::snippets::user_snippets_dir());
         if let Some(path) = nv_workspace::Storage::default_path() {
             // The parity capture may run beside the user's notvscode: it reads the state and
             // writes none of it.

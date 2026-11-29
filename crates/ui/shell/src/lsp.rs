@@ -671,7 +671,7 @@ impl Workbench {
     }
 
     /// The focused editor's `editorHas*Provider` keys.
-    pub(crate) fn write_lsp_context(&self, id: DocId, keys: &mut ContextKeys) {
+    pub(crate) fn write_lsp_context(&self, id: DocId, keys: &mut ContextKeys, cx: &App) {
         // The server and the document's identity once, the registrations under one lock.
         let server = self.server_for(id);
         let caps = server.as_ref().map(|s| s.capabilities);
@@ -683,6 +683,26 @@ impl Workbench {
         };
         for (key, value) in keys_now {
             keys.set_bool(key, value);
+        }
+        // Snippets act as a completion provider whenever snippets exist for the active language
+        // and are not disabled by settings, so Ctrl+Space triggers suggest even without an LSP.
+        if keys.get(PROVIDER_KEYS[1]) != Some(&nv_keymap::Value::Bool(true))
+            && let Some(doc) = self.doc(id)
+        {
+            let lang = doc.cursor_view().read(cx).editor().language().id;
+            let suggest = self.settings.for_language(lang).editor.suggest;
+            if suggest.snippet_suggestions != nv_settings::SnippetSuggestions::None
+                && suggest.show_snippets
+                && !crate::snippets::snippets_for_language_and_path(
+                    cx,
+                    lang,
+                    doc.path.as_deref(),
+                    false,
+                )
+                .is_empty()
+            {
+                keys.set_bool(PROVIDER_KEYS[1], true);
+            }
         }
     }
 }

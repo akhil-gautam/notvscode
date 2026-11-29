@@ -3880,8 +3880,10 @@ dependencies = [
 name = "nv_editor"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "nv_command",
  "nv_display",
+ "nv_jsonc",
  "nv_keymap",
  "nv_regex",
  "nv_settings",
@@ -4137,8 +4139,10 @@ name = "nv_shell"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "chrono",
  "futures",
  "gpui",
+ "iana-time-zone",
  "libc",
  "nv_agent_host",
  "nv_agent_panel",
@@ -4176,6 +4180,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

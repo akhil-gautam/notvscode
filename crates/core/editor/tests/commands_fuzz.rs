@@ -58,6 +58,25 @@ const SELECTION_COMMANDS: &[&str] = &[
     // 7A-2 Task 12
     "editor.action.jumpToBracket",
     "editor.action.selectToBracket",
+    // 7A-2 Task 14
+    "cursorColumnSelectLeft",
+    "cursorColumnSelectRight",
+    "cursorColumnSelectUp",
+    "cursorColumnSelectDown",
+    "cursorColumnSelectPageUp",
+    "cursorColumnSelectPageDown",
+    "editor.action.toggleColumnSelection",
+    // 7A-2 Task 18
+    "editor.action.addSelectionToPreviousFindMatch",
+    "editor.action.moveSelectionToNextFindMatch",
+    "editor.action.moveSelectionToPreviousFindMatch",
+    "editor.action.insertCursorAtEndOfEachLineSelected",
+    "editor.action.addCursorsToBottom",
+    "editor.action.addCursorsToTop",
+    "editor.action.setSelectionAnchor",
+    "editor.action.goToSelectionAnchor",
+    "editor.action.selectFromAnchorToCursor",
+    "editor.action.cancelSelectionAnchor",
 ];
 
 const LANGUAGES: &[Option<&str>] = &[None, Some("rust"), Some("html"), Some("python")];

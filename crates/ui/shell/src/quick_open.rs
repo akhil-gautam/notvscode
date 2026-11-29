@@ -188,7 +188,7 @@ impl Workbench {
                 let mut ctx = self.menu_context(cx);
                 if let Some(id) = self.active_document().map(|d| d.id) {
                     let mut editor = nv_keymap::ContextKeys::new();
-                    self.write_lsp_context(id, &mut editor);
+                    self.write_lsp_context(id, &mut editor, cx);
                     ctx = nv_keymap::ContextKeys::layered(&[&ctx, &editor]);
                 }
                 let text_editor = self.groups.active_group().active_index().is_some();

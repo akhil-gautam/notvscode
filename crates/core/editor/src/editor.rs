@@ -47,6 +47,10 @@ pub struct EditorOptions {
     /// `files.trimTrailingWhitespaceInRegexAndStrings` (language-overridden): Trim Trailing
     /// Whitespace also trims whitespace that ends a line inside a string or regex.
     pub trim_in_regex_and_strings: bool,
+    /// `editor.columnSelection`.
+    pub column_selection: bool,
+    /// `editor.multiCursorLimit`.
+    pub multi_cursor_limit: usize,
 }
 
 impl Default for EditorOptions {
@@ -64,6 +68,8 @@ impl Default for EditorOptions {
             comments_insert_space: true,
             comments_ignore_empty_lines: true,
             trim_in_regex_and_strings: true,
+            column_selection: false,
+            multi_cursor_limit: 10_000,
         }
     }
 }
@@ -258,6 +264,10 @@ pub struct Editor {
     pub(crate) word_wrap_setting: bool,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
+    /// Column selection state (kept while version and selections still match).
+    pub(crate) column_select: Option<crate::column_select::ColumnSelectState>,
+    /// Selection anchor byte offset (7A-2 Task 18), mapped through edits via `Assoc::After` (T18-07).
+    pub(crate) selection_anchor: Option<usize>,
 }
 
 impl Editor {
@@ -372,6 +382,8 @@ impl Editor {
             word_wrap_override: None,
             word_wrap_setting: false,
             snippet: None,
+            column_select: None,
+            selection_anchor: None,
         }
     }
 
@@ -796,7 +808,13 @@ impl Editor {
 
     /// Scroll so the primary cursor's row is visible.
     pub fn reveal_primary(&mut self) {
-        let row = self.layout_row(self.cursor_display_point().row);
+        let head = self.selections.primary();
+        let display_row = if head.affinity == nv_text::Affinity::Before {
+            self.cursor_display_point().row
+        } else {
+            self.display_row(head.head)
+        };
+        let row = self.layout_row(display_row);
         let rows = self.viewport_rows as f32;
         if row < self.scroll_row {
             self.set_scroll_row(row);
@@ -1013,6 +1031,7 @@ impl Editor {
         self.map_diagnostics(changes);
         self.map_semantic_tokens(changes);
         self.map_zones(changes);
+        self.map_anchor(changes);
         self.map_injections(changes, text_after);
         self.map_snippet(changes);
         self.fold_after_change(changes, text_after);

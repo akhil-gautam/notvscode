@@ -118,7 +118,7 @@ fn without_a_server_the_editors_own_ranges_are_used(cx: &mut TestAppContext) {
     cursors(&h, cx, &[4]);
     run(&h, cx, EXPAND);
     assert_eq!(selected(&h, cx), vec![3..6]);
-    run(&h, cx, EXPAND);
+    run(&h, cx, "editor.action.smartSelect.grow");
     assert_eq!(selected(&h, cx), vec![0..6]);
     run(&h, cx, EXPAND);
     assert_eq!(selected(&h, cx), vec![0..10]);
@@ -140,4 +140,22 @@ fn without_a_server_the_brackets_come_between_the_word_and_the_line(cx: &mut Tes
         assert_eq!(selected(&h, cx), vec![want]);
     }
     assert!(requests(&h, cx).is_empty());
+}
+
+#[test]
+#[should_panic(expected = "editor command ids are unique")]
+fn editor_command_id_collision_panics_loudly() {
+    // M3: `register_editor_commands` must fail loudly on any command id collision rather than
+    // silently shadowing via a blanket `reg.contains` skip.
+    let mut reg: nv_command::Registry<nv_shell::globals::AppHandler> = nv_command::Registry::new();
+    reg.register(
+        nv_command::CommandMeta {
+            id: nv_command::CommandId("cursorLeft"),
+            title: "Colliding command",
+            category: None,
+        },
+        std::rc::Rc::new(|_, _, _| {}),
+    )
+    .unwrap();
+    nv_shell::editor_commands::register_editor_commands(&mut reg);
 }

@@ -324,6 +324,8 @@ pub struct Workbench {
     pub(crate) suggest: Option<crate::suggest::SuggestSession>,
     /// Numbers completion requests: a reply for an older one is dropped.
     pub(crate) suggest_epoch: u64,
+    /// Bytes sliced from the current line for the most recent snippet completion request (R3).
+    pub(crate) last_snippet_window_bytes: usize,
     /// The snippet choice whose options were listed last: the document and where its
     /// placeholder starts. It lists once, not again after one is picked.
     pub(crate) choice_listed: Option<(DocId, usize)>,
@@ -748,6 +750,7 @@ impl Workbench {
             references: None,
             suggest: None,
             suggest_epoch: 0,
+            last_snippet_window_bytes: 0,
             choice_listed: None,
             suggest_task: None,
             suggest_details_builds: 0,
@@ -919,7 +922,7 @@ impl Workbench {
                 .map(|v| (d, v))
         }) {
             write_editor_context(window, focused, &mut view, cx);
-            self.write_lsp_context(doc.id, &mut view);
+            self.write_lsp_context(doc.id, &mut view, cx);
             // The widgets' keys hold only in the editor that shows them (VS Code binds each
             // in that editor's scoped context).
             self.write_suggest_context(doc.id, focused, &mut view, cx);

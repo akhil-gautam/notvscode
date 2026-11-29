@@ -125,6 +125,25 @@ const EXPECTED: &[&str] = &[
     "editor.action.jumpToBracket",
     "editor.action.selectToBracket",
     "editor.action.removeBrackets",
+    // 7A-2 Task 14
+    "cursorColumnSelectLeft",
+    "cursorColumnSelectRight",
+    "cursorColumnSelectUp",
+    "cursorColumnSelectDown",
+    "cursorColumnSelectPageUp",
+    "cursorColumnSelectPageDown",
+    "editor.action.toggleColumnSelection",
+    // 7A-2 Task 18
+    "editor.action.addSelectionToPreviousFindMatch",
+    "editor.action.moveSelectionToNextFindMatch",
+    "editor.action.moveSelectionToPreviousFindMatch",
+    "editor.action.insertCursorAtEndOfEachLineSelected",
+    "editor.action.addCursorsToBottom",
+    "editor.action.addCursorsToTop",
+    "editor.action.setSelectionAnchor",
+    "editor.action.goToSelectionAnchor",
+    "editor.action.selectFromAnchorToCursor",
+    "editor.action.cancelSelectionAnchor",
 ];
 
 #[test]
@@ -165,6 +184,12 @@ const UNBOUND_ON_MACOS: &[&str] = &[
     "editor.action.transformToPascalcase",
     "editor.action.transformToKebabcase",
     "editor.action.selectToBracket",
+    "editor.action.toggleColumnSelection",
+    "editor.action.addSelectionToPreviousFindMatch",
+    "editor.action.moveSelectionToPreviousFindMatch",
+    "editor.action.addCursorsToBottom",
+    "editor.action.addCursorsToTop",
+    "editor.action.goToSelectionAnchor",
 ];
 
 #[test]

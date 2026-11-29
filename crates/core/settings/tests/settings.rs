@@ -558,3 +558,72 @@ fn language_settings_are_built_once_until_a_layer_changes() {
     assert_eq!(store.for_language("rust").editor.tab_size, 5);
     assert_eq!(nv_settings::scoped_builds() - before, 1);
 }
+
+#[test]
+fn snippet_suggest_settings() {
+    use nv_settings::SnippetSuggestions;
+
+    let mut store = SettingsStore::new();
+    let d = &store.settings().editor.suggest;
+    assert_eq!(d.snippet_suggestions, SnippetSuggestions::Inline);
+    assert!(d.show_snippets);
+    assert!(!d.snippets_prevent_quick_suggestions);
+
+    store
+        .set_user(Some(r#"{"editor.snippetSuggestions": "top"}"#))
+        .unwrap();
+    assert_eq!(
+        store.settings().editor.suggest.snippet_suggestions,
+        SnippetSuggestions::Top
+    );
+
+    store
+        .set_user(Some(r#"{"editor.snippetSuggestions": "nope"}"#))
+        .unwrap();
+    assert_eq!(
+        store.settings().editor.suggest.snippet_suggestions,
+        SnippetSuggestions::Inline
+    );
+    assert_eq!(store.settings().problems, 1);
+
+    store
+        .set_user(Some(
+            r#"{
+                "editor.suggest.showSnippets": false,
+                "editor.suggest.snippetsPreventQuickSuggestions": true,
+                "[javascript]": { "editor.snippetSuggestions": "bottom" }
+            }"#,
+        ))
+        .unwrap();
+    assert!(!store.settings().editor.suggest.show_snippets);
+    assert!(
+        store
+            .settings()
+            .editor
+            .suggest
+            .snippets_prevent_quick_suggestions
+    );
+    assert_eq!(
+        store
+            .for_language("javascript")
+            .editor
+            .suggest
+            .snippet_suggestions,
+        SnippetSuggestions::Bottom
+    );
+
+    // T17-03 bundle quirk: non-boolean `snippetsPreventQuickSuggestions` falls back to
+    // `filterGraceful`'s default (true).
+    store
+        .set_user(Some(
+            r#"{"editor.suggest.snippetsPreventQuickSuggestions": "yes"}"#,
+        ))
+        .unwrap();
+    assert!(
+        store
+            .settings()
+            .editor
+            .suggest
+            .snippets_prevent_quick_suggestions
+    );
+}

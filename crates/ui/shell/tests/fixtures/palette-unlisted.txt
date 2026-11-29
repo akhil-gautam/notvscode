@@ -20,6 +20,12 @@ compareFiles
 compareSelected
 cursorBottom
 cursorBottomSelect
+cursorColumnSelectDown
+cursorColumnSelectLeft
+cursorColumnSelectPageDown
+cursorColumnSelectPageUp
+cursorColumnSelectRight
+cursorColumnSelectUp
 cursorDown
 cursorDownSelect
 cursorEnd
@@ -73,6 +79,7 @@ editor.action.selectAllMatches
 editor.action.selectEditor
 editor.action.selectNextStickyScrollLine
 editor.action.selectPreviousStickyScrollLine
+editor.action.smartSelect.grow
 editor.cancelOperation
 editor.foldLevel1
 editor.foldLevel2

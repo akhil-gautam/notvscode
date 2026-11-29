@@ -3,7 +3,7 @@
 //! and transforms (`${1/regex/format/flags}`). Anything that does not parse is text, as in
 //! VS Code; `\$`, `\}` and `\\` escape.
 use regex::{Regex, RegexBuilder};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// How deep placeholders and variables nest before the snippet is inserted as plain text:
 /// the parser and the tree walkers recurse once per level. Mirroring copies count too.
@@ -132,6 +132,18 @@ impl FormatPart {
                     return value.to_string();
                 }
                 return w.iter().enumerate().map(|(i, w)| cap(w, i > 0)).collect();
+            }
+            Some("kebabcase") => {
+                if value.is_empty() {
+                    return String::new();
+                }
+                return to_kebab_case(value);
+            }
+            Some("snakecase") => {
+                if value.is_empty() {
+                    return String::new();
+                }
+                return to_snake_case(value);
             }
             _ => {}
         }
@@ -656,6 +668,220 @@ impl Snippet {
         walk(&self.children, &mut 0, None, &mut out);
         out
     }
+
+    /// Rewrite every variable without a default whose name is not known into a numbered
+    /// placeholder `${N:NAME}` starting after the highest placeholder index (T15-15,
+    /// `SnippetBodyInsights`). Returns `true` if any variable was rewritten.
+    pub fn rewrite_unknown_variables(&mut self, is_known: &dyn Fn(&str) -> bool) -> bool {
+        fn max_index(markers: &[Marker]) -> u32 {
+            let mut max = 0u32;
+            for m in markers {
+                match m {
+                    Marker::Placeholder(p) => {
+                        max = max.max(p.index).max(max_index(&p.children));
+                    }
+                    Marker::Variable(v) => {
+                        max = max.max(max_index(&v.children));
+                    }
+                    Marker::Text(_) => {}
+                }
+            }
+            max
+        }
+        let mut next_idx = max_index(&self.children);
+        let mut assigned = HashMap::new();
+        let mut changed = false;
+        let mut queue: VecDeque<&mut Marker> = self.children.iter_mut().collect();
+        while let Some(m) = queue.pop_front() {
+            match m {
+                Marker::Placeholder(p) => {
+                    queue.extend(p.children.iter_mut());
+                }
+                Marker::Variable(v) => {
+                    if v.children.is_empty() && !is_known(&v.name) {
+                        let idx = *assigned.entry(v.name.clone()).or_insert_with(|| {
+                            next_idx += 1;
+                            next_idx
+                        });
+                        let name = v.name.clone();
+                        *m = Marker::Placeholder(Placeholder {
+                            index: idx,
+                            children: vec![Marker::Text(name)],
+                            choice: None,
+                            transform: None,
+                        });
+                        changed = true;
+                    }
+                }
+                Marker::Text(_) => {}
+            }
+        }
+        changed
+    }
+
+    /// Serialize the snippet back into TextMate snippet syntax (`toTextmateString`,
+    /// VS Code 1.143.0 WB 2330003–2335427).
+    pub fn to_textmate_string(&self) -> String {
+        fn write_transform(t: &Transform, out: &mut String) {
+            out.push('/');
+            out.push_str(&t.regex.as_str().replace('/', r"\/"));
+            out.push('/');
+            for part in &t.format {
+                match part {
+                    FormatPart::Text(s) => out.push_str(&escape(s)),
+                    FormatPart::Group {
+                        index,
+                        shorthand,
+                        if_value,
+                        else_value,
+                    } => {
+                        out.push_str("${");
+                        out.push_str(&index.to_string());
+                        if let Some(sh) = shorthand {
+                            out.push_str(":/");
+                            out.push_str(sh);
+                        } else if let (Some(iv), Some(ev)) = (if_value, else_value) {
+                            out.push_str(":?");
+                            out.push_str(&escape(iv));
+                            out.push(':');
+                            out.push_str(&escape(ev));
+                        } else if let Some(iv) = if_value {
+                            out.push_str(":+");
+                            out.push_str(&escape(iv));
+                        } else if let Some(ev) = else_value {
+                            out.push_str(":-");
+                            out.push_str(&escape(ev));
+                        }
+                        out.push('}');
+                    }
+                }
+            }
+            out.push('/');
+            if t.global {
+                out.push('g');
+            }
+        }
+        fn write_markers(markers: &[Marker], out: &mut String) {
+            for m in markers {
+                match m {
+                    Marker::Text(t) => out.push_str(&escape(t)),
+                    Marker::Placeholder(p) => {
+                        if let Some(choice) = &p.choice {
+                            out.push_str("${");
+                            out.push_str(&p.index.to_string());
+                            out.push('|');
+                            for (i, c) in choice.iter().enumerate() {
+                                if i > 0 {
+                                    out.push(',');
+                                }
+                                for ch in c.chars() {
+                                    if matches!(ch, ',' | '|' | '\\') {
+                                        out.push('\\');
+                                    }
+                                    out.push(ch);
+                                }
+                            }
+                            out.push('|');
+                            if let Some(t) = &p.transform {
+                                write_transform(t, out);
+                            }
+                            out.push('}');
+                        } else if p.children.is_empty() && p.transform.is_none() {
+                            out.push('$');
+                            out.push_str(&p.index.to_string());
+                        } else if p.children.is_empty() {
+                            out.push_str("${");
+                            out.push_str(&p.index.to_string());
+                            if let Some(t) = &p.transform {
+                                write_transform(t, out);
+                            }
+                            out.push('}');
+                        } else {
+                            out.push_str("${");
+                            out.push_str(&p.index.to_string());
+                            out.push(':');
+                            write_markers(&p.children, out);
+                            if let Some(t) = &p.transform {
+                                write_transform(t, out);
+                            }
+                            out.push('}');
+                        }
+                    }
+                    Marker::Variable(v) => {
+                        out.push_str("${");
+                        out.push_str(&v.name);
+                        if !v.children.is_empty() {
+                            out.push(':');
+                            write_markers(&v.children, out);
+                        }
+                        if let Some(t) = &v.transform {
+                            write_transform(t, out);
+                        }
+                        out.push('}');
+                    }
+                }
+            }
+        }
+        let mut out = String::new();
+        write_markers(&self.children, &mut out);
+        out
+    }
+}
+
+/// VS Code `FormatString._toKebabCase` (1.143.0 WB ~2332633, SV-02).
+fn to_kebab_case(value: &str) -> String {
+    static HAS_WORD: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"[\p{L}0-9]+").expect("valid"));
+    if !HAS_WORD.is_match(value) {
+        return value.to_string();
+    }
+    let trimmed = value.trim().trim_matches('_');
+    static KEBAB_PARTS: std::sync::LazyLock<nv_regex::SearchRegex> = std::sync::LazyLock::new(
+        || {
+            nv_regex::SearchRegex::new(
+                r"\p{Lu}{2,}(?=\p{Lu}\p{Ll}+[0-9]*|[\s_-]|$)|\p{Lu}?\p{Ll}+[0-9]*|\p{Lu}(?=\p{Lu}\p{Ll})|\p{Lu}(?=[\s_-]|$)|[0-9]+",
+                false,
+            )
+            .expect("valid")
+        },
+    );
+    let mut parts = Vec::new();
+    let mut at = 0;
+    let mut budget = nv_regex::Budget::new(std::time::Duration::from_millis(50));
+    while at < trimmed.len() {
+        let Some(m) = KEBAB_PARTS.find_at(trimmed, at, &mut budget) else {
+            break;
+        };
+        if m.start == m.end {
+            at = trimmed[at..]
+                .chars()
+                .next()
+                .map_or(trimmed.len(), |c| at + c.len_utf8());
+            continue;
+        }
+        parts.push(trimmed[m.start..m.end].to_lowercase());
+        at = m.end;
+    }
+    if !parts.is_empty() {
+        parts.join("-")
+    } else {
+        trimmed
+            .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+}
+
+/// VS Code `FormatString._toSnakeCase` (1.143.0 WB ~2332692, SV-02).
+fn to_snake_case(value: &str) -> String {
+    static CAMEL_BOUNDARY: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"(\p{Ll})(\p{Lu})").expect("valid"));
+    static SEP: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"[\s\-]+").expect("valid"));
+    let s = CAMEL_BOUNDARY.replace_all(value, "${1}_${2}");
+    SEP.replace_all(&s, "_").to_lowercase()
 }
 
 /// `SnippetParser.escape`: `text` inserted literally.
