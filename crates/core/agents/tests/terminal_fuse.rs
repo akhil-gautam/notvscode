@@ -27,15 +27,36 @@ fn agent(name: &str) -> Option<Refusal> {
 }
 
 #[test]
-fn the_names_are_the_registrys_builtin_binaries() {
+fn the_names_are_the_registrys_builtin_binaries_and_adapters() {
     let mut got = names();
     got.sort();
-    let mut want: Vec<String> = builtin_agents().into_iter().map(|a| a.command).collect();
+    let mut want: Vec<String> = builtin_agents()
+        .into_iter()
+        .flat_map(|a| {
+            let adapters: Vec<String> = a.adapters().iter().map(|s| s.to_string()).collect();
+            std::iter::once(a.command).chain(adapters)
+        })
+        .collect();
     want.sort();
     assert_eq!(got, want);
-    for n in ["claude", "codex", "gemini", "opencode"] {
-        assert!(got.iter().any(|g| g == n), "{n} is a builtin agent");
+    for n in [
+        "claude",
+        "codex",
+        "gemini",
+        "opencode",
+        "claude-code-acp",
+        "claude-agent-acp",
+        "codex-acp",
+    ] {
+        assert!(
+            got.iter().any(|g| g == n),
+            "{n} is a builtin agent or adapter"
+        );
     }
+    // A custom agent (agents.json) is not a builtin: no adapters.
+    let mut r = nv_agents::Registry::default();
+    r.apply_config(r#"{"mine": {"command": "my-agent"}}"#, &mut Vec::new());
+    assert!(r.get("mine").unwrap().adapters().is_empty());
 }
 
 #[test]
@@ -168,4 +189,63 @@ fn armed_a_request_or_a_value_it_expands_is_refused() {
         agent("claude")
     );
     assert_eq!(refused_terminal("echo hi", &[], ["hi"]), None);
+}
+
+/// Fix 1 (review M1): more wrappers, `function`, package runners, inline interpreters and
+/// the adapter CLIs.
+#[test]
+fn wrappers_runners_interpreters_and_adapters_are_read() {
+    for (l, name) in [
+        ("sandbox-exec -n no-network claude", "claude"),
+        ("taskpolicy -b claude", "claude"),
+        ("screen -dm claude", "claude"),
+        ("tmux new -d 'claude --x'", "claude"),
+        ("ssh localhost claude", "claude"),
+        ("env -S 'claude --version'", "claude"),
+        ("env --split-string='codex exec'", "codex"),
+        ("fish --command=gemini", "gemini"),
+        ("trap 'x; claude' EXIT", "claude"),
+        ("function f { claude; }; f", "claude"),
+        ("function f { x; opencode; }", "opencode"),
+        // Package runners with an agent or adapter package.
+        ("npx @anthropic-ai/claude-code", "claude"),
+        ("npx -y @openai/codex", "codex"),
+        ("bunx @google/gemini-cli", "gemini"),
+        ("pnpm dlx opencode-ai", "opencode"),
+        ("yarn dlx @zed-industries/codex-acp", "codex"),
+        ("npm exec -- @zed-industries/claude-code-acp", "claude"),
+        // Inline interpreters: an agent's name as a word of the code.
+        ("python3 -c 'import os; os.system(\"claude\")'", "claude"),
+        (
+            "node -e \"require('child_process').execSync('codex')\"",
+            "codex",
+        ),
+        ("perl -e 'exec \"claude\"'", "claude"),
+        ("osascript -e 'do shell script \"gemini\"'", "gemini"),
+        ("awk 'BEGIN{system(\"opencode\")}'", "opencode"),
+        ("ruby -e 'system(%q(claude))'", "claude"),
+        // The adapter CLIs themselves.
+        ("claude-code-acp", "claude-code-acp"),
+        ("/opt/x/codex-acp --stdio", "codex-acp"),
+        ("x; claude-agent-acp", "claude-agent-acp"),
+    ] {
+        assert_eq!(line(l), agent(name), "{l:?}");
+    }
+    assert_eq!(
+        argv(&["python3", "-c", "import os; os.system('claude')"]),
+        agent("claude")
+    );
+    assert_eq!(argv(&["env", "-S", "claude --version"]), agent("claude"));
+    assert_eq!(argv(&["npx", "-y", "@openai/codex"]), agent("codex"));
+    for l in [
+        "python3 -c 'print(1)'",
+        "npx prettier --check .",
+        "node script.js",
+        "tmux ls",
+        "awk '{print $1}' file",
+        "npm test",
+        "python3 -c 'print(\"claudette\")'",
+    ] {
+        assert_eq!(line(l), None, "{l:?}");
+    }
 }

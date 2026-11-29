@@ -2,17 +2,20 @@
 //! command (`terminal/create`); a fake agent in a test that asked for `claude …` would start
 //! the user's real CLI. While the fuse is armed (`nv_shell_env::agent_fuse::armed`, the same
 //! condition as [`crate::refuses_real_agent`]) a request that may start a builtin agent's
-//! binary is refused before anything is spawned.
+//! binary or one of its ACP adapters is refused before anything is spawned.
 //!
 //! The check reads the command the way a shell would, well enough for literal names: every
 //! word in command position (after `;`, `&`, `&&`, `|`, `||`, a newline, `(`, inside `$(…)`
-//! or backticks, after `VAR=…` assignments and reserved words), the command under a wrapper
-//! (`exec`, `env`, `command`, `nohup`, `time`, `xargs`, …), the script of `sh -c`, `bash -c`
-//! and `eval`, and every word of a line that pipes into a shell that reads its stdin. A path
-//! counts by its file name, compared ignoring ASCII case (macOS volumes usually are). It errs
-//! towards refusing: a wrapper's every argument counts. A name built at run time
-//! (`$(echo cla)ude`) is beyond it; the static guard in `tests/guard.rs` keeps such scripts
-//! out of the tests.
+//! or backticks, after `VAR=…` assignments, reserved words and `function name`), the command
+//! under a wrapper (`exec`, `env`, `command`, `nohup`, `time`, `xargs`, `tmux`, …, each of
+//! whose arguments is also read as a command line, so `env -S '…'` counts), the script of
+//! `sh -c`, `bash -c`, `eval` and `trap`, and every word of a line that pipes into a shell
+//! that reads its stdin. A path counts by its file name, compared ignoring ASCII case (macOS
+//! volumes usually are). A package runner (`npx`, `bunx`, `pnpm dlx`, …) or an interpreter
+//! (`python3 -c`, `node -e`, `perl -e`, `osascript`, `awk`, …) is refused when any argument
+//! holds an agent's name as a word. It errs towards refusing: a wrapper's every argument
+//! counts. A name built at run time (`$(echo cla)ude`, `${X:-claude}`) is beyond it; the
+//! static guard in `tests/guard.rs` keeps such scripts out of the tests.
 use std::{fmt, path::Path};
 
 /// Why a terminal command is refused.
@@ -33,12 +36,19 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// The file names of the builtin agents' binaries (`claude`, `codex`, …), from the registry.
+/// The file names of the builtin agents' binaries and their ACP adapters (`claude`,
+/// `claude-code-acp`, `codex`, …), from the registry's builtin specs.
 pub fn agent_programs() -> Vec<String> {
     crate::builtin_agents()
         .iter()
-        .filter_map(|a| Path::new(&a.command).file_name())
-        .map(|n| n.to_string_lossy().into_owned())
+        .flat_map(|a| {
+            let binary = Path::new(&a.command)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            binary
+                .into_iter()
+                .chain(a.adapters().iter().map(|s| s.to_string()))
+        })
         .collect()
 }
 
@@ -118,7 +128,40 @@ const WRAPPERS: &[&str] = &[
     "script",
     "find",
     "parallel",
+    "sandbox-exec",
+    "taskpolicy",
+    "screen",
+    "tmux",
+    "ssh",
 ];
+
+/// Programs that run code given inline (`-c`, `-e`) or as a script: refused when an argument
+/// holds an agent's name as a word. Any `python…` counts too.
+const INTERPRETERS: &[&str] = &[
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "osascript",
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "tclsh",
+    "pwsh",
+    "rscript",
+];
+
+/// Package runners that download and run a package: refused when an argument holds an
+/// agent's name as a word (`npx @anthropic-ai/claude-code`).
+const RUNNERS: &[&str] = &["npx", "bunx", "pnpx"];
+
+/// Package managers whose `dlx`, `exec` or `x` runs a package.
+const MANAGERS: &[&str] = &["npm", "pnpm", "yarn"];
 
 /// Words that keep the next word in command position.
 const RESERVED: &[&str] = &[
@@ -194,21 +237,43 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
     if depth > MAX_DEPTH {
         return Scan::Hit(Refusal::TooDeep);
     }
-    let start = words
-        .iter()
-        .position(|w| !is_assignment(w) && !RESERVED.contains(&w.as_str()));
-    let Some((program, args)) = start.and_then(|s| words[s..].split_first()) else {
+    let mut start = 0;
+    while let Some(w) = words.get(start) {
+        if w == "function" {
+            // `function name { …; }`: the name is not a command; the body follows.
+            start += 2;
+        } else if is_assignment(w) || RESERVED.contains(&w.as_str()) {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let Some((program, args)) = words.get(start..).and_then(|w| w.split_first()) else {
         return Scan::Clear;
     };
     if let Some(name) = agent_named(program, names) {
         return Scan::Hit(Refusal::Agent(name));
     }
     let base = file_name(program).to_ascii_lowercase();
+    let hit = |r: Option<Refusal>| r.map_or(Scan::Clear, Scan::Hit);
     if base == "eval" {
-        return match scan_line(&args.join(" "), names, depth + 1) {
-            Some(r) => Scan::Hit(r),
-            None => Scan::Clear,
-        };
+        return hit(scan_line(&args.join(" "), names, depth + 1));
+    }
+    if base == "trap" {
+        // `trap '<command line>' SIGNAL…`
+        return hit(args.iter().find_map(|a| scan_line(a, names, depth + 1)));
+    }
+    let runs_package = RUNNERS.contains(&base.as_str())
+        || (MANAGERS.contains(&base.as_str())
+            && args
+                .iter()
+                .find(|a| !a.starts_with('-'))
+                .is_some_and(|a| matches!(a.as_str(), "dlx" | "exec" | "x")));
+    if runs_package || base.starts_with("python") || INTERPRETERS.contains(&base.as_str()) {
+        return hit(args
+            .iter()
+            .find_map(|a| agent_word(a, names))
+            .map(Refusal::Agent));
     }
     let shell = SHELLS.contains(&base.as_str());
     if !shell && !WRAPPERS.contains(&base.as_str()) {
@@ -217,6 +282,14 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
     // Any argument of a shell or a wrapper that names an agent may be what it runs.
     if let Some(name) = args.iter().find_map(|a| agent_named(a, names)) {
         return Scan::Hit(Refusal::Agent(name));
+    }
+    // A `--option=value` may be a command line (`env --split-string=…`, fish `--command=…`).
+    if let Some(r) = args
+        .iter()
+        .filter_map(|a| a.strip_prefix("--")?.split_once('=').map(|(_, v)| v))
+        .find_map(|v| scan_line(v, names, depth + 1))
+    {
+        return Scan::Hit(r);
     }
     if shell {
         let option = |a: &&String| a.starts_with('-') && !a.starts_with("--") && a.len() > 1;
@@ -233,6 +306,11 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
             return Scan::Stdin;
         }
         return Scan::Clear;
+    }
+    // Each argument may be a command line of its own: `env -S 'claude --version'`,
+    // `tmux new -d 'claude'`, `ssh host 'x; claude'`.
+    if let Some(r) = args.iter().find_map(|a| scan_line(a, names, depth + 1)) {
+        return Scan::Hit(r);
     }
     // The wrapped command, when it is itself a shell or a wrapper: `env sh -c '…'`.
     let nested = args.iter().position(|a| {
@@ -255,6 +333,24 @@ fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
 fn agent_named(word: &str, names: &[String]) -> Option<String> {
     let base = file_name(word);
     names.iter().find(|n| n.eq_ignore_ascii_case(base)).cloned()
+}
+
+/// The agent in `names` that occurs in `text` as a word (not inside a longer name of
+/// letters, digits and `_`), ignoring ASCII case: `os.system("claude")`,
+/// `@anthropic-ai/claude-code`.
+fn agent_word(text: &str, names: &[String]) -> Option<String> {
+    let text = text.to_ascii_lowercase();
+    let b = text.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    names
+        .iter()
+        .find(|n| {
+            let n = n.to_ascii_lowercase();
+            text.match_indices(&n).any(|(at, _)| {
+                (at == 0 || !word(b[at - 1])) && b.get(at + n.len()).is_none_or(|&c| !word(c))
+            })
+        })
+        .cloned()
 }
 
 fn file_name(word: &str) -> &str {
