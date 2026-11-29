@@ -76,10 +76,15 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     // An assigned local (Ruby `variable.ruby`): the plain `variable` rule (#FFA657 in Dark
     // 2026), not `variable.other` (#C9D1D9).
     ("variable.local", &["variable"]),
+    // A C/C++ macro name (`#define N`, `#define F(x)`): `entity.name.function.preprocessor`.
+    (
+        "function.preprocessor",
+        &["entity.name.function.preprocessor"],
+    ),
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
-pub const CAPTURE_COUNT: usize = 51;
+pub const CAPTURE_COUNT: usize = 52;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {

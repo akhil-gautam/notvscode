@@ -572,10 +572,8 @@ fn c_symbol(cx: &Cx, node: Node, cpp: bool) -> Option<Found> {
                 let kind = if c_is_function(d) {
                     if in_class {
                         c_member_kind(cx, node, name)
-                    } else if name.kind() == "qualified_identifier" {
-                        Method
                     } else {
-                        Function
+                        c_free_function_kind(cx, name)
                     }
                 } else if node.kind() == "field_declaration" || in_class {
                     Field
@@ -631,12 +629,49 @@ fn c_function_name<'t>(cx: &Cx, node: Node<'t>, cpp: bool) -> Option<(Node<'t>, 
     let name = c_leaf(node.child_by_field_name("declarator")?)?;
     let kind = if cpp && c_class_name(cx, node).is_some() {
         c_member_kind(cx, node, name)
-    } else if name.kind() == "qualified_identifier" {
-        SymbolKind::Method
     } else {
-        SymbolKind::Function
+        c_free_function_kind(cx, name)
     };
     Some((name, kind))
+}
+
+/// A function outside a class body: `Function`, or for a qualified name (`A::m`, an
+/// out-of-class member) `Method`, and `Constructor` when it is named after its own class
+/// (`A::A`, `n::A::A`, `A<T>::A`), the kind clangd gives a constructor's definition.
+fn c_free_function_kind(cx: &Cx, name: Node) -> SymbolKind {
+    if name.kind() != "qualified_identifier" {
+        SymbolKind::Function
+    } else if c_names_its_class(cx, name) {
+        SymbolKind::Constructor
+    } else {
+        SymbolKind::Method
+    }
+}
+
+/// Whether a `qualified_identifier`'s last name is its innermost scope's name: `A::A`, and
+/// through nesting `n::A::A` and a template scope `A<T>::A`. A destructor (`A::~A`) is not.
+fn c_names_its_class(cx: &Cx, mut q: Node) -> bool {
+    for _ in 0..MAX_DEPTH {
+        let Some(name) = q.child_by_field_name("name") else {
+            return false;
+        };
+        if name.kind() == "qualified_identifier" {
+            q = name;
+            continue;
+        }
+        let Some(scope) = q.child_by_field_name("scope") else {
+            return false;
+        };
+        let scope = match scope.kind() {
+            "template_type" => match scope.child_by_field_name("name") {
+                Some(n) => n,
+                None => return false,
+            },
+            _ => scope,
+        };
+        return name.kind() == "identifier" && cx.text(scope) == cx.text(name);
+    }
+    false
 }
 
 /// Follows `declarator` fields through pointer, reference, array, function and parenthesized
@@ -675,11 +710,18 @@ fn c_is_function(mut d: Node) -> bool {
     false
 }
 
-/// The name of the class or struct whose body directly holds `member`.
+/// The name of the class or struct whose body directly holds `member`, looking through
+/// `template <…>` (a `template_declaration` is the symbol of the declaration inside it, so a
+/// template member is still a member).
 fn c_class_name(cx: &Cx, member: Node) -> Option<String> {
-    let list = member
-        .parent()
-        .filter(|p| p.kind() == "field_declaration_list")?;
+    let mut parent = member.parent();
+    for _ in 0..MAX_DEPTH {
+        match parent {
+            Some(p) if p.kind() == "template_declaration" => parent = p.parent(),
+            _ => break,
+        }
+    }
+    let list = parent.filter(|p| p.kind() == "field_declaration_list")?;
     let class = list.parent()?;
     matches!(class.kind(), "class_specifier" | "struct_specifier")
         .then(|| class.child_by_field_name("name").map(|n| cx.text(n)))

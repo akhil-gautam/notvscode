@@ -213,19 +213,32 @@ impl LanguageRegistry {
     /// lowercased name from the leftmost dot on, so the longest extension wins (`a.h.in` is
     /// `h.in` before `in`; `.bashrc` is `bashrc`). `None` = plain text.
     pub fn for_path(&self, path: &Path) -> Option<Arc<Language>> {
+        self.match_path(path).flatten()
+    }
+
+    /// The path association, as [`Self::for_path`] finds it: `Some(Some(language))`, or
+    /// `Some(None)` for plain text's own extension `.txt` (VS Code registers
+    /// `{id:"plaintext",extensions:[".txt"]}`, 1.143.0 WB 627031), or `None` when the path
+    /// names no language. A path match ends detection: VS Code reads the first line only when
+    /// there is none (`ugn`, WB 5547358).
+    pub fn match_path(&self, path: &Path) -> Option<Option<Arc<Language>>> {
         let name = path.file_name()?.to_str()?;
         let lower = name.to_ascii_lowercase();
         let ix = self
             .by_filename
             .get(name)
             .or_else(|| self.by_filename.get(&lower))
-            .or_else(|| self.by_pattern(&lower))
-            .or_else(|| {
-                lower
-                    .match_indices('.')
-                    .find_map(|(i, _)| self.by_extension.get(&lower[i + 1..]))
-            })?;
-        Some(self.languages[*ix].clone())
+            .or_else(|| self.by_pattern(&lower));
+        if let Some(ix) = ix {
+            return Some(Some(self.languages[*ix].clone()));
+        }
+        lower.match_indices('.').find_map(|(i, _)| {
+            let ext = &lower[i + 1..];
+            match self.by_extension.get(ext) {
+                Some(ix) => Some(Some(self.languages[*ix].clone())),
+                None => (ext == PLAIN_TEXT_EXTENSION).then_some(None),
+            }
+        })
     }
 }
 
@@ -343,6 +356,10 @@ pub fn reverse_patterns(query_src: &str) -> String {
     }
     out
 }
+
+/// Plain text's one extension (lowercased, without the dot): VS Code registers `plaintext`
+/// with `extensions:[".txt"]` (1.143.0 WB 627031).
+const PLAIN_TEXT_EXTENSION: &str = "txt";
 
 /// Patterns prepended to a crate query. For identical ranges the earliest pattern wins, so
 /// these refine the crate's captures (VS Code colours control-flow keywords differently).
@@ -534,8 +551,11 @@ const JAVA_EXTRA: &str = r#"
 /// `extern`, `volatile`, `inline`, `register` `storage.modifier` (#569CD6 in both themes);
 /// built-in types `storage.type.built-in.primitive` (#569CD6 / #FF7B72); character and
 /// `<…>` include literals strings; `NULL`, `true`, `false` `constant.language`; parameters
-/// `variable.parameter`; `->` uncoloured punctuation.
+/// `variable.parameter`; `->` uncoloured punctuation; a macro's name, object-like or
+/// function-like, `entity.name.function.preprocessor` (#569CD6 in both themes).
 const C_EXTRA: &str = r##"
+(preproc_def name: (identifier) @function.preprocessor)
+(preproc_function_def name: (identifier) @function.preprocessor)
 ["if" "else" "for" "while" "do" "switch" "case" "default" "return" "break" "continue" "goto"] @keyword.control
 ["#include" "#define" "#if" "#ifdef" "#ifndef" "#else" "#elif" "#elifdef" "#elifndef" "#endif" (preproc_directive)] @keyword.control
 ["static" "const" "extern" "volatile" "inline" "register"] @keyword.storage.modifier

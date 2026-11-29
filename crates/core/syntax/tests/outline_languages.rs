@@ -98,6 +98,20 @@ fn cpp_outline_nests_namespaces_and_classes() {
     );
 }
 
+/// Review M2. A template member is still a member: the plan's mapping makes a
+/// `template_declaration` the symbol of the declaration inside it, and in a class body that is
+/// `Method`, or `Constructor` when it is named after the class. An out-of-class definition
+/// named `A::A` is a constructor too (clangd, whose outline the plan copies, reports the
+/// definition's own kind); `A::~A` and `A::m` stay `Method`.
+#[test]
+fn cpp_template_members_and_out_of_class_constructors() {
+    let src = "class A {\n  template <typename T> void f(T t) {}\n  template <typename T> A(T t) {}\n  template <typename T> T g();\n};\nA::A() {}\nA::~A() {}\nvoid A::m() {}\ntemplate <typename T> B<T>::B() {}\nn::C::C() {}\n";
+    assert_eq!(
+        outline(src, "cpp"),
+        "A:Class\n  f:Method\n  A:Constructor\n  g:Method\nA::A:Constructor\nA::~A:Method\nA::m:Method\nB<T>::B:Constructor\nn::C::C:Constructor\n"
+    );
+}
+
 #[test]
 fn ruby_outline_lists_classes_modules_and_methods() {
     let src = "module M\n  class A::B\n    X = 1\n    def m(a); end\n    def self.s; end\n  end\nend\ndef top; Y = 2; end\n";

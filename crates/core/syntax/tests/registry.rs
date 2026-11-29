@@ -14,7 +14,8 @@ fn capture_names_map_by_longest_prefix() {
     assert_eq!(id("_private"), None);
     assert_eq!(id("spell"), None);
     assert_eq!(HighlightId(9999).name(), "");
-    assert_eq!(HIGHLIGHT_NAMES.len(), 51);
+    assert_eq!(HIGHLIGHT_NAMES.len(), 52);
+    assert_eq!(id("function.preprocessor"), Some("function.preprocessor"));
     assert_eq!(id("variable.local"), Some("variable.local"));
     assert_eq!(id("module.import"), Some("module.import"));
     assert_eq!(id("constant.option"), Some("constant.option"));
@@ -191,4 +192,31 @@ fn bundle_first_lines_name_shell_yaml_and_xml() {
     assert_eq!(id("#!/usr/bin/env python3"), Some("python"));
     assert_eq!(id("#!/bin/bash"), Some("shellscript"));
     assert_eq!(id("plain text"), None);
+}
+
+/// Review M1: `.txt` is plain text's own extension (1.143.0 WB 627031), a path match that is
+/// no tree-sitter language, so callers can tell it from "no match" and skip the first line.
+#[test]
+fn txt_is_a_path_match_with_plain_text() {
+    let reg = LanguageRegistry::builtin();
+    for name in ["notes.txt", "NOTES.TXT", "a.b.txt"] {
+        assert!(
+            matches!(reg.match_path(Path::new(name)), Some(None)),
+            "{name}"
+        );
+        assert!(reg.for_path(Path::new(name)).is_none(), "{name}");
+    }
+    assert!(reg.match_path(Path::new("notes")).is_none());
+    assert!(reg.match_path(Path::new("a.unknownext")).is_none());
+    let id = |name: &str| {
+        reg.match_path(Path::new(name))
+            .flatten()
+            .map(|l| l.config.id)
+    };
+    assert_eq!(id("a.xml"), Some("xml"));
+    assert_eq!(
+        id("a.txt.xml"),
+        Some("xml"),
+        "the longest extension decides"
+    );
 }

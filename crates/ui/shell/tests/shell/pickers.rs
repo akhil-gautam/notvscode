@@ -306,6 +306,39 @@ fn auto_detect_uses_the_file_name_then_the_first_line(cx: &mut TestAppContext) {
     assert_eq!(language(&h, cx), "python");
 }
 
+/// `.txt` is plain text's extension (`registerLanguage({id:"plaintext",extensions:[".txt"]})`,
+/// 1.143.0 WB 627031), and a path match ends detection before the first line is read: `ugn`
+/// (WB 5547358) tries the user associations, then the registered ones, and only then `ULr`.
+#[gpui::test]
+fn a_txt_file_stays_plain_text_whatever_its_first_line(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    for (name, first) in [
+        ("a.txt", "<?xml version=\"1.0\"?>"),
+        ("b.txt", "%YAML 1.2"),
+        ("c.txt", "#cloud-config"),
+        ("d.txt", "#!/bin/sh"),
+        ("e.txt", "#!/usr/bin/env python3"),
+        ("f.TXT", "<svg xmlns=\"http://www.w3.org/2000/svg\">"),
+    ] {
+        let path = h.file(name, &format!("{first}\nx\n"));
+        h.open(cx, &path);
+        assert_eq!(language(&h, cx), "plaintext", "{name}: {first}");
+    }
+    // With no extension the first line still names the language.
+    let path = h.file("notes", "<?xml version=\"1.0\"?>\n<a/>\n");
+    h.open(cx, &path);
+    assert_eq!(language(&h, cx), "xml");
+    // An association with plain text is a path match too.
+    user_settings(
+        &h,
+        cx,
+        r#"{ "files.associations": { "*.conf": "plaintext" } }"#,
+    );
+    let path = h.file("x.conf", "#!/bin/sh\necho\n");
+    h.open(cx, &path);
+    assert_eq!(language(&h, cx), "plaintext");
+}
+
 #[gpui::test]
 fn no_editor_reports_nls_7822(cx: &mut TestAppContext) {
     let h = setup(cx);
