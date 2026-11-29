@@ -4015,6 +4015,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_launch"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "nv_lsp"
 version = "0.1.0"
 dependencies = [
