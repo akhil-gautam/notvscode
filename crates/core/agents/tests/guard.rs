@@ -5,9 +5,11 @@
 //! the one file allowed to.
 //!
 //! It also fails a test text (under `tests/`, `examples/` or `benches/`, Rust or a JSON
-//! fixture) whose terminal request (a fake agent's `terminal` step, a `CreateTerminalRequest`
-//! or a recorded `terminal/create`) may start a builtin agent's CLI (P7-FU-1). The runtime
-//! fuse in `nv_agents::terminal_fuse` refuses such a request; this catches it in review.
+//! fixture, and a `#[cfg(test)]` module in `src/`) whose terminal request (a fake agent's
+//! `terminal` step, a `CreateTerminalRequest` or a recorded `terminal/create`) may start a
+//! builtin agent's CLI or adapter (P7-FU-1). A request's command may come from a `let` the
+//! request names or from the call sites of the helper `fn` it sits in. The runtime fuse in
+//! `nv_agents::terminal_fuse` refuses such a request; this catches it in review.
 use nv_agents::terminal_fuse::{Refusal, agent_in_command_line, agent_programs};
 use std::path::{Path, PathBuf};
 
@@ -39,15 +41,42 @@ const FILE_ALLOWED: &[(&str, &str)] =
     &[("SearchPath::detect_from(", "core/agents/tests/registry.rs")];
 
 /// The files allowed to use the real agents, and the one allowed to name the patterns.
+/// `live.rs` is outside the terminal rule too.
 const LIVE: &str = "core/agent_host/tests/live.rs";
+
+/// The test that shows the lift disarms the terminal fuse: a binary of its own that starts
+/// nothing. It may lift; nothing else in it is exempt.
+const LIFT_TEST: &str = "core/agent_host/tests/fuse_lift.rs";
 const GUARD: &str = "core/agents/tests/guard.rs";
 
 /// Where the lift is defined and re-exported.
 const LIFT_HOMES: &[&str] = &["core/shell_env/src/agent_fuse.rs", "core/agents/src/lib.rs"];
 
 /// The one test allowed to name an agent CLI in a terminal request: the terminal fuse's own,
-/// whose agent-named programs are marker scripts under the temp dir.
+/// whose agent-named programs are marker scripts under the temp dir. Only the literals in
+/// [`ALLOWED_IN_FUSE_TEST`] are allowed there: a new one (a real path) is caught.
 const TERMINAL_ALLOWED: &str = "core/acp/tests/terminal_fuse.rs";
+
+/// The agent-naming literals the fuse's own test may use: bare names and `sh -c` lines that
+/// reach only its markers (its `PATH` is the markers' dir and the system dirs), and the
+/// markers' paths relative to its temp root.
+const ALLOWED_IN_FUSE_TEST: &[&str] = &[
+    "claude --version",
+    "sh -c 'x; claude'",
+    "x; claude",
+    "bin/claude",
+    "usr/local/bin/codex",
+];
+
+/// Keys whose value names something other than a command (`"id": "claude"`).
+const LABEL_KEYS: &[&str] = &[
+    "id",
+    "cwd",
+    "sessionId",
+    "session_id",
+    "terminalId",
+    "terminal_id",
+];
 
 /// The start of a terminal request whose arguments follow in brackets (Rust).
 const TERMINAL_CALLS: &[&str] = &["CreateTerminalRequest::new(", "Step::Terminal {"];
@@ -68,12 +97,34 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
         .collect::<Vec<_>>()
         .join("\n");
     let mut out = Vec::new();
-    if is_test && rel != Path::new(LIVE) && rel != Path::new(TERMINAL_ALLOWED) {
-        out.extend(agent_terminal_requests(&code));
+    if is_test && rel != Path::new(LIVE) {
+        let fuse_test = rel == Path::new(TERMINAL_ALLOWED);
+        out.extend(
+            agent_terminal_requests(&code)
+                .into_iter()
+                .filter(|(lit, _)| !(fuse_test && ALLOWED_IN_FUSE_TEST.contains(&lit.as_str())))
+                .map(|(_, v)| v),
+        );
     }
-    if rel != Path::new(LIVE) && !in_set(LIFT_HOMES) {
+    if !is_test {
+        // A `#[cfg(test)]` module in `src` is a test too.
+        let b = code.as_bytes();
+        for (at, _) in code.match_indices("#[cfg(test)]") {
+            if let Some(open) = code[at..].find('{') {
+                let end = closing(b, at + open + 1);
+                out.extend(
+                    agent_terminal_requests(&code[at..end])
+                        .into_iter()
+                        .map(|(_, v)| v),
+                );
+            }
+        }
+    }
+    if rel != Path::new(LIVE) && rel != Path::new(LIFT_TEST) && !in_set(LIFT_HOMES) {
         for p in LIFT.iter().filter(|p| code.contains(**p)) {
-            out.push(format!("`{p}` (only live.rs may lift the fuse)"));
+            out.push(format!(
+                "`{p}` (only live.rs and fuse_lift.rs may lift the fuse)"
+            ));
         }
     }
     if !is_test || rel == Path::new(LIVE) {
@@ -102,23 +153,149 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
     out
 }
 
-/// The terminal requests in `code` that may start an agent CLI: each string literal of a
-/// request is read as a command line (so `"sh", "-c", "x; claude"` and `"env", "claude"` are
-/// caught by their last literal).
-fn agent_terminal_requests(code: &str) -> Vec<String> {
+/// The terminal requests in `code` that may start an agent CLI, as (literal, violation):
+/// each string literal of a request is read as a command line (so `"sh", "-c", "x; claude"`
+/// and `"env", "claude"` are caught by their last literal), except an id, a session id or a
+/// cwd. So are the literals of a `let` whose name the request uses (`"command": nested`) and
+/// of the calls of the helper `fn` the request sits in (`term("claude")`).
+fn agent_terminal_requests(code: &str) -> Vec<(String, String)> {
     let names = agent_programs();
+    let requests = terminal_request_spans(code);
+    let mut spans = requests.clone();
+    for &(start, end) in &requests {
+        spans.extend(let_statements(code, &identifiers(&code[start..end])));
+        spans.extend(helper_calls(code, start));
+    }
+    spans.sort();
+    spans.dedup();
     let mut out = Vec::new();
-    for (start, end) in terminal_request_spans(code) {
-        for lit in string_literals(&code[start..end]) {
+    for (start, end) in spans {
+        let span = &code[start..end];
+        for (at, lit) in string_literals(span) {
+            if is_label(&span[..at]) {
+                continue;
+            }
             if let Some(Refusal::Agent(name)) = agent_in_command_line(&lit, &names) {
-                out.push(format!(
+                let v = format!(
                     "a terminal request runs the agent CLI `{name}` ({lit:?}); a test runs \
                      a marker under the temp dir, by path, in {TERMINAL_ALLOWED} only"
-                ));
+                );
+                out.push((lit, v));
             }
         }
     }
     out
+}
+
+/// The literal after `before` is an id, a session id or a cwd, not a command: the value of a
+/// [`LABEL_KEYS`] key (`"id": "…"`, `cwd: Some("…".into())`) or the session id that
+/// `CreateTerminalRequest::new(` takes first.
+fn is_label(before: &str) -> bool {
+    let mut before = before.trim_end();
+    if before.ends_with("CreateTerminalRequest::new(") {
+        return true;
+    }
+    for wrapper in ["Some(", "PathBuf::from(", "Path::new("] {
+        before = before.strip_suffix(wrapper).unwrap_or(before).trim_end();
+    }
+    let Some(key) = before.strip_suffix(':') else {
+        return false;
+    };
+    let key = key.trim_end().trim_end_matches('"');
+    let from = key
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1);
+    LABEL_KEYS.contains(&&key[from..])
+}
+
+/// The identifiers in `span` outside its string literals.
+fn identifiers(span: &str) -> Vec<String> {
+    let b = span.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'"' {
+            i = string_end(b, i) + 1;
+            continue;
+        }
+        if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push(span[start..i].to_string());
+            continue;
+        }
+        i += 1;
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The spans of the `let <name> = …;` statements in `code` for each of `names`.
+fn let_statements(code: &str, names: &[String]) -> Vec<(usize, usize)> {
+    let b = code.as_bytes();
+    let mut out = Vec::new();
+    for name in names {
+        for binding in [format!("let {name} ="), format!("let mut {name} =")] {
+            for (at, m) in code.match_indices(&binding) {
+                if at > 0 && (b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_') {
+                    continue;
+                }
+                out.push((at, statement_end(b, at + m.len())));
+            }
+        }
+    }
+    out
+}
+
+/// The index after the `;` that ends the statement going on at `from` (brackets and strings
+/// skipped), or `from` + 4000 at most.
+fn statement_end(b: &[u8], from: usize) -> usize {
+    let cap = (from + 4000).min(b.len());
+    let mut depth = 0usize;
+    let mut i = from;
+    while i < cap {
+        match b[i] {
+            b'"' => i = string_end(b, i),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b';' if depth == 0 => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    cap
+}
+
+/// The argument spans of the calls of the `fn` that the request at `at` sits in (the nearest
+/// `fn` before it), other than its definition.
+fn helper_calls(code: &str, at: usize) -> Vec<(usize, usize)> {
+    let b = code.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let Some(def) = code[..at]
+        .match_indices("fn ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || !ident(b[i - 1]))
+        .last()
+    else {
+        return Vec::new();
+    };
+    let name: String = code[def + 3..]
+        .bytes()
+        .take_while(|&c| ident(c))
+        .map(char::from)
+        .collect();
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let call = format!("{name}(");
+    code.match_indices(&call)
+        .map(|(i, _)| i)
+        .filter(|&i| i != def + 3 && (i == 0 || !ident(b[i - 1])))
+        .map(|i| (i, closing(b, i + call.len())))
+        .collect()
 }
 
 /// Byte spans of the terminal requests in `code`: a Rust call or struct with its brackets
@@ -228,8 +405,9 @@ fn string_end(b: &[u8], start: usize) -> usize {
     b.len().saturating_sub(1)
 }
 
-/// The string literals in `code`, unescaped: Rust and JSON `"…"` and Rust raw `r#"…"#`.
-fn string_literals(code: &str) -> Vec<String> {
+/// The string literals in `code` with where each starts, unescaped: Rust and JSON `"…"` and
+/// Rust raw `r#"…"#`.
+fn string_literals(code: &str) -> Vec<(usize, String)> {
     let b = code.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -240,7 +418,7 @@ fn string_literals(code: &str) -> Vec<String> {
                 let body = i + 2 + hashes;
                 let close = format!("\"{}", "#".repeat(hashes));
                 let end = code[body..].find(&close).map_or(b.len(), |e| body + e);
-                out.push(code[body..end].to_string());
+                out.push((i, code[body..end].to_string()));
                 i = end + close.len();
                 continue;
             }
@@ -258,7 +436,7 @@ fn string_literals(code: &str) -> Vec<String> {
         }
         if b[i] == b'"' {
             let end = string_end(b, i);
-            out.push(unescape(&code[i + 1..end.max(i + 1)]));
+            out.push((i, unescape(&code[i + 1..end.max(i + 1)])));
             i = end + 1;
             continue;
         }
@@ -459,9 +637,11 @@ fn a_terminal_request_that_runs_an_agent_cli_is_caught() {
     // Examples and benches are scanned as tests.
     let step = r#"json!([{"do": "terminal", "id": "t", "command": "claude"}])"#;
     assert!(!t("core/x/examples/x.rs", step).is_empty());
-    // Only the fuse's own test may.
-    assert!(t("core/acp/tests/terminal_fuse.rs", step).is_empty());
-    assert!(!t("core/acp/tests/terminal_fuse.rs.bak/x.rs", step).is_empty());
+    // Only the fuse's own test may, and only with the literals it is allowed (Fix 1, M5).
+    let allowed = r#"CreateTerminalRequest::new("s", "claude --version")"#;
+    assert!(t("core/acp/tests/terminal_fuse.rs", allowed).is_empty());
+    assert!(!t("core/acp/tests/terminal_fuse.rs.bak/x.rs", allowed).is_empty());
+    assert!(!t("core/acp/tests/terminal_fuse.rs", step).is_empty());
 }
 
 #[test]
@@ -531,4 +711,85 @@ fn examples_and_benches_are_walked_as_tests() {
         ]
     );
     assert_eq!(names(&src), ["src/lib.rs"]);
+}
+
+/// Fix 1 (review M3, M4, M5): `#[cfg(test)]` modules in `src`, a command held in a variable
+/// or passed to a helper, and the fuse test's exemption narrowed to its own literals.
+#[test]
+fn a_terminal_request_in_a_src_test_module_a_variable_or_a_helper_is_caught() {
+    let in_src = |text| plant("core/x/src/lib.rs", text, false);
+    let module = "#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": \"claude\"}]);\n    }\n}\n";
+    assert!(!in_src(module).is_empty());
+    // A terminal request in plain src code (the fake agent's own handling) is not a test.
+    assert!(
+        in_src("Step::Terminal { id, command, args, cwd, echo } => { run(\"claude\") }").is_empty()
+    );
+    let t = |text| plant("core/x/tests/x.rs", text, true);
+    assert!(
+        !t("let nested = \"x; claude\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": nested}]))")
+            .is_empty()
+    );
+    assert!(
+        !t("fn term(cmd: &str) -> Value {\n    json!({\"do\": \"terminal\", \"id\": \"t\", \"command\": cmd})\n}\nfn go() { run(term(\"claude --version\")); }")
+            .is_empty()
+    );
+    // The same names elsewhere are not read.
+    assert!(
+        t("let nested = \"x; claude\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": \"pwd\"}]))")
+            .is_empty()
+    );
+}
+
+#[test]
+fn ids_session_ids_and_cwds_in_a_terminal_request_are_not_read_as_commands() {
+    let t = |text| plant("core/x/tests/x.rs", text, true);
+    assert!(
+        t(r#"json!([{"do": "terminal", "id": "claude", "command": "pwd", "cwd": "/x/claude"}])"#)
+            .is_empty()
+    );
+    assert!(t(r#"CreateTerminalRequest::new("claude", "echo hi")"#).is_empty());
+    assert!(t(r#"Step::Terminal { id: "codex".into(), command: "pwd".into(), cwd: Some("/x/codex".into()) }"#).is_empty());
+    // The command itself still is.
+    assert!(!t(r#"CreateTerminalRequest::new("claude", "codex")"#).is_empty());
+}
+
+#[test]
+fn the_fuse_test_may_name_only_its_own_literals_and_never_a_real_path() {
+    let fuse = |text| plant("core/acp/tests/terminal_fuse.rs", text, true);
+    assert!(fuse(r#"CreateTerminalRequest::new("s", "sh -c 'x; claude'")"#).is_empty());
+    assert!(
+        fuse(
+            r#"CreateTerminalRequest::new("s", "sh").args(vec!["-c".into(), "x; claude".into()])"#
+        )
+        .is_empty()
+    );
+    assert!(!fuse(r#"CreateTerminalRequest::new("s", "/opt/homebrew/bin/claude")"#).is_empty());
+    assert!(!fuse(r#"CreateTerminalRequest::new("s", "codex")"#).is_empty());
+    // A marker path is relative to the temp root; an absolute one is a real binary.
+    assert!(
+        fuse("let c = root.join(\"bin/claude\");\nCreateTerminalRequest::new(\"s\", c)").is_empty()
+    );
+    assert!(
+        !fuse(
+            "let c = PathBuf::from(\"/usr/local/bin/codex\");\nCreateTerminalRequest::new(\"s\", c)"
+        )
+        .is_empty()
+    );
+    // live.rs, the opt-in real-agent file, is outside the terminal rule.
+    assert!(
+        plant(
+            "core/agent_host/tests/live.rs",
+            r#"CreateTerminalRequest::new("s", "claude")"#,
+            true
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn the_lift_test_may_lift_and_a_lookalike_may_not() {
+    let call = "nv_agents::allow_real_agents_for_live_tests();";
+    assert!(plant("core/agent_host/tests/fuse_lift.rs", call, true).is_empty());
+    assert!(!plant("core/agent_host/tests/fuse_lift.rs.bak/x.rs", call, true).is_empty());
+    assert!(!plant("core/other/tests/fuse_lift.rs", call, true).is_empty());
 }
