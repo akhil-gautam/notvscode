@@ -341,6 +341,8 @@ pub struct Workbench {
     pub(crate) parameter_hints: crate::parameter_hints::ParameterHintsState,
     /// The rename box, while it shows.
     pub(crate) rename: Option<crate::rename::RenameSession>,
+    /// The rename request the server has not answered, while nothing has cancelled it.
+    pub(crate) rename_flight: Option<crate::rename::RenameFlight>,
     /// The save participants running now.
     pub(crate) save_participants: crate::save_actions::SaveParticipants,
     /// Hot exit: the backup store last seen and restored backups waiting for their text.
@@ -753,6 +755,7 @@ impl Workbench {
             hover: Default::default(),
             parameter_hints: Default::default(),
             rename: None,
+            rename_flight: None,
             save_participants: Default::default(),
             hot_exit: Default::default(),
             code_actions: Default::default(),

@@ -22,7 +22,7 @@ use nv_lsp::lsp::{
     request::{PrepareRenameRequest, Rename},
 };
 use nv_widgets::{TextInput, TextInputStyle};
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 /// The box's content widget id.
 pub(crate) const RENAME_WIDGET: &str = "__renameInputWidget";
@@ -115,10 +115,27 @@ pub(crate) struct RenameSession {
     view: Entity<EditorView>,
     /// Where the rename was asked for.
     position: nv_lsp::lsp::Position,
+    /// What is renamed: the server's `prepareRename` range (the word at the cursor without
+    /// one), in the text of `version`.
+    range: Range<usize>,
+    version: u64,
     /// The name it started with.
     name: String,
     widget: Entity<RenameWidget>,
     _blurred: Subscription,
+}
+
+/// A rename the server has not answered. VS Code arms an `EditorStateCancellationTokenSource`
+/// (Value | Position) over the prepare range before the box opens (`run`, 1.143.0 WB 3200560
+/// region; `nR`, WB 2317784): an edit of the text, or the cursor leaving the range, cancels
+/// it, and the box and the reply with it.
+pub(crate) struct RenameFlight {
+    doc: DocId,
+    view: Entity<EditorView>,
+    range: Range<usize>,
+    version: u64,
+    /// The reply holds a clone: it is applied only while this flight is the one here.
+    token: Rc<()>,
 }
 
 impl Workbench {
@@ -126,9 +143,11 @@ impl Workbench {
         self.rename.as_ref().map(|s| s.widget.clone())
     }
 
-    /// `editor.action.rename`.
+    /// `editor.action.rename`. A rename still waiting for its reply is cancelled
+    /// (`this._cts.dispose(true)`).
     pub fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_cancel(false, window, cx);
+        self.rename_flight = None;
         let Some(doc) = self
             .editor_command_target(window, cx)
             .filter(|d| !d.loading)
@@ -281,6 +300,7 @@ impl Workbench {
         let blurred = cx.on_blur(&input.focus_handle(cx), window, |wb, window, cx| {
             wb.rename_cancel(false, window, cx);
         });
+        let version = view.read(cx).editor().version();
         let lh = style.line_height.as_f32();
         view.update(cx, |v, cx| {
             v.update_editor(cx, |e| e.reveal_offset_center_if_outside(range.start));
@@ -310,6 +330,8 @@ impl Workbench {
             doc: id,
             view,
             position,
+            range,
+            version,
             name,
             widget,
             _blurred: blurred,
@@ -321,6 +343,35 @@ impl Workbench {
     pub(crate) fn rename_document_closed(&mut self, id: DocId) {
         if self.rename.as_ref().is_some_and(|s| s.doc == id) {
             self.rename = None;
+        }
+        if self.rename_flight.as_ref().is_some_and(|f| f.doc == id) {
+            self.rename_flight = None;
+        }
+    }
+
+    /// The text or the selections of document `id` changed: an edit, or the cursor of the
+    /// rename's view leaving its range, cancels the rename (`nR`'s
+    /// `onDidChangeModelContent` and `onDidChangeCursorPosition`): the box closes, and a reply
+    /// still to come is dropped.
+    pub(crate) fn rename_editor_changed(
+        &mut self,
+        id: DocId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .rename_flight
+            .as_ref()
+            .is_some_and(|f| f.doc == id && left(&f.view, &f.range, f.version, cx))
+        {
+            self.rename_flight = None;
+        }
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|s| s.doc == id && left(&s.view, &s.range, s.version, cx))
+        {
+            self.rename_cancel(false, window, cx);
         }
     }
 
@@ -340,6 +391,13 @@ impl Workbench {
         let Some(s) = &self.rename else { return };
         let new_name = s.widget.read(cx).input.read(cx).text().to_string();
         let (id, position, unchanged) = (s.doc, s.position, new_name == s.name);
+        let flight = RenameFlight {
+            doc: s.doc,
+            view: s.view.clone(),
+            range: s.range.clone(),
+            version: s.version,
+            token: Rc::new(()),
+        };
         self.rename_cancel(true, window, cx);
         if unchanged || new_name.trim().is_empty() {
             return;
@@ -350,17 +408,6 @@ impl Workbench {
         let Some(server) = self.server_for(id) else {
             return;
         };
-        // `EditorStateCancellationTokenSource(Value | Position, wordRange)`: the reply is for
-        // this text, and is dropped if it changed meanwhile or the cursor left the word.
-        let state = self.doc(id).map(|d| {
-            let editor = d.cursor_view().read(cx).editor();
-            let head = editor.selections().primary().head;
-            (
-                editor.version(),
-                head,
-                crate::definition::word_at(editor, head),
-            )
-        });
         let request = server.server.request::<Rename>(RenameParams {
             text_document_position: TextDocumentPositionParams {
                 text_document: TextDocumentIdentifier {
@@ -371,24 +418,21 @@ impl Workbench {
             new_name,
             work_done_progress_params: Default::default(),
         });
+        let token = flight.token.clone();
+        self.rename_flight = Some(flight);
         cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, window, cx| {
-                let Some(view) = wb.doc(id).map(|d| d.cursor_view().clone()) else {
+                // Cancelled meanwhile (an edit, the cursor out of the range, another rename,
+                // the document closed): the reply is for a state that is gone.
+                let Some(flight) = wb.rename_flight.take_if(|f| Rc::ptr_eq(&f.token, &token))
+                else {
                     return;
                 };
-                let editor = view.read(cx).editor();
-                let head = editor.selections().primary().head;
-                let unchanged = state.is_some_and(|(version, was, word)| {
-                    version == editor.version()
-                        && match word {
-                            Some(w) => w.start <= head && head <= w.end,
-                            None => head == was,
-                        }
-                });
-                if !unchanged {
+                if left(&flight.view, &flight.range, flight.version, cx) {
                     return;
                 }
+                let view = flight.view;
                 let problem = match reply {
                     Ok(Some(edit)) => {
                         // The selection collapses to its end first.
@@ -436,6 +480,14 @@ impl Workbench {
         })
         .detach();
     }
+}
+
+/// Whether `view`'s text changed since `version` or its cursor left `range` (the token's
+/// Value | Position rule; the range's ends count as in, as `Range.containsPosition`).
+fn left(view: &Entity<EditorView>, range: &Range<usize>, version: u64, cx: &App) -> bool {
+    let editor = view.read(cx).editor();
+    let head = editor.selections().primary().head;
+    editor.version() != version || head < range.start || head > range.end
 }
 
 pub(crate) fn register_rename_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {

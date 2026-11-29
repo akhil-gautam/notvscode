@@ -54,7 +54,8 @@
 //! only), `--format-delay MS` (formatting answers late), `--delay METHOD MS` (that method
 //! answers late), `--include-current` (completions list the word being typed), `--extra-actions N`
 //! (N more rewrites among the code actions), `--die-on-init` (exit when `initialize` arrives), `--shutdown-delay MS` (`shutdown` answers late), `--lf-edits` (whole-document formatting uses `\n`), `--never-answer METHOD` (that method's
-//! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve), `--log-requests METHOD` (each request of that method is logged with its `context`).
+//! requests are never answered), `--lazy-symbols` (workspace symbols without ranges, to resolve), `--wide-prepare`
+//! (`prepareRename` answers the word to the end of its line), `--log-requests METHOD` (each request of that method is logged with its `context`).
 
 // lsp-types keys `WorkspaceEdit::changes` by `Uri`, whose hash and equality are its string
 // (fluent-uri's interior cell is a parse cache).
@@ -133,6 +134,9 @@ pub struct Options {
     /// `--lazy-symbols`: workspace symbols come without a range, which `workspaceSymbol/resolve`
     /// fills in.
     pub lazy_symbols: bool,
+    /// `--wide-prepare`: `prepareRename` answers the word to the end of its line, a range
+    /// wider than the word.
+    pub wide_prepare: bool,
     /// Completions also list the word being typed.
     pub include_current: bool,
     /// `--extra-actions N`: code actions also list N more rewrites ("Extra 1"...).
@@ -180,6 +184,7 @@ impl Options {
                 "--scan-siblings" => o.scan_siblings = true,
                 "--include-current" => o.include_current = true,
                 "--lazy-symbols" => o.lazy_symbols = true,
+                "--wide-prepare" => o.wide_prepare = true,
                 "--bad-delta" => o.bad_delta = true,
                 "--die-on-init" => o.die_on_init = true,
                 "--shutdown-delay" => {
@@ -976,7 +981,14 @@ impl<W: Write> Server<W> {
                 let Some((_, r)) = word else {
                     return Value::Null;
                 };
-                js(&range_of(&text, r))
+                let end = if self.options.wide_prepare {
+                    text[r.start..]
+                        .find('\n')
+                        .map_or(text.len(), |n| r.start + n)
+                } else {
+                    r.end
+                };
+                js(&range_of(&text, r.start..end))
             }
             "textDocument/rename" => {
                 let Some((w, _)) = word else {

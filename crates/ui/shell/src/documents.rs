@@ -2733,6 +2733,7 @@ impl Workbench {
             self.code_action_changed(id, window, cx);
             self.word_highlight_changed(id, from, window, cx);
             self.marker_cursor_moved(id, cx);
+            self.rename_editor_changed(id, window, cx);
             self.refresh_name(id, cx);
             self.schedule_quick_diff(id, window, cx);
             if self.doc(id).is_some_and(|d| d.is_dirty(cx)) {

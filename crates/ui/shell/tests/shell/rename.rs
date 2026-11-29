@@ -141,9 +141,20 @@ fn rename_with_slow_server(
     cx: &mut TestAppContext,
     interfere: impl FnOnce(&Harness, &mut TestAppContext),
 ) -> String {
+    rename_with_slow_server_and(cx, &[], interfere)
+}
+
+/// [`rename_with_slow_server`] with more server options.
+fn rename_with_slow_server_and(
+    cx: &mut TestAppContext,
+    options: &[&str],
+    interfere: impl FnOnce(&Harness, &mut TestAppContext),
+) -> String {
     // The server holds the reply for 1 s of real time: the test interferes as soon as the
     // server has the request, long before the reply, however loaded the machine is.
-    let h = setup(cx, &["--delay", "textDocument/rename", "1000"]);
+    let mut args = vec!["--delay", "textDocument/rename", "1000"];
+    args.extend_from_slice(options);
+    let h = setup(cx, &args);
     let p = h.file("a.rs", "fn apple() {}\napple();\n");
     h.open(cx, &p);
     ready(&h, cx);
@@ -181,8 +192,20 @@ fn moving_the_cursor_during_the_request_drops_the_reply(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_cursor_that_leaves_and_comes_back_still_drops_the_reply(cx: &mut TestAppContext) {
+    // The token cancels the moment the cursor leaves the range; coming back does not
+    // re-arm it.
+    let text = rename_with_slow_server(cx, |h, cx| {
+        cursor_at(h, cx, 2..2);
+        cursor_at(h, cx, 16..16);
+    });
+    assert_eq!(text, "fn apple() {}\napple();\n");
+}
+
+#[gpui::test]
 fn moving_the_cursor_inside_the_word_keeps_the_rename(cx: &mut TestAppContext) {
-    // The token's position rule is "the cursor is still in the word range".
+    // The token's position rule is "the cursor is still in the range the server prepared"
+    // (here the word).
     let text = rename_with_slow_server(cx, |h, cx| cursor_at(h, cx, 18..18));
     assert_eq!(text, "fn pear() {}\npear();\n");
 }
@@ -216,4 +239,50 @@ fn closing_the_document_ends_its_rename(cx: &mut TestAppContext) {
             .update(cx, |wb, _, _| wb.rename_widget().is_none())
             .unwrap()
     );
+}
+
+/// An edit while the box is open closes it: the name would be for text that moved (the
+/// token's `onDidChangeModelContent`), so accepting afterwards asks the server nothing.
+#[gpui::test]
+fn an_edit_while_the_box_is_open_closes_it(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 16..16);
+    open_box(&h, cx);
+    cx.simulate_input(h.any, "pear");
+    cx.run_until_parked();
+    // An edit the box did not make (a reload, a server's edit, another view).
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "// x\n".into(),
+                    }])
+                    .unwrap()
+                })
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(input(&h, cx), None, "the box closed");
+    h.window
+        .update(cx, |wb, window, cx| wb.rename_accept(window, cx))
+        .unwrap();
+    // Anything the server was asked has been answered once this round trip ends.
+    server_runs(&h, cx, "fake.args", serde_json::json!([]));
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "// x\nfn apple() {}\napple();\n");
+}
+
+#[gpui::test]
+fn moving_the_cursor_inside_the_prepared_range_keeps_the_rename(cx: &mut TestAppContext) {
+    // `--wide-prepare`: the server's range is `apple();`, wider than the word. The token's
+    // position rule is that range, not the word: the cursor on the `;` keeps the rename.
+    let text =
+        rename_with_slow_server_and(cx, &["--wide-prepare"], |h, cx| cursor_at(h, cx, 21..21));
+    assert_eq!(text, "fn pear() {}\npear();\n");
 }
