@@ -3,7 +3,7 @@
 //! and transforms (`${1/regex/format/flags}`). Anything that does not parse is text, as in
 //! VS Code; `\$`, `\}` and `\\` escape.
 use regex::{Regex, RegexBuilder};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// How deep placeholders and variables nest before the snippet is inserted as plain text:
 /// the parser and the tree walkers recurse once per level. Mirroring copies count too.
@@ -688,48 +688,34 @@ impl Snippet {
             }
             max
         }
-        fn rewrite(
-            markers: &mut [Marker],
-            is_known: &dyn Fn(&str) -> bool,
-            next_idx: &mut u32,
-            assigned: &mut HashMap<String, u32>,
-            changed: &mut bool,
-        ) {
-            for m in markers.iter_mut() {
-                match m {
-                    Marker::Placeholder(p) => {
-                        rewrite(&mut p.children, is_known, next_idx, assigned, changed);
-                    }
-                    Marker::Variable(v) => {
-                        if v.children.is_empty() && !is_known(&v.name) {
-                            let idx = *assigned.entry(v.name.clone()).or_insert_with(|| {
-                                *next_idx += 1;
-                                *next_idx
-                            });
-                            let name = v.name.clone();
-                            *m = Marker::Placeholder(Placeholder {
-                                index: idx,
-                                children: vec![Marker::Text(name)],
-                                choice: None,
-                                transform: None,
-                            });
-                            *changed = true;
-                        }
-                    }
-                    Marker::Text(_) => {}
-                }
-            }
-        }
         let mut next_idx = max_index(&self.children);
         let mut assigned = HashMap::new();
         let mut changed = false;
-        rewrite(
-            &mut self.children,
-            is_known,
-            &mut next_idx,
-            &mut assigned,
-            &mut changed,
-        );
+        let mut queue: VecDeque<&mut Marker> = self.children.iter_mut().collect();
+        while let Some(m) = queue.pop_front() {
+            match m {
+                Marker::Placeholder(p) => {
+                    queue.extend(p.children.iter_mut());
+                }
+                Marker::Variable(v) => {
+                    if v.children.is_empty() && !is_known(&v.name) {
+                        let idx = *assigned.entry(v.name.clone()).or_insert_with(|| {
+                            next_idx += 1;
+                            next_idx
+                        });
+                        let name = v.name.clone();
+                        *m = Marker::Placeholder(Placeholder {
+                            index: idx,
+                            children: vec![Marker::Text(name)],
+                            choice: None,
+                            transform: None,
+                        });
+                        changed = true;
+                    }
+                }
+                Marker::Text(_) => {}
+            }
+        }
         changed
     }
 

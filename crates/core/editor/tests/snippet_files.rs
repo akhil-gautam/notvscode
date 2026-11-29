@@ -475,6 +475,20 @@ fn rewrite_unknown_variables_matches_to_textmate_string() {
 }
 
 #[test]
+fn rewrite_unknown_variables_numbers_breadth_first() {
+    // P7A2-C3-F2: VS Code 1.143.0 `uao` (WB 5542156) walks markers with a BFS queue,
+    // so top-level unknown variables are numbered before variables nested in placeholders.
+    assert_eq!(
+        rewrite_unknown_variables("${1:$TM_FULLNAME} wrote $TM_DATE"),
+        "${1:${3:TM_FULLNAME}} wrote ${2:TM_DATE}"
+    );
+    assert_eq!(
+        rewrite_unknown_variables("${1:a ${2:$FOO}} $BAR $FOO"),
+        "${1:a ${2:${4:FOO}}} ${3:BAR} ${4:FOO}"
+    );
+}
+
+#[test]
 fn kebabcase_and_snakecase_format_modifiers() {
     // SV-02: kebabcase and snakecase in snippet.rs FormatPart::resolve.
     let mut s = Snippet::parse("${TM_FILENAME_BASE/(.*)/${1:/kebabcase}/}", false);
