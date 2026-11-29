@@ -1588,8 +1588,8 @@ fn a_late_pull_wake_closes_only_its_own_syncs_notification(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(notifications(&h, cx).is_empty(), "the first sync ended");
     let second = start_sync(&h, cx);
-    let syncing = "Syncing. Cancelling may cause serious damages to the repository".to_string();
-    assert_eq!(notifications(&h, cx), [syncing.clone()]);
+    let syncing = "Syncing. Cancelling may cause serious damages to the repository";
+    assert_eq!(notifications(&h, cx), [syncing]);
     h.window
         .update(cx, |wb, _, cx| wb.end_sync_notice_for_test(&first, cx))
         .unwrap();

@@ -298,7 +298,7 @@ fn bound_names(params: &[u8]) -> Vec<String> {
 /// (an async block uses the closure's `cx`), and `cx`.
 fn scopes(s: &[u8]) -> Vec<Scope> {
     let mut found: Vec<Scope> = Vec::new();
-    let mut push = |found: &mut Vec<Scope>, start: usize, end: usize, names: Vec<String>| {
+    let push = |found: &mut Vec<Scope>, start: usize, end: usize, names: Vec<String>| {
         found.push(Scope { start, end, names });
     };
     for k in 0..s.len() {
