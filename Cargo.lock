@@ -3755,6 +3755,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol-schema",
  "async-channel",
+ "nv_agents",
  "nv_fake_agent",
  "nv_jsonrpc",
  "nv_process",

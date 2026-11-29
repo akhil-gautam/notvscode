@@ -5,6 +5,7 @@
 mod process;
 mod registry;
 mod search;
+pub mod terminal_fuse;
 
 pub use nv_shell_env::agent_fuse::{NO_REAL_AGENTS_VAR, refuses_real_agent};
 pub use nv_shell_env::search::fallback_dirs;

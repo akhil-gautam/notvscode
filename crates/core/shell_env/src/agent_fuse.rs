@@ -34,13 +34,14 @@ pub fn lift_for_live_tests() {
 /// app's binaries come from `SearchPath::resolve` and are absolute. The caller treats a
 /// refused binary as not found.
 pub fn refuses_real_agent(binary: &Path) -> bool {
-    if LIVE.load(std::sync::atomic::Ordering::Relaxed) {
-        return false;
-    }
-    if !arms(std::env::var_os(NO_REAL_AGENTS_VAR).as_deref()) {
-        return false;
-    }
-    !binary.is_absolute() || !is_under_any(binary, &[std::env::temp_dir()])
+    armed() && (!binary.is_absolute() || !is_under_any(binary, &[std::env::temp_dir()]))
+}
+
+/// The fuse is armed in this process: [`NO_REAL_AGENTS_VAR`] is exactly `1` and the live
+/// tests have not lifted it. `nv_agents`' terminal fuse checks the same condition.
+pub fn armed() -> bool {
+    !LIVE.load(std::sync::atomic::Ordering::Relaxed)
+        && arms(std::env::var_os(NO_REAL_AGENTS_VAR).as_deref())
 }
 
 /// `value` of [`NO_REAL_AGENTS_VAR`] arms the fuse: only the exact value `1` does, so `0` (or

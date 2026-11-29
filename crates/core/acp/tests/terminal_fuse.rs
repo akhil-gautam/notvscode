@@ -1,0 +1,228 @@
+//! P7-FU-1: while the test fuse is armed, a terminal request that may start an agent CLI is
+//! refused and nothing is spawned. Every program named like an agent here is a marker script
+//! under the temp dir that records that it ran; no command names a real agent's path, and
+//! `PATH` holds only the markers and the system directories, so even an unfused run starts
+//! only the markers. The static guard in `nv_agents` allows this file by name.
+#![cfg(unix)]
+use nv_acp::{
+    AcpClient, ClientEvent, Terminals, classify, decode,
+    schema::v1::{
+        ContentBlock, CreateTerminalRequest, InitializeResponse, NewSessionResponse, SessionUpdate,
+    },
+    text_block,
+};
+use nv_jsonrpc::Peer;
+use serde_json::json;
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+
+/// A temp dir with marker scripts `bin/claude`, `bin/codex` and `usr/local/bin/codex`; each
+/// writes `ran-<name>` next to `bin` when it runs.
+struct Markers {
+    dir: tempfile::TempDir,
+}
+
+impl Markers {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (sub, name) in [
+            ("bin", "claude"),
+            ("bin", "codex"),
+            ("usr/local/bin", "codex"),
+        ] {
+            let d = root.join(sub);
+            std::fs::create_dir_all(&d).unwrap();
+            let file = d.join(name);
+            let stamp = root.join(format!("ran-{}", sub.replace('/', "-") + "-" + name));
+            std::fs::write(
+                &file,
+                format!("#!/bin/sh\necho ran > '{}'\n", stamp.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Markers { dir }
+    }
+    fn root(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap()
+    }
+    fn terminals(&self) -> Terminals {
+        Terminals::with_path(format!(
+            "{}:/usr/bin:/bin",
+            self.root().join("bin").display()
+        ))
+    }
+    /// The markers that ran.
+    fn ran(&self) -> Vec<String> {
+        let mut ran: Vec<String> = std::fs::read_dir(self.root())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("ran-"))
+            .collect();
+        ran.sort();
+        ran
+    }
+}
+
+/// The variable that arms the fuse.
+const FUSE_VAR: &str = "NV_TEST_NO_REAL_AGENTS";
+
+fn armed() -> bool {
+    std::env::var(FUSE_VAR).as_deref() == Ok("1")
+}
+
+#[test]
+fn armed_an_agent_terminal_command_is_refused_and_nothing_runs() {
+    assert!(armed(), "cargo's config arms the fuse for tests");
+    let m = Markers::new();
+    let t = m.terminals();
+    let local_codex = m.root().join("usr/local/bin/codex");
+    for (req, name) in [
+        (
+            CreateTerminalRequest::new("s", "claude --version"),
+            "claude",
+        ),
+        (
+            CreateTerminalRequest::new("s", "sh -c 'x; claude'"),
+            "claude",
+        ),
+        (
+            CreateTerminalRequest::new("s", "sh").args(vec!["-c".into(), "x; claude".into()]),
+            "claude",
+        ),
+        (
+            CreateTerminalRequest::new("s", local_codex.to_string_lossy().into_owned())
+                .args(vec!["--version".into()]),
+            "codex",
+        ),
+        (
+            CreateTerminalRequest::new("s", local_codex.to_string_lossy().into_owned()),
+            "codex",
+        ),
+    ] {
+        let shown = req.command.clone();
+        let err = t
+            .create(&req, &m.root())
+            .expect_err(&format!("{shown:?} was refused"));
+        assert_eq!(err.code, -32603, "{err:?}");
+        assert!(
+            err.message.contains("the test fuse refused")
+                && err.message.contains(&format!("agent CLI `{name}`"))
+                && err.message.contains("NV_TEST_NO_REAL_AGENTS=1"),
+            "{err:?}"
+        );
+    }
+    // Give a spawned marker time to write its stamp: none was spawned.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(m.ran(), Vec::<String>::new());
+}
+
+#[test]
+fn armed_a_harmless_command_still_runs() {
+    let m = Markers::new();
+    let t = m.terminals();
+    let id = t
+        .create(
+            &CreateTerminalRequest::new("s", "echo claude && echo ok"),
+            &m.root(),
+        )
+        .expect("a command that only mentions an agent runs");
+    assert_eq!(t.wait(&id).unwrap().exit_code, Some(0));
+    assert_eq!(t.output(&id).unwrap().output, "claude\nok\n");
+}
+
+#[test]
+fn armed_a_fake_agents_terminal_request_for_an_agent_is_answered_with_the_refusal() {
+    let m = Markers::new();
+    let script = serde_json::from_value(json!({"turns": [{"steps": [
+        {"do": "terminal", "id": "run", "command": "sh -c 'x; claude'", "echo": true}
+    ]}]}))
+    .unwrap();
+    let (r, w) = nv_fake_agent::in_process(script);
+    let (peer, rx) = Peer::from_streams(r, w);
+    let client = AcpClient::new(peer);
+    let terminals = m.terminals();
+    let next = || loop {
+        if let Some(ev) = classify(rx.recv_blocking().unwrap()) {
+            return ev;
+        }
+    };
+    client.initialize();
+    let ClientEvent::Response { result, .. } = next() else {
+        panic!()
+    };
+    decode::<InitializeResponse>(result.unwrap()).unwrap();
+    client.new_session(&m.root());
+    let ClientEvent::Response { result, .. } = next() else {
+        panic!()
+    };
+    let session = decode::<NewSessionResponse>(result.unwrap())
+        .unwrap()
+        .session_id;
+    let prompt = client.prompt(&session, vec![text_block("run it")]);
+    let mut text = String::new();
+    loop {
+        match next() {
+            ClientEvent::Request(req) => {
+                if let Some(other) = terminals.handle(req, &m.root()) {
+                    panic!("{other:?}");
+                }
+            }
+            ClientEvent::Update(n) => {
+                if let SessionUpdate::AgentMessageChunk(c) = n.update
+                    && let ContentBlock::Text(t) = c.content
+                {
+                    text.push_str(&t.text);
+                }
+            }
+            ClientEvent::Response { id, .. } if id == prompt => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(
+        text.contains("terminal failed") && text.contains("the test fuse refused"),
+        "{text:?}"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(m.ran(), Vec::<String>::new());
+}
+
+/// Not armed (`NV_TEST_NO_REAL_AGENTS=0`), a terminal command runs as before, even one named
+/// like an agent: run in a child test process with the fuse off, against the markers by
+/// absolute path only (an unfused bare name could reach a real CLI).
+#[test]
+fn not_armed_the_same_commands_run_unchanged() {
+    if armed() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "not_armed_the_same_commands_run_unchanged",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(FUSE_VAR, "0")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let m = Markers::new();
+    let t = m.terminals();
+    let claude = m.root().join("bin/claude");
+    let local_codex = m.root().join("usr/local/bin/codex");
+    for req in [
+        CreateTerminalRequest::new("s", format!("'{}' --version", claude.display())),
+        CreateTerminalRequest::new("s", format!("sh -c 'x; {}'", claude.display())),
+        CreateTerminalRequest::new("s", local_codex.to_string_lossy().into_owned())
+            .args(vec!["--version".into()]),
+    ] {
+        let id = t.create(&req, &m.root()).expect("not armed, it runs");
+        t.wait(&id).unwrap();
+    }
+    assert_eq!(m.ran(), ["ran-bin-claude", "ran-usr-local-bin-codex"]);
+}
