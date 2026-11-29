@@ -290,6 +290,9 @@ fn wait_for_files(words: &[OsString], verbose: bool) -> i32 {
             return 1;
         }
     };
+    if let Some(pid_file) = std::env::var_os("NV_TEST_WAIT_CHILD_PID_FILE") {
+        let _ = std::fs::write(pid_file, child.id().to_string());
+    }
     let code = wait_for_marker(
         &marker,
         || {
