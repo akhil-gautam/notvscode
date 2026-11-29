@@ -83,6 +83,10 @@ const EXPECTED: &[&str] = &[
     "cursorRedo",
     "undo",
     "redo",
+    // 7A-2 Task 7
+    "editor.action.addCommentLine",
+    "editor.action.removeCommentLine",
+    "editor.action.blockComment",
 ];
 
 #[test]

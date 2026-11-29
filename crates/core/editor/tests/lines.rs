@@ -84,7 +84,11 @@ fn indent_and_outdent_snap_to_tab_stops() {
 fn comment_line_toggles_at_the_minimum_indent() {
     let rust = |m: &str| editor_with(m, Some("rust"), EditorOptions::default());
     let mut ed = rust("«  a\n\n    b|»");
-    assert_eq!(exec(&mut ed, COMMENT), "«  // a\n\n  //   b|»");
+    // VS Code (1.143.0 `C1e._normalizeInsertionPoint`, 1.140 `qWe`) rounds the smallest
+    // indent (2) down to a multiple of the indent size (4), so the tokens go to column 0; a
+    // non-empty selection does not grow over text inserted at its start (`trackSelection`,
+    // NeverGrowsWhenTypingAtEdges).
+    assert_eq!(exec(&mut ed, COMMENT), "// «  a\n\n//     b|»");
     assert_eq!(exec(&mut ed, COMMENT), "«  a\n\n    b|»");
     let mut ed = rust("x|");
     assert_eq!(exec(&mut ed, COMMENT), "// x|");
@@ -97,9 +101,11 @@ fn comment_line_toggles_at_the_minimum_indent() {
 #[test]
 fn comment_line_without_a_comment_token_is_a_no_op() {
     assert_eq!(run("x|", COMMENT), "x|");
+    // VS Code's LineCommentCommand (1.143.0 `C1e`, 1.140 `qWe`) falls back to the block
+    // comment: Markdown has `<!-- -->`.
     let mut ed = editor_with("x|", Some("markdown"), EditorOptions::default());
     exec(&mut ed, COMMENT);
-    assert_eq!(marked(&ed), "x|");
+    assert_eq!(marked(&ed), "<!-- x| -->");
 }
 
 #[test]

@@ -3,6 +3,7 @@
 pub mod brackets;
 mod clipboard;
 mod commands;
+mod comments;
 pub mod diagnostics;
 mod display_commands;
 mod editing;
@@ -23,6 +24,7 @@ mod lines;
 mod mouse;
 mod movement;
 mod multi;
+mod multi_edit;
 pub mod save_actions;
 mod search;
 pub mod semantic;

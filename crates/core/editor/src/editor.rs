@@ -40,6 +40,10 @@ pub struct EditorOptions {
     /// 256 MiB; only tests change it).
     #[doc(hidden)]
     pub heap_operation_threshold: usize,
+    /// `editor.comments.insertSpace`: a space follows an inserted comment token.
+    pub comments_insert_space: bool,
+    /// `editor.comments.ignoreEmptyLines`: toggling line comments skips blank lines.
+    pub comments_ignore_empty_lines: bool,
 }
 
 impl Default for EditorOptions {
@@ -54,6 +58,8 @@ impl Default for EditorOptions {
             scroll_beyond_last_line: true,
             large_file_optimizations: true,
             heap_operation_threshold: crate::large_file::LARGE_FILE_HEAP_OPERATION_THRESHOLD,
+            comments_insert_space: true,
+            comments_ignore_empty_lines: true,
         }
     }
 }
@@ -66,6 +72,8 @@ pub struct LanguageInfo {
     pub name: &'static str,
     pub line_comment: Option<&'static str>,
     pub brackets: &'static BracketConfig,
+    /// The language's `blockComment` tokens.
+    pub block_comment: Option<(&'static str, &'static str)>,
 }
 
 pub const PLAIN_TEXT: LanguageInfo = LanguageInfo {
@@ -73,6 +81,7 @@ pub const PLAIN_TEXT: LanguageInfo = LanguageInfo {
     name: "Plain Text",
     line_comment: None,
     brackets: &PLAIN_TEXT_BRACKETS,
+    block_comment: None,
 };
 
 /// Whether an offset sits inside a string or a comment (VS Code's `notIn` token types).
@@ -129,6 +138,7 @@ fn language_info(language: Option<&Language>) -> LanguageInfo {
             name: l.config.name,
             line_comment: l.config.line_comment,
             brackets: bracket_config(l.config.id),
+            block_comment: l.config.block_comment,
         })
         .unwrap_or(PLAIN_TEXT)
 }

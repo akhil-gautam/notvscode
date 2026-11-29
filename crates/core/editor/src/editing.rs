@@ -460,7 +460,7 @@ pub fn delete_word_left(ed: &mut Editor, _: &Args) -> R {
 }
 
 /// VS Code's `pushUndoStop(); executeCommands(…); pushUndoStop()`.
-fn own_undo_step(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R) -> R {
+pub(crate) fn own_undo_step(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R) -> R {
     ed.buf_mut().break_undo_group();
     let result = f(ed);
     ed.buf_mut().break_undo_group();

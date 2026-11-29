@@ -1,8 +1,8 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
-    Editor, EditorError, editing, find, history, indentation_actions, lines, movement, multi,
-    snippet_session,
+    Editor, EditorError, comments, editing, find, history, indentation_actions, lines, movement,
+    multi, snippet_session,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -236,7 +236,7 @@ pub const COMMANDS: &[EditorCommand] = &[
         "editor.action.commentLine",
         "Toggle Line Comment",
         Edit,
-        lines::comment_line,
+        comments::toggle_line_comment,
     ),
     cmd("outdent", "Outdent", Edit, lines::outdent_lines),
     cmd(
@@ -473,6 +473,25 @@ pub const COMMANDS: &[EditorCommand] = &[
     ),
     cmd("undo", "Undo", History, history::undo),
     cmd("redo", "Redo", History, history::redo),
+    // 7A-2 Task 7
+    cmd(
+        "editor.action.addCommentLine",
+        "Add Line Comment",
+        Edit,
+        comments::add_line_comment,
+    ),
+    cmd(
+        "editor.action.removeCommentLine",
+        "Remove Line Comment",
+        Edit,
+        comments::remove_line_comment,
+    ),
+    cmd(
+        "editor.action.blockComment",
+        "Toggle Block Comment",
+        Edit,
+        comments::toggle_block_comment,
+    ),
 ];
 
 pub fn find_command(id: &str) -> Option<&'static EditorCommand> {
