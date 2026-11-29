@@ -35,9 +35,38 @@ enum Class {
 }
 
 /// Node kinds whose text brackets never pair in: the tree-sitter counterpart of the
-/// `comment`, `string` and `regex` token types.
+/// `comment`, `string` and `regex` token types. Kind names are compared ignoring ASCII case
+/// (tree-sitter-xml's `Comment`, `AttValue`); a kind is classified once per tree walk.
 fn is_literal(kind: &str) -> bool {
-    kind.contains("comment") || kind.contains("string") || matches!(kind, "char_literal" | "regex")
+    const KINDS: &[&str] = &[
+        "char_literal",
+        "character_literal",
+        "rune_literal",
+        "character",
+        "regex",
+        "regex_literal",
+        "heredoc_body",
+        "heredoc_content",
+        "block_scalar",
+        "double_quote_scalar",
+        "single_quote_scalar",
+        "quoted_attribute_value",
+        "attvalue",
+        "pseudoattvalue",
+        "cdsect",
+        "systemliteral",
+        "pubidliteral",
+        "entityvalue",
+    ];
+    contains_ignore_case(kind, "comment")
+        || contains_ignore_case(kind, "string")
+        || KINDS.iter().any(|k| kind.eq_ignore_ascii_case(k))
+}
+
+fn contains_ignore_case(hay: &str, needle: &str) -> bool {
+    hay.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 impl SyntaxState {
@@ -306,5 +335,58 @@ fn push_skip(out: &mut BracketRegions, range: Range<usize>) {
     match out.skip.last_mut() {
         Some(last) if range.start < last.end => last.end = last.end.max(range.end),
         _ => out.skip.push(range),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_literal;
+
+    #[test]
+    fn literal_kinds_cover_the_new_grammars() {
+        for kind in [
+            "comment",
+            "line_comment",
+            "Comment",
+            "string",
+            "string_literal",
+            "interpreted_string_literal",
+            "raw_string_literal",
+            "string_content",
+            "string_scalar",
+            "char_literal",
+            "character_literal",
+            "rune_literal",
+            "character",
+            "regex",
+            "regex_literal",
+            "heredoc_body",
+            "heredoc_content",
+            "block_scalar",
+            "double_quote_scalar",
+            "single_quote_scalar",
+            "quoted_attribute_value",
+            "AttValue",
+            "PseudoAttValue",
+            "CDSect",
+            "SystemLiteral",
+            "PubidLiteral",
+            "EntityValue",
+        ] {
+            assert!(is_literal(kind), "{kind}");
+        }
+        for kind in [
+            "identifier",
+            "function_declaration",
+            "call_expression",
+            "block",
+            "element",
+            "tag_name",
+            "STag",
+            "flow_node",
+            "",
+        ] {
+            assert!(!is_literal(kind), "{kind}");
+        }
     }
 }

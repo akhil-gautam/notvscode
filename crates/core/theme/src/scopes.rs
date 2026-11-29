@@ -45,10 +45,18 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
     ("variable", &["variable"]),
     ("variable.builtin", &["variable.language"]),
     ("variable.parameter", &["variable.parameter"]),
+    // HTML/XML `<` `>` `</` `/>`: `punctuation.definition.tag`.
+    ("punctuation.tag", &["punctuation.definition.tag"]),
+    // CSS selectors: `entity.name.tag.css`, `entity.other.attribute-name.class.css`.
+    ("selector.tag", &["entity.name.tag.css"]),
+    ("selector.class", &["entity.other.attribute-name.class.css"]),
+    // CSS values (`red`, `block`) and units (`px`).
+    ("constant.value", &["support.constant.property-value"]),
+    ("number.unit", &["keyword.other.unit"]),
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
-pub const CAPTURE_COUNT: usize = 39;
+pub const CAPTURE_COUNT: usize = 44;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {

@@ -283,6 +283,8 @@ fn a_query_that_does_not_compile_disables_syntax_for_good() {
         line_comment: None,
         grammar: || tree_sitter_rust::LANGUAGE.into(),
         highlights: || "(no_such_node) @keyword".to_string(),
+        block_comment: None,
+        last_pattern_wins: false,
     }));
     let mut b = Buffer::new("fn a() {}");
     let mut s = SyntaxState::new(lang, b.rope());

@@ -33,6 +33,7 @@ pub mod sticky;
 mod syntax_slot;
 pub mod testing;
 mod view_state;
+pub mod word_definition;
 pub mod words;
 mod wrapping;
 pub mod zones;

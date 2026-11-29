@@ -40,6 +40,11 @@ pub const HIGHLIGHT_NAMES: &[&str] = &[
     "variable",
     "variable.builtin",
     "variable.parameter",
+    "punctuation.tag",
+    "selector.tag",
+    "selector.class",
+    "constant.value",
+    "number.unit",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

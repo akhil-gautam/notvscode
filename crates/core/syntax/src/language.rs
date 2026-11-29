@@ -18,6 +18,14 @@ pub struct LanguageConfig {
     pub line_comment: Option<&'static str>,
     pub grammar: fn() -> tree_sitter::Language,
     pub highlights: fn() -> String,
+    /// `comments.blockComment` of the bundle's language-configuration.json.
+    pub block_comment: Option<(&'static str, &'static str)>,
+    /// The crate query's patterns are written for "the last matching pattern wins" (the C,
+    /// C++, Java and Ruby queries start with a generic `(identifier) @variable`). The painter
+    /// keeps the EARLIEST pattern for identical ranges, so [`Language::highlight_query`]
+    /// compiles [`reverse_patterns`] of the query instead. Extra patterns for such a language
+    /// are APPENDED to the crate query (they become first once reversed).
+    pub last_pattern_wins: bool,
 }
 
 /// A compiled highlights query and the vocabulary id of each of its captures.
@@ -46,14 +54,29 @@ impl Language {
 
     /// Compiled on first use (compiling every query at startup costs ~100 ms per language in
     /// debug builds). A query that fails to compile is reported once and stays an error.
+    ///
+    /// Patterns with an `#is?` or `#is-not?` predicate are disabled: they test properties
+    /// (`local`: the identifier is a local variable) that only a locals query can answer, and
+    /// `tree_sitter::Query` does not filter on them, so such a pattern would match every node
+    /// of its kind (Ruby's `((identifier) @function.method (#is-not? local))` would paint every
+    /// variable as a method call).
     pub fn highlight_query(&self) -> Result<&HighlightQuery, &str> {
         self.query
             .get_or_init(|| {
-                let source = (self.config.highlights)();
-                let query = tree_sitter::Query::new(&self.ts_language(), &source).map_err(|e| {
-                    tracing::error!(lang = self.config.id, %e, "highlights query does not compile");
-                    e.to_string()
-                })?;
+                let mut source = (self.config.highlights)();
+                if self.config.last_pattern_wins {
+                    source = reverse_patterns(&source);
+                }
+                let mut query =
+                    tree_sitter::Query::new(&self.ts_language(), &source).map_err(|e| {
+                        tracing::error!(lang = self.config.id, %e, "highlights query does not compile");
+                        e.to_string()
+                    })?;
+                for i in 0..query.pattern_count() {
+                    if !query.property_predicates(i).is_empty() {
+                        query.disable_pattern(i);
+                    }
+                }
                 let capture_ids = query
                     .capture_names()
                     .iter()
@@ -77,8 +100,12 @@ impl std::fmt::Debug for Language {
 #[derive(Debug, Default)]
 pub struct LanguageRegistry {
     languages: Vec<Arc<Language>>,
-    by_extension: HashMap<&'static str, usize>,
-    by_filename: HashMap<&'static str, usize>,
+    /// Lowercase extension text, dots inside kept (`h.in`, `csproj.user`, `bashrc`). VS Code
+    /// matches an extension against the end of the lowercased file name, so `a.h.in` and the
+    /// dotfile `.bashrc` both match by the text after one of their dots, longest first.
+    by_extension: HashMap<String, usize>,
+    /// Each file name as given and ASCII-lowercased (VS Code compares names ignoring case).
+    by_filename: HashMap<String, usize>,
 }
 
 impl LanguageRegistry {
@@ -98,10 +125,13 @@ impl LanguageRegistry {
     pub fn add(&mut self, config: LanguageConfig) {
         let ix = self.languages.len();
         for ext in config.extensions {
-            self.by_extension.insert(ext, ix);
+            self.by_extension.insert(ext.to_ascii_lowercase(), ix);
         }
         for name in config.filenames {
-            self.by_filename.insert(name, ix);
+            self.by_filename.insert(name.to_string(), ix);
+            self.by_filename
+                .entry(name.to_ascii_lowercase())
+                .or_insert(ix);
         }
         self.languages.push(Arc::new(Language::new(config)));
     }
@@ -134,17 +164,98 @@ impl LanguageRegistry {
         self.by_id(id)
     }
 
-    /// Exact file name first, then the extension (case-insensitive). `None` = plain text.
+    /// The file name exactly, then ASCII-lowercased, then the text after each `.` of the
+    /// lowercased name from the leftmost dot on, so the longest extension wins (`a.h.in` is
+    /// `h.in` before `in`; `.bashrc` is `bashrc`). `None` = plain text.
     pub fn for_path(&self, path: &Path) -> Option<Arc<Language>> {
         let name = path.file_name()?.to_str()?;
-        if let Some(&ix) = self.by_filename.get(name) {
-            return Some(self.languages[ix].clone());
-        }
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        self.by_extension
-            .get(ext.as_str())
-            .map(|&ix| self.languages[ix].clone())
+        let lower = name.to_ascii_lowercase();
+        let ix = self
+            .by_filename
+            .get(name)
+            .or_else(|| self.by_filename.get(&lower))
+            .or_else(|| {
+                lower
+                    .match_indices('.')
+                    .find_map(|(i, _)| self.by_extension.get(&lower[i + 1..]))
+            })?;
+        Some(self.languages[*ix].clone())
     }
+}
+
+/// Reverses the order of the top-level patterns of a tree-sitter query, so that a query
+/// written for "the last matching pattern wins" works with a painter that keeps the earliest.
+///
+/// A pattern starts at the first token outside whitespace and comments and ends at the end
+/// of the line on which its brackets (`(` `[` against `)` `]`, outside strings and `;`
+/// comments) balance again, so a capture, quantifier or predicate on that line belongs to
+/// it. Comment lines directly above a pattern go with it; blank lines and other comments are
+/// dropped. A line starting with `@`, `?`, `*` or `+` outside a pattern joins the previous
+/// one. Unbalanced text never panics: an unclosed pattern runs to the end, and a stray closer
+/// is ignored.
+pub fn reverse_patterns(query_src: &str) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    let mut open: Option<String> = None;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    for line in query_src.split_inclusive('\n') {
+        if open.is_none() && !in_string {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() {
+                pending.clear();
+                continue;
+            }
+            if trimmed.starts_with(';') {
+                pending.push_str(line);
+                continue;
+            }
+            if trimmed.starts_with(['@', '?', '*', '+'])
+                && let Some(last) = blocks.last_mut()
+            {
+                last.push_str(&pending);
+                pending.clear();
+                open = Some(std::mem::take(last));
+                blocks.pop();
+            } else {
+                open = Some(std::mem::take(&mut pending));
+            }
+        }
+        let block = open.get_or_insert_with(String::new);
+        block.push_str(line);
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if in_string {
+                match c {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '"' => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_string = true,
+                ';' => break,
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if depth == 0 && !in_string {
+            blocks.extend(open.take());
+        }
+    }
+    blocks.extend(open);
+    let mut out = String::with_capacity(query_src.len() + 1);
+    for block in blocks.iter().rev() {
+        out.push_str(block);
+        if !block.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Patterns prepended to a crate query. For identical ranges the earliest pattern wins, so
@@ -231,6 +342,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("//"),
             grammar: || tree_sitter_rust::LANGUAGE.into(),
             highlights: rust_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "typescript",
@@ -240,6 +353,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("//"),
             grammar: || tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             highlights: typescript_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "typescriptreact",
@@ -249,6 +364,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("//"),
             grammar: || tree_sitter_typescript::LANGUAGE_TSX.into(),
             highlights: tsx_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "javascript",
@@ -258,6 +375,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("//"),
             grammar: || tree_sitter_javascript::LANGUAGE.into(),
             highlights: javascript_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "javascriptreact",
@@ -267,6 +386,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("//"),
             grammar: || tree_sitter_javascript::LANGUAGE.into(),
             highlights: javascript_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "json",
@@ -276,6 +397,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("//"),
             grammar: || tree_sitter_json::LANGUAGE.into(),
             highlights: json_highlights,
+            block_comment: Some(("/*", "*/")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "markdown",
@@ -285,6 +408,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: None,
             grammar: || tree_sitter_md::LANGUAGE.into(),
             highlights: markdown_highlights,
+            block_comment: Some(("<!--", "-->")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "python",
@@ -294,6 +419,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("#"),
             grammar: || tree_sitter_python::LANGUAGE.into(),
             highlights: python_highlights,
+            block_comment: Some(("\"\"\"", "\"\"\"")),
+            last_pattern_wins: false,
         },
         LanguageConfig {
             id: "toml",
@@ -303,6 +430,8 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             line_comment: Some("#"),
             grammar: || tree_sitter_toml_ng::LANGUAGE.into(),
             highlights: toml_highlights,
+            block_comment: None,
+            last_pattern_wins: false,
         },
     ]
 }
