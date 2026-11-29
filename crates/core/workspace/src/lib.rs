@@ -20,6 +20,7 @@ pub mod recently_closed;
 pub mod search;
 pub mod session;
 mod storage;
+pub mod trash_fuse;
 mod tree;
 pub mod trust;
 pub mod view_memento;
