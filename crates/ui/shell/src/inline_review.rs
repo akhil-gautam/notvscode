@@ -25,7 +25,7 @@ use gpui::{
     SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use nv_agent_host::ReviewDecision;
-use nv_agent_panel::{AgentPanel, AgentPanelEvent, codicon};
+use nv_agent_panel::{AgentPanel, AgentPanelEvent, ChatId, codicon};
 use nv_command::{CommandId, CommandMeta, Registry};
 use nv_editor::ZoneId;
 use nv_editor_view::{
@@ -57,10 +57,11 @@ pub const KEEP_HUNK_SHORT: &str = "Keep";
 pub const UNDO_HUNK_TITLE: &str = "Undo this Change";
 pub const UNDO_HUNK_SHORT: &str = "Undo";
 
+/// Cheap signature identifying the inputs to inline-review layout for one editor view (T20-07).
 #[derive(Clone, PartialEq, Eq)]
 struct ViewSig {
     path: PathBuf,
-    panel_epoch: u64,
+    review_sig: Option<(ChatId, u64)>,
     doc_version: u64,
 }
 
@@ -76,10 +77,16 @@ struct ViewState {
 /// new field).
 #[derive(Default)]
 pub struct State {
-    panel_epoch: u64,
     scheduled: bool,
     views: HashMap<EntityId, ViewState>,
+    layout_calls: usize,
     _subs: Vec<Subscription>,
+}
+
+/// Count of `nv_review::inline::layout` calls executed by `refresh` for `wb` (T20-07).
+#[doc(hidden)]
+pub fn layout_count_for_workbench(wb: &Entity<Workbench>, cx: &App) -> usize {
+    state_for(wb.entity_id(), cx).map_or(0, |s| s.borrow().layout_calls)
 }
 
 #[derive(Default)]
@@ -130,22 +137,18 @@ pub fn attach(
         .insert(wb_id, state.clone());
 
     let wb_weak = wb.downgrade();
-    let state_panel_obs = state.clone();
     let panel_obs = cx.observe(panel, move |_, cx| {
-        state_panel_obs.borrow_mut().panel_epoch += 1;
         if let Some(wb) = wb_weak.upgrade() {
             refresh_soon(&wb, cx);
         }
     });
 
     let wb_weak = wb.downgrade();
-    let state_panel_sub = state.clone();
     let panel_sub = cx.subscribe(panel, move |_, ev: &AgentPanelEvent, cx| {
-        if matches!(ev, AgentPanelEvent::ContextChanged) {
-            state_panel_sub.borrow_mut().panel_epoch += 1;
-            if let Some(wb) = wb_weak.upgrade() {
-                refresh_soon(&wb, cx);
-            }
+        if matches!(ev, AgentPanelEvent::ContextChanged)
+            && let Some(wb) = wb_weak.upgrade()
+        {
+            refresh_soon(&wb, cx);
         }
     });
 
@@ -206,8 +209,8 @@ pub fn refresh_for_workbench(wb: &mut Workbench, window: &mut Window, cx: &mut C
 }
 
 /// Reconcile inline review zones and line decorations for every open editor view in `wb`.
-/// No-ops (no `RowMap` diff, no zone churn, no `cx.notify`) when the cheap signature
-/// `(path, panel_epoch, doc_version)` is unchanged (T20-07).
+/// Checks the cheap signature `(path, (chat_id, review.generation()), doc_version)` before
+/// reading review contents, cloning text, or diffing; never clones `ReviewSet` (T20-07).
 pub fn refresh(
     wb: &mut Workbench,
     panel: &Entity<AgentPanel>,
@@ -217,7 +220,11 @@ pub fn refresh(
 ) {
     let wb_weak = cx.entity().downgrade();
     let panel_weak = panel.downgrade();
-    let panel_epoch = state.borrow().panel_epoch;
+    let review_sig = {
+        let p = panel.read(cx);
+        p.session()
+            .map(|s| (p.current_chat_id(), s.review().generation()))
+    };
 
     // Collect every non-diff, non-pane open editor view and its path + doc version.
     let mut open_views: Vec<(EntityId, Entity<EditorView>, PathBuf, u64)> = Vec::new();
@@ -235,8 +242,6 @@ pub fn refresh(
     }
 
     let seen_ids: HashSet<EntityId> = open_views.iter().map(|(id, _, _, _)| *id).collect();
-    let review: Option<ReviewSet> = panel.read(cx).session().map(|s| s.review().clone());
-
     let mut s = state.borrow_mut();
 
     // Drop closed views from state.
@@ -245,31 +250,42 @@ pub fn refresh(
     for (view_id, view, path, doc_version) in open_views {
         let sig = ViewSig {
             path: path.clone(),
-            panel_epoch,
+            review_sig,
             doc_version,
         };
-        // Fast path (T20-07): unchanged cheap signature -> skip RowMap diffing completely!
+        // Fast path (T20-07): unchanged cheap signature -> no ReviewSet read, no text clone,
+        // no RowMap/Myers diffing!
         if let Some(existing) = s.views.get(&view_id)
             && existing.sig == sig
         {
             continue;
         }
 
-        let file = review.as_ref().and_then(|r| review_file(r, &path));
-        let hunks = match file {
-            Some(f) => {
-                let live = view.read(cx).editor().text();
-                inline::layout(f, Some(&live))
+        let (review_path, hunks) = {
+            let p = panel.read(cx);
+            match p
+                .session()
+                .and_then(|sess| review_file(sess.review(), &path))
+            {
+                Some(f) => {
+                    let live_bytes = view.read(cx).editor().rope().len_bytes();
+                    let hunks = if inline::exceeds_inline_limit(f, Some(live_bytes)) {
+                        Vec::new()
+                    } else {
+                        s.layout_calls += 1;
+                        let live = view.read(cx).editor().text();
+                        inline::layout(f, Some(&live))
+                    };
+                    (Some(f.path.clone()), hunks)
+                }
+                None => (None, Vec::new()),
             }
-            None => Vec::new(),
         };
 
         let existing = s.views.get_mut(&view_id);
         let unchanged_hunks = existing.as_ref().is_some_and(|e| e.hunks == hunks);
 
         if unchanged_hunks {
-            // Even when `panel_epoch` bumped (e.g. typing in chat input), keep zone IDs
-            // stable and avoid notifying the view.
             if let Some(e) = existing {
                 e.sig = sig;
             }
@@ -293,7 +309,7 @@ pub fn refresh(
 
         let mut new_zones = Vec::with_capacity(hunks.len());
         if !hunks.is_empty() {
-            let review_path = file.map(|f| f.path.clone()).unwrap_or_else(|| path.clone());
+            let review_path = review_path.unwrap_or_else(|| path.clone());
             let (font_family, font_size, line_height, removed_bg, fg) = {
                 let style = view.read(cx).style();
                 (
@@ -395,6 +411,9 @@ pub(crate) fn write_context(
     let ed = view.editor();
     let doc_version = ed.version();
     let cursor_row = ed.rope().byte_to_line(ed.selections().primary().head);
+    let review_sig = panel
+        .session()
+        .map(|s| (panel.current_chat_id(), s.review().generation()));
 
     // Use cached hunks when fresh to avoid re-diffing on cursor moves / keystrokes.
     let hunks = cx
@@ -403,11 +422,17 @@ pub(crate) fn write_context(
             m.0.values().find_map(|st| {
                 let st = st.borrow();
                 let vs = st.views.get(&focused.entity_id())?;
-                (vs.sig.doc_version == doc_version && vs.sig.panel_epoch == st.panel_epoch)
+                (vs.sig.doc_version == doc_version && vs.sig.review_sig == review_sig)
                     .then(|| vs.hunks.clone())
             })
         })
-        .unwrap_or_else(|| inline::layout(file, Some(&ed.text())));
+        .unwrap_or_else(|| {
+            if inline::exceeds_inline_limit(file, Some(ed.rope().len_bytes())) {
+                Vec::new()
+            } else {
+                inline::layout(file, Some(&ed.text()))
+            }
+        });
 
     let in_range = inline::hunk_at(&hunks, cursor_row).is_some();
     ctx.set_bool("chatEdits.hasEditorModifications", true);

@@ -130,11 +130,31 @@ fn split_lines_stripped(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Maximum byte size of any side (baseline, current, or live editor buffer) for inline
+/// review diffing on the UI thread (pre-audit T20-07: keep diffing bounded).
+pub const MAX_INLINE_BYTES: usize = 2 * 1024 * 1024;
+
+/// True when any side of `file` (or `live_bytes`) exceeds [`MAX_INLINE_BYTES`].
+pub fn exceeds_inline_limit(file: &FileReview, live_bytes: Option<usize>) -> bool {
+    file.baseline
+        .as_ref()
+        .is_some_and(|s| s.len() > MAX_INLINE_BYTES)
+        || file
+            .current
+            .as_ref()
+            .is_some_and(|s| s.len() > MAX_INLINE_BYTES)
+        || live_bytes.is_some_and(|n| n > MAX_INLINE_BYTES)
+}
+
 /// The file's hunks as the editor draws them. A hunk whose added rows the user edited, or whose
 /// neighbouring context the user rewrote, is left out (it stays in the working set and its Undo
 /// stays safe). `live: None` means the editor holds exactly `current`.
 pub fn layout(file: &FileReview, live: Option<&str>) -> Vec<InlineHunk> {
-    if file.is_opaque() || file.deleted() || file.is_settled() {
+    if file.is_opaque()
+        || file.deleted()
+        || file.is_settled()
+        || exceeds_inline_limit(file, live.map(str::len))
+    {
         return Vec::new();
     }
     let old = file.baseline.as_deref().unwrap_or("");

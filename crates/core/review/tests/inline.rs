@@ -379,6 +379,41 @@ fn cursor_row_uses_start_forward_and_end_backward() {
         removed: vec!["gone".into()],
         anchor: 3,
     };
+    assert_eq!(h.cursor_row(true), 3);
+    assert_eq!(h.cursor_row(false), 5);
     assert_eq!(del.cursor_row(true), 3);
     assert_eq!(del.cursor_row(false), 3);
+}
+
+#[test]
+fn layout_skips_oversized_files_and_review_set_tracks_generation() {
+    use nv_review::inline::MAX_INLINE_BYTES;
+
+    let mut set = ReviewSet::default();
+    let g0 = set.generation();
+    set.record(
+        PathBuf::from("a.rs"),
+        Some("old\n".into()),
+        Some("new\n".into()),
+    );
+    let g1 = set.generation();
+    assert!(g1 > g0, "record must bump generation");
+
+    // No-op sync_current does not bump generation.
+    set.sync_current(Path::new("a.rs"), Some("new\n".into()));
+    assert_eq!(set.generation(), g1);
+
+    // Mutating keep_file bumps generation.
+    set.keep_file(Path::new("a.rs"));
+    assert!(set.generation() > g1);
+
+    // Oversized file exceeds MAX_INLINE_BYTES -> layout returns empty without diffing.
+    let huge = "x".repeat(MAX_INLINE_BYTES + 1);
+    let big = FileReview {
+        path: PathBuf::from("big.txt"),
+        baseline: Some("a\n".into()),
+        current: Some(huge.clone()),
+        opaque: None,
+    };
+    assert!(layout(&big, Some(&huge)).is_empty());
 }

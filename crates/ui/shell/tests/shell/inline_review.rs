@@ -666,3 +666,128 @@ fn refresh_is_idempotent(cx: &mut TestAppContext) {
         "idempotent refresh must not trigger notify/render"
     );
 }
+
+#[gpui::test]
+fn busy_ticker_and_streamed_chunks_do_not_rediff_unchanged_files(cx: &mut TestAppContext) {
+    // I3 / T20-07: cheap signature prevents cloning or re-diffing unchanged files during busy
+    // ticks, streamed text chunks, cursor moves, or edits to unrelated files.
+    let h = support::fake::setup_chat(cx, move |dir| {
+        serde_json::from_value(json!({
+            "turns": [
+                {
+                    "when": "edit",
+                    "steps": [
+                        {"do": "write", "path": dir.join("a.rs"), "content": AFTER},
+                        {"do": "text", "text": "edited"}
+                    ]
+                },
+                {
+                    "when": "stream",
+                    "steps": [
+                        {"do": "text", "text": "chunk 1 "},
+                        {"do": "text", "text": "chunk 2 "},
+                        {"do": "text", "text": "chunk 3 "},
+                        {"do": "permission", "tool": "t1", "title": "pause"}
+                    ]
+                }
+            ]
+        }))
+        .unwrap()
+    });
+    init_repo(&h.dir);
+    let a = h.file("a.rs", BEFORE);
+    let b = h.file("b.rs", "unrelated\n");
+    commit_all(&h.dir, "init");
+    let folder = h.dir.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(folder, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    h.open(cx, &b);
+    h.open(cx, &a);
+    ready(&h, cx);
+
+    // Turn 1: agent edits a.rs -> initial inline review layout runs.
+    send(&h, cx, "edit");
+    h.until(cx, "the agent edits a.rs", |p, _| {
+        !p.is_busy() && !p.session().is_some_and(|s| s.turn_diff_pending()) && pending(p) == 1
+    });
+    cx.run_until_parked();
+
+    let wb = h.window.entity(cx).unwrap();
+    let count_after_turn1 =
+        cx.read(|cx| nv_shell::inline_review::layout_count_for_workbench(&wb, cx));
+    assert!(
+        count_after_turn1 >= 1,
+        "initial review must have laid out a.rs at least once"
+    );
+
+    // Turn 2: stream chunks and hold busy at a permission prompt while the 500ms ticker fires.
+    send(&h, cx, "stream");
+    h.until(cx, "permission prompt while busy", |p, _| {
+        p.is_busy() && p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    cx.run_until_parked();
+
+    for _ in 0..3 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+    }
+
+    // Move cursor in a.rs without editing it.
+    focus_editor(&h, cx);
+    set_cursor_row(&h, cx, 1);
+    let _ = h.context(cx);
+
+    // Edit unrelated file b.rs (not in review).
+    h.open(cx, &b);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "note\n".into(),
+                    }])
+                    .unwrap();
+                });
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let count_after_noise =
+        cx.read(|cx| nv_shell::inline_review::layout_count_for_workbench(&wb, cx));
+    assert_eq!(
+        count_after_noise, count_after_turn1,
+        "busy ticks, streamed chunks, cursor moves, and edits to other files must not re-diff a.rs"
+    );
+
+    // Editing a.rs itself DOES trigger exactly one re-diff.
+    h.open(cx, &a);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.apply_edits(&[nv_text::TextEdit {
+                        range: 0..0,
+                        new_text: "prefix\n".into(),
+                    }])
+                    .unwrap();
+                });
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let count_after_edit =
+        cx.read(|cx| nv_shell::inline_review::layout_count_for_workbench(&wb, cx));
+    assert_eq!(
+        count_after_edit,
+        count_after_turn1 + 1,
+        "editing the reviewed file must trigger exactly one re-diff"
+    );
+}
