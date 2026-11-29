@@ -752,5 +752,92 @@ fn at_the_kept_bound_leaving_a_chat_with_edits_is_refused(cx: &mut TestAppContex
     );
 }
 
+#[gpui::test]
+fn picking_another_agent_keeps_a_kept_chats_pending_review(cx: &mut TestAppContext) {
+    let mut h = with_store(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[("alpha", writes(&file, "ONE\n", 300))]),
+    );
+    h.launcher.scripts.borrow_mut().insert(
+        "other".into(),
+        turns(&[("continue", json!([{"do": "text", "text": "from other"}]))]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    h.until("A is kept for its review", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::Completed) && p.live_sessions() == 0
+    });
+
+    open(&mut h, &a);
+    assert_eq!(pending(&mut h), 1, "A's edit is not reviewable");
+    h.panel.update(&mut h.cx, |p, cx| p.set_agent("other", cx));
+    assert_eq!(
+        pending(&mut h),
+        1,
+        "set_agent dropped kept chat A's pending review"
+    );
+
+    send(&mut h, "continue");
+    h.until("other finishes", |p, _| {
+        !p.is_busy() && said(p).contains("from other")
+    });
+    assert_eq!(
+        pending(&mut h),
+        1,
+        "continuing in other agent lost A's pending review"
+    );
+    assert_eq!(
+        h.read(|p, _| p.session().map(|s| s.agent().id.clone())),
+        Some("other".into()),
+        "session does not belong to the picked agent"
+    );
+}
+
+#[gpui::test]
+fn picking_another_agent_keeps_an_idle_live_chats_pending_review(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[("alpha", writes(&file, "ONE\n", 0))]),
+    );
+    h.launcher.scripts.borrow_mut().insert(
+        "other".into(),
+        turns(&[("continue", json!([{"do": "text", "text": "from other"}]))]),
+    );
+    send(&mut h, "alpha");
+    h.until("edit is reviewable", |p, _| {
+        !p.is_busy()
+            && p.session()
+                .is_some_and(|s| s.review().pending().count() == 1)
+    });
+
+    h.panel.update(&mut h.cx, |p, cx| p.set_agent("other", cx));
+    assert_eq!(
+        pending(&mut h),
+        1,
+        "set_agent dropped idle live chat's pending review"
+    );
+    assert_eq!(
+        h.read(|p, _| p.live_sessions()),
+        0,
+        "old agent was not shut down"
+    );
+
+    send(&mut h, "continue");
+    h.until("other finishes", |p, _| {
+        !p.is_busy() && said(p).contains("from other")
+    });
+    assert_eq!(pending(&mut h), 1, "continuing in other lost the review");
+    assert_eq!(
+        h.read(|p, _| p.session().map(|s| s.agent().id.clone())),
+        Some("other".into())
+    );
+}
+
 #[allow(dead_code)]
 fn _uses(_: &AgentPanel) {}
