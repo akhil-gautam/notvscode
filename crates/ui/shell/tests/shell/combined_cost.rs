@@ -542,8 +542,9 @@ fn p1_cursor_moves(s: &Scenario, cx: &mut TestAppContext) {
     assert_eq!(total.outline, 0, "P1 outline builds {total:#?}");
 }
 
-/// P2 (R-2): 50 characters at 30 ms into one line of view A, then a 2 s settle.
-fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> Delta {
+/// P2 (R-2): 50 characters at 30 ms into one line of view A, then a 2 s settle. Returns the
+/// burst's delta and each keystroke's.
+fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> (Delta, Vec<Delta>) {
     s.focus(cx, View::A);
     // At the end of a comment line on screen (line 5, `    // body 1`).
     s.view(View::A).update(cx, |v, cx| {
@@ -558,10 +559,15 @@ fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> Delta {
     draw(&s.h, cx);
     wait(cx, 2_000);
     let start = s.snapshot(cx);
+    let mut keys = Vec::with_capacity(50);
+    let mut before = s.snapshot(cx);
     for _ in 0..50 {
         cx.simulate_input(s.h.any, "z");
         draw(&s.h, cx);
         wait(cx, 30);
+        let after = s.snapshot(cx);
+        keys.push(delta(&before, &after));
+        before = after;
     }
     let burst = delta(&start, &s.snapshot(cx));
     wait(cx, 2_000);
@@ -600,7 +606,7 @@ fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> Delta {
     .map(|m| total.requests.get(m).copied().unwrap_or(0))
     .sum();
     eprintln!("T-1 P2 semanticTokens requests, full or delta (report): {tokens}");
-    burst
+    (burst, keys)
 }
 
 /// 60 frames of a quarter row in `which`, 16 ms each, from its current row; then 1 s.
@@ -935,7 +941,8 @@ fn combined_cost(cx: &mut TestAppContext) {
     p7_split_memory(&s, cx);
 }
 
-/// T-1 P2's row-build row (`row_builds` per view and keystroke ≤ 1), on its own: it fails
+/// T-1 P2's row-build row (`row_builds` per view and keystroke ≤ 1, each keystroke on its
+/// own), on its own: it fails
 /// for a reason outside the final wave. The fake server publishes its diagnostics after every
 /// change, and each publish bumps the diagnostics generation the rows key on, so each
 /// keystroke builds every view's rows twice (the edit, then the republished problems).
@@ -943,9 +950,15 @@ fn combined_cost(cx: &mut TestAppContext) {
 #[ignore = "T-1 report: a diagnostics republish rebuilds the rows (outside the wave)"]
 fn combined_cost_typing_builds_rows_once_per_keystroke(cx: &mut TestAppContext) {
     let s = Scenario::new(cx);
-    let burst = p2_typing(&s, cx);
-    assert!(burst.a.row_builds <= 50, "P2 row_builds (A) {burst:#?}");
-    assert!(burst.b.row_builds <= 50, "P2 row_builds (B) {burst:#?}");
+    let (_, keys) = p2_typing(&s, cx);
+    let per_key: Vec<(u64, u64)> = keys
+        .iter()
+        .map(|d| (d.a.row_builds, d.b.row_builds))
+        .collect();
+    assert!(
+        per_key.iter().all(|&(a, b)| a <= 1 && b <= 1),
+        "P2 row_builds per keystroke (A, B): {per_key:?}"
+    );
 }
 
 /// T-1 P3's hearing row (`scroll_reports().1` ≤ 2 per burst), on its own: it fails for a
@@ -963,10 +976,12 @@ fn combined_cost_a_smooth_scroll_is_heard_twice_at_most(cx: &mut TestAppContext)
     );
 }
 
-/// T-1 P5's inactive row after FW-17 (≤ 0.2 updates a second), on its own until the log
-/// poll stops while servers run but log nothing.
+/// T-1 P5's inactive row (≤ 0.2 updates a second), on its own: it fails for a reason outside
+/// the final wave. FW-17 (Group 2) keeps the 500 ms LSP log poll while a server runs, as
+/// ruled; only a server-pushed log signal (HAND-ON) would let an idle window with a server
+/// sleep.
 #[gpui::test]
-#[ignore = "FW-17"]
+#[ignore = "T-1 report: the LSP log poll runs while a server runs (outside the wave; HAND-ON a server-pushed log signal)"]
 fn combined_cost_an_inactive_window_with_a_server_is_quiet(cx: &mut TestAppContext) {
     let s = Scenario::new(cx);
     let (_, inactive) = p5_idle(&s, cx);
