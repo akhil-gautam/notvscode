@@ -435,9 +435,11 @@ fn wait_child_guard_kills_owned_grandchild_and_reaps_waiting_on_drop() {
     let pid_file = tmp.path().join("child.pid");
     // Spawn a waiting process that spawns a real child (grandchild of this test), writes the
     // child's pid atomically to `pid_file`, and stays alive keeping the same pid via `exec`.
+    // Use a short sleep (10s > 5s test deadline) so even on a failing run no raw SIGKILL is
+    // needed to avoid a lingering process.
     let waiting = std::process::Command::new("/bin/sh")
         .arg("-c")
-        .arg("sleep 60 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 60")
+        .arg("sleep 10 & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; exec sleep 10")
         .arg("_")
         .arg(&pid_file)
         .spawn()
@@ -466,28 +468,28 @@ fn wait_child_guard_kills_owned_grandchild_and_reaps_waiting_on_drop() {
 
     drop(guard);
 
-    // Once `waiting` is killed, launchd adopts and reaps the killed grandchild; wait briefly.
+    // M-1: never send raw signals to freed/reparented pids on failure paths. Check via
+    // `parent_pid` (no signal sent): once `waiting` is killed and reaped, its pid is no longer
+    // a child of this test, and launchd adopts and reaps the killed grandchild.
+    let waiting_still_ours = parent_pid(waiting_pid) == Some(std::process::id() as libc::pid_t);
     let deadline = Instant::now() + Duration::from_secs(5);
     let grandchild_gone = loop {
-        if unsafe { libc::kill(grandchild_pid, 0) } != 0 {
-            break true;
+        match parent_pid(grandchild_pid) {
+            None => break true,
+            Some(ppid) if ppid != waiting_pid && ppid != 1 => break true,
+            Some(_) => {}
         }
         if Instant::now() >= deadline {
-            unsafe { libc::kill(grandchild_pid, libc::SIGKILL) };
             break false;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let waiting_alive = unsafe { libc::kill(waiting_pid, 0) } == 0;
-    if waiting_alive {
-        unsafe { libc::kill(waiting_pid, libc::SIGKILL) };
-    }
     assert!(
         grandchild_gone,
         "guard must kill the owned grandchild pid on drop"
     );
     assert!(
-        !waiting_alive,
+        !waiting_still_ours,
         "guard must kill and reap the waiting process on drop"
     );
 }
