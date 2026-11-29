@@ -168,6 +168,28 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
                 ));
             }
         }
+        out.extend(lift_test_calls(&code));
+    }
+    // The lift is process-wide: a second test in its binary would run while it is lifted.
+    let lifts = rel == Path::new(LIFT_TEST) || LIFT.iter().any(|p| code.contains(p));
+    if is_test && rel != Path::new(LIVE) && lifts {
+        let tests = test_attributes(&code).len();
+        if tests > 1 {
+            out.push(format!(
+                "more than one test ({tests}) in a file that lifts the fuse"
+            ));
+        }
+    }
+    if rel == Path::new(LIVE) {
+        for at in test_attributes(&code) {
+            if !attributes_around(&code, at).contains("#[ignore") {
+                out.push(format!(
+                    "a test in live.rs that is not `#[ignore]` ({:?}): it would run, lifted, \
+                     with the rest",
+                    code[at..].chars().take(80).collect::<String>()
+                ));
+            }
+        }
     }
     if !is_test || rel == Path::new(LIVE) {
         return out;
@@ -228,6 +250,148 @@ fn terminal_violations(rel: &Path, code: &str, fuse_test: bool) -> Vec<String> {
         }
     }
     out
+}
+
+/// What `fuse_lift.rs` may call, by the path it writes: the fuse's queries, the lift, the
+/// re-arm and what asserting on them needs (and closures it binds with `let NAME = |…|`).
+const LIFT_TEST_CALLS: &[&str] = &[
+    "nv_agents::terminal_fuse::refused_terminal",
+    "nv_agents::refuses_real_agent",
+    "nv_agents::allow_real_agents_for_live_tests",
+    "nv_agents::rearm_real_agents_fuse",
+    "std::path::Path::new",
+    "assert!",
+    "assert_eq!",
+    ".is_some",
+];
+
+/// Items that would let `fuse_lift.rs` rename or bring in what it calls.
+const LIFT_TEST_ITEMS: &[&str] = &["mod ", "use ", "extern crate", "macro_rules!"];
+
+/// Words before a `(` that are not calls.
+const KEYWORDS: &[&str] = &[
+    "if", "while", "match", "return", "in", "for", "let", "mut", "ref", "move", "as", "else",
+    "where", "impl", "dyn", "unsafe", "fn",
+];
+
+/// The calls and items in `fuse_lift.rs` beyond [`LIFT_TEST_CALLS`] and its own closures. Every
+/// call is named (a path, a `.method` or a `macro!`); one through an expression (`(f)(x)`,
+/// `f()(x)`, `f::<T>(x)`) is a failure too.
+fn lift_test_calls(code: &str) -> Vec<String> {
+    let b = code.as_bytes();
+    let starts_word = |at: usize| at == 0 || !is_ident_byte(b[at - 1]);
+    let mut out: Vec<String> = LIFT_TEST_ITEMS
+        .iter()
+        .filter(|item| code.match_indices(**item).any(|(at, _)| starts_word(at)))
+        .map(|item| format!("`{item}` (fuse_lift.rs may not rename or bring in code)"))
+        .collect();
+    let closures: Vec<&str> = code
+        .match_indices("let ")
+        .filter_map(|(at, m)| {
+            let rest = &code[at + m.len()..];
+            let name_len = rest.bytes().take_while(|&c| is_ident_byte(c)).count();
+            let value = rest[name_len..]
+                .trim_start()
+                .strip_prefix('=')?
+                .trim_start();
+            let value = value.strip_prefix("move").unwrap_or(value).trim_start();
+            value.starts_with('|').then_some(&rest[..name_len])
+        })
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(end) = literal_end(b, i) {
+            i = end + 1;
+            continue;
+        }
+        let open = b[i];
+        if !matches!(open, b'(' | b'[' | b'{') {
+            i += 1;
+            continue;
+        }
+        let before = code[..i].trim_end();
+        let macro_name = before.strip_suffix('!');
+        let path_of = |s: &str| {
+            let from = s
+                .char_indices()
+                .rev()
+                .find(|&(_, c)| !(c.is_alphanumeric() || c == '_' || c == ':'))
+                .map_or(0, |(p, c)| p + c.len_utf8());
+            (s[..from].to_string(), s[from..].to_string())
+        };
+        let call = match macro_name {
+            // `!(…)`: a negation.
+            Some(m) if path_of(m).1.is_empty() => None,
+            Some(m) => Some(format!("{}!", path_of(m).1)),
+            None if open != b'(' => None,
+            None if before.ends_with([')', ']', '>']) => {
+                Some(String::from("a call the guard cannot name"))
+            }
+            None => {
+                let (lead, path) = path_of(before);
+                let definition = lead.trim_end().ends_with("fn");
+                if path.is_empty() || definition || KEYWORDS.contains(&path.as_str()) {
+                    None
+                } else if lead.ends_with('.') {
+                    Some(format!(".{path}"))
+                } else {
+                    Some(path)
+                }
+            }
+        };
+        if let Some(call) = call
+            && !LIFT_TEST_CALLS.contains(&call.as_str())
+            && !closures.contains(&call.as_str())
+        {
+            let msg = if call.contains(' ') {
+                call
+            } else {
+                format!("`{call}`")
+            };
+            out.push(format!(
+                "{msg} (fuse_lift.rs may call only {LIFT_TEST_CALLS:?} and its own closures)"
+            ));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Where each test attribute in `code` is: `#[test]` or one whose path ends in `::test`.
+fn test_attributes(code: &str) -> Vec<usize> {
+    let mut at: Vec<usize> = code
+        .match_indices("#[test]")
+        .chain(code.match_indices("::test]"))
+        .chain(code.match_indices("::test("))
+        .map(|(i, _)| i)
+        .collect();
+    at.sort();
+    at
+}
+
+/// The attributes on the item whose attribute is at `at`: those before it and up to its `fn`.
+fn attributes_around(code: &str, at: usize) -> &str {
+    let b = code.as_bytes();
+    let mut start = at;
+    loop {
+        let before = code[..start].trim_end();
+        if !before.ends_with(']') {
+            break;
+        }
+        let Some(open) = before.rfind("#[") else {
+            break;
+        };
+        let Some(end) = closing(b, open + 2) else {
+            break;
+        };
+        if end != before.len() {
+            break;
+        }
+        start = open;
+    }
+    let end = code[at..].find("fn ").map_or(code.len(), |f| at + f);
+    &code[start..end]
 }
 
 /// Every terminal request in `code`, as the fuse would get it: its command and arguments, each
@@ -1162,4 +1326,78 @@ fn the_lift_test_may_lift_and_a_lookalike_may_not() {
         )
         .is_empty()
     );
+}
+
+/// The lift turns both fuses off for the process (review I3): the file that lifts holds one
+/// test, and that test calls only the fuse's queries, the lift and the re-arm.
+#[test]
+fn the_lift_test_is_one_test_that_calls_only_the_fuse() {
+    const REAL: &str = include_str!("../../agent_host/tests/fuse_lift.rs");
+    let lift = |text: &str| plant("core/agent_host/tests/fuse_lift.rs", text, true);
+    let flagged = |text: &str, what: &str| {
+        let v = lift(text);
+        assert!(v.iter().any(|v| v.contains(what)), "{text:?} -> {v:?}");
+    };
+    assert!(lift(REAL).is_empty(), "{:?}", lift(REAL));
+    // A second test runs while the first has lifted.
+    flagged(
+        &format!("{REAL}\n#[test]\nfn other() {{}}\n"),
+        "more than one test",
+    );
+    flagged(
+        "#[test] fn a() {}\n#[test]\nfn b() {}",
+        "more than one test",
+    );
+    // The review's second tests (G, H, I), each next to the real one.
+    for other in [
+        r#"#[test] fn other() { nv_agents::probe_version(Path::new("claude"), Duration::from_secs(1)); }"#,
+        r#"fn other() { use std::process::Command as C; C::new("claude"); }"#,
+        r#"fn other(c: String) { nv_acp::Terminals::new().create(&CreateTerminalRequest::new("s", c), &dir); }"#,
+    ] {
+        assert!(!lift(&format!("{REAL}\n{other}\n")).is_empty(), "{other}");
+    }
+    for (text, what) in [
+        ("nv_agents::probe_version(p);", "`nv_agents::probe_version`"),
+        ("C::new(\"claude\");", "`C::new`"),
+        ("refused().unwrap();", "`.unwrap`"),
+        ("println!(\"x\");", "`println!`"),
+        ("let v = vec![1];", "`vec!`"),
+        (
+            "(nv_agents::probe_version)(p);",
+            "a call the guard cannot name",
+        ),
+        ("let f = nv_agents::probe_version; f(p);", "`f`"),
+        ("include!(\"other.rs\");", "`include!`"),
+        ("mod m { }", "`mod `"),
+        ("use std::process::Command;", "`use `"),
+        ("extern crate nv_acp as nv_agents;", "`extern crate`"),
+        ("macro_rules! m { () => {} }", "`macro_rules!`"),
+    ] {
+        flagged(text, what);
+    }
+    // Its own closures and the fuse's calls are fine.
+    assert!(lift("let q = || nv_agents::refuses_real_agent(std::path::Path::new(\"claude\")); assert!(q());").is_empty());
+    // Any other file that lifts holds one test at most too (and is flagged for lifting).
+    let other = plant(
+        "core/x/tests/x.rs",
+        "#[test] fn a() { nv_agents::allow_real_agents_for_live_tests(); }\n#[test] fn b() {}",
+        true,
+    );
+    assert!(
+        other.iter().any(|v| v.contains("more than one test")),
+        "{other:?}"
+    );
+}
+
+/// `live.rs` lifts the fuse for its own process when asked: every test in it is `#[ignore]`, so
+/// none runs with the rest.
+#[test]
+fn every_test_in_live_rs_is_ignored() {
+    let live = |text: &str| plant("core/agent_host/tests/live.rs", text, true);
+    assert!(live(include_str!("../../agent_host/tests/live.rs")).is_empty());
+    assert!(live("#[test]\n#[ignore = \"live\"]\nfn a() {}").is_empty());
+    let v = live("#[test]\n#[ignore = \"live\"]\nfn a() {}\n#[test]\nfn b() {}");
+    assert!(v.iter().any(|v| v.contains("not `#[ignore]`")), "{v:?}");
+    let v = live("#[ignore]\n#[test]\nfn a() {}\n#[test]\n// #[ignore]\nfn b() {}");
+    assert!(v.iter().any(|v| v.contains("not `#[ignore]`")), "{v:?}");
 }

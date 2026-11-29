@@ -305,21 +305,60 @@ fn settle_catches_a_slower_child_within_its_grace_window() {
     let settled = m.root().join("settled");
     let stamp = m.root().join("ran-delayed");
     // Simulate a refused child that finishes slightly after the control marker stamps.
-    let mut child = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            &format!(
-                "while [ ! -f '{}' ]; do sleep 0.005; done; sleep 0.04; echo ran > '{}'",
-                settled.display(),
-                stamp.display()
-            ),
-        ])
-        .spawn()
-        .unwrap();
+    let mut child = KillOnDrop(
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "i=0; while [ ! -f '{}' ] && [ $i -lt 4000 ]; do sleep 0.005; i=$((i+1)); \
+                     done; sleep 0.04; echo ran > '{}'",
+                    settled.display(),
+                    stamp.display()
+                ),
+            ])
+            .spawn()
+            .unwrap(),
+    );
     m.settle(&t);
     let ran = m.ran();
-    let _ = child.wait();
+    let _ = child.0.wait();
     assert_eq!(ran, ["ran-delayed"]);
+}
+
+/// A child a test starts, killed by its own pid and reaped when the test ends, even by a
+/// panic (review m7).
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_child_left_by_a_panicking_test_is_killed_and_reaped() {
+    let mut pid = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let child = KillOnDrop(
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "sleep 30"])
+                .spawn()
+                .unwrap(),
+        );
+        pid = Some(child.0.id());
+        panic!("the test fails while its child runs");
+    }));
+    assert!(unwound.is_err());
+    let pid = pid.unwrap().to_string();
+    // `kill -0` succeeds for a live or unreaped child.
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "the child {pid} outlived the test");
 }
 
 /// Not armed (`NV_TEST_NO_REAL_AGENTS=0`), a terminal command runs as before, even one named

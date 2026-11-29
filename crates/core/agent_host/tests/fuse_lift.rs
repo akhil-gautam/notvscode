@@ -1,8 +1,11 @@
 //! P7-FU-1 Fix 1 / Fix 2 (review M2, m8): the live tests' lift disarms the terminal fuse as
 //! it does the binary fuse. The lift is scoped to the block that tests it and re-armed on
 //! exit (even on panic) via [`Rearm`], so it is never left disarmed for the process. Its one
-//! test starts nothing: it only queries the fuse. The static guard allows the lift here and
-//! in `live.rs` only, and forbids any process spawn or session start in this file.
+//! test starts nothing: it only queries the fuse. The static guard (`agents/tests/guard.rs`)
+//! allows the lift here and in `live.rs` only. For this file it fails on a second test, on a
+//! `mod`, `use`, `extern crate` or `macro_rules!`, and on any call other than the fuse's
+//! queries, the lift, the re-arm, `Path::new`, `assert!`, `assert_eq!`, `.is_some()` and the
+//! closures the file binds; a call it cannot name (`(f)(x)`) fails too.
 
 struct Rearm;
 
