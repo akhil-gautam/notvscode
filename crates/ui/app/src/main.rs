@@ -5,11 +5,19 @@ use nv_workspace::instance::{Claim, Instance, Request};
 use std::{ffi::OsString, rc::Rc};
 
 fn main() {
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Codex starts an MCP server that has `env` as this binary's exec shim: before anything
+    // else, since its stdout is the server's MCP channel.
+    if args
+        .first()
+        .is_some_and(|a| a == nv_adapters::mcp_exec::EXEC_MCP_ARG)
+    {
+        std::process::exit(nv_adapters::mcp_exec::main(&args[1..]));
+    }
     // RUST_LOG when set, else info (keymap load reports, skipped keybindings).
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
-    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Before anything reads or writes the user data (the backups' housekeeping, the empty
     // windows' backups, the session): a launch while notvscode runs hands its paths over and
     // exits here.

@@ -8,6 +8,7 @@ pub mod claude;
 pub mod codex;
 mod launch;
 pub mod mcp_args;
+pub mod mcp_exec;
 mod server;
 
 pub use launch::{Launch, ProcessLaunch, Transport};

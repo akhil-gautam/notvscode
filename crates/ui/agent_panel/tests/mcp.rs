@@ -197,7 +197,7 @@ fn codex_servers_keep_their_own_env(cx: &mut TestAppContext) {
     h.keys("enter");
     h.until("reply", |p, _| !p.is_busy() && said(p) == "ok");
 
-    // Each server keeps its own env: the Codex bridge starts each through its own launcher,
+    // Each server keeps its own env: the Codex bridge starts each through the exec shim,
     // so nothing reaches Codex's environment and servers cannot collide (P7E-C2-F1 F-3).
     let new_reqs = rec.get().new_sessions;
     assert_eq!(new_reqs.len(), 1);
@@ -304,4 +304,100 @@ fn codex_dropped_http_headers_reach_user_as_warning_notice(cx: &mut TestAppConte
         "expected dropped-headers Warning event, got: {:?}",
         warnings.borrow()
     );
+}
+
+/// P7E-C2-F1 I-1: what the exec shim would refuse is left out before Codex starts, and the
+/// user is told (a panel notice and a workbench warning), not only the log.
+#[gpui::test]
+fn codex_mcp_values_the_shim_cannot_pass_reach_user_as_warnings(cx: &mut TestAppContext) {
+    use nv_agents::{AgentSpec, Detected, Protocol};
+    use std::collections::BTreeMap;
+
+    let rec = Recorder::default();
+    let mut script: Script = serde_json::from_value(json!({
+        "turns": [{"steps": [{"do": "text", "text": "ok"}]}]
+    }))
+    .unwrap();
+    script.record = Some(rec.clone());
+    let codex_agents = nv_agent_panel::Agents {
+        list: vec![Detected {
+            spec: AgentSpec {
+                id: "fake".into(),
+                name: "Codex".into(),
+                command: "nv-codex".into(),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                protocol: Protocol::CodexAppServer,
+                builtin: true,
+            },
+            binary: Some(PathBuf::from("/usr/bin/true")),
+            version: Some("1.0.0".into()),
+        }],
+        path_var: String::new(),
+        warnings: Vec::new(),
+    };
+    let docs = Rc::new(McpDocs::default());
+    *docs.load.borrow_mut() = McpLoad {
+        servers: vec![
+            McpDef::Stdio {
+                name: "a".into(),
+                command: "npx".into(),
+                args: vec![],
+                env: vec![
+                    ("OK".into(), "1".into()),
+                    ("BAD".into(), "x\0y".into()),
+                    ("my-key".into(), "v".into()),
+                    ("UID".into(), "4242".into()),
+                ],
+            },
+            McpDef::Stdio {
+                name: "b".into(),
+                command: "npx".into(),
+                args: vec!["\0".into()],
+                env: vec![],
+            },
+        ],
+        notices: vec![],
+        trust_required: false,
+    };
+    let mut h = setup_docs(
+        cx,
+        script,
+        Some(codex_agents),
+        None,
+        |d| d.to_path_buf(),
+        docs,
+    );
+    let warnings = Rc::new(RefCell::new(Vec::new()));
+    let w_sink = warnings.clone();
+    let panel = h.panel.clone();
+    let _sub = h.cx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, event, _| {
+            if let AgentPanelEvent::Warning(text) = event {
+                w_sink.borrow_mut().push(text.clone());
+            }
+        })
+    });
+    h.type_text("go");
+    h.keys("enter");
+    h.until("reply", |p, _| !p.is_busy() && said(p) == "ok");
+
+    let sent = rec.get().new_sessions[0]["mcpServers"].clone();
+    assert_eq!(
+        sent,
+        json!([{
+            "name": "a",
+            "command": "npx",
+            "args": [],
+            "env": [{"name": "OK", "value": "1"}, {"name": "UID", "value": "4242"}],
+        }])
+    );
+    let expected = [
+        "MCP server 'a' environment variable 'BAD' was not passed because its value contains a NUL character.",
+        "MCP server 'a' environment variable 'my-key' was not passed because it is not a valid variable name.",
+        "MCP server 'b' was not started because one of its arguments contains a NUL character.",
+    ];
+    let notices: Vec<String> = h.read(|p, _| p.notices().iter().map(|n| n.text.clone()).collect());
+    assert_eq!(notices, expected);
+    assert_eq!(*warnings.borrow(), expected);
 }

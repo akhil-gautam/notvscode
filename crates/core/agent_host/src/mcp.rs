@@ -117,27 +117,63 @@ pub fn load(
     }
 }
 
-/// Filters [`McpDef`]s before sending them to a Codex session: drops HTTP headers (which
-/// Codex does not accept), with a user-visible notice for each server. Stdio servers keep
-/// their `env`: the Codex bridge sets each server's values for that server only, through its
-/// own launcher, never on Codex's process (P7E-C2-F1 F-3). Idempotent.
+/// Filters [`McpDef`]s before sending them to a Codex session, with a user-visible notice for
+/// each change: drops HTTP headers (which Codex does not accept), and what the exec shim
+/// that starts a stdio server cannot pass exactly: a server whose command is empty or holds
+/// a NUL (or one of whose args does), and a variable whose name is not
+/// `[A-Za-z_][A-Za-z0-9_]*` or whose value holds a NUL. Stdio servers keep the rest of their
+/// `env`: the Codex bridge sets each server's values for that server only, through the shim,
+/// never on Codex's process (P7E-C2-F1 F-3, I-1). Idempotent.
 pub fn filter_for_codex(defs: &[McpDef]) -> (Vec<McpDef>, Vec<String>) {
+    use nv_adapters::mcp_exec::{
+        command_refusal, env_name_refusal, env_not_passed_notice, env_value_refusal,
+        server_not_started_notice,
+    };
     let mut notices = Vec::new();
     let filtered = defs
         .iter()
         .cloned()
-        .map(|def| match def {
+        .filter_map(|def| match def {
             McpDef::Http { name, url, headers } => {
                 if !headers.is_empty() {
                     notices.push(nv_adapters::mcp_args::codex_dropped_headers_notice(&name));
                 }
-                McpDef::Http {
+                Some(McpDef::Http {
                     name,
                     url,
                     headers: Vec::new(),
-                }
+                })
             }
-            other => other,
+            McpDef::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => {
+                if let Some(why) = command_refusal(&command, &args) {
+                    notices.push(server_not_started_notice(&name, why));
+                    return None;
+                }
+                let env = env
+                    .into_iter()
+                    .filter(
+                        |(k, v)| match env_name_refusal(k).or_else(|| env_value_refusal(v)) {
+                            Some(why) => {
+                                notices.push(env_not_passed_notice(&name, k, why));
+                                false
+                            }
+                            None => true,
+                        },
+                    )
+                    .collect();
+                Some(McpDef::Stdio {
+                    name,
+                    command,
+                    args,
+                    env,
+                })
+            }
+            other => Some(other),
         })
         .collect();
     (filtered, notices)

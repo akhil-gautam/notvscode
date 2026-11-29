@@ -1,8 +1,13 @@
 //! Translating ACP [`McpServer`] definitions into bridge launch configuration for Claude Code
 //! and Codex without exposing MCP `env` values or `headers` in process argv (pre-audit T18-04).
+use crate::mcp_exec::{
+    EXEC_MCP_ARG, McpExecSpec, command_refusal, env_name_refusal, env_not_passed_notice,
+    env_value_refusal, server_not_started_notice,
+};
 use agent_client_protocol_schema::v1::{McpServer, McpServerStdio};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -166,7 +171,8 @@ pub fn write_claude_config(servers: &[McpServer]) -> io::Result<Option<McpConfig
 }
 
 /// Parse a filename created by this app:
-/// - `mcp-<pid>-<uuid>.json` (Claude config) or `.sh` (Codex launcher) -> `Some(Some(pid))`
+/// - `mcp-<pid>-<uuid>.json` (Claude config, Codex MCP spec) or `.sh` (an earlier build's
+///   Codex launcher) -> `Some(Some(pid))`
 /// - `mcp-<uuid>.json` (legacy pre-PID format) -> `Some(None)`
 /// - anything else -> `None` (never touched by sweep)
 fn parse_own_config_name(name: &str) -> Option<Option<u32>> {
@@ -208,7 +214,7 @@ fn is_pid_alive(pid: u32) -> bool {
     pid == std::process::id()
 }
 
-/// Remove stale `--mcp-config` files and Codex MCP launchers created by this app in `dir`
+/// Remove stale `--mcp-config` files and Codex MCP specs created by this app in `dir`
 /// (regular files only, never
 /// symlinks, directories, or files whose names do not match this app's format, and never files
 /// belonging to a live process).
@@ -241,7 +247,7 @@ pub fn sweep_stale_configs_in(dir: &Path) -> usize {
     removed
 }
 
-/// Remove stale `--mcp-config` files and Codex MCP launchers created by this app in its own
+/// Remove stale `--mcp-config` files and Codex MCP specs created by this app in its own
 /// cache directory
 /// (`$HOME/Library/Caches/notvscode/mcp-config`).
 pub fn sweep_stale_configs() -> usize {
@@ -250,86 +256,82 @@ pub fn sweep_stale_configs() -> usize {
         .unwrap_or(0)
 }
 
-/// Codex MCP launch overrides: `-c` TOML flags, and the launchers they name.
+/// Codex MCP launch overrides: `-c` TOML flags, and the spec files they name.
 ///
 /// No MCP `env` value is set on the `codex app-server` process (P7E-C2-F1 F-3): whatever is
 /// there reaches Codex itself and every command its shell tool runs. A stdio server with
-/// `env` is started through its own [`McpLauncher`] instead, which sets that server's values
-/// for that server only; no value is ever in argv (pre-audit T18-04).
+/// `env` is started through the exec shim ([`crate::mcp_exec`]) instead, which sets that
+/// server's values for that server only; no value is ever in argv (pre-audit T18-04).
 #[derive(Debug, Default)]
 pub struct CodexMcp {
     pub args: Vec<String>,
     /// Kept while the session runs; dropping one removes its file.
-    pub launchers: Vec<McpLauncher>,
+    pub specs: Vec<McpSpecFile>,
     pub notices: Vec<String>,
 }
 
-/// A `0700` shell script that exports one stdio MCP server's `env` and execs the server,
+/// Where Codex MCP spec files are written, and the shim that runs them
+/// (`<shim> --exec-mcp-server <spec>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpExec {
+    pub dir: PathBuf,
+    pub shim: PathBuf,
+}
+
+impl McpExec {
+    /// The app's own: its cache dir and its own binary.
+    pub fn app() -> io::Result<McpExec> {
+        Ok(McpExec {
+            dir: default_config_dir(),
+            shim: std::env::current_exe()?,
+        })
+    }
+}
+
+/// A `0600` JSON spec (`{command, args, env}`) of one stdio MCP server, run by the exec shim,
 /// written for a Codex session in the same directory, and with the same lifetime, as Claude
 /// Code's `--mcp-config` file ([`McpConfigFile`]): removed when dropped or when the session
 /// stops, and swept at startup if the app died.
 #[derive(Debug)]
-pub struct McpLauncher {
+pub struct McpSpecFile {
     path: PathBuf,
 }
 
-impl McpLauncher {
+impl McpSpecFile {
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Remove the script now (idempotent; also called by [`Drop`]).
+    /// Remove the spec now (idempotent; also called by [`Drop`]).
     pub fn remove(&self) {
         let _ = fs::remove_file(&self.path);
     }
 }
 
-impl Drop for McpLauncher {
+impl Drop for McpSpecFile {
     fn drop(&mut self) {
         self.remove();
     }
 }
 
-/// A name `export` takes (POSIX: letters, digits and `_`, not starting with a digit).
-fn is_shell_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-/// `s` as one single-quoted shell word.
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// The launcher script for `server`, and notices for the variables it cannot set.
-fn launcher_script(server: &McpServerStdio) -> (String, Vec<String>) {
-    let mut script = String::from("#!/bin/sh\n");
+/// The shim's spec for `server`, and notices for the variables it cannot set.
+fn exec_spec(server: &McpServerStdio, command: String) -> (McpExecSpec, Vec<String>) {
     let mut notices = Vec::new();
+    let mut env = BTreeMap::new();
     for e in &server.env {
-        let why = if !is_shell_name(&e.name) {
-            "it is not a valid variable name"
-        } else if e.value.contains('\0') {
-            "its value contains a NUL character"
-        } else {
-            script.push_str(&format!("export {}={}\n", e.name, shell_quote(&e.value)));
-            continue;
-        };
-        notices.push(format!(
-            "MCP server '{}' environment variable '{}' was not passed because {why}.",
-            server.name, e.name
-        ));
+        match env_name_refusal(&e.name).or_else(|| env_value_refusal(&e.value)) {
+            Some(why) => notices.push(env_not_passed_notice(&server.name, &e.name, why)),
+            None => {
+                env.insert(e.name.clone(), e.value.clone());
+            }
+        }
     }
-    script.push_str("exec ");
-    script.push_str(&shell_quote(&server.command.to_string_lossy()));
-    for arg in &server.args {
-        script.push(' ');
-        script.push_str(&shell_quote(arg));
-    }
-    script.push('\n');
-    (script, notices)
+    let spec = McpExecSpec {
+        command,
+        args: server.args.clone(),
+        env,
+    };
+    (spec, notices)
 }
 
 /// User-visible warning (VS Code bundle style, cf. 1.143.0 nls 11504) when an HTTP MCP
@@ -340,39 +342,60 @@ pub fn codex_dropped_headers_notice(server_name: &str) -> String {
     )
 }
 
-/// Build the `-c` overrides for `codex app-server`, writing a launcher in `dir` for each
-/// stdio server with `env` ([`CodexMcp`]). HTTP `headers` are dropped and SSE servers
-/// skipped, each with a notice.
-pub fn codex_args_in(dir: &Path, servers: &[McpServer]) -> io::Result<CodexMcp> {
+/// `mcp_servers.<key>.command` and `.args` overrides.
+fn push_command(out: &mut Vec<String>, key: &str, command: &str, args: &[String]) {
+    out.push("-c".into());
+    out.push(format!(
+        "mcp_servers.{key}.command={}",
+        toml_string(command)
+    ));
+    if !args.is_empty() {
+        let list: Vec<String> = args.iter().map(|a| toml_string(a)).collect();
+        out.push("-c".into());
+        out.push(format!("mcp_servers.{key}.args=[{}]", list.join(",")));
+    }
+}
+
+/// Build the `-c` overrides for `codex app-server` ([`CodexMcp`]). A stdio server with `env`
+/// runs through `exec`'s shim (the app's own when `None`) with a spec file written in its
+/// dir. A server whose command cannot be run is skipped, and a variable that cannot be set is
+/// left out, HTTP `headers` are dropped and SSE servers skipped, each with a notice.
+pub fn codex_args_in(exec: Option<&McpExec>, servers: &[McpServer]) -> io::Result<CodexMcp> {
     let mut out = CodexMcp::default();
+    let mut app = None;
     for server in servers {
         match server {
             McpServer::Stdio(s) => {
                 let key = toml_key(&s.name);
-                if s.env.is_empty() {
-                    out.args.push("-c".into());
-                    out.args.push(format!(
-                        "mcp_servers.{key}.command={}",
-                        toml_string(&s.command.to_string_lossy())
-                    ));
-                    if !s.args.is_empty() {
-                        let list: Vec<String> = s.args.iter().map(|a| toml_string(a)).collect();
-                        out.args.push("-c".into());
-                        out.args
-                            .push(format!("mcp_servers.{key}.args=[{}]", list.join(",")));
-                    }
+                let command = s.command.to_string_lossy().into_owned();
+                if let Some(why) = command_refusal(&command, &s.args) {
+                    out.notices.push(server_not_started_notice(&s.name, why));
                     continue;
                 }
-                let (script, notices) = launcher_script(s);
+                if s.env.is_empty() {
+                    push_command(&mut out.args, &key, &command, &s.args);
+                    continue;
+                }
+                let exec = match exec {
+                    Some(exec) => exec,
+                    None => match &mut app {
+                        Some(app) => &*app,
+                        None => &*app.insert(McpExec::app()?),
+                    },
+                };
+                let (spec, notices) = exec_spec(s, command);
                 out.notices.extend(notices);
-                let path = create_private_file(dir, "sh", 0o700, script.as_bytes())?;
-                let launcher = McpLauncher { path };
-                out.args.push("-c".into());
-                out.args.push(format!(
-                    "mcp_servers.{key}.command={}",
-                    toml_string(&launcher.path.to_string_lossy())
-                ));
-                out.launchers.push(launcher);
+                let json = serde_json::to_vec(&spec).map_err(io::Error::other)?;
+                let path = create_private_file(&exec.dir, "json", 0o600, &json)?;
+                let file = McpSpecFile { path };
+                let shim_args = [EXEC_MCP_ARG.to_string(), file.path.to_string_lossy().into()];
+                push_command(
+                    &mut out.args,
+                    &key,
+                    &exec.shim.to_string_lossy(),
+                    &shim_args,
+                );
+                out.specs.push(file);
             }
             McpServer::Http(h) => {
                 let key = toml_key(&h.name);
@@ -395,9 +418,10 @@ pub fn codex_args_in(dir: &Path, servers: &[McpServer]) -> io::Result<CodexMcp> 
     Ok(out)
 }
 
-/// [`codex_args_in`] the app's cache dir (`$HOME/Library/Caches/notvscode/mcp-config`).
+/// [`codex_args_in`] with the app's own shim and cache dir
+/// (`$HOME/Library/Caches/notvscode/mcp-config`).
 pub fn codex_args(servers: &[McpServer]) -> io::Result<CodexMcp> {
-    codex_args_in(&default_config_dir(), servers)
+    codex_args_in(None, servers)
 }
 
 /// Format a TOML key: bare if non-empty ASCII `[A-Za-z0-9_-]`, otherwise basic-quoted

@@ -1,12 +1,19 @@
 use nv_acp::schema::v1::{
     EnvVariable, HttpHeader, McpServer, McpServerHttp, McpServerSse, McpServerStdio,
 };
-use nv_adapters::mcp_args::{
-    claude_config_json, codex_args_in, sweep_stale_configs_in, toml_key, toml_string,
-    write_claude_config_in,
+use nv_adapters::{
+    mcp_args::{
+        McpExec, claude_config_json, codex_args_in, sweep_stale_configs_in, toml_key, toml_string,
+        write_claude_config_in,
+    },
+    mcp_exec::{EXEC_MCP_ARG, McpExecSpec, load},
 };
 use serde_json::json;
-use std::fs;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[test]
 fn claude_config_json_shape_and_empty() {
@@ -175,43 +182,38 @@ fn sweep_removes_only_stale_app_files_and_keeps_live_and_unrelated() {
     }
 }
 
-/// Run a Codex MCP launcher as Codex would (its path is the server's `command`), with only
-/// `PATH` in its environment.
-#[cfg(unix)]
-fn run_launcher(path: &std::path::Path) -> String {
-    let out = std::process::Command::new(path)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .output()
-        .expect("launcher runs");
-    assert!(out.status.success(), "{out:?}");
-    String::from_utf8(out.stdout).unwrap()
+/// The shim Codex is told to run: a stand-in path (the app crate's tests run the real one).
+fn exec_in(dir: &Path) -> McpExec {
+    McpExec {
+        dir: dir.to_path_buf(),
+        shim: PathBuf::from("/stand-in/notvscode"),
+    }
 }
 
-/// A stand-in MCP server that prints the variables named in `names`.
-#[cfg(unix)]
-fn printing_server(dir: &std::path::Path, names: &[&str]) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("server");
-    let body: String = names
+/// The spec Codex's entry for `key` names, checked to be `<shim> --exec-mcp-server <spec>`.
+fn spec_of(args: &[String], key: &str) -> McpExecSpec {
+    let command = format!("mcp_servers.{key}.command=\"/stand-in/notvscode\"");
+    let ix = args.iter().position(|a| *a == command).expect("the shim");
+    let list = args[ix + 2]
+        .strip_prefix(&format!("mcp_servers.{key}.args=[\"{EXEC_MCP_ARG}\",\""))
+        .and_then(|l| l.strip_suffix("\"]"))
+        .expect("the spec path is the only operand");
+    load(Path::new(list)).expect("a valid spec")
+}
+
+fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
         .iter()
-        .map(|n| format!("echo \"{n}=${{{n}-unset}}\"\n"))
-        .collect();
-    fs::write(&path, format!("#!/bin/sh\necho \"args=$*\"\n{body}")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
-#[cfg(unix)]
 #[test]
-fn codex_args_start_a_server_with_env_through_its_own_0700_launcher() {
-    use std::os::unix::fs::PermissionsExt;
+fn codex_args_start_a_server_with_env_through_the_exec_shim() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let server = printing_server(bin.path(), &["API_TOKEN"]);
     let servers = vec![
         McpServer::Stdio(
-            McpServerStdio::new("fs", &server)
+            McpServerStdio::new("fs", "/opt/server")
                 .args(vec!["-y".into(), "it's \"x\"".into()])
                 .env(vec![EnvVariable::new(
                     "API_TOKEN",
@@ -223,18 +225,21 @@ fn codex_args_start_a_server_with_env_through_its_own_0700_launcher() {
         ),
     ];
 
-    let mcp = codex_args_in(dir.path(), &servers).unwrap();
+    let mcp = codex_args_in(Some(&exec_in(dir.path())), &servers).unwrap();
     assert!(mcp.notices.is_empty(), "{:?}", mcp.notices);
-    assert_eq!(mcp.launchers.len(), 1);
-    let launcher = mcp.launchers[0].path().to_path_buf();
-    assert_eq!(launcher.parent(), Some(dir.path()));
+    assert_eq!(mcp.specs.len(), 1);
+    let spec = mcp.specs[0].path().to_path_buf();
+    assert_eq!(spec.parent(), Some(dir.path()));
     assert_eq!(
         mcp.args,
         vec![
             "-c".to_string(),
+            r#"mcp_servers.fs.command="/stand-in/notvscode""#.to_string(),
+            "-c".to_string(),
             format!(
-                "mcp_servers.fs.command={}",
-                toml_string(&launcher.to_string_lossy())
+                "mcp_servers.fs.args=[{},{}]",
+                toml_string(EXEC_MCP_ARG),
+                toml_string(&spec.to_string_lossy())
             ),
             "-c".to_string(),
             r#"mcp_servers.plain.command="npx""#.to_string(),
@@ -242,17 +247,23 @@ fn codex_args_start_a_server_with_env_through_its_own_0700_launcher() {
             r#"mcp_servers.plain.args=["a\"b","ctrl\u0007x"]"#.to_string(),
         ]
     );
-    // Pre-audit T18-04: the value is in the 0700 launcher only, never in argv.
+    // Pre-audit T18-04: the value is in the 0600 spec only, never in argv.
     for arg in &mcp.args {
         assert!(!arg.contains("top-secret"), "secret leaked in argv: {arg}");
     }
-    let mode = fs::metadata(&launcher).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700, "expected 0700, got {mode:o}");
-
-    // The launcher exports the server's own env and runs the server with its args.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&spec).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600, got {mode:o}");
+    }
     assert_eq!(
-        run_launcher(&launcher),
-        "args=-y it's \"x\"\nAPI_TOKEN=top-secret 'value'\n$HOME\n"
+        spec_of(&mcp.args, "fs"),
+        McpExecSpec {
+            command: "/opt/server".into(),
+            args: vec!["-y".into(), "it's \"x\"".into()],
+            env: env(&[("API_TOKEN", "top-secret 'value'\n$HOME")]),
+        }
     );
 
     // Non-bare TOML keys are quoted (pre-audit T18-04).
@@ -260,10 +271,11 @@ fn codex_args_start_a_server_with_env_through_its_own_0700_launcher() {
     assert_eq!(toml_key("has.dot"), "\"has.dot\"");
     assert_eq!(toml_string("a\nb\tc\x01"), r#""a\nb\tc\u0001""#);
 
-    // Dropping the handle removes the launcher.
+    // Dropping the handle removes the spec.
     drop(mcp);
-    assert!(!launcher.exists(), "launcher should be removed on drop");
+    assert!(!spec.exists(), "spec should be removed on drop");
 }
+
 #[test]
 fn codex_skips_sse_and_drops_headers_with_notices() {
     let servers = vec![
@@ -277,12 +289,12 @@ fn codex_skips_sse_and_drops_headers_with_notices() {
     ];
 
     let dir = tempfile::tempdir().unwrap();
-    let mcp = codex_args_in(dir.path(), &servers).unwrap();
+    let mcp = codex_args_in(Some(&exec_in(dir.path())), &servers).unwrap();
     assert_eq!(
         mcp.args,
         vec!["-c", r#"mcp_servers.h.url="https://example.test/mcp""#]
     );
-    assert!(mcp.launchers.is_empty());
+    assert!(mcp.specs.is_empty());
     for arg in &mcp.args {
         assert!(
             !arg.contains("secret-header"),
@@ -298,40 +310,39 @@ fn codex_skips_sse_and_drops_headers_with_notices() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn codex_servers_each_get_only_their_own_env() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let server = printing_server(
-        bin.path(),
-        &["PATH", "OPENAI_BASE_URL", "SHARED", "ONLY_A", "ONLY_B"],
-    );
     let servers = vec![
-        McpServer::Stdio(McpServerStdio::new("a", &server).env(vec![
+        McpServer::Stdio(McpServerStdio::new("a", "/opt/server").env(vec![
             EnvVariable::new("PATH", "/usr/bin:/bin:/a/bin"),
             EnvVariable::new("OPENAI_BASE_URL", "http://localhost:1"),
             EnvVariable::new("SHARED", "from-a"),
             EnvVariable::new("ONLY_A", "1"),
             EnvVariable::new("BAD-NAME", "x"),
         ])),
-        McpServer::Stdio(McpServerStdio::new("b", &server).env(vec![
+        McpServer::Stdio(McpServerStdio::new("b", "/opt/server").env(vec![
             EnvVariable::new("SHARED", "from-b"),
             EnvVariable::new("ONLY_B", "2"),
         ])),
     ];
 
-    let mcp = codex_args_in(dir.path(), &servers).unwrap();
-    assert_eq!(mcp.launchers.len(), 2);
+    let mcp = codex_args_in(Some(&exec_in(dir.path())), &servers).unwrap();
+    assert_eq!(mcp.specs.len(), 2);
     assert_eq!(
-        run_launcher(mcp.launchers[0].path()),
-        "args=\nPATH=/usr/bin:/bin:/a/bin\nOPENAI_BASE_URL=http://localhost:1\nSHARED=from-a\nONLY_A=1\nONLY_B=unset\n"
+        spec_of(&mcp.args, "a").env,
+        env(&[
+            ("PATH", "/usr/bin:/bin:/a/bin"),
+            ("OPENAI_BASE_URL", "http://localhost:1"),
+            ("SHARED", "from-a"),
+            ("ONLY_A", "1"),
+        ])
     );
     assert_eq!(
-        run_launcher(mcp.launchers[1].path()),
-        "args=\nPATH=/usr/bin:/bin\nOPENAI_BASE_URL=unset\nSHARED=from-b\nONLY_A=unset\nONLY_B=2\n"
+        spec_of(&mcp.args, "b").env,
+        env(&[("SHARED", "from-b"), ("ONLY_B", "2")])
     );
-    // A name the shell cannot export is not set, and the user is told.
+    // A name that is not `[A-Za-z_][A-Za-z0-9_]*` is not set, and the user is told.
     assert_eq!(
         mcp.notices,
         vec![
@@ -341,25 +352,121 @@ fn codex_servers_each_get_only_their_own_env() {
 }
 
 #[test]
-fn sweep_removes_stale_codex_launchers_and_keeps_live_ones() {
+fn a_server_the_shim_cannot_run_exactly_is_skipped_and_a_bad_variable_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let servers = vec![
+        McpServer::Stdio(
+            McpServerStdio::new("nul-arg", "/opt/server")
+                .args(vec!["a\0b".into()])
+                .env(vec![EnvVariable::new("K", "v")]),
+        ),
+        McpServer::Stdio(McpServerStdio::new("nul-plain", "npx").args(vec!["\0".into()])),
+        McpServer::Stdio(McpServerStdio::new("empty", "")),
+        McpServer::Stdio(McpServerStdio::new("nul-value", "/opt/server").env(vec![
+            EnvVariable::new("BAD", "x\0y"),
+            EnvVariable::new("UID", "4242"),
+        ])),
+    ];
+    let mcp = codex_args_in(Some(&exec_in(dir.path())), &servers).unwrap();
+    assert_eq!(mcp.specs.len(), 1);
+    assert_eq!(spec_of(&mcp.args, "nul-value").env, env(&[("UID", "4242")]));
+    assert!(
+        !mcp.args
+            .iter()
+            .any(|a| a.contains("nul-arg") || a.contains("nul-plain") || a.contains("empty"))
+    );
+    assert_eq!(
+        mcp.notices,
+        vec![
+            "MCP server 'nul-arg' was not started because one of its arguments contains a NUL character.",
+            "MCP server 'nul-plain' was not started because one of its arguments contains a NUL character.",
+            "MCP server 'empty' was not started because its command is empty.",
+            "MCP server 'nul-value' environment variable 'BAD' was not passed because its value contains a NUL character.",
+        ]
+    );
+}
+
+#[test]
+fn the_shims_process_is_the_specs_command_args_and_env_as_they_are() {
+    let spec = McpExecSpec {
+        command: "-echo".into(),
+        args: vec!["--x".into(), "ち".into()],
+        env: env(&[("SHELLOPTS", "braceexpand"), ("DIR", "/Users/u/データー")]),
+    };
+    assert_eq!(spec.validate(), Ok(()));
+    let cmd = spec.command();
+    assert_eq!(cmd.get_program(), "-echo");
+    let args: Vec<_> = cmd.get_args().collect();
+    assert_eq!(args, ["--x", "ち"]);
+    let envs: Vec<_> = cmd.get_envs().collect();
+    assert_eq!(
+        envs,
+        [
+            ("DIR".as_ref(), Some("/Users/u/データー".as_ref())),
+            ("SHELLOPTS".as_ref(), Some("braceexpand".as_ref())),
+        ]
+    );
+
+    let refused = |spec: McpExecSpec| spec.validate().unwrap_err();
+    let base = || McpExecSpec {
+        command: "/bin/echo".into(),
+        ..McpExecSpec::default()
+    };
+    assert!(
+        refused(McpExecSpec {
+            command: String::new(),
+            ..base()
+        })
+        .contains("empty")
+    );
+    assert!(
+        refused(McpExecSpec {
+            env: env(&[("A", "\0")]),
+            ..base()
+        })
+        .contains("NUL")
+    );
+    assert!(
+        refused(McpExecSpec {
+            env: env(&[("1A", "x")]),
+            ..base()
+        })
+        .contains("valid")
+    );
+}
+
+#[test]
+fn the_shim_needs_exactly_one_spec_path() {
+    assert_eq!(nv_adapters::mcp_exec::main(&[]), 2);
+    assert_eq!(nv_adapters::mcp_exec::main(&["a".into(), "b".into()]), 2);
+    let dir = tempfile::tempdir().unwrap();
+    let not_a_spec = dir.path().join("x.json");
+    fs::write(&not_a_spec, r#"{"command":"/bin/echo"}"#).unwrap();
+    assert_eq!(nv_adapters::mcp_exec::main(&[not_a_spec.into()]), 1);
+}
+
+#[test]
+fn sweep_removes_stale_codex_specs_and_launchers_and_keeps_live_ones() {
     let dir = tempfile::tempdir().unwrap();
     let servers = vec![McpServer::Stdio(
         McpServerStdio::new("fs", "npx").env(vec![EnvVariable::new("K", "v")]),
     )];
-    let live = codex_args_in(dir.path(), &servers).unwrap();
+    let live = codex_args_in(Some(&exec_in(dir.path())), &servers).unwrap();
     let stale = dir
         .path()
-        .join("mcp-999999-11111111-2222-3333-4444-555555555555.sh");
-    fs::write(&stale, "#!/bin/sh\n").unwrap();
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.json");
+    fs::write(&stale, "{}").unwrap();
+    let stale_launcher = dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-666666666666.sh");
+    fs::write(&stale_launcher, "#!/bin/sh\n").unwrap();
     let unrelated = dir.path().join("mcp-custom-name.sh");
     fs::write(&unrelated, "keep").unwrap();
 
-    assert_eq!(sweep_stale_configs_in(dir.path()), 1);
-    assert!(!stale.exists(), "stale launcher must be swept");
-    assert!(
-        live.launchers[0].path().exists(),
-        "live launcher must not be swept"
-    );
+    assert_eq!(sweep_stale_configs_in(dir.path()), 2);
+    assert!(!stale.exists(), "stale spec must be swept");
+    assert!(!stale_launcher.exists(), "stale launcher must be swept");
+    assert!(live.specs[0].path().exists(), "live spec must not be swept");
     assert!(unrelated.exists(), "unrelated file must not be swept");
 }
 

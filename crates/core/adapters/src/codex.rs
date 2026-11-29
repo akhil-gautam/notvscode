@@ -6,8 +6,7 @@
 use crate::{
     launch::Launch,
     mcp_args::{
-        CodexMcp, McpLauncher, codex_args, codex_args_in, sweep_stale_configs,
-        sweep_stale_configs_in,
+        CodexMcp, McpExec, McpSpecFile, codex_args_in, sweep_stale_configs, sweep_stale_configs_in,
     },
     server::{
         Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
@@ -33,7 +32,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     io::{PipeReader, PipeWriter},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -83,11 +82,12 @@ pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
     start_in(launch, None)
 }
 
-/// [`start`], writing MCP launchers in `config_dir` when `Some` (tests inject a tempdir so
-/// they never write into `gate-home` or `~/Library`).
-pub fn start_in(launch: Arc<dyn Launch>, config_dir: Option<PathBuf>) -> std::io::Result<Bridged> {
-    match &config_dir {
-        Some(dir) => sweep_stale_configs_in(dir),
+/// [`start`], writing MCP specs in `exec`'s dir and running them with its shim when `Some`
+/// (tests inject a tempdir, so they never write into `gate-home` or `~/Library`, and a shim
+/// that is not the installed app); else the app's own ([`McpExec::app`]).
+pub fn start_in(launch: Arc<dyn Launch>, exec: Option<McpExec>) -> std::io::Result<Bridged> {
+    match &exec {
+        Some(exec) => sweep_stale_configs_in(&exec.dir),
         None => sweep_stale_configs(),
     };
     let processes = Processes::default();
@@ -98,7 +98,7 @@ pub fn start_in(launch: Arc<dyn Launch>, config_dir: Option<PathBuf>) -> std::io
             launch,
             sessions: Mutex::new(HashMap::new()),
             processes,
-            config_dir,
+            exec,
         });
         while let Ok(incoming) = rx.recv_blocking() {
             match incoming {
@@ -155,7 +155,7 @@ struct Bridge {
     launch: Arc<dyn Launch>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     processes: Processes,
-    config_dir: Option<PathBuf>,
+    exec: Option<McpExec>,
 }
 
 impl Bridge {
@@ -167,16 +167,14 @@ impl Bridge {
         self.sessions().get(id).cloned()
     }
 
-    /// The `-c` overrides for `servers`, and their launchers (logging what was left out).
+    /// The `-c` overrides for `servers`, and their spec files (logging what was left out; the
+    /// panel has told the user, `nv_agent_host::mcp::filter_for_codex`).
     fn mcp(
         &self,
         servers: &[agent_client_protocol_schema::v1::McpServer],
     ) -> Result<CodexMcp, RpcError> {
-        let mcp = match &self.config_dir {
-            Some(dir) => codex_args_in(dir, servers),
-            None => codex_args(servers),
-        }
-        .map_err(|e| RpcError::internal(format!("cannot write MCP config: {e}")))?;
+        let mcp = codex_args_in(self.exec.as_ref(), servers)
+            .map_err(|e| RpcError::internal(format!("cannot write MCP config: {e}")))?;
         for notice in &mcp.notices {
             tracing::warn!("{notice}");
         }
@@ -284,7 +282,7 @@ impl Bridge {
     }
 
     /// Start `codex app-server` in `cwd` with `mcp`'s servers, then open its thread with
-    /// `method`. The launchers go with the process: when it fails to start, exits or is
+    /// `method`. The spec files go with the process: when it fails to start, exits or is
     /// stopped.
     fn start(
         self: &Arc<Self>,
@@ -293,7 +291,7 @@ impl Bridge {
         method: &str,
         thread_params: Value,
     ) -> Result<(Arc<Session>, SessionModeState, Vec<SessionConfigOption>), RpcError> {
-        let launchers = Arc::new(Launchers(Mutex::new(mcp.launchers)));
+        let specs = Arc::new(SpecFiles(Mutex::new(mcp.specs)));
         let transport = self
             .launch
             .launch(&mcp.args, cwd)
@@ -306,7 +304,7 @@ impl Bridge {
         let starting: Arc<dyn Process> = Arc::new(Starting {
             child: child.clone(),
             codex: codex.clone(),
-            launchers: launchers.clone(),
+            specs: specs.clone(),
         });
         self.processes.add(Arc::downgrade(&starting));
         // Read Codex from the start: what it sends before answering (notifications) would
@@ -378,7 +376,7 @@ impl Bridge {
             model_override: Mutex::new(None),
             mode: Mutex::new(None),
             items: Mutex::new(HashMap::new()),
-            launchers,
+            specs,
         });
         self.sessions().insert(id, session.clone());
         let process: Arc<dyn Process> = session.clone();
@@ -434,13 +432,13 @@ struct Session {
     model_override: Mutex<Option<String>>,
     mode: Mutex<Option<String>>,
     items: Mutex<HashMap<String, Item>>,
-    launchers: Arc<Launchers>,
+    specs: Arc<SpecFiles>,
 }
 
-/// A Codex process's MCP launchers, removed (synchronously) once it stops or exits.
-struct Launchers(Mutex<Vec<McpLauncher>>);
+/// A Codex process's MCP spec files, removed (synchronously) once it stops or exits.
+struct SpecFiles(Mutex<Vec<McpSpecFile>>);
 
-impl Launchers {
+impl SpecFiles {
     fn remove(&self) {
         lock(&self.0).clear();
     }
@@ -577,7 +575,7 @@ impl Session {
 
     /// Close stdin (the app server exits on EOF), then kill it if it is still running soon after.
     fn close(self: &Arc<Self>) {
-        self.launchers.remove();
+        self.specs.remove();
         self.codex.shutdown();
         let s = self.clone();
         thread::spawn(move || {
@@ -614,7 +612,7 @@ impl Session {
             }
         }
         self.alive.store(false, Ordering::SeqCst);
-        self.launchers.remove();
+        self.specs.remove();
         self.stderr.settle(Duration::from_millis(500));
         let status = exit_status(&self.child);
         let what = match status.and_then(|s| s.code()) {
@@ -993,7 +991,7 @@ fn user_input(block: &ContentBlock) -> Option<Value> {
 
 impl Process for Session {
     fn close_input(&self) -> bool {
-        self.launchers.remove();
+        self.specs.remove();
         self.codex.shutdown();
         true
     }
@@ -1007,12 +1005,12 @@ impl Process for Session {
 struct Starting {
     child: Arc<Mutex<Option<nv_process::GroupChild>>>,
     codex: Peer,
-    launchers: Arc<Launchers>,
+    specs: Arc<SpecFiles>,
 }
 
 impl Process for Starting {
     fn close_input(&self) -> bool {
-        self.launchers.remove();
+        self.specs.remove();
         self.codex.shutdown();
         true
     }

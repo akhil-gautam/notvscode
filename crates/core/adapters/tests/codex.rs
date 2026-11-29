@@ -810,14 +810,27 @@ fn quitting_while_codex_starts_stops_it_too() {
     );
 }
 
-/// The MCP launcher Codex was told to run for server `name`.
-fn launcher_in(args: &[String], name: &str) -> std::path::PathBuf {
-    let prefix = format!("mcp_servers.{name}.command=");
+/// The stand-in exec shim the bridge tests name (never run: Codex is a fake here).
+const SHIM: &str = "/stand-in/notvscode";
+
+fn exec_in(dir: &Path) -> nv_adapters::mcp_args::McpExec {
+    nv_adapters::mcp_args::McpExec {
+        dir: dir.to_path_buf(),
+        shim: SHIM.into(),
+    }
+}
+
+/// The MCP spec Codex was told to run the shim with for server `name`.
+fn spec_in(args: &[String], name: &str) -> std::path::PathBuf {
+    let prefix = format!(
+        "mcp_servers.{name}.args=[\"{}\",\"",
+        nv_adapters::mcp_exec::EXEC_MCP_ARG
+    );
     let value = args
         .iter()
         .find_map(|a| a.strip_prefix(&prefix))
-        .unwrap_or_else(|| panic!("no command for {name}: {args:?}"));
-    std::path::PathBuf::from(value.trim_matches('"'))
+        .unwrap_or_else(|| panic!("no spec for {name}: {args:?}"));
+    std::path::PathBuf::from(value.trim_end_matches("\"]"))
 }
 
 fn wait_gone(path: &Path, what: &str) {
@@ -829,20 +842,20 @@ fn wait_gone(path: &Path, what: &str) {
 }
 
 #[test]
-fn codex_bridge_advertises_http_mcp_and_starts_servers_with_env_through_launchers() {
+fn codex_bridge_advertises_http_mcp_and_starts_servers_with_env_through_the_shim() {
     use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerHttp, McpServerStdio};
 
     let dir = tempfile::tempdir().unwrap();
     let stale = dir
         .path()
-        .join("mcp-999999-11111111-2222-3333-4444-555555555555.sh");
-    std::fs::write(&stale, "#!/bin/sh\n").unwrap();
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.json");
+    std::fs::write(&stale, "{}").unwrap();
     let fake = FakeCodex {
         allow_args: true,
         ..FakeCodex::default()
     };
-    let bridged = codex::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap();
-    assert!(!stale.exists(), "stale launcher must be swept at startup");
+    let bridged = codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap();
+    assert!(!stale.exists(), "stale spec must be swept at startup");
     let stop = bridged.stop.clone();
     let mut client = Client::stopping(bridged);
     let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
@@ -864,13 +877,19 @@ fn codex_bridge_advertises_http_mcp_and_starts_servers_with_env_through_launcher
         .new_session_with(Path::new("/work/demo"), servers.clone());
     let new: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
     let args = fake.launches.lock().unwrap()[0].clone();
-    let launcher = launcher_in(&args, "fs");
-    assert_eq!(launcher.parent(), Some(dir.path()));
+    let spec = spec_in(&args, "fs");
+    assert_eq!(spec.parent(), Some(dir.path()));
     assert_eq!(
         args,
         vec![
             "-c".to_string(),
-            format!("mcp_servers.fs.command=\"{}\"", launcher.display()),
+            format!("mcp_servers.fs.command=\"{SHIM}\""),
+            "-c".to_string(),
+            format!(
+                "mcp_servers.fs.args=[\"{}\",\"{}\"]",
+                nv_adapters::mcp_exec::EXEC_MCP_ARG,
+                spec.display()
+            ),
             "-c".to_string(),
             r#"mcp_servers.api.url="https://example.test/mcp""#.to_string(),
         ]
@@ -879,23 +898,23 @@ fn codex_bridge_advertises_http_mcp_and_starts_servers_with_env_through_launcher
         assert!(!a.contains("never-in-argv"));
     }
     assert!(
-        std::fs::read_to_string(&launcher)
+        std::fs::read_to_string(&spec)
             .unwrap()
             .contains("never-in-argv")
     );
 
-    // Resume writes its own launcher; the first goes when its Codex exits.
+    // Resume writes its own spec; the first goes when its Codex exits.
     let load_id = client
         .acp
         .load_session_with(&new.session_id, Path::new("/work/demo"), servers);
     let _: LoadSessionResponse = decode(client.wait(load_id).unwrap()).unwrap();
-    let resumed = launcher_in(&fake.launches.lock().unwrap()[1], "fs");
-    assert_ne!(resumed, launcher);
+    let resumed = spec_in(&fake.launches.lock().unwrap()[1], "fs");
+    assert_ne!(resumed, spec);
     assert!(resumed.exists());
     assert!(client.prompt(&new.session_id, "die").is_err());
-    wait_gone(&resumed, "the launcher outlived its Codex's exit");
+    wait_gone(&resumed, "the spec outlived its Codex's exit");
 
-    // On app quit the launcher is removed at once.
+    // On app quit the spec is removed at once.
     let id = client.acp.new_session_with(
         Path::new("/work/demo"),
         vec![McpServer::Stdio(
@@ -903,14 +922,14 @@ fn codex_bridge_advertises_http_mcp_and_starts_servers_with_env_through_launcher
         )],
     );
     let _: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
-    let quit = launcher_in(&fake.launches.lock().unwrap()[2], "fs");
+    let quit = spec_in(&fake.launches.lock().unwrap()[2], "fs");
     assert!(quit.exists());
     stop.close();
-    assert!(!quit.exists(), "the launcher must be removed on quit");
+    assert!(!quit.exists(), "the spec must be removed on quit");
 }
 
 #[test]
-fn a_codex_that_fails_to_start_leaves_no_launcher() {
+fn a_codex_that_fails_to_start_leaves_no_spec() {
     use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
 
     let dir = tempfile::tempdir().unwrap();
@@ -920,7 +939,7 @@ fn a_codex_that_fails_to_start_leaves_no_launcher() {
         ..FakeCodex::default()
     };
     let mut client = Client::new({
-        let b = codex::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap();
+        let b = codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap();
         (b.reader, b.writer)
     });
     client.wait(client.acp.initialize()).unwrap();
@@ -931,8 +950,8 @@ fn a_codex_that_fails_to_start_leaves_no_launcher() {
         )],
     );
     assert!(client.wait(id).is_err());
-    let launcher = launcher_in(&fake.launches.lock().unwrap()[0], "fs");
-    wait_gone(&launcher, "a failed start left its launcher");
+    let spec = spec_in(&fake.launches.lock().unwrap()[0], "fs");
+    wait_gone(&spec, "a failed start left its spec");
 }
 
 /// Pre-audit T18-04 / P7E-C2-F1 F-3: no MCP server's env reaches the `codex app-server`
@@ -957,7 +976,7 @@ fn codex_spawn_env_contains_no_mcp_provided_key() {
     };
     let configs = dir.path().join("configs");
     let mut client = Client::new({
-        let b = codex::start_in(Arc::new(launch), Some(configs)).unwrap();
+        let b = codex::start_in(Arc::new(launch), Some(exec_in(&configs))).unwrap();
         (b.reader, b.writer)
     });
     client.wait(client.acp.initialize()).unwrap();
