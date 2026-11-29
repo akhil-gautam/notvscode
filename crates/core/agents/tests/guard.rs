@@ -141,6 +141,15 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
             ));
         }
     }
+    if rel == Path::new(LIFT_TEST) {
+        for p in ["Command::new", "nv_process::spawn", "AgentSession"] {
+            if code.contains(p) {
+                out.push(format!(
+                    "`{p}` (fuse_lift.rs may not spawn or start a session)"
+                ));
+            }
+        }
+    }
     if !is_test || rel == Path::new(LIVE) {
         return out;
     }
@@ -841,4 +850,21 @@ fn the_lift_test_may_lift_and_a_lookalike_may_not() {
     assert!(plant("core/agent_host/tests/fuse_lift.rs", call, true).is_empty());
     assert!(!plant("core/agent_host/tests/fuse_lift.rs.bak/x.rs", call, true).is_empty());
     assert!(!plant("core/other/tests/fuse_lift.rs", call, true).is_empty());
+    // `fuse_lift.rs` may only query the fuse, never spawn a process or start a session.
+    assert!(
+        !plant(
+            "core/agent_host/tests/fuse_lift.rs",
+            "std::process::Command::new(\"true\");",
+            true
+        )
+        .is_empty()
+    );
+    assert!(
+        !plant(
+            "core/agent_host/tests/fuse_lift.rs",
+            "let _ = AgentSession::start();",
+            true
+        )
+        .is_empty()
+    );
 }
