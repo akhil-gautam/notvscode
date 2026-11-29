@@ -1926,3 +1926,44 @@ fn a_template_read_that_lands_while_the_app_is_busy_still_fills_the_input(cx: &m
     crate::busy_app::next_frame(cx);
     until(cx, "the new template", |cx| text(&h, cx) == "New template");
 }
+
+/// The stash message box's starting text with `git.useCommitInputAsStashMessage` on (C3-R19):
+/// `_stash` takes the input's value only when there is no `commitTemplate` or the value differs
+/// from it (1.143.0 GE 682122), so an untouched template starts an empty box and an edited
+/// text starts the box.
+#[gpui::test]
+fn the_stash_message_box_takes_the_input_unless_it_is_the_untouched_template(
+    cx: &mut TestAppContext,
+) {
+    let h = templated_repo(cx);
+    until(cx, "the template", |cx| text(&h, cx) == "Template subject");
+    set_settings(&h, cx, r#"{ "git.useCommitInputAsStashMessage": true }"#);
+    let stash_box = |h: &Harness, cx: &mut TestAppContext| -> String {
+        h.window
+            .update(cx, |wb, window, cx| wb.run_command("git.stash", window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        let query = h
+            .window
+            .update(cx, |wb, _, cx| {
+                let q = wb.quick.as_ref().expect("the stash message box is open");
+                q.picker.read(cx).query(cx)
+            })
+            .unwrap();
+        cx.simulate_keystrokes(h.any, "escape");
+        cx.run_until_parked();
+        query
+    };
+    assert_eq!(
+        stash_box(&h, cx),
+        "",
+        "the untouched template is not the message"
+    );
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.scm_input_set_value("Edited note", false, SetReason::Other, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(stash_box(&h, cx), "Edited note");
+}
