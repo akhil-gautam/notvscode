@@ -7,6 +7,7 @@
 pub mod attach;
 pub mod commands;
 mod delegate;
+pub mod mcp;
 mod review;
 mod session;
 mod worktree;
