@@ -2,3 +2,4 @@
 //! URLs the OS hands the app, and the `notvscode` command in `PATH`. No gpui: every function
 //! takes the directories it touches, so nothing here reads the user's HOME by itself.
 pub mod crash;
+pub mod logfile;

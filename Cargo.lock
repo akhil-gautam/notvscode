@@ -4021,6 +4021,7 @@ dependencies = [
  "chrono",
  "tempfile",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
