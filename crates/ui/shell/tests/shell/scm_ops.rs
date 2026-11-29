@@ -454,6 +454,47 @@ fn the_setting_chooses_which_unsaved_files_matter(cx: &mut TestAppContext) {
     assert_eq!(last_commit(&h), "Never");
 }
 
+/// G2F1 M-6: with `git.requireGitUserConfig` off, no `-c user.useConfigOnly=true`: git
+/// guesses what is not configured (here the name) and the commit is made.
+#[gpui::test]
+fn without_require_git_user_config_git_guesses_and_commits(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    changed_repo(&h, cx);
+    let user = |h: &Harness, cx: &mut TestAppContext, json: &'static str| {
+        h.window
+            .update(cx, |wb, _, _| wb.settings.set_user(Some(json)).unwrap())
+            .unwrap();
+    };
+    git(&h.dir, &["config", "--unset", "user.name"]);
+    user(&h, cx, r#"{ "git.requireGitUserConfig": false }"#);
+    let count = || {
+        git(&h.dir, &["rev-list", "--count", "HEAD"])
+            .trim()
+            .to_string()
+    };
+    assert_eq!(count(), "1");
+    cx.simulate_input(h.any, "Guessed");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().is_none(), "{:?}", cx.pending_prompt());
+    assert_eq!(count(), "2", "committed under a guessed name");
+    assert_eq!(last_commit(&h), "Guessed");
+    // On again (the default), the same identity is refused.
+    user(&h, cx, r#"{ "git.requireGitUserConfig": true }"#);
+    h.file("a.txt", "again\n");
+    git(&h.dir, &["add", "a.txt"]);
+    run(&h, cx, "git.refresh");
+    cx.simulate_input(h.any, "Refused");
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(count(), "2");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some("Make sure you configure your \"user.name\" and \"user.email\" in git.".into())
+    );
+    cx.simulate_prompt_answer("Learn More");
+}
+
 /// FW-2: `git.requireGitUserConfig` (default on) commits with `-c user.useConfigOnly=true`:
 /// with no identity configured git refuses instead of guessing one, and the bundle's modal
 /// says what to configure.
