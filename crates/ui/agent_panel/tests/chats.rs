@@ -472,6 +472,88 @@ fn a_finished_chat_with_edits_to_review_is_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn continuing_a_kept_review_chat_clears_outcome_and_keeps_review(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[
+            (
+                "alpha",
+                json!([
+                    {"do": "sleep", "ms": 300},
+                    {"do": "write", "path": file, "content": "ONE\n"},
+                    {"do": "text", "text": "edited"}
+                ]),
+            ),
+            (
+                "followup",
+                json!([
+                    {"do": "tool", "id": "t1", "title": "Run `ls`", "kind": "execute"},
+                    {"do": "permission", "tool": "t1", "title": "Run `ls`"},
+                    {"do": "sleep", "ms": 250},
+                    {"do": "text", "text": "continued"}
+                ]),
+            ),
+        ]),
+    );
+    let a = start_busy(&mut h, "alpha");
+    new_chat(&mut h);
+    h.until("A finishes with pending review", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::Completed)
+    });
+    assert_eq!(h.read(|p, _| p.background_chats()), 1);
+    assert_eq!(h.read(|p, _| p.live_sessions()), 0);
+
+    // Open A and continue it with a follow-up message.
+    open(&mut h, &a);
+    send(&mut h, "followup");
+    h.until("A is running follow-up", |p, _| p.is_busy());
+    let pending = h.read(|p, _| {
+        p.session()
+            .map(|s| s.review().pending().count())
+            .unwrap_or(0)
+    });
+    assert_eq!(
+        pending, 1,
+        "follow-up silently dropped A's pending ReviewSet"
+    );
+
+    // Re-park A while it runs: must show NeedsInput (not stale Completed).
+    new_chat(&mut h);
+    h.until("A asks for permission in background", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::NeedsInput)
+    });
+
+    // Allow permission, then re-park so A finishes in the background.
+    open(&mut h, &a);
+    h.click("chat-allow");
+    new_chat(&mut h);
+    assert_eq!(
+        h.read(|p, _| p.status_of(&a)),
+        Some(ChatStatus::InProgress),
+        "re-parked running chat kept stale outcome"
+    );
+
+    // A finishes in background: agent must shut down and free its live slot,
+    // while keeping its pending review.
+    h.until("A finishes follow-up and shuts down", |p, _| {
+        p.status_of(&a) == Some(ChatStatus::Completed) && p.live_sessions() == 0
+    });
+    open(&mut h, &a);
+    let pending_after = h.read(|p, _| {
+        p.session()
+            .map(|s| s.review().pending().count())
+            .unwrap_or(0)
+    });
+    assert_eq!(
+        pending_after, 1,
+        "A's pending review was lost after follow-up"
+    );
+}
+
+#[gpui::test]
 fn swapping_chats_clears_the_render_caches(cx: &mut TestAppContext) {
     let mut h = setup(
         cx,

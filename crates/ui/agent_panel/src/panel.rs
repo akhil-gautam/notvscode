@@ -1009,6 +1009,8 @@ impl AgentPanel {
         }
         self.unprepare(cx);
         let mut chat = chat;
+        chat.outcome = None;
+        chat.failed = false;
         self.notices = std::mem::take(&mut chat.notices);
         let unsent = chat.unsent.take();
         if chat.is_live() {
@@ -1196,7 +1198,6 @@ impl AgentPanel {
             cx.notify();
             return false;
         }
-        self.stop_session();
         let Some(agent) = self.agent().cloned() else {
             self.notices.push(PanelNotice {
                 level: NoticeLevel::Error,
@@ -1218,13 +1219,13 @@ impl AgentPanel {
         // A new chat set to a worktree gets it before the agent starts, so it works there.
         // `git worktree add` checks out the whole tree: it runs off the UI thread, and the
         // message (out of the input, as sent) waits for it.
-        if let Conversation::Idle(thread) = &self.current.conversation
-            && self.isolate
+        if self.isolate
             && self.worktrees
-            && thread.worktree.is_none()
-            && thread.entries.is_empty()
+            && self.thread().worktree.is_none()
+            && self.thread().entries.is_empty()
         {
-            let thread = thread.clone();
+            self.stop_session();
+            let thread = self.thread().clone();
             let message = self.take_message(cx);
             match self.stopped_preparation.take_if(|(_, id)| *id == thread.id) {
                 Some((generation, _)) => self.wait_for_worktree(generation, message, cx),
@@ -1242,6 +1243,14 @@ impl AgentPanel {
             self.store.clone(),
         ) {
             Ok((mut session, rx)) => {
+                // Continuing a kept-for-review chat carries its pending ReviewSet into the
+                // new session (as VS Code's ChatEditingSession persists across follow-ups)
+                // and clears any stale background outcome (P7E-C2-F1 I-1).
+                if let Some(old) = self.current.session_mut()
+                    && old.review().pending().next().is_some()
+                {
+                    *session.review_mut() = std::mem::take(old.review_mut());
+                }
                 session.set_workspace(self.workspace.clone());
                 let mcp = self.docs.mcp_servers(cx);
                 if mcp.trust_required {
@@ -1256,12 +1265,17 @@ impl AgentPanel {
                         text,
                     });
                 }
+                self.current.outcome = None;
+                self.current.failed = false;
                 self.current.conversation = Conversation::Live(session);
                 self.current.pump = Some(self.pump(self.current.id, rx, cx));
                 self.current.ticker = Some(self.ticker(cx));
                 true
             }
             Err(e) => {
+                if !self.current.has_pending_review() {
+                    self.stop_session();
+                }
                 self.notices.push(PanelNotice {
                     level: NoticeLevel::Error,
                     text: format!("Could not start {}: {e}", agent.spec.name),
