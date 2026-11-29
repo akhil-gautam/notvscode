@@ -4,16 +4,16 @@
 //! follows VS Code's `ResourcesDropHandler.handleDrop` (WB, `W1`): files open pinned in the
 //! group under the pointer, folders go to `handleWorkspaceDrop`.
 use crate::Workbench;
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Window, WindowHandle};
 use nv_launch::{
     cli::Target,
-    urls::{OpenUrl, parse_open_url},
+    urls::{LaunchPlan, OpenUrl, parse_open_url},
 };
 use nv_settings::OnOffDefault;
 use nv_text::{SelRange, Selections};
 use nv_workspace::session::WindowPlan;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -585,6 +585,145 @@ impl Workbench {
             let wb = cx.entity();
             let column = target.column.unwrap_or(1);
             cx.defer(move |cx| reveal_when_loaded(&wb, path, line, column, cx));
+        }
+    }
+}
+
+// ---- after a launch's window is there: goto, diff, --wait --------------------------------
+
+/// What a launch does once its paths are open in `window`: `-g` reveals each file's line and
+/// column, `-d` opens the compare editor of its two files (`filesToDiff`), and `--wait`'s marker
+/// goes when the files close or the window does (MAIN `handleWaitMarkerFile` and the renderer's
+/// `filesToWait`).
+pub fn after_open(window: WindowHandle<Workbench>, plan: &LaunchPlan, cx: &mut App) {
+    let wait = plan
+        .wait
+        .then(|| plan.wait_marker.clone())
+        .flatten()
+        .map(|marker| (plan.files_to_wait(), marker));
+    after_open_parts(window, &plan.files, plan.diff.clone(), wait, cx);
+}
+
+/// The first launch's [`after_open`]: each window reveals the positions of the files its own
+/// plan opened; the diff and `--wait` go to the window of the first file (else the first
+/// window). With no window the marker goes at once: nothing could be waited on.
+pub fn after_launch(
+    opened: &[(WindowPlan, WindowHandle<Workbench>)],
+    plan: &LaunchPlan,
+    cx: &mut App,
+) {
+    for (window_plan, window) in opened {
+        let mine: Vec<Target> = plan
+            .files
+            .iter()
+            .filter(|t| window_plan.open_files.contains(&t.path))
+            .cloned()
+            .collect();
+        after_open_parts(*window, &mine, None, None, cx);
+    }
+    let first = plan.files_to_wait().into_iter().next();
+    let target = opened
+        .iter()
+        .find(|(wp, _)| first.as_ref().is_some_and(|f| wp.open_files.contains(f)))
+        .or(opened.first())
+        .map(|(_, w)| *w);
+    let wait = plan
+        .wait
+        .then(|| plan.wait_marker.clone())
+        .flatten()
+        .map(|marker| (plan.files_to_wait(), marker));
+    match target {
+        Some(window) => after_open_parts(window, &[], plan.diff.clone(), wait, cx),
+        None => {
+            if let Some((_, marker)) = wait {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+    }
+}
+
+fn after_open_parts(
+    window: WindowHandle<Workbench>,
+    reveal: &[Target],
+    diff: Option<(PathBuf, PathBuf)>,
+    wait: Option<(Vec<PathBuf>, PathBuf)>,
+    cx: &mut App,
+) {
+    let Ok(wb) = window.update(cx, |_, _, cx| cx.entity()) else {
+        if let Some((_, marker)) = wait {
+            let _ = std::fs::remove_file(marker);
+        }
+        return;
+    };
+    if let Some((a, b)) = diff {
+        let _ = window.update(cx, |wb, window, cx| wb.compare_two(a, b, window, cx));
+    }
+    for target in reveal {
+        if let Some(line) = target.line {
+            reveal_when_loaded(
+                &wb,
+                target.path.clone(),
+                line,
+                target.column.unwrap_or(1),
+                cx,
+            );
+        }
+    }
+    if let Some((files, marker)) = wait {
+        track_wait(&wb, files, marker, cx);
+    }
+}
+
+/// The markers of launches still waiting, deleted when the app quits.
+#[derive(Default)]
+struct PendingWaits(Vec<PathBuf>);
+
+impl gpui::Global for PendingWaits {}
+
+/// `--wait`: deletes `marker` once the files of `files` that opened in `wb` have all closed
+/// (with no files, or when they never open, once the window closes). The waiting launch polls
+/// for the deletion.
+pub fn track_wait(
+    wb: &gpui::Entity<Workbench>,
+    files: Vec<PathBuf>,
+    marker: PathBuf,
+    cx: &mut App,
+) {
+    cx.default_global::<PendingWaits>().0.push(marker.clone());
+    let on_close = marker.clone();
+    cx.observe_release(wb, move |_, _| {
+        let _ = std::fs::remove_file(&on_close);
+    })
+    .detach();
+    if files.is_empty() {
+        return;
+    }
+    let any_open = move |wb: &Workbench| {
+        files.iter().any(|f| {
+            wb.documents
+                .iter()
+                .any(|d| d.path.as_deref().is_some_and(|p| same_file(p, f)))
+        })
+    };
+    let seen = Rc::new(Cell::new(any_open(wb.read(cx))));
+    let slot: Rc<RefCell<Option<gpui::Subscription>>> = Rc::default();
+    let held = slot.clone();
+    let sub = cx.observe(wb, move |wb, cx| {
+        if any_open(wb.read(cx)) {
+            seen.set(true);
+        } else if seen.get() {
+            let _ = std::fs::remove_file(&marker);
+            held.borrow_mut().take();
+        }
+    });
+    *slot.borrow_mut() = Some(sub);
+}
+
+/// Deletes the markers of every launch still waiting: the app is quitting.
+pub fn delete_wait_markers(cx: &mut App) {
+    if let Some(pending) = cx.try_global::<PendingWaits>() {
+        for marker in &pending.0 {
+            let _ = std::fs::remove_file(marker);
         }
     }
 }

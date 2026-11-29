@@ -1,4 +1,5 @@
 //! What the command line and the saved session say about the windows to open at launch.
+pub mod hooks;
 pub mod launch;
 
 pub use launch::{

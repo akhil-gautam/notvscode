@@ -1,26 +1,70 @@
 use gpui::App;
+use notvscode_launch::hooks::{
+    Decision, VersionInfo, crash_context, decide, log_setup, startup_words, stdin_file,
+    wait_for_marker, wait_marker, with_extra_words, without_stdin_dash,
+};
 use notvscode_launch::{Env, session_enabled, windows_to_open, with_empty_window_backups};
+use nv_launch::cli;
 use nv_shell::window as nv_window;
 use nv_workspace::instance::{Claim, Instance, Request};
-use std::{ffi::OsString, rc::Rc};
+use std::{
+    ffi::OsString,
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 fn main() {
-    // RUST_LOG when set, else info (keymap load reports, skipped keybindings).
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // The order is pre-audit R1's: the command line first (help, version and a goto format
+    // error touch nothing), then stdin and --wait as `cli.js` does them, then the instance
+    // claim, and only then the log and the crash hook, in the primary.
+    let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let version = VersionInfo::current();
+    let args = match decide(
+        cli::parse(raw.iter().cloned()),
+        &version,
+        terminal_columns(),
+    ) {
+        Decision::Exit {
+            stdout,
+            stderr,
+            code,
+        } => {
+            print!("{stdout}");
+            eprint!("{stderr}");
+            std::process::exit(code)
+        }
+        Decision::Run(args) => args,
+    };
+    for warning in &args.warnings {
+        eprintln!("{warning}");
+    }
+    let (words, stdin_path) = with_stdin(raw, &args);
+    if args.wait && args.wait_marker.is_none() {
+        let code = wait_for_files(&words, args.verbose);
+        if let Some(path) = stdin_path {
+            let _ = std::fs::remove_file(path);
+        }
+        std::process::exit(code);
+    }
+    let args = cli::parse(words.iter().cloned()).unwrap_or(args);
     // Before anything reads or writes the user data (the backups' housekeeping, the empty
-    // windows' backups, the session): a launch while notvscode runs hands its paths over and
+    // windows' backups, the session): a launch while notvscode runs hands its words over and
     // exits here.
-    let instance = claim_instance(&args);
+    let instance = claim_instance(&words);
+    // The primary: the log file and the crash report (`~/Library/Logs/notvscode`).
+    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    log_setup(home.as_deref(), &filter).install(crash_context(&version, &os_version()));
     // The login shell's environment (language servers' `PATH`) is read while the app starts.
     nv_lsp::shell_env::start_capture();
     // Every git process gets the empty askpass and editor: nothing may wait for a prompt.
     install_git_askpass();
-    // `--disable-workspace-trust` turns Workspace Trust off for the session; it is not a path.
-    let trust_disabled = args.iter().any(|a| a == "--disable-workspace-trust");
-    args.retain(|a| a != "--disable-workspace-trust");
+    // `--disable-workspace-trust` turns Workspace Trust off for the session.
+    let trust_disabled = args.disable_workspace_trust;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let launch = nv_launch::urls::plan_from_args(&args, &cwd, &|p: &Path| p.is_dir());
     // The Dock and Finder hand paths over as `file://` URLs while the app runs; the callback
     // has no `App`, so they wait in a channel for the task that opens them.
     let (urls_tx, urls_rx) = async_channel::unbounded::<Vec<String>>();
@@ -65,7 +109,8 @@ fn main() {
             nv_shell::session::disable_session_writes(cx);
         }
         let storage = nv_shell::folder::storage(cx).cloned().unwrap_or_default();
-        let mut plans = windows_to_open(&args, &storage, &env);
+        // The plan's paths, never the raw words: an option is never a path (R1).
+        let mut plans = windows_to_open(&startup_words(&launch), &storage, &env);
         // Hot exit: backups of unsaved files live next to `storage.json`. A pinned window
         // (the parity capture) writes none. Nothing is deleted here but folders that hold no
         // backup: a folder's backups wait until that folder is opened again, and a window
@@ -88,9 +133,14 @@ fn main() {
             bounds_spec: env.bounds.clone(),
             background,
         });
+        let mut opened = Vec::new();
         for plan in plans {
-            nv_window::open_workbench_window(cx, plan, None);
+            if let Some(window) = nv_window::open_workbench_window(cx, plan.clone(), None) {
+                opened.push((plan, window));
+            }
         }
+        // `-g` positions, `-d` and `--wait` on the windows that opened.
+        nv_shell::open_paths::after_launch(&opened, &launch, cx);
         // Later launches hand their paths to this process, which opens them like its own.
         if let Some(instance) = instance {
             let open: nv_shell::instance::OpenWindow = Rc::new(|cx, plan| {
@@ -104,6 +154,8 @@ fn main() {
         // shutdown of the windows: their unsaved text is backed up and the session kept.
         cx.on_app_quit(|cx| {
             nv_shell::hot_exit::on_app_quit(cx);
+            // Launches waiting on files (`--wait`) return.
+            nv_shell::open_paths::delete_wait_markers(cx);
             async {}
         })
         .detach();
@@ -152,4 +204,133 @@ fn install_git_askpass() {
         Ok(askpass) => nv_git::askpass::set(askpass),
         Err(e) => tracing::warn!("cannot install the git askpass scripts in {base:?}: {e}"),
     }
+}
+
+/// `-` with stdin not a terminal: stdin goes into a temporary file that opens in its place
+/// (`cli.js`; it prints where). With stdin a terminal the `-` is dropped. Returns the words to
+/// launch with and the file.
+fn with_stdin(raw: Vec<OsString>, args: &cli::Args) -> (Vec<OsString>, Option<PathBuf>) {
+    if !args.stdin {
+        return (raw, None);
+    }
+    let words = without_stdin_dash(&raw);
+    if std::io::stdin().is_terminal() {
+        return (words, None);
+    }
+    match stdin_file(&std::env::temp_dir(), &mut std::io::stdin().lock()) {
+        Ok(path) => {
+            println!("Reading from stdin via: {}", path.display());
+            let words = with_extra_words(&words, &[path.clone().into_os_string()]);
+            (words, Some(path))
+        }
+        Err(e) => {
+            println!("Failed to create file to read via stdin: {e}");
+            (words, None)
+        }
+    }
+}
+
+/// `--wait` (`cli.js`): a marker file, the app started with `--waitMarkerFilePath` beside it,
+/// and this process returns once the marker is gone (the files closed) or the app failed. The
+/// app either is the instance or hands the files to the running one and exits 0.
+fn wait_for_files(words: &[OsString], verbose: bool) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let marker = match wait_marker(&std::env::temp_dir()) {
+        Ok(marker) => marker,
+        Err(e) => {
+            eprintln!("Failed to create marker file for --wait: {e}");
+            return 1;
+        }
+    };
+    if verbose {
+        println!("Marker file for --wait created: {}", marker.display());
+    }
+    let words = with_extra_words(
+        words,
+        &[
+            "--waitMarkerFilePath".into(),
+            marker.clone().into_os_string(),
+        ],
+    );
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("{e}");
+            let _ = std::fs::remove_file(&marker);
+            return 1;
+        }
+    };
+    let output = || {
+        if verbose {
+            std::process::Stdio::inherit()
+        } else {
+            std::process::Stdio::null()
+        }
+    };
+    let child = std::process::Command::new(exe)
+        .args(&words)
+        .stdin(std::process::Stdio::null())
+        .stdout(output())
+        .stderr(output())
+        // Its own process group: a Ctrl-C of the waiting shell does not end the app.
+        .process_group(0)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            eprintln!("{e}");
+            let _ = std::fs::remove_file(&marker);
+            return 1;
+        }
+    };
+    let code = wait_for_marker(
+        &marker,
+        || {
+            child
+                .try_wait()
+                .ok()
+                .flatten()
+                .map(|s| s.code().unwrap_or(1))
+        },
+        Duration::from_millis(250),
+    );
+    let _ = std::fs::remove_file(&marker);
+    code
+}
+
+/// `process.stdout.columns` when stdout is a terminal, else 80 (`Br`).
+fn terminal_columns() -> usize {
+    if !std::io::stdout().is_terminal() {
+        return 80;
+    }
+    // SAFETY: TIOCGWINSZ writes a `winsize` into the struct we pass.
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
+    if ok && size.ws_col > 0 {
+        size.ws_col as usize
+    } else {
+        80
+    }
+}
+
+/// `kern.osproductversion` (`15.1`), for the crash report.
+fn os_version() -> String {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: the name is NUL-terminated and `len` is the buffer's size.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..len.min(buf.len())])
+        .trim_end_matches('\0')
+        .to_string()
 }

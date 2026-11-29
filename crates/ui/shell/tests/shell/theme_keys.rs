@@ -12,6 +12,8 @@ use std::{
 const NOT_COLOR_KEYS: &[&str] = &[
     // The setting `notvscode://file/...` URLs ask by (open_paths.rs).
     "security.promptForLocalFileProtocolHandling",
+    // The sysctl the crash report's header reads the macOS version from (app main.rs).
+    "kern.osproductversion",
     // A command id in a unit test of the inlay hints (command_uri), not a colour.
     "x.run",
     // The Outline view (outline_view.rs, panes.rs): its settings and a focus command id.

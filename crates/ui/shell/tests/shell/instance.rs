@@ -358,3 +358,129 @@ fn new_window_with_no_paths_opens_an_empty_window(cx: &mut TestAppContext) {
     forward(cx, request(&h.dir, &["-r"]), &open);
     assert!(plans.borrow().is_empty(), "-r wins over the setting");
 }
+
+fn cursor_position(
+    window: WindowHandle<Workbench>,
+    cx: &mut TestAppContext,
+) -> Option<(String, (u32, u32))> {
+    window
+        .update(cx, |wb, _, cx| {
+            let name = wb.active_document().map(|d| d.file_name())?;
+            let pos = wb.active_view()?.read(cx).editor().cursor_position();
+            Some((name, pos))
+        })
+        .unwrap()
+}
+
+/// R1: a forwarded `-g a.txt:2:3` opens the file and puts the cursor at line 2, column 3.
+#[gpui::test]
+fn a_forwarded_goto_reveals_the_line(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    h.file("a.txt", "one\ntwo\nthree\n");
+    let (open, _plans) = recorder();
+    forward(cx, request(&h.dir, &["-g", "a.txt:2:3"]), &open);
+    assert_eq!(
+        cursor_position(h.window, cx),
+        Some(("a.txt".to_string(), (2, 3)))
+    );
+}
+
+/// `-d a b`: one compare editor, not two plain ones (`filesToDiff`).
+#[gpui::test]
+fn a_forwarded_diff_opens_one_compare_editor(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    h.file("a.txt", "one\n");
+    h.file("b.txt", "two\n");
+    let (open, _plans) = recorder();
+    forward(
+        cx,
+        request(&h.dir, &["-d", "a.txt", "b.txt", "c.txt"]),
+        &open,
+    );
+    let (diffs, plain) = h
+        .window
+        .update(cx, |wb, _, _| {
+            (
+                wb.documents.iter().filter(|d| d.diff.is_some()).count(),
+                wb.documents.iter().filter(|d| d.diff.is_none()).count(),
+            )
+        })
+        .unwrap();
+    assert_eq!((diffs, plain), (1, 0));
+}
+
+fn marker(h: &support::Harness) -> PathBuf {
+    let m = h.dir.join("wait-marker");
+    std::fs::write(&m, "").unwrap();
+    m
+}
+
+/// T5-06: `--wait`'s marker goes when the file it opened closes, not before.
+#[gpui::test]
+fn the_wait_marker_goes_when_the_files_close(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    h.file("a.txt", "a\n");
+    let m = marker(&h);
+    let (open, _plans) = recorder();
+    let marker_arg = m.to_str().unwrap().to_string();
+    forward(
+        cx,
+        request(
+            &h.dir,
+            &["-w", "--waitMarkerFilePath", &marker_arg, "a.txt"],
+        ),
+        &open,
+    );
+    assert_eq!(names(h.window, cx), ["a.txt"]);
+    assert!(m.exists(), "the file is still open");
+    h.window
+        .update(cx, |wb, window, cx| {
+            let id = wb.documents[0].id;
+            let group = wb.groups.active_index();
+            wb.close(group, id, window, cx);
+        })
+        .unwrap();
+    settle(cx);
+    assert!(names(h.window, cx).is_empty());
+    assert!(!m.exists(), "the waiting launch can return");
+}
+
+/// With no files, the marker goes with the window (`whenClosedOrLoaded`).
+#[gpui::test]
+fn the_wait_marker_goes_with_the_window(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let m = marker(&h);
+    let (open, _plans) = recorder();
+    let marker_arg = m.to_str().unwrap().to_string();
+    forward(
+        cx,
+        request(&h.dir, &["-w", "--waitMarkerFilePath", &marker_arg]),
+        &open,
+    );
+    assert!(m.exists());
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    settle(cx);
+    assert!(!m.exists());
+}
+
+#[gpui::test]
+fn quitting_deletes_every_waiting_marker(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    h.file("a.txt", "a\n");
+    let m = marker(&h);
+    let (open, _plans) = recorder();
+    let marker_arg = m.to_str().unwrap().to_string();
+    forward(
+        cx,
+        request(
+            &h.dir,
+            &["-w", "--waitMarkerFilePath", &marker_arg, "a.txt"],
+        ),
+        &open,
+    );
+    assert!(m.exists());
+    cx.update(nv_shell::open_paths::delete_wait_markers);
+    assert!(!m.exists());
+}

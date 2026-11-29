@@ -81,6 +81,25 @@ pub fn open_request(
         }
     };
     let plan = nv_launch::urls::plan_from_args(&args, &request.cwd, &|p| p.is_dir());
+    let target = route(&plan, open_window, cx);
+    match target {
+        Some(window) => crate::open_paths::after_open(window, &plan, cx),
+        // Nothing to wait for: the launch must not wait forever.
+        None => {
+            if let Some(marker) = &plan.wait_marker {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+    }
+    target
+}
+
+/// The window choice of [`open_request`]; opens the paths and returns the window.
+fn route(
+    plan: &nv_launch::urls::LaunchPlan,
+    open_window: &dyn Fn(&mut App, WindowPlan),
+    cx: &mut App,
+) -> Option<WindowHandle<Workbench>> {
     if plan.add {
         // No multi-root workspaces: `-a` opens the folders as a plain launch would.
         tracing::warn!("--add is not supported yet: the folders open as they would without it");
@@ -112,14 +131,20 @@ pub fn open_request(
         Some((a, b)) => vec![a.clone(), b.clone()],
         None => plan.files.iter().map(|t| t.path.clone()).collect(),
     };
+    // A diff's two files choose the window and open as one compare editor afterwards.
+    let open_files: Vec<PathBuf> = if plan.diff.is_some() {
+        Vec::new()
+    } else {
+        files.clone()
+    };
     if let Some(folder) = plan.folders.first() {
         if let Some(target) = window_with_folder(folder, cx) {
-            open_in(target, files, cx);
+            open_in(target, open_files, cx);
             return Some(target);
         }
         if !folder_new && let Some(target) = last_active(cx) {
             let mut paths = vec![folder.clone()];
-            paths.extend(files);
+            paths.extend(open_files);
             open_in(target, paths, cx);
             return Some(target);
         }
@@ -129,7 +154,7 @@ pub fn open_request(
             .unwrap_or_default();
         let launch = Launch {
             folders: vec![folder.clone()],
-            files,
+            files: open_files,
         };
         let mut first = None;
         for plan in plan_restore(
@@ -159,13 +184,13 @@ pub fn open_request(
         return opened(cx, WindowPlan::default());
     }
     if !file_new && let Some(target) = window_holding(&files[0], cx).or_else(|| last_active(cx)) {
-        open_in(target, files, cx);
+        open_in(target, open_files, cx);
         return Some(target);
     }
     opened(
         cx,
         WindowPlan {
-            open_files: files,
+            open_files,
             ..WindowPlan::default()
         },
     )
