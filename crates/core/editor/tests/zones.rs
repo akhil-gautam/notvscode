@@ -290,3 +290,23 @@ fn injected_text_does_not_rebuild_the_zone_index() {
         "the same heights keep the index"
     );
 }
+
+#[test]
+fn a_zone_widget_on_a_line_comes_before_the_lens_of_the_next_line() {
+    // `LinesLayout` orders the zones after one line by `ordinal ?? afterColumn`: a widget's
+    // column, then a lens zone's 1073741824. The lens was there first (older id) and still
+    // stays glued to its line, below the widget.
+    let mut ed = editor("|fn a() {}\n    x\nfn b() {}\n");
+    let lens = ed.add_zone_above(ed.rope().line_to_byte(2), 1.0);
+    let widget = ed.add_zone(ed.rope().line_to_byte(1) + 4, 5.0);
+    let zones: Vec<_> = ed
+        .zones()
+        .iter()
+        .map(|z| (z.id, z.after_row, z.top))
+        .collect();
+    assert_eq!(zones, vec![(widget, 1, 2.0), (lens, 1, 7.0)]);
+    // Two widgets after one line: by column, whatever the order they were added in.
+    let left = ed.add_zone(ed.rope().line_to_byte(1), 1.0);
+    let order: Vec<_> = ed.zones().iter().map(|z| z.id).collect();
+    assert_eq!(order, vec![left, widget, lens]);
+}

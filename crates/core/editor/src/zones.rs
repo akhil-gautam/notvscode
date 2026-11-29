@@ -26,7 +26,16 @@ pub(crate) struct Zone {
     /// with edits (VS Code's lens decoration range, which never grows at its edges). The
     /// lens is invalid once an edit has deleted all of that text. `None` for an empty line.
     span_end: Option<usize>,
+    /// The order among zones that follow the same row, then by id (`LinesLayout` orders
+    /// whitespace by `ordinal ?? afterColumn`, WB 1265723): a zone widget's is its column
+    /// counted from 1 (`O6i`, WB 2666051), a lens zone's VS Code's `afterColumn` of
+    /// 1073741824 (`r6i`, WB 2496321). So a peek or problem widget opened on a line comes
+    /// before the lens of the next line, which stays with its line.
+    ordinal: u32,
 }
+
+/// A lens zone's ordinal: after every zone widget at its row.
+const LENS_ORDINAL: u32 = 1 << 30;
 
 /// The zones in layout order with the zone rows before each, built once per change of what
 /// it depends on (zone edits, text edits, the display rows; not injected text): a lookup is a
@@ -34,7 +43,7 @@ pub(crate) struct Zone {
 pub(crate) struct ZoneIndex {
     key: (u64, u64),
     /// Where each zone follows (a display row, -1 above the first row) and its place in
-    /// `Editor::zones`, by (row, id).
+    /// `Editor::zones`, by (row, ordinal, id).
     order: Vec<(i64, usize)>,
     /// `before[i]`: the zone rows of `order[..i]`; the last item is the total.
     before: Vec<f32>,
@@ -64,8 +73,11 @@ impl Editor {
         // VS Code anchors a zone at its line's last column: text typed or lines added at the
         // line's start leave it under the line.
         let rope = self.rope();
-        let row = rope.byte_to_line(offset.min(rope.len_bytes()));
-        let anchor = rope.line_range(row).end;
+        let offset = offset.min(rope.len_bytes());
+        let row = rope.byte_to_line(offset);
+        let range = rope.line_range(row);
+        let anchor = range.end;
+        let column = (offset.saturating_sub(range.start) + 1).min(LENS_ORDINAL as usize - 1);
         self.zones.push(Zone {
             id,
             anchor,
@@ -73,6 +85,7 @@ impl Editor {
             arrow: None,
             above: false,
             span_end: None,
+            ordinal: column as u32,
         });
         id
     }
@@ -90,6 +103,7 @@ impl Editor {
             z.anchor = start;
             z.above = true;
             z.span_end = (start < end).then_some(end);
+            z.ordinal = LENS_ORDINAL;
         }
         id
     }
@@ -111,7 +125,10 @@ impl Editor {
                 .enumerate()
                 .map(|(ix, z)| (self.zone_after(z), ix))
                 .collect();
-            order.sort_by_key(|&(after, ix)| (after, self.zones[ix].id));
+            order.sort_by_key(|&(after, ix)| {
+                let z = &self.zones[ix];
+                (after, z.ordinal, z.id)
+            });
             let mut before = Vec::with_capacity(order.len() + 1);
             let mut sum = 0.0;
             before.push(sum);
@@ -187,7 +204,8 @@ impl Editor {
         self.zones.len() != before
     }
 
-    /// The zones, top to bottom (zones after one row in the order they were added).
+    /// The zones, top to bottom (zones after one row by column, a lens zone last, then in the
+    /// order they were added).
     pub fn zones(&self) -> Vec<ZoneLayout> {
         self.zone_layouts.set(self.zone_layouts.get() + 1);
         self.zones_laid

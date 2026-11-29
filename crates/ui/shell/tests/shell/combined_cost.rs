@@ -999,9 +999,8 @@ fn combined_cost_split_scroll_is_heard_at_its_end(cx: &mut TestAppContext) {
     p3_split_scroll_heard_at_its_end(&s, cx);
 }
 
-/// T-1 P6's B-6 row, on its own so it can wait for its fix.
+/// T-1 P6's B-6 row: the marker zone on a line comes before the lens zone of the next.
 #[gpui::test]
-#[ignore = "B-6"]
 fn combined_cost_marker_zone_before_lens_zone(cx: &mut TestAppContext) {
     let s = Scenario::new(cx);
     p6_zones(&s, cx);
