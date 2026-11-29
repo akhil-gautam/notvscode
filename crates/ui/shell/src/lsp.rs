@@ -690,7 +690,7 @@ impl Workbench {
             && let Some(doc) = self.doc(id)
         {
             let lang = doc.cursor_view().read(cx).editor().language().id;
-            let suggest = self.settings.for_language(lang).editor.suggest;
+            let suggest = self.settings.for_language(lang).editor.suggest.clone();
             if suggest.snippet_suggestions != nv_settings::SnippetSuggestions::None
                 && suggest.show_snippets
                 && !crate::snippets::snippets_for_language_and_path(

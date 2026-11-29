@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 429 implemented, 575 deferred
-# when keys: 147 implemented, 289 deferred
+# commands: 430 implemented, 574 deferred
+# when keys: 148 implemented, 288 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
