@@ -106,11 +106,18 @@ impl Drop for McpConfigFile {
 }
 
 fn cache_config_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/notvscode/mcp-config"))
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join("Library/Caches/notvscode/mcp-config"))
 }
 
-fn default_config_dir() -> PathBuf {
-    cache_config_dir().unwrap_or_else(|| std::env::temp_dir().join("notvscode-mcp-config"))
+fn default_config_dir() -> io::Result<PathBuf> {
+    cache_config_dir().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "cannot locate app cache dir for MCP config: HOME is not set",
+        )
+    })
 }
 
 /// Write a `0600` `--mcp-config` JSON file in `dir` for `servers`. Returns `Ok(None)` when
@@ -167,7 +174,10 @@ fn create_private_file(dir: &Path, ext: &str, mode: u32, contents: &[u8]) -> io:
 
 /// Write a `0600` `--mcp-config` JSON file in the app's cache dir (`$HOME/Library/Caches/notvscode/mcp-config`).
 pub fn write_claude_config(servers: &[McpServer]) -> io::Result<Option<McpConfigFile>> {
-    write_claude_config_in(&default_config_dir(), servers)
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    write_claude_config_in(&default_config_dir()?, servers)
 }
 
 /// Parse a filename created by this app:
@@ -282,7 +292,7 @@ impl McpExec {
     /// The app's own: its cache dir and its own binary.
     pub fn app() -> io::Result<McpExec> {
         Ok(McpExec {
-            dir: default_config_dir(),
+            dir: default_config_dir()?,
             shim: std::env::current_exe()?,
         })
     }
