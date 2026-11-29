@@ -557,8 +557,10 @@ fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> Delta {
         burst.scoped_builds <= 10 * 50,
         "P2 scoped_builds {burst:#?}"
     );
-    assert!(
-        burst.a.zone_layouts_built + burst.b.zone_layouts_built <= 2 * 50,
+    // After B-11: typing inside a line walks no lens zones.
+    assert_eq!(
+        burst.a.zone_layouts_built + burst.b.zone_layouts_built,
+        0,
         "P2 zone_layouts_built {burst:#?}"
     );
     for m in ["codeLens", "documentLink", "foldingRange"] {

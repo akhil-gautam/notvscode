@@ -763,3 +763,58 @@ fn the_timers_and_replies_that_find_the_app_busy_still_show_the_lenses(cx: &mut 
         zones(&h, cx) == 3
     });
 }
+
+/// Typing inside a line never walks the lens zones (final review B-11): only an edit that
+/// deletes text can join two lens lines or empty one, and a backspace that joins lines still
+/// keeps one lens.
+#[gpui::test]
+fn typing_inside_a_line_does_not_walk_the_lens_zones(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", &defs(400));
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the zones", |cx| zones(&h, cx) == 400);
+    let layouts = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .zone_layouts_built()
+            })
+            .unwrap()
+    };
+    // At the end of line 1 (`fn f1()`).
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    let at = e.rope().line_range(1).end;
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(at)))
+                })
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let before = layouts(cx);
+    for _ in 0..10 {
+        cx.simulate_input(h.any, "z");
+        cx.run_until_parked();
+    }
+    assert_eq!(layouts(cx), before, "10 characters typed walk no zones");
+    // Joining line 2 onto line 1 drops line 2's lens.
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    let at = e.rope().line_range(2).start;
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(at)))
+                })
+            })
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "backspace");
+    cx.run_until_parked();
+    assert_eq!(zones(&h, cx), 399, "the joined line keeps one lens");
+}

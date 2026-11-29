@@ -280,9 +280,22 @@ impl Workbench {
 
     /// The text of document `id` changed: the request in flight is for text that is gone,
     /// and the next is after the wait.
-    pub(crate) fn code_lens_changed(&mut self, id: DocId, cx: &mut Context<Self>) {
-        // Lines the edit joined left two zones above one line.
-        if self.code_lens.docs.contains_key(&id)
+    pub(crate) fn code_lens_changed(
+        &mut self,
+        id: DocId,
+        changes: &[nv_text::ChangeSet],
+        cx: &mut Context<Self>,
+    ) {
+        // Lines the edit joined left two zones above one line, and a line whose text it
+        // deleted left a collapsed lens. Both take a deletion: text typed or pasted alone
+        // never walks the zones.
+        let deleted = changes.iter().any(|cs| {
+            cs.ops()
+                .iter()
+                .any(|op| matches!(op, nv_text::Op::Delete(_)))
+        });
+        if deleted
+            && self.code_lens.docs.contains_key(&id)
             && let Some(doc) = self.doc(id)
         {
             doc.for_each_view(cx, |v, cx| v.dispose_collapsed_lens_zones(cx));

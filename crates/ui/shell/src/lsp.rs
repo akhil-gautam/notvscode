@@ -240,7 +240,7 @@ impl Workbench {
             self.format_on_type_edited(id, &changes);
             self.semantic_tokens_changed(id, cx);
             self.inlay_hints_changed(id, &changes, cx);
-            self.code_lens_changed(id, cx);
+            self.code_lens_changed(id, &changes, cx);
             self.document_links_changed(id, &changes, cx);
             self.folding_provider_changed(id, cx);
         }
