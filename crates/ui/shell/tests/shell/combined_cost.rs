@@ -1,5 +1,6 @@
 //! T-1 (final review B): the combined scenario. One big file in a git repository, every
-//! language feature on, the file split into two views, the Outline following the cursor:
+//! language feature on, the file split into two views, the Outline following the cursor, the
+//! Source Control view showing:
 //! each phase does one kind of thing and bounds what it costs (renders, shaping, zone
 //! indexes, timer wakeups, settings builds, server requests). Each phase prints its deltas
 //! (`eprintln!`), so a gate log keeps the numbers; rows the review marks "report" are printed
@@ -154,7 +155,8 @@ fn draw(h: &Harness, cx: &mut TestAppContext) {
 
 impl Scenario {
     /// T-1's setup (git fixture, the fake server with every provider, the settings, the
-    /// Outline following the cursor, `src/big.rs` split into two views), settled.
+    /// Outline following the cursor, the Source Control view showing, `src/big.rs` split
+    /// into two views), settled.
     pub(crate) fn new(cx: &mut TestAppContext) -> Scenario {
         support::git::isolate();
         let root = tempfile::tempdir().unwrap();
@@ -198,6 +200,22 @@ impl Scenario {
             run(&h, cx, "outline.followCursor");
         }
         assert!(h.context_true(cx, "outlineFollowsCursor"));
+        // The Source Control view showing (its rows follow every status change); the editor
+        // keeps the focus. The Outline still syncs: its pane stays open in the Explorer.
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.show_scm(window, cx);
+                wb.focus_active_editor(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            h.window
+                .update(cx, |wb, _, _| wb.sidebar_visible
+                    && wb.sidebar_view == nv_shell::search_view::SidebarView::Scm)
+                .unwrap(),
+            "the Source Control view shows"
+        );
         run(&h, cx, "workbench.action.splitEditor");
         let (a, b) = h
             .window
@@ -243,7 +261,12 @@ impl Scenario {
             let resolved = server_log(h, cx)
                 .iter()
                 .any(|l| l.starts_with("codeLens/resolve"));
-            let ready = idle && outline > 0 && blame > 0 && resolved;
+            // Quick diff: both views mark the working tree's changes in the gutter.
+            let diffs = [View::A, View::B].into_iter().all(|v| {
+                self.view(v)
+                    .read_with(cx, |v, _| !v.decorations().marks.is_empty())
+            });
+            let ready = idle && outline > 0 && blame > 0 && resolved && diffs;
             quiet = if ready { quiet + 1 } else { 0 };
             quiet >= 10
         });
