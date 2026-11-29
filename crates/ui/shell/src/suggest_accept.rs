@@ -39,6 +39,11 @@ pub fn snippet_variables(
             "TM_DIRECTORY" => file
                 .and_then(Path::parent)
                 .map(|d| d.to_string_lossy().into_owned()),
+            "TM_DIRECTORY_BASE" => file.and_then(Path::parent).map(|d| {
+                d.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }),
             "TM_FILEPATH" => file.map(|p| p.to_string_lossy().into_owned()),
             "RELATIVE_FILEPATH" => file.map(|p| {
                 folder
@@ -51,6 +56,32 @@ pub fn snippet_variables(
             "CLIPBOARD" => clipboard.clone(),
             "WORKSPACE_NAME" => folder.as_deref().and_then(name_of),
             "WORKSPACE_FOLDER" => folder.as_ref().map(|f| f.to_string_lossy().into_owned()),
+            // Time variables (SV-04, VS Code `TimeBasedVariableResolver` / `Qmt`, zero-padded).
+            "CURRENT_YEAR" => Some(chrono::Local::now().format("%Y").to_string()),
+            "CURRENT_YEAR_SHORT" => Some(chrono::Local::now().format("%y").to_string()),
+            "CURRENT_MONTH" => Some(chrono::Local::now().format("%m").to_string()),
+            "CURRENT_DATE" => Some(chrono::Local::now().format("%d").to_string()),
+            "CURRENT_HOUR" => Some(chrono::Local::now().format("%H").to_string()),
+            "CURRENT_MINUTE" => Some(chrono::Local::now().format("%M").to_string()),
+            "CURRENT_SECOND" => Some(chrono::Local::now().format("%S").to_string()),
+            "CURRENT_MILLISECOND" => Some(chrono::Local::now().format("%3f").to_string()),
+            "CURRENT_DAY_NAME" => Some(chrono::Local::now().format("%A").to_string()),
+            "CURRENT_DAY_NAME_SHORT" => Some(chrono::Local::now().format("%a").to_string()),
+            "CURRENT_MONTH_NAME" => Some(chrono::Local::now().format("%B").to_string()),
+            "CURRENT_MONTH_NAME_SHORT" => Some(chrono::Local::now().format("%b").to_string()),
+            "CURRENT_SECONDS_UNIX" => Some(chrono::Local::now().timestamp().to_string()),
+            "CURRENT_MILLISECONDS_UNIX" => {
+                Some(chrono::Local::now().timestamp_millis().to_string())
+            }
+            "CURRENT_TIMEZONE_OFFSET" => Some(chrono::Local::now().format("%:z").to_string()),
+            "CURRENT_TIMEZONE_NAME" => Some(chrono::Local::now().format("%Z").to_string()),
+            // Random variables (SV-04, VS Code `RandomBasedVariableResolver` / `Xmt`).
+            "RANDOM" => Some(format!("{:06}", uuid::Uuid::new_v4().as_u128() % 1_000_000)),
+            "RANDOM_HEX" => Some(format!(
+                "{:06x}",
+                uuid::Uuid::new_v4().as_u128() & 0xff_ffff
+            )),
+            "UUID" => Some(uuid::Uuid::new_v4().to_string()),
             _ => None,
         }
     }

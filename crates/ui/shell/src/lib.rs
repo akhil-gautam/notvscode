@@ -102,6 +102,7 @@ pub mod settings;
 pub mod settings_commands;
 pub mod settings_editor;
 pub mod smart_select;
+pub mod snippets;
 pub mod statusbar;
 pub mod suggest;
 pub mod suggest_accept;
@@ -426,6 +427,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(keyboard::KeyboardLayoutGlobal(
         nv_keymap::KeyboardLayout::us(),
     ));
+    cx.set_global(snippets::SnippetStore::default());
     cx.intercept_keystrokes(keys::handle_keystroke).detach();
 
     menus::install(cx);

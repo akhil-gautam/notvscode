@@ -378,6 +378,7 @@ impl Workbench {
             &settings,
             reload_every_workspace_settings,
         ));
+        crate::snippets::set_workspace_snippets(cx, Some(&folder));
         self.reload_workspace_settings(window, cx);
         // Whether the folder's settings applied or not (a broken or unreadable file applies
         // nothing, and untrusted to untrusted changes no trust), the Settings editor follows
@@ -429,6 +430,7 @@ impl Workbench {
         self.fence_folder_switch(window, cx);
         self.refresh_trust(window, cx);
         self.workspace_watcher = None;
+        crate::snippets::set_workspace_snippets(cx, None);
         self.context.set("workbenchState", "empty");
         self.context.set("workspaceFolderCount", 0.0);
         self.clear_workspace_settings(window, cx);

@@ -113,6 +113,7 @@ mod settings;
 mod settings_commands;
 mod settings_editor;
 mod smart_select;
+mod snippet_store;
 mod snippets;
 mod split_display;
 mod status;
