@@ -147,6 +147,100 @@ fn discard_asks_like_vs_code(cx: &mut TestAppContext) {
     assert!(h.dir.join("d/e.txt").exists());
 }
 
+/// A repository whose only change is the untracked `new.txt`, the SCM view open; with
+/// `settings` as the user settings.
+fn untracked_only_repo(h: &Harness, cx: &mut TestAppContext, settings: Option<&'static str>) {
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "first");
+    h.file("new.txt", "new\n");
+    h.window
+        .update(cx, |wb, _, _| wb.settings.set_user(settings).unwrap())
+        .unwrap();
+    open_folder(h, cx, &h.dir);
+    cx.simulate_keystrokes(h.any, "ctrl-shift-g");
+    cx.run_until_parked();
+}
+
+/// G2F1 fix 2: `git.discardUntrackedChangesToTrash` (default on, 1.143.0 package.json): the
+/// untracked file goes to the Trash (`fs.delete(.., {useTrash: true})`, GE 524859), here the
+/// test fuse's fake one.
+#[gpui::test]
+fn a_discarded_untracked_file_goes_to_the_trash_by_default(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    untracked_only_repo(&h, cx, None);
+    run(&h, cx, "git.cleanAll");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Are you sure you want to DELETE the following untracked file: 'new.txt'?".into(),
+            "You can restore this file from the Trash.".into()
+        ))
+    );
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(!h.dir.join("new.txt").exists());
+    let trashed = nv_workspace::trash_fuse::fake_trash_location(&h.dir.join("new.txt"));
+    assert!(trashed.is_some_and(|p| p.exists()), "in the (fake) Trash");
+}
+
+/// G2F1 fix 2: with `git.discardUntrackedChangesToTrash` off the question says the files are
+/// lost for good (`getDiscardUntrackedChangesDialogDetails`, GE 646540: no detail, "Delete
+/// File") and `git clean` deletes them (`_clean`, GE 524859); nothing goes to the Trash.
+#[gpui::test]
+fn with_discard_to_trash_off_git_clean_deletes_untracked_files_for_good(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    untracked_only_repo(
+        &h,
+        cx,
+        Some(r#"{ "git.discardUntrackedChangesToTrash": false }"#),
+    );
+    run(&h, cx, "git.cleanAll");
+    assert_eq!(
+        cx.pending_prompt(),
+        Some((
+            "Are you sure you want to DELETE the following untracked file: 'new.txt'?\n\nThis is IRREVERSIBLE!\nThis file will be FOREVER LOST if you proceed."
+                .into(),
+            String::new()
+        ))
+    );
+    cx.simulate_prompt_answer("Delete File");
+    cx.run_until_parked();
+    assert!(!h.dir.join("new.txt").exists());
+    assert_eq!(
+        nv_workspace::trash_fuse::fake_trash_location(&h.dir.join("new.txt")),
+        None,
+        "not trashed"
+    );
+    // Two untracked files and a tracked change: the mixed question, then all of them go.
+    h.file("x.txt", "x\n");
+    h.file("y.txt", "y\n");
+    h.file("a.txt", "two\n");
+    run(&h, cx, "git.refresh");
+    run(&h, cx, "git.cleanAll");
+    assert_eq!(
+        cx.pending_prompt().map(|p| p.0),
+        Some(
+            "Are you sure you want to DELETE the 2 untracked files?\n\nThis is IRREVERSIBLE!\nThese files will be FOREVER LOST if you proceed. \n\nAre you sure you want to discard changes in 'a.txt'?\n\nThis is IRREVERSIBLE!\nYour current working set will be FOREVER LOST if you proceed."
+                .into()
+        )
+    );
+    cx.simulate_prompt_answer("Discard All 3 Files");
+    cx.run_until_parked();
+    assert!(!h.dir.join("x.txt").exists() && !h.dir.join("y.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "one\n"
+    );
+    for f in ["x.txt", "y.txt"] {
+        assert_eq!(
+            nv_workspace::trash_fuse::fake_trash_location(&h.dir.join(f)),
+            None,
+            "{f} not trashed"
+        );
+    }
+}
+
 #[gpui::test]
 fn discard_all_can_keep_the_untracked_files(cx: &mut TestAppContext) {
     let h = setup(cx);

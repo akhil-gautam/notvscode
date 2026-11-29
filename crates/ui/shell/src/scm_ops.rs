@@ -1,5 +1,6 @@
 //! What the Source Control view does to the repository, with VS Code's Git extension's
-//! prompts: stage, unstage, discard (untracked files go to the Trash), and commit with its
+//! prompts: stage, unstage, discard (untracked files go to the Trash, or with
+//! `git.discardUntrackedChangesToTrash` off are deleted by `git clean`), and commit with its
 //! smart commit and empty commit questions. Git runs on the background executor; its error
 //! shows in the status bar and the status is read again after every operation.
 use crate::{documents::update_workbench, quick_input::InputPurpose, workbench::Workbench};
@@ -23,9 +24,35 @@ fn is_untracked(r: &Resource) -> bool {
     matches!(r.status, Status::Untracked | Status::Ignored)
 }
 
-/// VS Code's untracked-files dialog with `git.discardUntrackedChangesToTrash` on: the
-/// message, its detail and the button.
-fn untracked_dialog(untracked: &[Resource]) -> (String, &'static str, String) {
+/// VS Code's untracked-files dialog (`getDiscardUntrackedChangesDialogDetails`, GE 646540):
+/// the message, its detail and the button. `to_trash` is `git.discardUntrackedChangesToTrash`:
+/// off, the files are deleted for good, the message says so and there is no detail.
+fn untracked_dialog(untracked: &[Resource], to_trash: bool) -> (String, &'static str, String) {
+    if !to_trash {
+        let (question, lost, button) = match untracked {
+            [one] => (
+                format!(
+                    "Are you sure you want to DELETE the following untracked file: '{}'?",
+                    base_name(one)
+                ),
+                "This file will be FOREVER LOST if you proceed.",
+                "Delete File".to_string(),
+            ),
+            _ => (
+                format!(
+                    "Are you sure you want to DELETE the {} untracked files?",
+                    untracked.len()
+                ),
+                "These files will be FOREVER LOST if you proceed.",
+                format!("Delete All {} Files", untracked.len()),
+            ),
+        };
+        return (
+            format!("{question}\n\nThis is IRREVERSIBLE!\n{lost}"),
+            "",
+            button,
+        );
+    }
     if let [one] = untracked {
         (
             format!(
@@ -409,6 +436,7 @@ impl Workbench {
         }
         let (untracked, tracked): (Vec<Resource>, Vec<Resource>) =
             resources.iter().cloned().partition(is_untracked);
+        let to_trash = self.git_settings().discard_untracked_changes_to_trash;
         let (message, detail, buttons): (String, Option<&str>, Vec<String>) =
             match (untracked.is_empty(), tracked.is_empty()) {
                 (true, _) => {
@@ -416,11 +444,15 @@ impl Workbench {
                     (message, None, vec![button])
                 }
                 (false, true) => {
-                    let (message, detail, button) = untracked_dialog(&untracked);
-                    (message, Some(detail), vec![button])
+                    let (message, detail, button) = untracked_dialog(&untracked, to_trash);
+                    (
+                        message,
+                        Some(detail).filter(|d| !d.is_empty()),
+                        vec![button],
+                    )
                 }
                 (false, false) => {
-                    let (message, detail, _) = untracked_dialog(&untracked);
+                    let (message, detail, _) = untracked_dialog(&untracked, to_trash);
                     let question = match tracked.as_slice() {
                         [one] => format!(
                             "Are you sure you want to discard changes in '{}'?",
@@ -480,6 +512,17 @@ impl Workbench {
         let Some(root) = self.scm.repository().map(|r| r.root().to_path_buf()) else {
             return;
         };
+        // `_clean` (GE 524859) reads the setting again: off, `git clean -f -q` deletes the
+        // untracked files for good, before the tracked ones are checked out.
+        if !self.git_settings().discard_untracked_changes_to_trash {
+            let resources: Vec<Resource> = untracked.into_iter().chain(tracked).collect();
+            let then = move |wb: &mut Workbench, window: &mut Window, cx: &mut Context<_>| {
+                if let Some(then) = then {
+                    then(wb, window, cx)
+                }
+            };
+            return self.run_git(move |r| r.clean(&resources), then, window, cx);
+        }
         self.run_git(
             move |r| r.clean(&tracked),
             move |wb, window, cx| {

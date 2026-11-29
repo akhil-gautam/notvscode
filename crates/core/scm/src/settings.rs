@@ -103,6 +103,9 @@ pub struct GitSettings {
     /// `git.requireGitUserConfig`: commits run with `-c user.useConfigOnly=true`, so git
     /// refuses rather than guess an identity.
     pub require_git_user_config: bool,
+    /// `git.discardUntrackedChangesToTrash` (default on): a discarded untracked file goes to
+    /// the Trash; off, `git clean` deletes it for good and the question says so.
+    pub discard_untracked_changes_to_trash: bool,
     pub blame: BlameSettings,
 }
 
@@ -152,6 +155,7 @@ impl GitSettings {
             use_editor_as_commit_input: flag("useEditorAsCommitInput", true),
             support_cancellation: flag("supportCancellation", false),
             require_git_user_config: flag("requireGitUserConfig", true),
+            discard_untracked_changes_to_trash: flag("discardUntrackedChangesToTrash", true),
             blame: BlameSettings::read(src),
         }
     }
@@ -222,6 +226,7 @@ mod tests {
                 use_editor_as_commit_input: true,
                 support_cancellation: false,
                 require_git_user_config: true,
+                discard_untracked_changes_to_trash: true,
                 blame: BlameSettings {
                     status_bar_enabled: true,
                     status_bar_template: "${authorName} (${authorDateAgo})".into(),
