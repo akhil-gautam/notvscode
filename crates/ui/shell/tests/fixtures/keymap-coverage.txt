@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 398 implemented, 606 deferred
-# when keys: 145 implemented, 291 deferred
+# commands: 399 implemented, 605 deferred
+# when keys: 146 implemented, 290 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -104,6 +104,7 @@ implemented editor.action.triggerSuggest
 implemented editor.action.trimTrailingWhitespace
 implemented editor.action.wordHighlight.next
 implemented editor.action.wordHighlight.prev
+implemented editor.cancelOperation
 implemented editor.createFoldingRangeFromSelection
 implemented editor.fold
 implemented editor.foldAll
@@ -547,7 +548,6 @@ deferred editor.action.webvieweditor.findNext
 deferred editor.action.webvieweditor.findPrevious
 deferred editor.action.webvieweditor.hideFind
 deferred editor.action.webvieweditor.showFind
-deferred editor.cancelOperation
 deferred editor.changeDropType
 deferred editor.changePasteType
 deferred editor.closeCallHierarchy
@@ -1012,6 +1012,7 @@ when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
 when-implemented canNavigateBack
 when-implemented canNavigateForward
+when-implemented cancellableOperation
 when-implemented chatHasToolConfirmation
 when-implemented chatInputHasSendableContent
 when-implemented chatInputHasText
@@ -1197,7 +1198,6 @@ when-deferred browserHasUrl
 when-deferred browserStorageScope
 when-deferred callHierarchyDirection
 when-deferred callHierarchyVisible
-when-deferred cancellableOperation
 when-deferred chatAgentKind
 when-deferred chatAttachmentResource
 when-deferred chatCursorAtTop

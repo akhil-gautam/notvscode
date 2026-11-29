@@ -5,7 +5,8 @@
 //! focus leaving the box, or an unchanged or blank name cancels. A server's refusal (its
 //! error message, or "The element can't be renamed.") shows as a message at the cursor.
 //! The box handles Enter and Escape itself: its input is outside the editor's focus, so
-//! the keymap's `editorFocus && renameInputVisible` bindings never apply.
+//! the keymap's `editorFocus && renameInputVisible` bindings never apply. While the server
+//! works, Escape in the editor cancels (`editor.cancelOperation` on `cancellableOperation`).
 use crate::{
     documents::{DocId, update_workbench},
     globals::ThemeExt,
@@ -127,11 +128,13 @@ pub(crate) struct RenameSession {
 
 /// A rename the server has not answered. VS Code arms an `EditorStateCancellationTokenSource`
 /// (Value | Position) over the prepare range before the box opens (`run`, 1.143.0 WB 3200560
-/// region; `nR`, WB 2317784): an edit of the text, or the cursor leaving the range, cancels
-/// it, and the box and the reply with it.
+/// region; `nR`, WB 2317784): an edit of the text, the cursor leaving the range, another
+/// document in the editor (`onDidChangeModel`), the editor closing, or Escape
+/// (`editor.cancelOperation`, WB 2316041) cancels it, and the box and the reply with it.
 pub(crate) struct RenameFlight {
     doc: DocId,
-    view: Entity<EditorView>,
+    /// The view the rename was asked in, by id: a split closed meanwhile is not kept alive.
+    view: gpui::EntityId,
     range: Range<usize>,
     version: u64,
     /// The reply holds a clone: it is applied only while this flight is the one here.
@@ -362,7 +365,7 @@ impl Workbench {
         if self
             .rename_flight
             .as_ref()
-            .is_some_and(|f| f.doc == id && left(&f.view, &f.range, f.version, cx))
+            .is_some_and(|f| f.doc == id && self.rename_flight_left(f, cx))
         {
             self.rename_flight = None;
         }
@@ -373,6 +376,53 @@ impl Workbench {
         {
             self.rename_cancel(false, window, cx);
         }
+    }
+
+    /// The groups changed what they show (a tab switch, a split closed): a rename whose view
+    /// no longer shows its document is cancelled (`onDidChangeModel`, or its editor disposed).
+    pub(crate) fn rename_views_changed(&mut self, cx: &App) {
+        if self
+            .rename_flight
+            .as_ref()
+            .is_some_and(|f| self.rename_flight_left(f, cx))
+        {
+            self.rename_flight = None;
+        }
+    }
+
+    /// `editor.cancelOperation` (Escape while `cancellableOperation`, WB 2316041): the
+    /// focused editor's pending rename is cancelled.
+    pub fn rename_cancel_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.rename_flight.as_ref().is_some_and(|f| {
+            self.doc(f.doc)
+                .and_then(|d| d.view_by_id(f.view))
+                .is_some_and(|v| crate::workbench::editor_focused(Some(window), v, cx))
+        });
+        if focused {
+            self.rename_flight = None;
+            cx.notify();
+        }
+    }
+
+    /// `cancellableOperation` in the context of view `view`: a rename asked there waits.
+    pub(crate) fn rename_cancellable_in(&self, view: gpui::EntityId) -> bool {
+        self.rename_flight.as_ref().is_some_and(|f| f.view == view)
+    }
+
+    /// Whether flight `f` no longer holds: its view closed or shows another document, its
+    /// text changed, or its cursor left the range.
+    fn rename_flight_left(&self, f: &RenameFlight, cx: &App) -> bool {
+        let Some(doc) = self.doc(f.doc) else {
+            return true;
+        };
+        let Some((group, view)) = doc.views().find(|(_, v)| v.entity_id() == f.view) else {
+            return true;
+        };
+        let shown = self
+            .groups
+            .index_of_group(group)
+            .is_some_and(|i| self.groups.groups()[i].active_doc() == Some(f.doc));
+        !shown || left(view, &f.range, f.version, cx)
     }
 
     /// `cancelRenameInput` (`focus`: back to the editor).
@@ -393,7 +443,7 @@ impl Workbench {
         let (id, position, unchanged) = (s.doc, s.position, new_name == s.name);
         let flight = RenameFlight {
             doc: s.doc,
-            view: s.view.clone(),
+            view: s.view.entity_id(),
             range: s.range.clone(),
             version: s.version,
             token: Rc::new(()),
@@ -424,15 +474,22 @@ impl Workbench {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 // Cancelled meanwhile (an edit, the cursor out of the range, another rename,
-                // the document closed): the reply is for a state that is gone.
+                // another document in the view, the view or the document closed, Escape):
+                // the reply is for a state that is gone.
                 let Some(flight) = wb.rename_flight.take_if(|f| Rc::ptr_eq(&f.token, &token))
                 else {
                     return;
                 };
-                if left(&flight.view, &flight.range, flight.version, cx) {
+                if wb.rename_flight_left(&flight, cx) {
                     return;
                 }
-                let view = flight.view;
+                let Some(view) = wb
+                    .doc(flight.doc)
+                    .and_then(|d| d.view_by_id(flight.view))
+                    .cloned()
+                else {
+                    return;
+                };
                 let problem = match reply {
                     Ok(Some(edit)) => {
                         // The selection collapses to its end first.
@@ -492,7 +549,7 @@ fn left(view: &Entity<EditorView>, range: &Range<usize>, version: u64, cx: &App)
 
 pub(crate) fn register_rename_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {
     type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
-    let commands: [(&'static str, &'static str, Run); 3] = [
+    let commands: [(&'static str, &'static str, Run); 4] = [
         ("editor.action.rename", "Rename Symbol", |wb, window, cx| {
             wb.rename_symbol(window, cx)
         }),
@@ -505,6 +562,12 @@ pub(crate) fn register_rename_commands(reg: &mut nv_command::Registry<crate::glo
             "cancelRenameInput",
             "Cancel Rename Input",
             |wb, window, cx| wb.rename_cancel(true, window, cx),
+        ),
+        // The rename is p7's only `EditorStateCancellationTokenSource` user so far.
+        (
+            "editor.cancelOperation",
+            "Cancel Operation",
+            |wb, window, cx| wb.rename_cancel_operation(window, cx),
         ),
     ];
     for (id, title, run) in commands {

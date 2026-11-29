@@ -1308,6 +1308,7 @@ impl Workbench {
     /// reveal its tab, and refresh the title and status bar.
     pub fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_views(window, cx);
+        self.rename_views_changed(cx);
         if let Some(path) = self.active_document().and_then(|d| d.path.clone()) {
             let folder = self.folder.clone().unwrap_or_default();
             let already = crate::folder::storage(cx)

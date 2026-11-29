@@ -150,7 +150,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 220] = [
+pub const CONTEXT_KEYS: [&str; 221] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -327,6 +327,8 @@ pub const CONTEXT_KEYS: [&str; 220] = [
     "editorHasInlayHintsProvider",
     "editorHasReferenceProvider",
     "editorHasRenameProvider",
+    // A rename waits for its server in the focused editor (`editor.cancelOperation`).
+    "cancellableOperation",
     "editorHasSignatureHelpProvider",
     "editorHasTypeDefinitionProvider",
     "markersNavigationVisible",

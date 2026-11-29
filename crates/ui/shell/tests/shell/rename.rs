@@ -150,6 +150,19 @@ fn rename_with_slow_server_and(
     options: &[&str],
     interfere: impl FnOnce(&Harness, &mut TestAppContext),
 ) -> String {
+    let h = slow_rename(cx, options, |_, _| {}, interfere);
+    h.text(cx)
+}
+
+/// The slow rename of `apple` to `pear` in a.rs: `prepare` runs once a.rs is open and its
+/// server ready, before the cursor is placed and the box opens; `interfere` while the server
+/// holds the reply. Returns once the reply was handled.
+fn slow_rename(
+    cx: &mut TestAppContext,
+    options: &[&str],
+    prepare: impl FnOnce(&Harness, &mut TestAppContext),
+    interfere: impl FnOnce(&Harness, &mut TestAppContext),
+) -> Harness {
     // The server holds the reply for 1 s of real time: the test interferes as soon as the
     // server has the request, long before the reply, however loaded the machine is.
     let mut args = vec!["--delay", "textDocument/rename", "1000"];
@@ -158,6 +171,7 @@ fn rename_with_slow_server_and(
     let p = h.file("a.rs", "fn apple() {}\napple();\n");
     h.open(cx, &p);
     ready(&h, cx);
+    prepare(&h, cx);
     cursor_at(&h, cx, 16..16);
     open_box(&h, cx);
     cx.simulate_input(h.any, "pear");
@@ -176,7 +190,78 @@ fn rename_with_slow_server_and(
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    h.text(cx)
+    h
+}
+
+fn run(h: &Harness, cx: &mut TestAppContext, command: &'static str) {
+    h.window
+        .update(cx, |wb, window, cx| wb.run_command(command, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// a.rs's text, read from its document wherever it shows.
+fn text_of_a(h: &Harness, cx: &mut TestAppContext) -> String {
+    let a = h.dir.join("a.rs");
+    h.window
+        .update(cx, |wb, _, cx| {
+            let doc = wb
+                .documents
+                .iter()
+                .find(|d| d.path.as_deref() == Some(a.as_path()))
+                .unwrap();
+            doc.primary_view().read(cx).editor().text()
+        })
+        .unwrap()
+}
+
+/// Escape while the server works cancels the rename: `editor.cancelOperation` (Escape,
+/// precondition `cancellableOperation`, 1.143.0 WB 2316041), which the flight's token sets in
+/// its editor's context.
+#[gpui::test]
+fn escape_during_the_request_cancels_it(cx: &mut TestAppContext) {
+    let h = slow_rename(
+        cx,
+        &[],
+        |_, _| {},
+        |h, cx| {
+            assert!(h.context_true(cx, "cancellableOperation"), "while it waits");
+            keys(h, cx, "escape");
+            assert!(!h.context_true(cx, "cancellableOperation"), "cancelled");
+        },
+    );
+    assert_eq!(h.text(cx), "fn apple() {}\napple();\n");
+    assert!(!h.context_true(cx, "cancellableOperation"));
+}
+
+/// Another document shown in the group while the server works cancels the rename: the
+/// token listens to `onDidChangeModel` (nR, WB 2317784), and coming back does not re-arm it.
+#[gpui::test]
+fn switching_the_groups_document_during_the_request_cancels_it(cx: &mut TestAppContext) {
+    let h = slow_rename(
+        cx,
+        &[],
+        |_, _| {},
+        |h, cx| {
+            let b = h.file("b.rs", "fn other() {}\n");
+            h.open(cx, &b);
+            h.open(cx, &h.dir.join("a.rs"));
+        },
+    );
+    assert_eq!(text_of_a(&h, cx), "fn apple() {}\napple();\n");
+}
+
+/// The split the rename was asked in closes while the server works: its editor is gone, and
+/// the rename with it (the controller's token is disposed with its editor).
+#[gpui::test]
+fn closing_the_split_during_the_request_cancels_it(cx: &mut TestAppContext) {
+    let h = slow_rename(
+        cx,
+        &[],
+        |h, cx| run(h, cx, "workbench.action.splitEditor"),
+        |h, cx| run(h, cx, "workbench.action.closeActiveEditor"),
+    );
+    assert_eq!(text_of_a(&h, cx), "fn apple() {}\napple();\n");
 }
 
 #[gpui::test]

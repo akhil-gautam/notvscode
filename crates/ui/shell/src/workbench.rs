@@ -927,6 +927,10 @@ impl Workbench {
             self.write_code_action_context(focused, &mut view);
             self.write_word_highlight_context(focused, &mut view);
             view.set_bool(
+                "cancellableOperation",
+                self.rename_cancellable_in(focused.entity_id()),
+            );
+            view.set_bool(
                 "markersNavigationVisible",
                 self.markers_navigation_visible_in(focused),
             );

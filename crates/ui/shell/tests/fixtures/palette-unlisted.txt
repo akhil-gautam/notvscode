@@ -61,6 +61,7 @@ editor.action.selectAllMatches
 editor.action.selectEditor
 editor.action.selectNextStickyScrollLine
 editor.action.selectPreviousStickyScrollLine
+editor.cancelOperation
 editor.foldLevel1
 editor.foldLevel2
 editor.foldLevel3
