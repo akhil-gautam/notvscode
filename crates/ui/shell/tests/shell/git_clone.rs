@@ -617,7 +617,10 @@ fn cancelling_a_waiting_clone_takes_it_out_of_the_queue(cx: &mut TestAppContext)
     cancel_and_finish(&h, cx);
     server.closed.recv_timeout(Duration::from_secs(10)).unwrap();
     cx.run_until_parked();
-    assert!(!parent.join("origin").exists(), "the cancelled clone never ran");
+    assert!(
+        !parent.join("origin").exists(),
+        "the cancelled clone never ran"
+    );
 }
 
 #[gpui::test]

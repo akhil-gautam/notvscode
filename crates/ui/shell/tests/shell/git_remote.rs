@@ -1396,7 +1396,9 @@ fn a_pull_asked_during_a_fetch_runs_when_the_fetch_really_ends(cx: &mut TestAppC
         &["config", "remote.origin.uploadpack", "git upload-pack"],
     );
     cancel_and_finish(&h, cx);
-    until(&h, cx, "the waiting pull", |h, cx| log_has(h, cx, "> git pull"));
+    until(&h, cx, "the waiting pull", |h, cx| {
+        log_has(h, cx, "> git pull")
+    });
     until(&h, cx, "the pull's end", |h, cx| {
         !h.window.update(cx, |wb, _, _| wb.remote_running()).unwrap()
     });
