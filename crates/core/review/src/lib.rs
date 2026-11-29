@@ -7,6 +7,8 @@ use nv_text::TextEdit;
 use similar::{Algorithm, DiffOp, TextDiff};
 use std::{ops::Range, path::PathBuf, time::Duration};
 
+pub mod inline;
+
 /// How long a diff may search for a minimal result before settling for a coarser one.
 pub const DIFF_TIMEOUT: Duration = Duration::from_millis(500);
 
