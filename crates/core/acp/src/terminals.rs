@@ -171,7 +171,7 @@ impl Terminals {
         if let Some(why) = nv_agents::terminal_fuse::refused_terminal(
             &req.command,
             &req.args,
-            req.env.iter().map(|v| v.value.as_str()),
+            req.env.iter().map(|v| (v.name.as_str(), v.value.as_str())),
         ) {
             let message = format!(
                 "the test fuse refused the terminal command `{}`: {why} ({}=1)",

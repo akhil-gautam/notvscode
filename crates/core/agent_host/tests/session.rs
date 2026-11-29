@@ -1007,21 +1007,26 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
+/// The pid the session's first terminal printed on its first whole line, once it has (the
+/// terminal fuse runs no redirection to a file, so a command prints the pid instead).
+fn printed_pid(session: &AgentSession) -> Option<u32> {
+    let shown = session
+        .terminals()
+        .snapshot(&nv_acp::schema::v1::TerminalId::new("term-1"))?;
+    shown.output.split_once('\n')?.0.trim().parse().ok()
+}
+
 #[test]
 fn dropping_a_session_stops_its_terminals() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let file = dir.path().join("pid");
     let script = steps(json!([
-        {"do": "terminal", "id": "t", "command": format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display())}
+        {"do": "terminal", "id": "t", "command": "sleep 30 & echo $!; sleep 30; :"}
     ]));
     let mut h = Harness::start(script, dir, None, None);
     h.session.prompt("run").expect("prompt");
     let deadline = Instant::now() + Duration::from_secs(20);
     let background: u32 = loop {
-        if let Some(pid) = fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-        {
+        if let Some(pid) = printed_pid(&h.session) {
             break pid;
         }
         assert!(Instant::now() < deadline, "the command did not start");
@@ -1050,18 +1055,29 @@ fn a_nested_repository_does_not_cost_the_turns_other_changes_their_review() {
     let cwd = dir.path().canonicalize().expect("canonical");
     git_repo(&cwd);
     let target = cwd.join("main.rs");
-    let nested = "mkdir nested && cd nested && git init -q && echo x > a && git add a \
-                  && git -c user.name=T -c user.email=t@example.com commit -qm n";
+    // The repository appears while the agent waits on a permission prompt, mid-turn (the
+    // terminal fuse runs no `git` from a terminal request).
     let mut h = Harness::start(
         steps(json!([
             {"do": "disk", "path": target, "content": "fn main() { agent() }\n"},
-            {"do": "terminal", "id": "t", "command": nested}
+            {"do": "tool", "id": "t", "title": "git init nested", "kind": "execute"},
+            {"do": "permission", "tool": "t", "title": "git init nested"},
+            {"do": "tool_update", "id": "t", "status": "completed"}
         ])),
         dir,
         None,
         None,
     );
-    h.turn("go");
+    h.session.prompt("go").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    let nested = cwd.join("nested");
+    fs::create_dir(&nested).expect("mkdir");
+    git_repo(&nested);
+    assert!(
+        h.session
+            .answer_permission("t", PermissionChoice::AllowOnce)
+    );
+    h.until("the turn ends", |s| !s.is_busy());
     h.until("the turn's changes are collected", |s| {
         s.review().file(&target).is_some()
     });

@@ -1,9 +1,10 @@
-//! P7-FU-1: while the test fuse is armed, a terminal request that may start an agent CLI is
-//! refused and nothing is spawned. Every program named like an agent here is a marker script
-//! under the temp dir that records that it ran; no command names a real agent's path, and
-//! `PATH` holds only the markers and the system directories, so even an unfused run starts
-//! only the markers. The static guard in `nv_agents` allows this file's agent-naming
-//! literals one by one (`ALLOWED_IN_FUSE_TEST` in `agents/tests/guard.rs`).
+//! P7-FU-1: while the test fuse is armed, a terminal request that runs anything off the fuse's
+//! allowlist (an agent CLI, or any other program) is refused and nothing is spawned. Every
+//! program here that is not on the allowlist is a marker script under the temp dir that
+//! records that it ran; no command names a real agent's path, and `PATH` holds only the
+//! markers and the system directories, so even an unfused run starts only the markers. The
+//! static guard in `nv_agents` allows this file's refused literals one by one
+//! (`ALLOWED_IN_FUSE_TEST` in `agents/tests/guard.rs`).
 #![cfg(unix)]
 use nv_acp::{
     AcpClient, ClientEvent, Terminals, classify, decode,
@@ -22,8 +23,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A temp dir with marker scripts `bin/claude`, `bin/codex` and `usr/local/bin/codex`; each
-/// writes `ran-<name>` next to `bin` when it runs.
+/// A temp dir with marker scripts `bin/claude`, `bin/codex`, `bin/helper` (no agent, not on
+/// the allowlist) and `usr/local/bin/codex`; each writes `ran-<dir>-<name>` next to `bin`
+/// when it runs.
 struct Markers {
     dir: tempfile::TempDir,
 }
@@ -35,6 +37,7 @@ impl Markers {
         for (sub, name) in [
             ("bin", "claude"),
             ("bin", "codex"),
+            ("bin", "helper"),
             ("usr/local/bin", "codex"),
         ] {
             let d = root.join(sub);
@@ -48,37 +51,25 @@ impl Markers {
             .unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        // The control: not named like an agent, it stamps `settled` (see `settle`).
-        let control = root.join("control/settle");
-        std::fs::create_dir_all(control.parent().unwrap()).unwrap();
-        std::fs::write(
-            &control,
-            format!(
-                "#!/bin/sh\necho ok > '{}'\n",
-                root.join("settled").display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o755)).unwrap();
         Markers { dir }
     }
-    /// Start the control marker through `t` in the same nested shell shape as the slowest
-    /// refused request (`sh -c 'x; <control>'`, three execs: `/bin/sh` -> `sh` -> marker),
-    /// wait (20 s at most, then panic) until it has stamped, and then keep polling `ran` for
+    /// Run an allowlisted control through `t` in the same nested shell shape as the slowest
+    /// refused request (`sh -c 'x; claude'` is `/bin/sh` -> `sh` -> a `/bin/sh` marker script;
+    /// the control `sh -c 'echo x; sh -c :'` is `/bin/sh` -> `sh` -> `sh`), wait (20 s at
+    /// most, then panic) until it has exited, stamp `settled`, and then keep polling `ran` for
     /// a grace window (`max(10 * control_elapsed, 200 ms)`, capped at 5 s) so any leaked
     /// spawn that finished after the control is still observed.
     fn settle(&self, t: &Terminals) {
-        let control = self.root().join("control/settle");
-        let req = CreateTerminalRequest::new("s", format!("sh -c 'x; {}'", control.display()));
+        let req = CreateTerminalRequest::new("s", "sh -c 'echo x; sh -c :'");
         let started = Instant::now();
         let id = t.create(&req, &self.root()).expect("the control runs");
         let deadline = started + Duration::from_secs(20);
-        while !self.root().join("settled").exists() {
-            assert!(Instant::now() < deadline, "the control marker never ran");
+        while t.output(&id).unwrap().exit_status.is_none() {
+            assert!(Instant::now() < deadline, "the control never exited");
             std::thread::sleep(Duration::from_millis(5));
         }
-        t.wait(&id).unwrap();
         let elapsed = started.elapsed();
+        std::fs::write(self.root().join("settled"), "ok\n").unwrap();
         let grace = (elapsed * 10)
             .max(Duration::from_millis(200))
             .min(Duration::from_secs(5));
@@ -164,6 +155,32 @@ fn armed_an_agent_terminal_command_is_refused_and_nothing_runs() {
     assert_eq!(m.ran(), Vec::<String>::new());
 }
 
+/// Fix 3: the fuse is an allowlist, so a program that is no agent but is not on it either
+/// (the `helper` marker, on the markers' `PATH`) is refused too, and nothing runs.
+#[test]
+fn armed_a_command_off_the_allowlist_is_refused_and_nothing_runs() {
+    let m = Markers::new();
+    let t = m.terminals();
+    for req in [
+        CreateTerminalRequest::new("s", "helper"),
+        CreateTerminalRequest::new("s", "env helper"),
+        CreateTerminalRequest::new("s", "echo hi; helper"),
+    ] {
+        let shown = req.command.clone();
+        let err = t
+            .create(&req, &m.root())
+            .expect_err(&format!("{shown:?} was refused"));
+        assert!(
+            err.message.contains("the test fuse refused")
+                && err.message.contains("which is not on the fuse's allowlist")
+                && err.message.contains("NV_TEST_NO_REAL_AGENTS=1"),
+            "{err:?}"
+        );
+    }
+    m.settle(&t);
+    assert_eq!(m.ran(), Vec::<String>::new());
+}
+
 /// The refusal is logged at `warn` (review M2), with the command and the agent.
 #[test]
 fn armed_a_refusal_is_logged() {
@@ -187,17 +204,18 @@ fn armed_a_refusal_is_logged() {
         .with_ansi(false)
         .with_max_level(tracing::Level::TRACE)
         .finish();
-    let refused = tracing::subscriber::with_default(subscriber, || {
-        t.create(
-            &CreateTerminalRequest::new("s", "claude --version"),
-            &m.root(),
-        )
-    });
+    // Global, not scoped: with one dispatcher, tracing caches a callsite's interest from the
+    // thread that reaches it first, and another test's thread has no scoped subscriber.
+    tracing::subscriber::set_global_default(subscriber).expect("the only subscriber");
+    let refused = t.create(
+        &CreateTerminalRequest::new("s", "claude --version"),
+        &m.root(),
+    );
     assert!(refused.is_err());
     let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     let line = text
         .lines()
-        .find(|l| l.contains("the test fuse refused"))
+        .find(|l| l.contains("the test fuse refused the terminal command `claude --version`"))
         .unwrap_or_else(|| panic!("no refusal logged: {text:?}"));
     assert!(
         line.contains("WARN")

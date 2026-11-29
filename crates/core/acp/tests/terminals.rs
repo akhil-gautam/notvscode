@@ -176,13 +176,17 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
-/// The pid a command wrote to `file`, once it is there.
-fn pid_in(file: &Path) -> u32 {
+/// The pid terminal `id` printed on its first whole line, once it has (the terminal fuse runs
+/// no redirection to a file, so a command prints the pid instead).
+fn printed_pid(t: &Terminals, id: &TerminalId) -> u32 {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(pid) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
+        if let Some(pid) = t
+            .output(id)
+            .unwrap()
+            .output
+            .split_once('\n')
+            .and_then(|(first, _)| first.trim().parse().ok())
         {
             return pid;
         }
@@ -204,18 +208,13 @@ fn gone(pid: u32) -> bool {
 
 #[test]
 fn kill_and_release_stop_what_the_command_started() {
-    let dir = tempfile::tempdir().unwrap();
     let t = Terminals::new();
     for release in [false, true] {
-        let file = dir.path().join(format!("pid-{release}"));
         let id = create(
             &t,
-            CreateTerminalRequest::new(
-                "s",
-                format!("sleep 30 & echo $! > '{}'; sleep 30; :", file.display()),
-            ),
+            CreateTerminalRequest::new("s", "sleep 30 & echo $!; sleep 30; :"),
         );
-        let background = pid_in(&file);
+        let background = printed_pid(&t, &id);
         let started = std::time::Instant::now();
         if release {
             t.release(&id).unwrap();

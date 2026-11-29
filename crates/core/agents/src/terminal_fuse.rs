@@ -1,31 +1,42 @@
 //! The test fuse for ACP terminal commands (P7-FU-1). An agent can ask the client to run a
 //! command (`terminal/create`); a fake agent in a test that asked for `claude …` would start
 //! the user's real CLI. While the fuse is armed (`nv_shell_env::agent_fuse::armed`, the same
-//! condition as [`crate::refuses_real_agent`]) a request that may start a builtin agent's
-//! binary or one of its ACP adapters is refused before anything is spawned.
+//! condition as [`crate::refuses_real_agent`]) a request runs only if everything it would
+//! execute is on an allowlist of the harmless programs the tests run ([`ALLOWED_PROGRAMS`]);
+//! anything else is refused before it is spawned. It fails closed: what it cannot read, it
+//! refuses.
 //!
-//! The check reads the command the way a shell would, well enough for literal names: every
-//! word in command position (after `;`, `&`, `&&`, `|`, `||`, a newline, `(`, inside `$(…)`
-//! or backticks, after `VAR=…` assignments, reserved words and `function name`), the command
-//! under a wrapper (`exec`, `env`, `command`, `nohup`, `time`, `xargs`, `tmux`, …, each of
-//! whose arguments is also read as a command line, so `env -S '…'` counts), the script of
-//! `sh -c`, `bash -c`, `eval` and `trap`, and every word of a line that pipes into a shell
-//! that reads its stdin. A path counts by its file name, compared ignoring ASCII case (macOS
-//! volumes usually are). A package runner (`npx`, `bunx`, `pnpm dlx`, …) or an interpreter
-//! (`python3 -c`, `node -e`, `perl -e`, `osascript`, `awk`, …) is refused when any argument
-//! holds an agent's name as a word. It errs towards refusing: a wrapper's every argument
-//! counts. A name built at run time (`$(echo cla)ude`, `${X:-claude}`) is beyond it; the
-//! static guard in `tests/guard.rs` keeps such scripts out of the tests.
+//! - A program word counts by its exact file name, bare or as `/bin/<name>` or
+//!   `/usr/bin/<name>`; a path into any other directory is refused, except one under
+//!   `/nonexistent/`, the tests' program that cannot start (while `/nonexistent` is absent).
+//! - A request with `args` runs `command` directly: `command` must be allowed and its
+//!   arguments are data. Exactly `sh -c <script>` or `bash -c <script>` runs the script, which
+//!   is read as a shell line.
+//! - A request without `args` is a shell line (`/bin/sh -c`). It must parse, and the first
+//!   word of each of its commands must be allowed (or be a shell's exact `-c <script>`, read
+//!   the same way). Command and process substitution, `${…}`, subshells and function
+//!   definitions, assignments before a command, here-documents, and redirections other than
+//!   to `/dev/null` or between descriptors are refused, as is input that does not parse.
+//!   `eval`, `source`, `.`, `alias`, reserved words and wrappers (`env`, `exec`, `sudo`, …)
+//!   are not on the allowlist.
+//! - The request's environment may set only [`ALLOWED_ENV`], with a `PATH` of `/bin` and
+//!   `/usr/bin` only: a bare name is not looked up elsewhere, and no variable makes the shell
+//!   run code of its own (`BASH_ENV`, an exported function).
 use std::{fmt, path::Path};
 
 /// Why a terminal command is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The command may start this builtin agent's binary (its file name).
+    /// A command word is a builtin agent's binary or adapter (by file name, ignoring ASCII
+    /// case): what the fuse is for.
     Agent(String),
-    /// The command invokes `open`, which launches through LaunchServices outside the test HOME.
-    LaunchServices,
-    /// The command nests deeper than the check follows, so it is refused unread.
+    /// A command word (as the shell reads it, expansions left as written) is not allowed.
+    NotAllowed(String),
+    /// The line uses a shell construct the fuse does not run, or does not parse.
+    Construct(&'static str),
+    /// The request's environment sets a variable the fuse does not allow.
+    Env(String),
+    /// Shells nest deeper than the check follows, so it is refused unread.
     TooDeep,
 }
 
@@ -33,19 +44,52 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::Agent(name) => write!(f, "it may start the agent CLI `{name}`"),
-            Refusal::LaunchServices => {
-                write!(
-                    f,
-                    "it invokes `open` (LaunchServices escapes the test HOME)"
-                )
-            }
+            Refusal::NotAllowed(word) => write!(
+                f,
+                "it runs `{word}`, which is not on the fuse's allowlist of test programs"
+            ),
+            Refusal::Construct(what) => write!(f, "it uses {what}, which the fuse does not run"),
+            Refusal::Env(name) => write!(f, "it sets `{name}`, which the fuse does not allow"),
             Refusal::TooDeep => write!(f, "it nests commands too deeply to check"),
         }
     }
 }
 
+/// The programs a request may run while the fuse is armed: the ones the tree's tests run
+/// (`nv-test-tool` is the fixture `acp/tests/terminals.rs` puts on `PATH`; `:` and `exit`
+/// are the shell's).
+pub const ALLOWED_PROGRAMS: &[&str] = &[
+    "echo",
+    "printf",
+    "pwd",
+    "sleep",
+    ":",
+    "exit",
+    "nv-test-tool",
+];
+
+/// The variables a request's environment may set while the fuse is armed (`PATH` only to
+/// `/bin` and `/usr/bin`).
+pub const ALLOWED_ENV: &[&str] = &["GREETING", "PATH"];
+
+/// Shells whose exact `-c <script>` runs the script.
+const SHELLS: &[&str] = &["sh", "bash"];
+
+/// The directories a program word may name a path in.
+const SYSTEM_DIRS: &[&str] = &["/bin/", "/usr/bin/"];
+
+/// The root of the tests' program that cannot start.
+const NONEXISTENT: &str = "/nonexistent";
+
+/// How deep nested `sh -c` scripts are followed.
+const MAX_DEPTH: usize = 8;
+
+const SUBSTITUTION: Refusal = Refusal::Construct("command substitution");
+const UNPARSEABLE: Refusal = Refusal::Construct("unparseable input");
+
 /// The file names of the builtin agents' binaries and their ACP adapters (`claude`,
-/// `claude-code-acp`, `codex`, …), from the registry's builtin specs.
+/// `claude-code-acp`, `codex`, …), from the registry's builtin specs: a refusal names one
+/// when the request has it as a command word.
 pub fn agent_programs() -> Vec<String> {
     crate::builtin_agents()
         .iter()
@@ -60,534 +104,343 @@ pub fn agent_programs() -> Vec<String> {
         .collect()
 }
 
-/// Whether the fuse refuses the terminal request `command` + `args` (+ the values of its
-/// `env`): `None` when the fuse is not armed.
+/// Whether the fuse refuses the terminal request `command` + `args` that sets the variables
+/// `env` (name, value): `None` when the fuse is not armed.
 pub fn refused_terminal<'a>(
     command: &str,
     args: &[String],
-    env_values: impl IntoIterator<Item = &'a str>,
+    env: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<Refusal> {
     if !nv_shell_env::agent_fuse::armed() {
         return None;
     }
-    let names = agent_programs();
-    agent_in_request(command, args, &names).or_else(|| {
-        // A value the command expands (`sh -c "$RUN"`) is checked as a command line.
-        env_values
-            .into_iter()
-            .find_map(|v| agent_in_command_line(v, &names))
-    })
+    refused_request(command, args, env)
 }
 
-/// What `terminal/create` would run: with no `args`, `command` is a command line for
-/// `/bin/sh -c`; otherwise `command` is the program and `args` its arguments.
-pub fn agent_in_request(command: &str, args: &[String], names: &[String]) -> Option<Refusal> {
+/// Whether the armed fuse refuses the request (what [`refused_terminal`] decides, whatever
+/// the fuse's state): with no `args`, `command` is a command line for `/bin/sh -c`; otherwise
+/// `command` is the program and `args` its arguments.
+pub fn refused_request<'a>(
+    command: &str,
+    args: &[String],
+    env: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<Refusal> {
+    if let Some((name, _)) = env.into_iter().find(|(n, v)| !env_allowed(n, v)) {
+        return Some(Refusal::Env(name.to_string()));
+    }
     if args.is_empty() {
-        return agent_in_command_line(command, names);
+        return refused_line(command, 0);
     }
-    let argv: Vec<String> = std::iter::once(command.to_string())
-        .chain(args.iter().cloned())
-        .collect();
-    agent_in_argv(&argv, names)
-}
-
-/// The agent among `names` that the shell command line `line` may start.
-pub fn agent_in_command_line(line: &str, names: &[String]) -> Option<Refusal> {
-    scan_line(line, names, 0)
-}
-
-/// The agent among `names` that the program and arguments `argv` may start.
-pub fn agent_in_argv(argv: &[String], names: &[String]) -> Option<Refusal> {
-    match scan_simple(argv, names, 0) {
-        Scan::Hit(r) => Some(r),
-        // A shell reading its stdin from a direct start reads nothing (stdin is null).
-        Scan::Stdin | Scan::Clear => None,
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match shell_script(command, &args) {
+        Some(script) => refused_line(script, 1),
+        None => refused_program(command),
     }
 }
 
-/// How far nested command lines are followed.
-const MAX_DEPTH: usize = 32;
-
-/// Programs that run a command line given with `-c`, or read one from stdin.
-const SHELLS: &[&str] = &[
-    "sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh",
-];
-
-/// Programs that run the command in their arguments.
-const WRAPPERS: &[&str] = &[
-    "exec",
-    "command",
-    "builtin",
-    "nohup",
-    "env",
-    "time",
-    "nice",
-    "sudo",
-    "doas",
-    "xargs",
-    "timeout",
-    "gtimeout",
-    "stdbuf",
-    "caffeinate",
-    "arch",
-    "setsid",
-    "unbuffer",
-    "watch",
-    "script",
-    "find",
-    "parallel",
-    "sandbox-exec",
-    "taskpolicy",
-    "screen",
-    "tmux",
-    "ssh",
-    "launchctl",
-    "xcrun",
-    "chroot",
-    "mise",
-    "direnv",
-    "busybox",
-    "corepack",
-    "at",
-];
-
-/// Programs that run code given inline (`-c`, `-e`) or as a script: refused when an argument
-/// holds an agent's name as a word. Any `python…` counts too.
-const INTERPRETERS: &[&str] = &[
-    "node",
-    "nodejs",
-    "deno",
-    "bun",
-    "perl",
-    "ruby",
-    "php",
-    "lua",
-    "osascript",
-    "awk",
-    "gawk",
-    "mawk",
-    "nawk",
-    "tclsh",
-    "pwsh",
-    "rscript",
-    "expect",
-    "gdb",
-    "lldb",
-];
-
-/// Package runners that download and run a package: refused when an argument holds an
-/// agent's name as a word (`npx @anthropic-ai/claude-code`).
-const RUNNERS: &[&str] = &["npx", "bunx", "pnpx", "uvx"];
-
-/// Package managers whose `dlx`, `exec` or `x` runs a package.
-const MANAGERS: &[&str] = &["npm", "pnpm", "yarn"];
-
-/// Words that keep the next word in command position.
-const RESERVED: &[&str] = &[
-    "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "coproc",
-];
-
-enum Tok {
-    Word(String),
-    /// Ends a simple command: `;`, `&`, `|`, newline, `(`, `)`.
-    Sep,
-    /// `<`, `>` and their forms: the next word is a file, not a command.
-    Redir,
+fn env_allowed(name: &str, value: &str) -> bool {
+    ALLOWED_ENV.contains(&name)
+        && (name != "PATH" || value.split(':').all(|d| d == "/bin" || d == "/usr/bin"))
 }
 
-/// What one simple command may start.
-enum Scan {
-    Clear,
-    Hit(Refusal),
-    /// A shell (or `xargs`) that takes its commands from stdin: anything on the line may be
-    /// one.
-    Stdin,
+/// The script of `program args` when it is exactly a shell's `-c <script>`.
+fn shell_script<'s>(program: &str, args: &[&'s str]) -> Option<&'s str> {
+    let shell = SHELLS.contains(&file_name(program)) && in_system_dir(program);
+    match args {
+        [flag, script] if shell && *flag == "-c" => Some(*script),
+        _ => None,
+    }
 }
 
-/// `line`'s simple commands, its substitutions and, piped into a shell, its words. Each
-/// path down reaches [`scan_simple`], which holds the depth limit.
-fn scan_line(line: &str, names: &[String], depth: usize) -> Option<Refusal> {
-    let mut subs = Vec::new();
-    let toks = lex(line, &mut subs);
-    let mut words: Vec<String> = Vec::new();
-    let mut every_word: Vec<&str> = Vec::new();
-    let mut stdin = false;
-    let mut skip_next = false;
-    for tok in toks.iter().chain([&Tok::Sep]) {
-        match tok {
-            Tok::Word(w) => {
-                every_word.push(w);
-                if !std::mem::take(&mut skip_next) {
-                    words.push(w.clone());
-                }
-            }
-            Tok::Redir => skip_next = true,
-            Tok::Sep => {
-                skip_next = false;
-                match scan_simple(&words, names, depth + 1) {
-                    Scan::Hit(r) => return Some(r),
-                    Scan::Stdin => stdin = true,
-                    Scan::Clear => {}
-                }
-                words.clear();
-            }
-        }
+/// `None` when `word` names an allowed program.
+fn refused_program(word: &str) -> Option<Refusal> {
+    let allowed =
+        (ALLOWED_PROGRAMS.contains(&file_name(word)) && in_system_dir(word)) || nonexistent(word);
+    if allowed {
+        return None;
     }
-    if let Some(r) = subs.iter().find_map(|s| scan_line(s, names, depth + 1)) {
-        return Some(r);
-    }
-    if stdin {
-        // `echo 'x; claude' | sh`: each word may be (part of) what the shell reads.
-        for w in every_word {
-            if let Some(name) = agent_named(w, names) {
-                return Some(Refusal::Agent(name));
-            }
-            if w.len() < line.len()
-                && let Some(r) = scan_line(w, names, depth + 1)
-            {
-                return Some(r);
-            }
-        }
-    }
-    None
-}
-
-fn scan_simple(words: &[String], names: &[String], depth: usize) -> Scan {
-    if depth > MAX_DEPTH {
-        return Scan::Hit(Refusal::TooDeep);
-    }
-    let mut start = 0;
-    while let Some(w) = words.get(start) {
-        if w == "function" {
-            // `function name { …; }`: the name is not a command; the body follows.
-            start += 2;
-        } else if is_assignment(w) || RESERVED.contains(&w.as_str()) {
-            start += 1;
-        } else {
-            break;
-        }
-    }
-    let Some((program, args)) = words.get(start..).and_then(|w| w.split_first()) else {
-        return Scan::Clear;
-    };
-    if let Some(name) = agent_named(program, names).or_else(|| {
-        program
-            .contains('/')
-            .then(|| agent_word(program, names))
-            .flatten()
-    }) {
-        return Scan::Hit(Refusal::Agent(name));
-    }
-    let base = file_name(program).to_ascii_lowercase();
-    if base == "open" {
-        return Scan::Hit(Refusal::LaunchServices);
-    }
-    let hit = |r: Option<Refusal>| r.map_or(Scan::Clear, Scan::Hit);
-    if base == "eval" {
-        return hit(scan_line(&args.join(" "), names, depth + 1));
-    }
-    if base == "trap" {
-        // `trap '<command line>' SIGNAL…`
-        return hit(args.iter().find_map(|a| scan_line(a, names, depth + 1)));
-    }
-    if base == "git" {
-        // `git -c alias.x='!claude' x`, `git -c core.pager=claude`: config values can run commands.
-        return hit(git_config_commands(args).find_map(|v| {
-            let cmd = v.strip_prefix('!').unwrap_or(v);
-            scan_line(cmd, names, depth + 1)
-        }));
-    }
-    let runs_package = RUNNERS.contains(&base.as_str())
-        || (MANAGERS.contains(&base.as_str())
-            && args
-                .iter()
-                .any(|a| matches!(a.as_str(), "dlx" | "exec" | "x")));
-    if runs_package || base.starts_with("python") || INTERPRETERS.contains(&base.as_str()) {
-        return hit(args
+    let names = agent_programs();
+    Some(
+        match names
             .iter()
-            .find_map(|a| agent_word(a, names))
-            .map(Refusal::Agent));
-    }
-    let shell = SHELLS.contains(&base.as_str());
-    if !shell && !WRAPPERS.contains(&base.as_str()) {
-        return Scan::Clear;
-    }
-    // Any argument of a shell or a wrapper that names an agent may be what it runs.
-    if let Some(name) = args.iter().find_map(|a| agent_named(a, names)) {
-        return Scan::Hit(Refusal::Agent(name));
-    }
-    // A `--option=value` may be a command line (`env --split-string=…`, fish `--command=…`).
-    if let Some(r) = args
-        .iter()
-        .filter_map(|a| a.strip_prefix("--")?.split_once('=').map(|(_, v)| v))
-        .find_map(|v| scan_line(v, names, depth + 1))
-    {
-        return Scan::Hit(r);
-    }
-    if shell {
-        let option = |a: &&String| a.starts_with('-') && !a.starts_with("--") && a.len() > 1;
-        let operands: Vec<&String> = args.iter().filter(|a| !option(a)).collect();
-        if args.iter().filter(option).any(|a| a.contains('c')) {
-            // `sh -c <script>`: the script is one of the operands (an option such as `-o
-            // pipefail` may take one too, so each is read).
-            return match operands.iter().find_map(|s| scan_line(s, names, depth + 1)) {
-                Some(r) => Scan::Hit(r),
-                None => Scan::Clear,
-            };
-        }
-        if operands.is_empty() || args.iter().filter(option).any(|a| a.contains('s')) {
-            return Scan::Stdin;
-        }
-        return Scan::Clear;
-    }
-    // Each argument may be a command line of its own: `env -S 'claude --version'`,
-    // `tmux new -d 'claude'`, `ssh host 'x; claude'`.
-    if let Some(r) = args.iter().find_map(|a| scan_line(a, names, depth + 1)) {
-        return Scan::Hit(r);
-    }
-    // `ssh -o ProxyCommand=claude x`, `-oProxyCommand=…`, `LocalCommand=…`: the RHS runs locally.
-    if base == "ssh"
-        && let Some(r) = args
-            .iter()
-            .filter_map(|a| a.split_once('=').map(|(_, v)| v))
-            .find_map(|v| scan_line(v, names, depth + 1))
-    {
-        return Scan::Hit(r);
-    }
-    // The wrapped command, when it is itself classified (a shell, wrapper, runner, manager,
-    // interpreter, `eval`, `trap`, `open` or `git`): `env sh -c '…'`, `env npx @anthropic-ai/claude-code`.
-    let nested = args.iter().position(|a| {
-        !is_assignment(a) && is_classified_program(&file_name(a).to_ascii_lowercase())
-    });
-    if let Some(j) = nested {
-        match scan_simple(&args[j..], names, depth + 1) {
-            Scan::Clear => {}
-            other => return other,
-        }
-    }
-    if matches!(base.as_str(), "xargs" | "at") {
-        return Scan::Stdin;
-    }
-    Scan::Clear
-}
-
-/// Values of `git -c key=value` (or `-ckey=value`) configuration overrides.
-fn git_config_commands(args: &[String]) -> impl Iterator<Item = &str> {
-    let mut values = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "-c" {
-            if let Some(kv) = args.get(i + 1)
-                && let Some((_, v)) = kv.split_once('=')
-            {
-                values.push(v);
-            }
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = args[i].strip_prefix("-c")
-            && let Some((_, v)) = rest.split_once('=')
+            .find(|n| n.eq_ignore_ascii_case(file_name(word)))
         {
-            values.push(v);
-        }
-        i += 1;
-    }
-    values.into_iter()
+            Some(name) => Refusal::Agent(name.clone()),
+            None => Refusal::NotAllowed(word.to_string()),
+        },
+    )
 }
 
-/// Whether `base` (a lowercased program file name) has its own rule in [`scan_simple`] and
-/// therefore must be re-dispatched when it appears behind a wrapper.
-fn is_classified_program(base: &str) -> bool {
-    matches!(base, "eval" | "trap" | "open" | "git")
-        || SHELLS.contains(&base)
-        || WRAPPERS.contains(&base)
-        || RUNNERS.contains(&base)
-        || MANAGERS.contains(&base)
-        || base.starts_with("python")
-        || INTERPRETERS.contains(&base)
-}
-
-/// The agent in `names` that `word` names, by its file name ignoring ASCII case.
-fn agent_named(word: &str, names: &[String]) -> Option<String> {
-    let base = file_name(word);
-    names.iter().find(|n| n.eq_ignore_ascii_case(base)).cloned()
-}
-
-/// The agent in `names` that occurs in `text` as a word (not inside a longer name of
-/// letters, digits and `_`), ignoring ASCII case: `os.system("claude")`,
-/// `@anthropic-ai/claude-code`.
-fn agent_word(text: &str, names: &[String]) -> Option<String> {
-    let text = text.to_ascii_lowercase();
-    let b = text.as_bytes();
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    names
-        .iter()
-        .find(|n| {
-            let n = n.to_ascii_lowercase();
-            text.match_indices(&n).any(|(at, _)| {
-                (at == 0 || !word(b[at - 1])) && b.get(at + n.len()).is_none_or(|&c| !word(c))
-            })
+/// `word` is a bare name, `/bin/<name>` or `/usr/bin/<name>`.
+fn in_system_dir(word: &str) -> bool {
+    !word.contains('/')
+        || SYSTEM_DIRS.iter().any(|d| {
+            word.strip_prefix(d)
+                .is_some_and(|name| !name.is_empty() && !name.contains('/'))
         })
-        .cloned()
+}
+
+/// `word` is a path under `/nonexistent/` (no `.` or `..` in it), and `/nonexistent` is not
+/// there: the program cannot start.
+fn nonexistent(word: &str) -> bool {
+    word.strip_prefix(NONEXISTENT)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| rest.split('/').all(|c| !matches!(c, "" | "." | "..")))
+        && std::fs::symlink_metadata(NONEXISTENT).is_err()
 }
 
 fn file_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// `NAME=value`, a variable assignment before a command.
-fn is_assignment(word: &str) -> bool {
-    let Some((name, _)) = word.split_once('=') else {
-        return false;
+/// What refuses the shell line `line`, read `depth` shells deep: the first refusal of its
+/// commands, or the one that names an agent.
+fn refused_line(line: &str, depth: usize) -> Option<Refusal> {
+    if depth > MAX_DEPTH {
+        return Some(Refusal::TooDeep);
+    }
+    let commands = match parse(line) {
+        Ok(commands) => commands,
+        Err(r) => return Some(r),
     };
-    let mut chars = name.chars();
+    let mut first = None;
+    for words in &commands {
+        match refused_command(words, depth) {
+            Some(r @ Refusal::Agent(_)) => return Some(r),
+            Some(r) => {
+                first.get_or_insert(r);
+            }
+            None => {}
+        }
+    }
+    first
+}
+
+/// What refuses one simple command (its words, redirections already checked).
+fn refused_command(words: &[Word], depth: usize) -> Option<Refusal> {
+    let (program, args) = words.split_first()?;
+    if program.assignment {
+        return Some(Refusal::Construct("a variable assignment"));
+    }
+    if !program.plain {
+        return Some(Refusal::NotAllowed(program.text.clone()));
+    }
+    if args.iter().all(|a| a.plain) {
+        let args: Vec<&str> = args.iter().map(|a| a.text.as_str()).collect();
+        if let Some(script) = shell_script(&program.text, &args) {
+            return refused_line(script, depth + 1);
+        }
+    }
+    refused_program(&program.text)
+}
+
+/// A word of a shell line.
+struct Word {
+    /// What the shell reads after removing quotes (expansions left as written).
+    text: String,
+    /// Nothing in it is expanded (`$…`, a glob, `~`, braces): `text` is what runs.
+    plain: bool,
+    /// `NAME=…`: an assignment, when it comes before the command.
+    assignment: bool,
+}
+
+/// The simple commands of `line`, each as its words, or the construct that refuses it.
+fn parse(line: &str) -> Result<Vec<Vec<Word>>, Refusal> {
+    let c: Vec<char> = line.chars().collect();
+    let mut commands: Vec<Vec<Word>> = vec![Vec::new()];
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            ' ' | '\t' => i += 1,
+            '\n' | ';' | '|' => {
+                commands.push(Vec::new());
+                i += 1;
+            }
+            '&' if c.get(i + 1) == Some(&'>') => i = redirection(&c, i)?,
+            '&' => {
+                commands.push(Vec::new());
+                i += 1;
+            }
+            '(' | ')' => return Err(Refusal::Construct("a subshell or function definition")),
+            '<' | '>' => i = redirection(&c, i)?,
+            '#' => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            _ => {
+                let (word, next) = word(&c, i)?;
+                let descriptor =
+                    !word.text.is_empty() && word.text.chars().all(|d| d.is_ascii_digit());
+                if descriptor && matches!(c.get(next), Some('<' | '>')) {
+                    i = redirection(&c, next)?;
+                } else {
+                    commands.last_mut().expect("a command").push(word);
+                    i = next;
+                }
+            }
+        }
+    }
+    commands.retain(|words| !words.is_empty());
+    Ok(commands)
+}
+
+/// The redirection whose operator starts at `c[i]`: allowed to `/dev/null` and between
+/// descriptors (`>&2`, `2>&1`). Returns the index after its target.
+fn redirection(c: &[char], i: usize) -> Result<usize, Refusal> {
+    let file = Refusal::Construct("a redirection to a file");
+    let rest: String = c[i..c.len().min(i + 3)].iter().collect();
+    let (op, duplicates) = if rest.starts_with("<<") {
+        return Err(Refusal::Construct("a here-document"));
+    } else if rest.starts_with("<(") || rest.starts_with(">(") {
+        return Err(Refusal::Construct("process substitution"));
+    } else if rest.starts_with("&>>") {
+        (3, false)
+    } else if [">>", "&>", ">|", "<>"].iter().any(|o| rest.starts_with(o)) {
+        (2, false)
+    } else if rest.starts_with(">&") || rest.starts_with("<&") {
+        (2, true)
+    } else {
+        (1, false)
+    };
+    let mut at = i + op;
+    while matches!(c.get(at), Some(' ' | '\t')) {
+        at += 1;
+    }
+    if c.get(at)
+        .is_none_or(|ch| matches!(ch, '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>'))
+    {
+        return Err(UNPARSEABLE);
+    }
+    let (target, next) = word(c, at)?;
+    let descriptor = target.text == "-"
+        || (!target.text.is_empty() && target.text.chars().all(|d| d.is_ascii_digit()));
+    match (target.plain, duplicates && descriptor, target.text.as_str()) {
+        (true, true, _) | (true, _, "/dev/null") => Ok(next),
+        _ => Err(file),
+    }
+}
+
+/// The word that starts at `c[start]` and the index after it, quotes removed.
+fn word(c: &[char], start: usize) -> Result<(Word, usize), Refusal> {
+    let mut text = String::new();
+    let mut plain = true;
+    let mut quoted = false;
+    let mut assignment = false;
+    let mut i = start;
+    while let Some(&ch) = c.get(i) {
+        match ch {
+            ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
+            '\\' => {
+                match c.get(i + 1) {
+                    None => return Err(UNPARSEABLE),
+                    Some('\n') => {}
+                    Some(&escaped) => text.push(escaped),
+                }
+                quoted = true;
+                i += 2;
+            }
+            '\'' => {
+                let len = c[i + 1..]
+                    .iter()
+                    .position(|&q| q == '\'')
+                    .ok_or(UNPARSEABLE)?;
+                text.extend(&c[i + 1..i + 1 + len]);
+                quoted = true;
+                i += len + 2;
+            }
+            '"' => {
+                i = double_quoted(c, i + 1, &mut text, &mut plain)?;
+                quoted = true;
+            }
+            '`' => return Err(SUBSTITUTION),
+            '$' => {
+                i = dollar(c, i, &mut text, false)?;
+                plain = false;
+            }
+            '=' if !assignment && !quoted && is_name(&text) => {
+                assignment = true;
+                text.push('=');
+                i += 1;
+            }
+            '*' | '?' | '[' | '{' => {
+                plain = false;
+                text.push(ch);
+                i += 1;
+            }
+            '~' if i == start => {
+                plain = false;
+                text.push(ch);
+                i += 1;
+            }
+            _ => {
+                text.push(ch);
+                i += 1;
+            }
+        }
+    }
+    Ok((
+        Word {
+            text,
+            plain,
+            assignment,
+        },
+        i,
+    ))
+}
+
+/// The inside of a `"…"` from `c[start]` (just after the opening quote) into `text`; returns
+/// the index after the closing quote.
+fn double_quoted(
+    c: &[char],
+    start: usize,
+    text: &mut String,
+    plain: &mut bool,
+) -> Result<usize, Refusal> {
+    let mut i = start;
+    while let Some(&ch) = c.get(i) {
+        match ch {
+            '"' => return Ok(i + 1),
+            '\\' if matches!(c.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n')) => {
+                if c[i + 1] != '\n' {
+                    text.push(c[i + 1]);
+                }
+                i += 2;
+            }
+            '`' => return Err(SUBSTITUTION),
+            '$' => {
+                i = dollar(c, i, text, true)?;
+                *plain = false;
+            }
+            _ => {
+                text.push(ch);
+                i += 1;
+            }
+        }
+    }
+    Err(UNPARSEABLE)
+}
+
+/// The `$` at `c[i]` (`in_quotes`: inside `"…"`): a parameter (`$NAME`, `$!`, …) is kept as
+/// written; a substitution, `${…}` and, unquoted, a `$'…'`/`$"…"` string are refused.
+/// Returns the index after the `$`.
+fn dollar(c: &[char], i: usize, text: &mut String, in_quotes: bool) -> Result<usize, Refusal> {
+    match c.get(i + 1) {
+        Some('(') => Err(SUBSTITUTION),
+        Some('{') => Err(Refusal::Construct("a ${...} expansion")),
+        Some('\'' | '"') if !in_quotes => Err(Refusal::Construct("a $'...' or $\"...\" string")),
+        _ => {
+            text.push('$');
+            Ok(i + 1)
+        }
+    }
+}
+
+/// `text` is a shell variable name.
+fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
     chars
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// Split `line` into words and operators, unquoting as `sh` does. The text of each command
-/// substitution (`$(…)`, backticks) goes to `subs` to be read as a command line of its own.
-fn lex(line: &str, subs: &mut Vec<String>) -> Vec<Tok> {
-    let c: Vec<char> = line.chars().collect();
-    let mut toks = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let end = |toks: &mut Vec<Tok>, word: &mut String, in_word: &mut bool| {
-        if std::mem::take(in_word) {
-            toks.push(Tok::Word(std::mem::take(word)));
-        }
-    };
-    let mut i = 0;
-    while i < c.len() {
-        match c[i] {
-            ' ' | '\t' | '\r' => end(&mut toks, &mut word, &mut in_word),
-            '\n' | ';' | '&' | '|' | '(' | ')' => {
-                end(&mut toks, &mut word, &mut in_word);
-                toks.push(Tok::Sep);
-            }
-            '<' | '>' => {
-                // `2>file`: the digits are the descriptor, not a word.
-                if in_word && !word.is_empty() && word.chars().all(|d| d.is_ascii_digit()) {
-                    word.clear();
-                    in_word = false;
-                } else {
-                    end(&mut toks, &mut word, &mut in_word);
-                }
-                while matches!(c.get(i + 1), Some('<' | '>' | '&' | '|')) {
-                    i += 1;
-                }
-                toks.push(Tok::Redir);
-            }
-            '#' if !in_word => {
-                while i < c.len() && c[i] != '\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            '\\' => {
-                i += 1;
-                if let Some(&ch) = c.get(i)
-                    && ch != '\n'
-                {
-                    word.push(ch);
-                    in_word = true;
-                }
-            }
-            '\'' => {
-                in_word = true;
-                i += 1;
-                while i < c.len() && c[i] != '\'' {
-                    word.push(c[i]);
-                    i += 1;
-                }
-            }
-            '"' => {
-                in_word = true;
-                i += 1;
-                while i < c.len() && c[i] != '"' {
-                    match c[i] {
-                        '\\' if matches!(c.get(i + 1), Some('"' | '\\' | '$' | '`' | '\n')) => {
-                            i += 1;
-                            if c[i] != '\n' {
-                                word.push(c[i]);
-                            }
-                        }
-                        '$' if c.get(i + 1) == Some(&'(') => {
-                            i = substitution(&c, i + 2, subs);
-                            continue;
-                        }
-                        '`' => {
-                            i = backticks(&c, i + 1, subs);
-                            continue;
-                        }
-                        ch => word.push(ch),
-                    }
-                    i += 1;
-                }
-            }
-            '$' if c.get(i + 1) == Some(&'(') => {
-                in_word = true;
-                i = substitution(&c, i + 2, subs);
-                continue;
-            }
-            '`' => {
-                in_word = true;
-                i = backticks(&c, i + 1, subs);
-                continue;
-            }
-            ch => {
-                word.push(ch);
-                in_word = true;
-            }
-        }
-        i += 1;
-    }
-    end(&mut toks, &mut word, &mut in_word);
-    toks
-}
-
-/// `$(` … `)` from `start` (just after `$(`): pushes the inner text, returns the index after
-/// the closing `)` (or the end, unclosed).
-fn substitution(c: &[char], start: usize, subs: &mut Vec<String>) -> usize {
-    let mut depth = 1;
-    let mut quote: Option<char> = None;
-    let mut i = start;
-    while i < c.len() {
-        match (quote, c[i]) {
-            (Some(q), ch) if ch == q => quote = None,
-            (Some('"'), '\\') | (None, '\\') => i += 1,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(c[i]),
-            (None, '(') => depth += 1,
-            (None, ')') => {
-                depth -= 1;
-                if depth == 0 {
-                    subs.push(c[start..i].iter().collect());
-                    return i + 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    subs.push(c[start.min(c.len())..].iter().collect());
-    c.len()
-}
-
-/// `` ` `` … `` ` `` from `start` (just after the opening one): pushes the inner text, returns
-/// the index after the closing backtick (or the end, unclosed).
-fn backticks(c: &[char], start: usize, subs: &mut Vec<String>) -> usize {
-    let mut inner = String::new();
-    let mut i = start;
-    while i < c.len() && c[i] != '`' {
-        if c[i] == '\\' && i + 1 < c.len() {
-            i += 1;
-        }
-        inner.push(c[i]);
-        i += 1;
-    }
-    subs.push(inner);
-    (i + 1).min(c.len())
 }
