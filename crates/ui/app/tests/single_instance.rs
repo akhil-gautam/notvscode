@@ -308,6 +308,46 @@ impl WaitChildGuard {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    /// Stops `waiting` and kills any still-owned child recorded in `child_pid_file`, ONLY when
+    /// `waiting.try_wait()` returns `Ok(None)` (still running and unreaped, so its pid is
+    /// provably ours). Extracted from `Drop` so unit tests can observe every raw signal sent on
+    /// the already-reaped path.
+    fn cleanup_with(
+        waiting: &mut std::process::Child,
+        child_pid_file: &std::path::Path,
+        mut send_signal: impl FnMut(libc::pid_t, libc::c_int),
+    ) {
+        match waiting.try_wait() {
+            Ok(None) => {
+                let waiting_pid = waiting.id() as libc::pid_t;
+                if waiting_pid > 0 {
+                    // Stop `waiting` before reading the pid file so it cannot reap its child and
+                    // free the pid for reuse between the ppid check and SIGKILL.
+                    // SAFETY: `waiting.try_wait()` returned `Ok(None)`, so `waiting_pid` is still
+                    // running and unreaped and owned by this guard; even if it exits before
+                    // `SIGSTOP`, it remains our zombie until `waiting.wait()` so the pid cannot
+                    // be reused.
+                    send_signal(waiting_pid, libc::SIGSTOP);
+                    if let Ok(text) = std::fs::read_to_string(child_pid_file)
+                        && let Ok(child_pid) = text.trim().parse::<libc::pid_t>()
+                        && child_pid > 0
+                        && parent_pid(child_pid) == Some(waiting_pid)
+                    {
+                        // SAFETY: `waiting` is stopped and `child_pid`'s parent is `waiting_pid`,
+                        // so `child_pid` is either alive or a zombie of `waiting` and cannot be
+                        // reused.
+                        send_signal(child_pid, libc::SIGKILL);
+                    }
+                }
+                let _ = waiting.kill();
+                let _ = waiting.wait();
+            }
+            _ => {
+                // Already reaped (or just exited and now reaped), or `try_wait` failed: send no
+                // raw signal because the pid may already be freed for reuse.
+            }
+        }
+    }
 }
 
 impl Drop for WaitChildGuard {
@@ -315,31 +355,11 @@ impl Drop for WaitChildGuard {
         if self.disarmed {
             return;
         }
-        let Some(mut waiting) = self.waiting.take() else {
-            return;
-        };
-        let waiting_pid = waiting.id() as libc::pid_t;
-        if waiting_pid > 0 {
-            // Stop `waiting` before reading the pid file so it cannot reap its child and free
-            // the pid for reuse between the ppid check and SIGKILL.
-            // SAFETY: `waiting_pid` is the unreaped child process owned by this guard.
-            unsafe {
-                libc::kill(waiting_pid, libc::SIGSTOP);
-            }
-            if let Ok(text) = std::fs::read_to_string(&self.child_pid_file)
-                && let Ok(child_pid) = text.trim().parse::<libc::pid_t>()
-                && child_pid > 0
-                && parent_pid(child_pid) == Some(waiting_pid)
-            {
-                // SAFETY: `waiting` is stopped and `child_pid`'s parent is `waiting_pid`, so
-                // `child_pid` is either alive or a zombie of `waiting` and cannot be reused.
-                unsafe {
-                    libc::kill(child_pid, libc::SIGKILL);
-                }
-            }
+        if let Some(mut waiting) = self.waiting.take() {
+            Self::cleanup_with(&mut waiting, &self.child_pid_file, |pid, sig| unsafe {
+                libc::kill(pid, sig);
+            });
         }
-        let _ = waiting.kill();
-        let _ = waiting.wait();
         let _ = std::fs::remove_file(&self.child_pid_file);
     }
 }
@@ -469,5 +489,41 @@ fn wait_child_guard_kills_owned_grandchild_and_reaps_waiting_on_drop() {
     assert!(
         !waiting_alive,
         "guard must kill and reap the waiting process on drop"
+    );
+}
+
+#[test]
+fn wait_child_guard_sends_no_raw_signal_when_waiting_was_already_reaped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("child.pid");
+    let waiting = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("exit 0")
+        .spawn()
+        .unwrap();
+    let mut guard = WaitChildGuard::new(waiting, pid_file.clone());
+
+    // Simulate `wait_returns_when_the_instance_deletes_the_marker` reaping `waiting` via
+    // `guard.waiting_mut().try_wait()` before an assertion panics and drops the guard.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if guard.waiting_mut().try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for exited child to be reaped"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut sent = Vec::new();
+    let mut reaped = guard.waiting.take().unwrap();
+    WaitChildGuard::cleanup_with(&mut reaped, &pid_file, |pid, sig| {
+        sent.push((pid, sig));
+    });
+    assert!(
+        sent.is_empty(),
+        "Drop must send no raw signal after `waiting` was already reaped, got {sent:?}"
     );
 }
