@@ -208,6 +208,8 @@ fn shell_constructs_are_refused() {
         ("f() { echo; }; f", "a subshell or function definition"),
         ("echo ${X}", "a ${...} expansion"),
         ("echo \"${X:-x}\"", "a ${...} expansion"),
+        ("echo $'\\x41'", "a $'...' or $\"...\" string"),
+        ("echo $\"hi\"", "a $'...' or $\"...\" string"),
         ("echo 'hi", "unparseable input"),
         ("echo \"hi", "unparseable input"),
         ("echo hi\\", "unparseable input"),
@@ -393,6 +395,9 @@ fn a_refusal_names_the_agent_cli_it_would_start() {
     assert_eq!(line("/usr/local/bin/codex"), agent("codex"));
     assert_eq!(argv(&["/usr/local/bin/codex", "--version"]), agent("codex"));
     assert_eq!(line("x; claude-code-acp"), agent("claude-code-acp"));
+    // macOS's file system ignores case: `Claude` starts `claude`.
+    assert_eq!(line("Claude --version"), agent("claude"));
+    assert_eq!(argv(&["/usr/local/bin/CODEX", "x"]), agent("codex"));
     assert_eq!(line("x"), not_allowed("x"));
     assert_eq!(
         Refusal::Agent("claude".into()).to_string(),

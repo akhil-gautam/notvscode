@@ -1102,9 +1102,15 @@ fn a_terminal_request_off_the_allowlist_or_unreadable_is_caught() {
         "let nested = \"sleep 30 & echo $!; sleep 30; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": nested}]))",
         "const RUN: &str = \"sleep 30 & echo $!; sleep 30; :\";\nsteps(json!([{\"do\": \"terminal\", \"id\": \"t\", \"command\": RUN}]))",
         r#"CreateTerminalRequest::new("s", "echo $PATH").env(vec![EnvVariable::new("PATH", "/usr/bin:/bin")])"#,
+        // A helper's parameter, read at each of its calls.
+        "fn term(c: &str) -> CreateTerminalRequest { CreateTerminalRequest::new(\"s\", c) }\nlet a = term(\"pwd\");\nlet b = term(\"echo hi\");",
     ] {
         assert!(t(harmless).is_empty(), "{harmless}: {:?}", t(harmless));
     }
+    let helper = t(
+        "fn term(c: &str) -> CreateTerminalRequest { CreateTerminalRequest::new(\"s\", c) }\nlet a = term(\"pwd\");\nlet b = term(\"cat x\");",
+    );
+    assert!(helper.iter().any(|v| v.contains("\"cat x\"")), "{helper:?}");
 }
 
 #[test]

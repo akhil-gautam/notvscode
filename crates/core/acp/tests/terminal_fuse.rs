@@ -9,7 +9,8 @@
 use nv_acp::{
     AcpClient, ClientEvent, Terminals, classify, decode,
     schema::v1::{
-        ContentBlock, CreateTerminalRequest, InitializeResponse, NewSessionResponse, SessionUpdate,
+        ContentBlock, CreateTerminalRequest, EnvVariable, InitializeResponse, NewSessionResponse,
+        SessionUpdate,
     },
     text_block,
 };
@@ -181,6 +182,34 @@ fn armed_a_command_off_the_allowlist_is_refused_and_nothing_runs() {
     assert_eq!(m.ran(), Vec::<String>::new());
 }
 
+/// The request's environment goes through the fuse too: a variable off its allowlist (one that
+/// could make the shell run code of its own, or look a bare name up elsewhere) is refused.
+#[test]
+fn armed_a_request_whose_environment_is_off_the_allowlist_is_refused() {
+    let m = Markers::new();
+    let t = m.terminals();
+    let bin = m.root().join("bin").display().to_string();
+    for (name, value) in [("BASH_ENV", bin.as_str()), ("PATH", bin.as_str())] {
+        let req =
+            CreateTerminalRequest::new("s", "echo hi").env(vec![EnvVariable::new(name, value)]);
+        let err = t
+            .create(&req, &m.root())
+            .expect_err(&format!("{name} was refused"));
+        assert!(
+            err.message.contains(&format!("it sets `{name}`")),
+            "{err:?}"
+        );
+    }
+    let allowed =
+        CreateTerminalRequest::new("s", "echo hi").env(vec![EnvVariable::new("GREETING", "hi")]);
+    let id = t
+        .create(&allowed, &m.root())
+        .expect("an allowed variable runs");
+    assert_eq!(t.wait(&id).unwrap().exit_code, Some(0));
+    m.settle(&t);
+    assert_eq!(m.ran(), Vec::<String>::new());
+}
+
 /// The refusal is logged at `warn` (review M2), with the command and the agent.
 #[test]
 fn armed_a_refusal_is_logged() {
@@ -339,6 +368,7 @@ impl Drop for KillOnDrop {
 #[test]
 fn a_child_left_by_a_panicking_test_is_killed_and_reaped() {
     let mut pid = None;
+    let started = Instant::now();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let child = KillOnDrop(
             std::process::Command::new("/bin/sh")
@@ -350,6 +380,12 @@ fn a_child_left_by_a_panicking_test_is_killed_and_reaped() {
         panic!("the test fails while its child runs");
     }));
     assert!(unwound.is_err());
+    // Killed, not waited for: its `sleep 30` did not run out.
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the drop waited {:?} for the child",
+        started.elapsed()
+    );
     let pid = pid.unwrap().to_string();
     // `kill -0` succeeds for a live or unreaped child.
     let alive = std::process::Command::new("/bin/kill")
