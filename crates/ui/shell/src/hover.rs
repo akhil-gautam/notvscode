@@ -338,43 +338,7 @@ impl Workbench {
         let position = nv_lsp::to_position(&rope, offset);
         // The decoration of a document link says how to follow it.
         let link = self.document_link_hover_text(id, offset, cx);
-        // `MarkerHoverParticipant`: the problems whose range holds the position.
-        let markers: Vec<HoverPart> = match (&path, self.diagnostics()) {
-            (Some(path), Some(store)) => store
-                .markers(path)
-                .into_iter()
-                .filter(|m| m.range.start <= position && position <= m.range.end)
-                .map(|m| HoverPart::Marker {
-                    message: m.message.clone(),
-                    details: match (&m.source, &m.code) {
-                        (Some(s), Some(c)) => Some(format!("{s}({c})")),
-                        (Some(s), None) => Some(s.clone()),
-                        (None, Some(c)) => Some(format!("({c})")),
-                        (None, None) => None,
-                    },
-                    related: m
-                        .related
-                        .iter()
-                        .map(|r| {
-                            let name = r
-                                .path
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            (
-                                format!(
-                                    "{name}({}, {}): ",
-                                    r.range.start.line + 1,
-                                    r.range.start.character + 1
-                                ),
-                                r.message.clone(),
-                            )
-                        })
-                        .collect(),
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let markers = self.hover_markers(path.as_deref(), position);
         let request = match (&path, self.server_for(id)) {
             (Some(path), Some(server)) if server.capabilities.hover_provider.is_some() => {
                 Some(server.server.request::<HoverRequest>(HoverParams {
@@ -417,6 +381,51 @@ impl Workbench {
         }));
     }
 
+    /// `MarkerHoverParticipant`: the problems of `path` whose range holds `position`, as
+    /// hover rows.
+    pub(crate) fn hover_markers(
+        &self,
+        path: Option<&std::path::Path>,
+        position: nv_lsp::lsp::Position,
+    ) -> Vec<HoverPart> {
+        match (path, self.diagnostics()) {
+            (Some(path), Some(store)) => store
+                .markers(path)
+                .into_iter()
+                .filter(|m| m.range.start <= position && position <= m.range.end)
+                .map(|m| HoverPart::Marker {
+                    message: m.message.clone(),
+                    details: match (&m.source, &m.code) {
+                        (Some(s), Some(c)) => Some(format!("{s}({c})")),
+                        (Some(s), None) => Some(s.clone()),
+                        (None, Some(c)) => Some(format!("({c})")),
+                        (None, None) => None,
+                    },
+                    related: m
+                        .related
+                        .iter()
+                        .map(|r| {
+                            let name = r
+                                .path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            (
+                                format!(
+                                    "{name}({}, {}): ",
+                                    r.range.start.line + 1,
+                                    r.range.start.character + 1
+                                ),
+                                r.message.clone(),
+                            )
+                        })
+                        .collect(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// A new wait for a hover to show: the number it is known by (any earlier wait, and a
     /// reply in flight, is forgotten).
     pub(crate) fn hover_new_wait(&mut self) -> u64 {
@@ -431,14 +440,15 @@ impl Workbench {
         self.hover.epoch == epoch
     }
 
-    /// Show text rows (markdown or plain text) at `offset`: an inlay hint's tooltips, the git
-    /// blame. Each row carries its own trust: its `command:` links work as
-    /// `MarkdownString.isTrusted` says.
+    /// Show text rows (markdown or plain text) at `offset`, after `markers` (the problems
+    /// there): an inlay hint's tooltips, the git blame. Each row carries its own trust: its
+    /// `command:` links work as `MarkdownString.isTrusted` says.
     pub(crate) fn hover_show_text(
         &mut self,
         id: DocId,
         view: Entity<EditorView>,
         offset: usize,
+        markers: Vec<HoverPart>,
         rows: Vec<HoverRow>,
         cx: &mut Context<Self>,
     ) {
@@ -454,7 +464,7 @@ impl Workbench {
             code_background: color(t, "textCodeBlock.background"),
             tokens: editor_style.tokens.clone(),
         };
-        let mut parts = Vec::new();
+        let mut parts = markers;
         for row in rows {
             let content = HoverContents::Markup(MarkupContent {
                 kind: if row.markdown {

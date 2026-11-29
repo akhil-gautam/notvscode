@@ -957,3 +957,49 @@ fn the_timers_and_replies_that_find_the_app_busy_still_show_the_hints(cx: &mut T
         labels(&h, cx).len() == 4
     });
 }
+
+/// A hint inside a problem's range: its hover lists the problem first, then the hint's
+/// tooltips (the hint anchor `supportsMarkerHover`, WB 2904051; the marker participant
+/// computes for it, WB 3538668).
+#[gpui::test]
+fn resting_on_a_hint_in_a_problem_shows_the_problem_first(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "struct Num\nlet warning = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    until(cx, "the problem", |cx| {
+        support::fake::counts(&h, cx).total() == 1
+    });
+    wait(cx, 700);
+    settle_requests(&h, cx);
+    // `warning` is columns 4 to 10 and `=` column 17 with the hint `: Num` in: "Num" is
+    // columns 13 to 15.
+    draw(&h, cx);
+    let at = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().read(cx);
+            let origin = v.last_bounds().unwrap().origin;
+            let (a, b) = (v.line_box(15).unwrap(), v.line_box(23).unwrap());
+            let w = (b.x - a.x) / 13.0;
+            origin + point(px(a.x + 9.5 * w), px((a.top + a.bottom) / 2.0))
+        })
+        .unwrap();
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+    drop(vcx);
+    wait(cx, 300);
+    until(cx, "the tooltip", |cx| hover_text(&h, cx).is_some());
+    let rows = hover_text(&h, cx).unwrap();
+    assert_eq!(
+        rows[..3],
+        [
+            "found warning fake(warning)",
+            "resolved warning",
+            "Num type"
+        ],
+        "{rows:?}"
+    );
+}

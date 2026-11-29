@@ -760,7 +760,9 @@ impl Workbench {
             markdown: true,
             trust: crate::markdown_view::LinkTrust::commands(&HOVER_COMMANDS),
         };
-        self.hover_show_text(req.id, req.view, req.offset, vec![row], cx);
+        // The blame alone: the bundle's blame hover provider merges with the other hovers
+        // at the line's end, which is ACCEPTED (final review B-8 part 2).
+        self.hover_show_text(req.id, req.view, req.offset, Vec::new(), vec![row], cx);
     }
 
     /// `git.viewCommit` (the item's click): the file as the commit that last changed the line

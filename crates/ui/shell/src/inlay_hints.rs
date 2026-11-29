@@ -1027,7 +1027,9 @@ impl Workbench {
         .detach();
     }
 
-    /// Show `rows` in the hover widget at `offset`.
+    /// Show `rows` in the hover widget at `offset`, after the problems whose range holds it:
+    /// a hint's hover anchor supports the marker hover (`supportsMarkerHover`, WB 2904051),
+    /// so the marker participant (`hoverOrdinal` 1) computes for it (WB 3538668).
     fn inlay_hint_show(
         &mut self,
         id: DocId,
@@ -1036,7 +1038,13 @@ impl Workbench {
         rows: Vec<HoverRow>,
         cx: &mut Context<Self>,
     ) {
-        self.hover_show_text(id, view, offset, rows, cx);
+        let position = {
+            let rope = view.read(cx).editor().rope();
+            nv_lsp::to_position(&rope, offset.min(rope.len_bytes()))
+        };
+        let path = self.doc(id).and_then(|d| d.path.clone());
+        let markers = self.hover_markers(path.as_deref(), position);
+        self.hover_show_text(id, view, offset, markers, rows, cx);
     }
 
     /// Ask `inlayHint/resolve` for hint `hint_ix` of document `id` once, then `then` (at
