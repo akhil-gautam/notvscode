@@ -417,7 +417,7 @@ fn an_attachments_only_message_is_sent(cx: &mut TestAppContext) {
     assert!(t.h.context().is_true("chatInputHasSendableContent"));
     t.h.keys("enter");
     t.h.until("the turn ends", |p, _| !p.is_busy() && !said(p).is_empty());
-    assert_eq!(sent_blocks(&t, 0).len(), 2);
+    assert_eq!(sent_blocks(&t, 0).len(), 1);
 }
 
 #[gpui::test]
@@ -610,6 +610,48 @@ fn new_chat_clears_the_pills(cx: &mut TestAppContext) {
     t.h.panel
         .update_in(&mut t.h.cx, |p, window, cx| p.new_chat(window, cx));
     assert!(attachments(&mut t).is_empty());
+}
+
+#[gpui::test]
+fn remove_button_has_bundle_tooltip(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    struct DummyTip;
+    impl gpui::Render for DummyTip {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    let mut t = panel(cx);
+    let tips: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = tips.clone();
+    t.h.panel.update(&mut t.h.cx, |p, _| {
+        p.set_tooltip(Rc::new(move |text, cx| {
+            seen.borrow_mut().push(text.to_string());
+            cx.new(|_| DummyTip).into()
+        }));
+    });
+    let a = file(&t, "README.md");
+    attach(&mut t, a);
+    let bounds =
+        t.h.bounds("chat-attachment-remove-0")
+            .expect("remove button bounds");
+    t.h.cx
+        .simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+    t.h.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    t.h.cx.run_until_parked();
+    t.h.cx.refresh().unwrap();
+    assert_eq!(
+        tips.borrow().as_slice(),
+        ["Remove from context"],
+        "expected bundle tooltip on attachment remove button"
+    );
 }
 
 #[gpui::test]

@@ -228,9 +228,14 @@ pub struct PanelNotice {
     pub text: String,
 }
 
+/// Builds the hover tooltip for a panel button from its tooltip text (same pattern as
+/// `nv_palette::QuickPick::set_tooltip`).
+pub type TooltipBuilder = Rc<dyn Fn(&str, &mut App) -> gpui::AnyView>;
+
 pub struct AgentPanel {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) colors: ChatColors,
+    pub(crate) tooltip: Option<TooltipBuilder>,
     pub(crate) input: Entity<ChatInput>,
     pub(crate) agents: Option<Agents>,
     /// The agent the picker shows; the first installed one until the user picks.
@@ -382,6 +387,7 @@ impl AgentPanel {
         AgentPanel {
             focus_handle: cx.focus_handle(),
             colors,
+            tooltip: None,
             input,
             agents: None,
             agent_id: None,
@@ -429,6 +435,11 @@ impl AgentPanel {
             in_input: false,
             _subs: vec![sub],
         }
+    }
+
+    /// How a button's hover tooltip is drawn (injected by the shell).
+    pub fn set_tooltip(&mut self, build: TooltipBuilder) {
+        self.tooltip = Some(build);
     }
 
     /// Find the installed agents in the background ([`Agents::detect`]), and whether chats

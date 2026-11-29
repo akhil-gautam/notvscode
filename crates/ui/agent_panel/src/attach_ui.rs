@@ -17,6 +17,9 @@ use nv_chat::{
 use nv_threads::NoticeLevel;
 use std::path::PathBuf;
 
+/// `chat.attachment.clearButton` "Remove from context" (1.143.0 13615).
+pub const REMOVE_ATTACHMENT_TOOLTIP: &str = "Remove from context";
+
 /// A key for a menu over the input (the mention picker, the `/` menu): Up / Down move, Enter
 /// or Tab accept, Escape dismisses; with no modifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +286,7 @@ impl AgentPanel {
             };
             let pill = format!("chat-attachment-{i}");
             let remove = format!("chat-attachment-remove-{i}");
+            let tip = self.tooltip.clone();
             row = row.child(
                 div()
                     .debug_selector(move || pill.clone())
@@ -320,6 +324,9 @@ impl AgentPanel {
                             .cursor_pointer()
                             .hover(|d| d.bg(c.hover))
                             .child(codicon::glyph(codicon::CLOSE, px(m::COMPACT_ICON), c.icon))
+                            .when_some(tip, move |d, tip| {
+                                d.tooltip(move |_, cx| tip(REMOVE_ATTACHMENT_TOOLTIP, cx))
+                            })
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_attachment(i, cx)),
                             ),

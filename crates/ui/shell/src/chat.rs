@@ -81,6 +81,10 @@ pub(crate) fn new_panel(
     let cwd = agent_cwd(None, cx);
     let panel = cx.new(|cx| {
         let mut p = AgentPanel::new(colors, cwd, store, launcher, docs, cx);
+        p.set_tooltip(Rc::new(|text, cx| {
+            cx.new(|_| crate::code_actions::ReasonTip(text.to_string()))
+                .into()
+        }));
         p.set_trusted(trusted.get(), cx);
         // A new window has no folder open.
         p.set_workspace(Vec::new());

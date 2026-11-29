@@ -72,7 +72,7 @@ pub(crate) fn problems_of(wb: &Workbench, path: Option<&Path>) -> Vec<String> {
             .markers(p)
             .into_iter()
             .filter(|m| m.severity != Severity::Hint)
-            .take(nv_chat::attachment::MAX_PROBLEMS)
+            .take(nv_agent_panel::MAX_PROBLEMS)
             .map(line)
             .collect(),
         None => store
@@ -91,10 +91,10 @@ pub(crate) fn problems_of(wb: &Workbench, path: Option<&Path>) -> Vec<String> {
                     .map(move |m| format!("{name} {}", line(m)))
                     .collect::<Vec<_>>()
             })
-            .take(nv_chat::attachment::MAX_PROBLEMS)
+            .take(nv_agent_panel::MAX_PROBLEMS)
             .collect(),
     };
-    nv_chat::attachment::cap_problems(raw)
+    nv_agent_panel::cap_problems(raw)
 }
 
 /// The workspace's files for `query`, best first: Quick Open's index and scorer, recently
