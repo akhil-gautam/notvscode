@@ -1111,3 +1111,40 @@ fn snippets_prevent_quick_suggestions(cx: &mut TestAppContext) {
     assert_eq!(state(&h, cx), Some(WidgetState::Open));
     assert_eq!(labels(&h, cx), ["log"]);
 }
+
+/// I2 / R3: `suggest_request` must slice only a bounded window around the cursor rather than
+/// copying the whole current line on every request.
+#[gpui::test]
+fn suggest_request_on_three_megabyte_line_is_bounded(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let mut big = "x".repeat(3_000_000);
+    big.push_str(" lo");
+    let end = big.len();
+    let p = h.file("big.js", &big);
+    h.open(cx, &p);
+    cursor_at(&h, cx, end);
+
+    let start = std::time::Instant::now();
+    keys(&h, cx, "ctrl-space");
+    let elapsed = start.elapsed();
+
+    assert_eq!(state(&h, cx), Some(WidgetState::Open));
+    assert_eq!(labels(&h, cx), ["log"]);
+    let sliced = h
+        .window
+        .read_with(cx, |wb, _| wb.last_snippet_window_bytes())
+        .unwrap();
+    assert!(
+        sliced < 32_768,
+        "suggest_request copied {sliced} bytes of a 3 MB line (expected bounded window < 32 KiB)"
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "suggest_request on 3 MB line took {elapsed:?}"
+    );
+
+    // Accepting the snippet still replaces `lo` at the true document byte offset.
+    keys(&h, cx, "enter");
+    let text = h.text(cx);
+    assert!(text.ends_with(" console.log();\n"));
+}

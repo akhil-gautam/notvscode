@@ -423,24 +423,40 @@ fn highlighted(text: &str, ranges: &[Range<usize>], color: Hsla) -> StyledText {
     StyledText::new(text.to_string()).with_highlights(highlights)
 }
 
+/// Bounded slice around `offset` within its line for word lookup (avoids copying multi-MB lines).
+const WORD_WINDOW_BYTES: usize = 4096;
+
+fn word_window(rope: &nv_text::Rope, offset: usize) -> (usize, std::borrow::Cow<'_, str>) {
+    let line = rope.line_range(rope.byte_to_line(offset));
+    let at = offset.clamp(line.start, line.end);
+    let start = rope.clip(
+        at.saturating_sub(WORD_WINDOW_BYTES).max(line.start),
+        nv_text::Bias::Left,
+    );
+    let end = rope.clip(
+        at.saturating_add(WORD_WINDOW_BYTES).min(line.end),
+        nv_text::Bias::Right,
+    );
+    (start, rope.slice(start..end))
+}
+
 /// The start of the word the cursor ends (`getWordUntilPosition`), else the cursor.
 fn word_start(editor: &Editor, offset: usize) -> usize {
     let rope = editor.rope();
-    let line = rope.line_range(rope.byte_to_line(offset));
-    let text = rope.slice(line.clone()).into_owned();
-    let col = offset - line.start;
+    let (base, text) = word_window(&rope, offset);
+    let col = offset.saturating_sub(base).min(text.len());
     nv_editor::words::word_at(&text, col, &editor.options.word_separators)
         .filter(|w| w.start < col)
-        .map_or(offset, |w| line.start + w.start)
+        .map_or(offset, |w| base + w.start)
 }
 
 /// The word around the cursor (`getWordAtPosition`), as the default replace range.
 fn word_range(editor: &Editor, offset: usize) -> Range<usize> {
     let rope = editor.rope();
-    let line = rope.line_range(rope.byte_to_line(offset));
-    let text = rope.slice(line.clone()).into_owned();
-    nv_editor::words::word_at(&text, offset - line.start, &editor.options.word_separators)
-        .map_or(offset..offset, |w| line.start + w.start..line.start + w.end)
+    let (base, text) = word_window(&rope, offset);
+    let col = offset.saturating_sub(base).min(text.len());
+    nv_editor::words::word_at(&text, col, &editor.options.word_separators)
+        .map_or(offset..offset, |w| base + w.start..base + w.end)
 }
 
 /// The line's bytes after `offset`.
@@ -468,8 +484,9 @@ fn makes_text_edit(s: &Suggestion, editor: &Editor, smart_auto: bool) -> bool {
 
 fn leading_whitespace(editor: &Editor, offset: usize) -> String {
     let rope = editor.rope();
-    rope.line_text(rope.byte_to_line(offset))
-        .chars()
+    let line = rope.line_range(rope.byte_to_line(offset));
+    rope.chunks_in(line)
+        .flat_map(str::chars)
         .take_while(|c| *c == ' ' || *c == '\t')
         .collect()
 }
@@ -513,6 +530,10 @@ pub(crate) struct SuggestSession {
 }
 
 impl Workbench {
+    /// Bytes sliced from the current line in the last snippet completion request (R3).
+    pub fn last_snippet_window_bytes(&self) -> usize {
+        self.last_snippet_window_bytes
+    }
     /// A details panel styled for `view`'s editor (`.suggest-details`).
     fn suggest_details_entity(
         &self,
@@ -594,16 +615,41 @@ impl Workbench {
                 path.as_deref(),
                 false,
             );
+            // R3 / I2: slice only the bounded window around `cursor` that `snippet_completions`
+            // can read, never copying the whole line per request.
+            const WORD_RADIUS: usize = 2048;
             let line_ix = rope.byte_to_line(cursor);
             let line_range = rope.line_range(line_ix);
-            let line_text = rope.slice(line_range.clone()).into_owned();
-            let line_text = line_text.trim_end_matches(['\r', '\n']);
-            let col = (cursor - line_range.start).min(line_text.len());
+            let cursor_in_line = cursor.clamp(line_range.start, line_range.end);
+            let max_prefix_chars = snips
+                .iter()
+                .map(|s| s.prefix_low.chars().count())
+                .max()
+                .unwrap_or(0);
+            let before_bytes = max_prefix_chars
+                .saturating_mul(4)
+                .saturating_add(WORD_RADIUS * 2);
+            let after_bytes = (max_prefix_chars + 1).saturating_mul(4).max(WORD_RADIUS);
+            let win_start = rope.clip(
+                cursor_in_line
+                    .saturating_sub(before_bytes)
+                    .max(line_range.start),
+                nv_text::Bias::Left,
+            );
+            let win_end = rope.clip(
+                cursor_in_line
+                    .saturating_add(after_bytes)
+                    .min(line_range.end),
+                nv_text::Bias::Right,
+            );
+            let win_text = rope.slice(win_start..win_end);
+            self.last_snippet_window_bytes = win_text.len();
+            let col = cursor_in_line - win_start;
             let completions =
-                snippet_completions(&snips, line_text, col, trigger_char, language, brackets);
+                snippet_completions(&snips, &win_text, col, trigger_char, language, brackets);
             completions
                 .iter()
-                .map(|c| snippet_suggestion(c, line_range.start))
+                .map(|c| snippet_suggestion(c, win_start))
                 .collect()
         } else {
             Vec::new()

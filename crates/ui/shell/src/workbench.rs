@@ -324,6 +324,8 @@ pub struct Workbench {
     pub(crate) suggest: Option<crate::suggest::SuggestSession>,
     /// Numbers completion requests: a reply for an older one is dropped.
     pub(crate) suggest_epoch: u64,
+    /// Bytes sliced from the current line for the most recent snippet completion request (R3).
+    pub(crate) last_snippet_window_bytes: usize,
     /// The snippet choice whose options were listed last: the document and where its
     /// placeholder starts. It lists once, not again after one is picked.
     pub(crate) choice_listed: Option<(DocId, usize)>,
@@ -746,6 +748,7 @@ impl Workbench {
             references: None,
             suggest: None,
             suggest_epoch: 0,
+            last_snippet_window_bytes: 0,
             choice_listed: None,
             suggest_task: None,
             suggest_details_builds: 0,
