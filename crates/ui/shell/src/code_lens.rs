@@ -147,7 +147,13 @@ impl Workbench {
     fn code_lens_settings(&self, id: DocId, cx: &Context<Self>) -> Option<CodeLensSettings> {
         let doc = self.doc(id)?;
         let language = doc.primary_view().read(cx).editor().language().id;
-        Some(self.settings.for_language(language).editor.code_lens)
+        Some(
+            self.settings
+                .for_language(language)
+                .editor
+                .code_lens
+                .clone(),
+        )
     }
 
     /// Whether document `id`'s server answers `textDocument/codeLens`.

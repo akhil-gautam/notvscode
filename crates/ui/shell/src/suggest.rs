@@ -604,7 +604,7 @@ impl Workbench {
             });
         self.suggest_epoch += 1;
         let epoch = self.suggest_epoch;
-        let settings = self.settings.for_language(language).editor.suggest;
+        let settings = self.settings.for_language(language).editor.suggest.clone();
         let options = FuzzyOptions {
             first_match_can_be_weak: !settings.match_on_word_start_only,
             ..FuzzyOptions::default()
@@ -940,7 +940,7 @@ impl Workbench {
             return;
         }
         let language = editor.language().id;
-        let settings = self.settings.for_language(language).editor.suggest;
+        let settings = self.settings.for_language(language).editor.suggest.clone();
         let fuzzy = FuzzyOptions {
             first_match_can_be_weak: !settings.match_on_word_start_only,
             ..FuzzyOptions::default()
@@ -987,7 +987,8 @@ impl Workbench {
             .settings
             .for_language(editor.language().id)
             .editor
-            .suggest;
+            .suggest
+            .clone();
         let head = editor.selections().primary().head;
         let version = editor.version();
         let rope = editor.rope();
@@ -1058,6 +1059,7 @@ impl Workbench {
                 .for_language(editor.language().id)
                 .editor
                 .suggest
+                .clone()
         };
         // The token type before the cursor (VS Code's `StandardTokenType`), from the
         // highlight captures.

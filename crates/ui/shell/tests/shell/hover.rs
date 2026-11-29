@@ -376,3 +376,31 @@ fn the_empty_space_right_of_a_line_has_no_hover(cx: &mut TestAppContext) {
     assert_eq!(text(&h, cx), None);
     assert_eq!(server_log(&h, cx).len(), before, "nothing was asked");
 }
+
+/// The pointer moving over the text and typing read the language's settings, built once
+/// (final review B-5): not a rebuild of every typed key per pointer step or keystroke.
+#[gpui::test]
+fn pointer_steps_and_keystrokes_do_not_rebuild_the_settings(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let calls = "apple(); ".repeat(10);
+    let p = h.file("a.rs", &format!("fn apple() {{}}\n{calls}\n"));
+    h.open(cx, &p);
+    ready(&h, cx);
+    draw(&h, cx);
+    let before = nv_settings::scoped_builds();
+    for offset in 14..64 {
+        hover_at(&h, cx, offset);
+    }
+    let steps = nv_settings::scoped_builds() - before;
+    assert!(
+        steps <= 1,
+        "50 pointer steps built the settings {steps} times"
+    );
+    let before = nv_settings::scoped_builds();
+    for _ in 0..10 {
+        cx.simulate_input(h.any, "z");
+        cx.run_until_parked();
+    }
+    let keys = nv_settings::scoped_builds() - before;
+    assert!(keys <= 1, "10 keystrokes built the settings {keys} times");
+}

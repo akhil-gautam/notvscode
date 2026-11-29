@@ -257,7 +257,7 @@ impl Workbench {
         // The view the pointer is over, which the active group need not show.
         let view = doc.view_by_id(from).unwrap_or(doc.cursor_view()).clone();
         let language = view.read(cx).editor().language().id;
-        let settings = self.settings.for_language(language).editor.hover;
+        let settings = self.settings.for_language(language).editor.hover.clone();
         let Some(offset) = offset else {
             self.hover.pending = None;
             self.hover.epoch += 1;
@@ -500,7 +500,7 @@ impl Workbench {
                 v.zoomed_style(cx),
             )
         };
-        let settings = self.settings.for_language(language).editor.hover;
+        let settings = self.settings.for_language(language).editor.hover.clone();
         let t = cx.theme();
         let style = MarkdownStyle {
             ui_font: ".SystemUIFont".into(),
@@ -619,7 +619,7 @@ impl Workbench {
     fn hover_schedule_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &self.hover.shown else { return };
         let language = s.view.read(cx).editor().language().id;
-        let settings = self.settings.for_language(language).editor.hover;
+        let settings = self.settings.for_language(language).editor.hover.clone();
         if !settings.sticky {
             self.hover_hide(cx);
             return;

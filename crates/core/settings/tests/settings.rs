@@ -236,7 +236,7 @@ fn default_language_overrides_are_vs_code_configuration_defaults() {
     // Core and extension defaults: go and makefile use tabs, yaml two spaces, shell LF.
     assert!(!store.for_language("go").editor.insert_spaces);
     assert!(!store.for_language("makefile").editor.insert_spaces);
-    let yaml = store.for_language("yaml").editor;
+    let yaml = store.for_language("yaml").editor.clone();
     assert_eq!((yaml.tab_size, yaml.insert_spaces), (2, true));
     assert_eq!(store.for_language("shellscript").files.eol, Eol::Lf);
     assert_eq!(store.for_language("prompt").editor.tab_size, 2);
@@ -525,4 +525,36 @@ fn an_object_setting_keeps_the_files_key_order() {
         .map(String::as_str)
         .collect();
     assert_eq!(keys, ["x.??", "*.ab"]);
+}
+
+/// A language's settings are built once per change of the layers (final review B-5): the hot
+/// paths (a pointer step, a keystroke) read them without rebuilding every typed key.
+#[test]
+fn language_settings_are_built_once_until_a_layer_changes() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(r#"{"[rust]": {"editor.tabSize": 3}}"#))
+        .unwrap();
+    let before = nv_settings::scoped_builds();
+    for _ in 0..50 {
+        assert_eq!(store.for_language("rust").editor.tab_size, 3);
+    }
+    let _ = store.for_language("go");
+    assert_eq!(
+        nv_settings::scoped_builds() - before,
+        2,
+        "one build per language"
+    );
+    // A change of any layer is seen at once.
+    store
+        .set_workspace(Some(r#"{"[rust]": {"editor.tabSize": 5}}"#))
+        .unwrap();
+    let before = nv_settings::scoped_builds();
+    assert_eq!(store.for_language("rust").editor.tab_size, 5);
+    assert_eq!(store.for_language("rust").editor.tab_size, 5);
+    assert_eq!(nv_settings::scoped_builds() - before, 1);
+    store.set_workspace_trusted(true);
+    let before = nv_settings::scoped_builds();
+    assert_eq!(store.for_language("rust").editor.tab_size, 5);
+    assert_eq!(nv_settings::scoped_builds() - before, 1);
 }

@@ -500,7 +500,8 @@ fn p1_cursor_moves(s: &Scenario, cx: &mut TestAppContext) {
         );
         assert!(d.a.whitespace_builds <= 1, "P1 whitespace_builds {d:#?}");
         assert!(d.a.sticky_builds <= 1, "P1 sticky_builds {d:#?}");
-        assert!(d.scoped_builds <= 3, "P1 scoped_builds {d:#?}");
+        // After B-5: the language's settings are built once, not per event.
+        assert_eq!(d.scoped_builds, 0, "P1 scoped_builds {d:#?}");
         assert!(d.updates_run <= 5, "P1 updates_run {d:#?}");
         if worst
             .as_ref()

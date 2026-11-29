@@ -328,7 +328,13 @@ impl Workbench {
     ) -> Option<nv_settings::InlayHintsSettings> {
         let doc = self.doc(id)?;
         let language = doc.primary_view().read(cx).editor().language().id;
-        Some(self.settings.for_language(language).editor.inlay_hints)
+        Some(
+            self.settings
+                .for_language(language)
+                .editor
+                .inlay_hints
+                .clone(),
+        )
     }
 
     /// Whether document `id`'s server answers `textDocument/inlayHint` (statically or by

@@ -657,7 +657,7 @@ impl Workbench {
         let language = path
             .and_then(|p| self.language_for(p))
             .map_or("plaintext", |l| l.config.id);
-        self.settings.for_language(language).files
+        self.settings.for_language(language).files.clone()
     }
 
     /// How a file is read when it is opened: `files.encoding` for its language, and guessing

@@ -382,7 +382,7 @@ impl Workbench {
         let Some(language) = self.language_of(id, cx) else {
             return;
         };
-        let files = self.settings.for_language(&language).files;
+        let files = self.settings.for_language(&language).files.clone();
         let on = match which {
             Participant::TrimTrailingWhitespace => files.trim_trailing_whitespace,
             Participant::InsertFinalNewline => files.insert_final_newline,

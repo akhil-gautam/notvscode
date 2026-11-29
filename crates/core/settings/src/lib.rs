@@ -34,7 +34,12 @@ pub use typed::{
 };
 
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 /// `~/Library/Application Support/notvscode/settings.json`, beside the user's
 /// `keybindings.json` (VS Code: `~/Library/Application Support/Code/User/settings.json`).
@@ -69,6 +74,10 @@ pub struct SettingsStore {
     /// Counts merges: any change to any layer bumps it, so a reader can tell cheaply that
     /// some setting may have changed.
     revision: u64,
+    /// [`Self::for_language`]'s settings by language, built once per merge: a pointer step
+    /// or a keystroke reads them without rebuilding every typed key. Emptied by every
+    /// change of a layer; it holds one entry per language read since.
+    scoped: RefCell<HashMap<String, Rc<Settings>>>,
 }
 
 impl Default for SettingsStore {
@@ -90,6 +99,7 @@ impl SettingsStore {
             workspace_trusted: false,
             merged,
             revision: 0,
+            scoped: RefCell::default(),
         }
     }
 
@@ -148,13 +158,21 @@ impl SettingsStore {
     }
 
     /// The merged settings for a file of `language` (a VS Code language id): every layer's
-    /// `[language]` block applies on top of every layer's plain values, like VS Code.
-    pub fn for_language(&self, language: &str) -> Settings {
-        Settings::from_layers_scoped(
+    /// `[language]` block applies on top of every layer's plain values, like VS Code. Built
+    /// once per change of the layers and language.
+    pub fn for_language(&self, language: &str) -> Rc<Settings> {
+        if let Some(s) = self.scoped.borrow().get(language) {
+            return s.clone();
+        }
+        let built = Rc::new(Settings::from_layers_scoped(
             self.layers().as_slice(),
             Some(language),
             self.application_layers().as_slice(),
-        )
+        ));
+        self.scoped
+            .borrow_mut()
+            .insert(language.to_string(), built.clone());
+        built
     }
 
     /// The merged raw value of `key` (dotted), for settings without a typed field.
@@ -197,6 +215,7 @@ impl SettingsStore {
 
     fn remerge(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.scoped.get_mut().clear();
         self.merged = Settings::from_layers_scoped(
             self.layers().as_slice(),
             None,
