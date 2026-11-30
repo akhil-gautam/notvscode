@@ -1913,4 +1913,53 @@ fn a_bridge_notice_is_recorded_in_the_thread_as_a_warning() {
             Err(async_channel::TryRecvError::Closed) => panic!("closed before notice"),
         }
     }
+
+    let huge = "あ".repeat(5_000);
+    writeln!(
+        a2c_w,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "method": nv_acp::method::BRIDGE_NOTICE,
+            "params": {"message": huge}
+        })
+    )
+    .expect("write huge notice");
+    a2c_w.flush().expect("flush");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut persisted: Option<String> = None;
+    while persisted.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "bounded bridge notice did not appear in thread entries: {:?}",
+            session.thread().entries
+        );
+        if let Some(text) = session.thread().entries.iter().find_map(|e| match e {
+            Entry::Notice {
+                level: NoticeLevel::Warning,
+                text,
+                ..
+            } if text.starts_with('あ') => Some(text.clone()),
+            _ => None,
+        }) {
+            persisted = Some(text);
+            break;
+        }
+        match rx.try_recv() {
+            Ok(input) => {
+                session.handle(input, &mut docs);
+            }
+            Err(async_channel::TryRecvError::Empty) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(async_channel::TryRecvError::Closed) => panic!("closed before huge notice"),
+        }
+    }
+    let persisted = persisted.unwrap();
+    assert_eq!(
+        persisted,
+        format!("{}...", "あ".repeat(1000)),
+        "notvscode/notice must be bounded to VS Code's 1000-char MAX_MESSAGE_LENGTH + '...'"
+    );
 }

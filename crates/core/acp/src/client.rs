@@ -309,6 +309,21 @@ fn request<P: DeserializeOwned, R: Serialize>(
     }
 }
 
+/// Maximum character length of a `notvscode/notice` message before truncation with `...`,
+/// matching VS Code 1.143.0 `NotificationViewItem.MAX_MESSAGE_LENGTH` (`workbench.desktop.main.js`
+/// offset 6121501 / `normalizeLinkedText` offset 6122401).
+pub const MAX_BRIDGE_NOTICE_CHARS: usize = 1000;
+
+fn bound_notice(message: &str) -> String {
+    let mut chars = message.chars();
+    let bounded: String = chars.by_ref().take(MAX_BRIDGE_NOTICE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{bounded}...")
+    } else {
+        bounded
+    }
+}
+
 /// Type one incoming message. Returns `None` for what needs no handling: requests for methods
 /// notvscode does not implement (answered `-32601` here), malformed requests (answered
 /// `-32602`), `session/update`s of a kind this build does not know, and other notifications
@@ -330,7 +345,7 @@ pub fn classify(incoming: Incoming) -> Option<ClientEvent> {
                 .as_str()
                 .filter(|m| !m.is_empty())
                 .map(|m| ClientEvent::Notice {
-                    message: m.to_string(),
+                    message: bound_notice(m),
                 })
         }
         Incoming::Notification { method, .. } => {
