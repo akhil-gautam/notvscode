@@ -94,6 +94,11 @@ impl IndentBudget {
         }
         self.exhausted
     }
+
+    /// True only if a backtracking (`Fancy`) regex evaluation has already exhausted this budget.
+    pub fn was_exhausted(&self) -> bool {
+        self.exhausted || self.regex.is_exhausted()
+    }
 }
 
 impl Default for IndentBudget {
@@ -164,7 +169,12 @@ fn matches_opt(re: Option<&SearchRegex>, line: &str, budget: &mut IndentBudget) 
     let Some(re) = re else {
         return false;
     };
-    if line.len() > MAX_INDENT_LINE || budget.is_exhausted() {
+    if line.len() > MAX_INDENT_LINE {
+        return false;
+    }
+    // Linear-time `Plain` regexes never backtrack; only `Fancy` (backtracking) regexes draw
+    // from and enforce the shared 20 ms command budget (R5).
+    if re.is_fancy() && budget.is_exhausted() {
         return false;
     }
     let hit = re.find_at(line, 0, &mut budget.regex).is_some();
@@ -249,7 +259,7 @@ impl IndentConfig {
     }
 
     pub(crate) fn metadata_with_budget(&self, line: &str, budget: &mut IndentBudget) -> u8 {
-        if self.patterns.is_none() || line.len() > MAX_INDENT_LINE || budget.is_exhausted() {
+        if self.patterns.is_none() || line.len() > MAX_INDENT_LINE {
             return 0;
         }
         let c = self.compiled();

@@ -109,6 +109,16 @@ pub const PLAIN_TEXT: LanguageInfo = LanguageInfo {
     block_comment: None,
 };
 
+/// Token class at an offset, mirroring VS Code `StandardTokenType` (Other=0, Comment=1,
+/// String=2, RegEx=3) for electric characters (T22-04) and paste-within-string (`vwr`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TokenKind {
+    Other,
+    Comment,
+    String,
+    Regex,
+}
+
 /// Whether an offset sits inside a string or a comment (VS Code's `notIn` token types).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TokenContext {
@@ -669,6 +679,49 @@ impl Editor {
             Some(s) => s.tree().is_some(),
             None => true,
         }
+    }
+
+    /// Token class at `offset`, matching VS Code's `findTokenIndexAtOffset(col - 1)`
+    /// (pre-audit T22-04): probes the char AT `offset`, or the last char of the line when
+    /// `offset` is at the end of a non-empty line.
+    pub(crate) fn token_kind_at(&mut self, offset: usize) -> TokenKind {
+        let row = self.row_of(offset);
+        let lr = self.line_range(row);
+        let probe = if offset < lr.end {
+            offset
+        } else if offset > lr.start {
+            offset - 1
+        } else {
+            offset
+        };
+        let len = self.rope().len_bytes();
+        let mut syntax = self.syntax.borrow_mut();
+        let Some(tree) = syntax.as_mut().and_then(|s| s.tree()) else {
+            return TokenKind::Other;
+        };
+        let end = (probe + 1).min(len);
+        let mut node = tree.root_node().descendant_for_byte_range(probe, end);
+        while let Some(n) = node {
+            let covers = if probe < len {
+                n.start_byte() <= probe && probe < n.end_byte()
+            } else {
+                n.start_byte() <= probe && probe <= n.end_byte()
+            };
+            if covers {
+                let kind = n.kind();
+                if nv_syntax::is_literal_kind(kind) {
+                    if kind.to_ascii_lowercase().contains("comment") {
+                        return TokenKind::Comment;
+                    }
+                    if kind.to_ascii_lowercase().contains("regex") {
+                        return TokenKind::Regex;
+                    }
+                    return TokenKind::String;
+                }
+            }
+            node = n.parent();
+        }
+        TokenKind::Other
     }
 
     /// Byte ranges of literal nodes (strings, comments, regexes, char literals, XML

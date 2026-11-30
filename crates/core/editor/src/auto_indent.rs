@@ -9,12 +9,14 @@
 //!   (`getIndentForEnter`): WB 655084 / 655364 / 657104
 //! - `EJ._enter`, `lineInsertBefore`, `lineInsertAfter`, `lineBreakInsert`: WB 668141 / 669918 /
 //!   670180 / 670425
-use crate::Editor;
+use crate::editor::TokenKind;
 use crate::indent_rules::{
     AutoIndent, DECREASE_MASK, INCREASE_MASK, INDENT_NEXTLINE_MASK, IndentAction, IndentBudget,
-    IndentConfig, MAX_INDENT_LINE, MAX_INDENT_SCAN_LINES, MatchedEnterRule, indent_config,
+    IndentConfig, MAX_INDENT_LINE, MAX_INDENT_SCAN_LINES, MatchedEnterRule, UNINDENT_MASK,
+    indent_config,
 };
-use nv_text::SelRange;
+use crate::{Editor, EditorError};
+use nv_text::{SelRange, UndoGroup};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -185,12 +187,16 @@ pub(crate) fn processed_slice(ed: &mut Editor, byte_range: Range<usize>) -> Stri
     if raw.len() > MAX_INDENT_LINE {
         return raw;
     }
-    let literals = ed.string_and_comment_ranges_in(byte_range.clone());
-    if literals.is_empty() {
+    let brackets = ed.language().brackets.brackets;
+    if brackets.is_empty()
+        || !brackets
+            .iter()
+            .any(|&(o, c)| raw.contains(o) || raw.contains(c))
+    {
         return raw;
     }
-    let brackets = ed.language().brackets.brackets;
-    if brackets.is_empty() {
+    let literals = ed.string_and_comment_ranges_in(byte_range.clone());
+    if literals.is_empty() {
         return raw;
     }
     let mut out = String::with_capacity(raw.len());
@@ -394,7 +400,6 @@ pub(crate) fn enter_action(
 pub(crate) struct InheritIndent {
     pub indentation: String,
     pub action: Option<IndentAction>,
-    #[allow(dead_code)] // used in Task 22 (`good_indent_for_line`)
     pub line: Option<usize>,
 }
 
@@ -475,7 +480,7 @@ fn preceding_valid_line(
                 continue;
             }
             non_empty_scanned += 1;
-            if non_empty_scanned > MAX_INDENT_SCAN_LINES || budget.is_exhausted() {
+            if non_empty_scanned > MAX_INDENT_SCAN_LINES || budget.was_exhausted() {
                 return PrecedingLine::None;
             }
             let line = processed.line(ed, i).to_string();
@@ -499,7 +504,7 @@ fn preceding_valid_line(
         };
         all_empty = false;
         non_empty_scanned += 1;
-        if non_empty_scanned > MAX_INDENT_SCAN_LINES || budget.is_exhausted() {
+        if non_empty_scanned > MAX_INDENT_SCAN_LINES || budget.was_exhausted() {
             return PrecedingLine::None;
         }
         let line = processed.line(ed, i).to_string();
@@ -581,7 +586,7 @@ pub(crate) fn inherit_indent(
         let mut scanned = 0usize;
         for p in (0..c).rev() {
             scanned += 1;
-            if scanned > MAX_INDENT_SCAN_LINES || budget.is_exhausted() {
+            if scanned > MAX_INDENT_SCAN_LINES || budget.was_exhausted() {
                 chain_start = p + 1;
                 break;
             }
@@ -612,7 +617,7 @@ pub(crate) fn inherit_indent(
     let mut scanned = 0usize;
     for u in (0..=a).rev() {
         scanned += 1;
-        if scanned > MAX_INDENT_SCAN_LINES || budget.is_exhausted() {
+        if scanned > MAX_INDENT_SCAN_LINES || budget.was_exhausted() {
             break;
         }
         let lu = processed.line(ed, u).to_string();
@@ -919,4 +924,523 @@ pub(crate) fn insert_line_before_edits(
         }
     }
     (edits, offsets, any_auto_ws)
+}
+
+// ---- Task 22: auto-indent on type (`w4t`/`n3o`), electric chars (`_4t`), paste (`UCe`) ----
+
+/// VS Code `n3o` (`getIndentActionForType`, WB 657688).
+fn indent_for_type(
+    ed: &mut Editor,
+    sel: SelRange,
+    typed: &str,
+    processed: &mut ProcessedLines,
+    budget: &mut IndentBudget,
+) -> Option<String> {
+    if ed.options.auto_indent.level() < 4 {
+        return None;
+    }
+    let cfg = indent_config(ed.language().id);
+    if !cfg.has_patterns() {
+        return None;
+    }
+    let start_row = ed.row_of(sel.start());
+    let end_row = ed.row_of(sel.end());
+    let start_line_start = ed.line_start(start_row);
+    let end_line_end = ed.line_range(end_row).end;
+
+    let before = processed_slice(ed, start_line_start..sel.start());
+    let after = processed_slice(ed, sel.end()..end_line_end);
+    let f = format!("{before}{after}");
+    let v = format!("{before}{typed}{after}");
+
+    let tab_size = ed.options.tab_size as usize;
+    let indent_size = ed.indent_size() as usize;
+    let insert_spaces = ed.options.insert_spaces;
+
+    if !cfg.should_decrease(&f, budget) && cfg.should_decrease(&v, budget) {
+        let s = inherit_indent(ed, start_row, false, processed, budget)?;
+        let mut y = s.indentation;
+        if s.action != Some(IndentAction::Indent) {
+            y = unshift_indent(&y, tab_size, indent_size, insert_spaces);
+        }
+        return Some(y);
+    }
+
+    if sel.is_empty() && start_row > 0 {
+        let prev = ed.line_text(start_row - 1);
+        if cfg.should_indent_next_line(&prev, budget) && cfg.should_increase(&v, budget) {
+            let w = inherit_indent(ed, start_row, false, processed, budget)?.indentation;
+            let cur_line = ed.line_text(start_row);
+            let k = leading_ws(&cur_line);
+            let r_eq = shift_indent(&w, tab_size, indent_size, insert_spaces) == k;
+            let n_blank = first_non_ws(&f).is_none();
+            let opens_pair = ed
+                .language()
+                .brackets
+                .auto_closing_pairs
+                .iter()
+                .any(|p| p.open.ends_with(typed));
+            if r_eq && n_blank && opens_pair {
+                return Some(w);
+            }
+        }
+    }
+    None
+}
+
+/// VS Code `w4t.getEdits` (WB 659688): auto-indent on typed characters (e.g. `}`, `{` after
+/// single-statement `if`). Combines with `auto_closing_pair` when both fire (`z2i`).
+pub(crate) fn try_type_indent(ed: &mut Editor, text: &str) -> Result<bool, EditorError> {
+    if ed.options.auto_indent.level() < 4 {
+        return Ok(false);
+    }
+    let sels: Vec<SelRange> = ed.selections.ranges().to_vec();
+    for sel in &sels {
+        if ed.line_range(ed.row_of(sel.end())).len() > MAX_INDENT_LINE {
+            return Ok(false);
+        }
+    }
+    // Check that two cursors do not share the same start line (rewriting from col 0 twice
+    // would produce overlapping ranges).
+    for w in sels.windows(2) {
+        if ed.row_of(w[0].end()) >= ed.row_of(w[1].start()) {
+            return Ok(false);
+        }
+    }
+
+    indent_config(ed.language().id).ensure_compiled();
+    let mut processed = ProcessedLines::new();
+    let mut budget = IndentBudget::new();
+    let indent_size = ed.indent_size() as usize;
+    let insert_spaces = ed.options.insert_spaces;
+
+    let mut targets: Vec<(SelRange, String)> = Vec::with_capacity(sels.len());
+    for sel in sels {
+        let Some(indent) = indent_for_type(ed, sel, text, &mut processed, &mut budget) else {
+            return Ok(false);
+        };
+        let start_row = ed.row_of(sel.start());
+        let start_line_start = ed.line_start(start_row);
+        let start_line = ed.line_text(start_row);
+        let col = sel.start() - start_line_start;
+        let ws = leading_ws(&start_line);
+        let cur = &ws[..ws.len().min(col)];
+        let norm_cur = normalize_indentation(cur, indent_size, insert_spaces);
+        let norm_target = normalize_indentation(&indent, indent_size, insert_spaces);
+        if norm_target == norm_cur {
+            return Ok(false);
+        }
+        targets.push((sel, norm_target));
+    }
+
+    // If typing a single char that also triggers an auto-closing pair (e.g. `if (a)\n    |` + `{`),
+    // combine the re-indent and auto-close into one edit (`w4t._getIndentationAndAutoClosingPairEdits`).
+    let single_char = {
+        let mut cs = text.chars();
+        match (cs.next(), cs.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    };
+    let ac_pair = single_char
+        .filter(|_| ed.options.auto_closing_brackets)
+        .and_then(|c| crate::editing::auto_closing_pair(ed, c))
+        .filter(|p| p.open.len() == text.len());
+
+    let mut edits = Vec::with_capacity(targets.len());
+    let mut offsets = Vec::with_capacity(targets.len());
+    for (sel, norm_target) in targets {
+        let start_row = ed.row_of(sel.start());
+        let start_line_start = ed.line_start(start_row);
+        let start_line = ed.line_text(start_row);
+        let col = sel.start() - start_line_start;
+        let mut out = norm_target;
+        if let Some(first_non) = first_non_ws(&start_line)
+            && first_non < col
+        {
+            out.push_str(&start_line[first_non..col]);
+        }
+        out.push_str(text);
+        let caret = out.len();
+        if let Some(pair) = ac_pair {
+            out.push_str(pair.close);
+        }
+        edits.push((start_line_start..sel.end(), out));
+        offsets.push(caret);
+    }
+
+    ed.buf_mut().break_undo_group();
+    let primary = ed.selections.primary_index();
+    ed.edit_placing_auto_whitespace(&edits, &offsets, primary, UndoGroup::Typing)?;
+    if let Some(pair) = ac_pair
+        && pair.close.chars().count() == 1
+    {
+        let heads: Vec<usize> = ed.selections.ranges().iter().map(|r| r.head).collect();
+        ed.autoclosed.extend(heads);
+        ed.autoclosed.sort_unstable();
+        ed.autoclosed.dedup();
+    }
+    Ok(true)
+}
+
+/// Maximum number of lines scanned upward by `findMatchingBracketUp` (WB 666980: `500`).
+const MAX_ELECTRIC_SCAN_LINES: usize = 500;
+
+/// VS Code `_4t._typeInterceptorElectricChar` (WB 666666) + `Jjt.onElectricCharacter` (WB 545040)
+/// + `findMatchingBracketUp` (WB 667281).
+pub(crate) fn try_electric_char(ed: &mut Editor, c: char) -> Result<bool, EditorError> {
+    if ed.selections.len() != 1 {
+        return Ok(false);
+    }
+    let sel = *ed.selections.primary();
+    if !sel.is_empty() {
+        return Ok(false);
+    }
+    let row = ed.row_of(sel.head);
+    let line_range = ed.line_range(row);
+    if line_range.len() > MAX_INDENT_LINE {
+        return Ok(false);
+    }
+
+    // Trigger set comes from the document language's brackets (WB `e.electricChars`, T23-17).
+    let doc_brackets = ed.language().brackets.brackets;
+    if !doc_brackets.iter().any(|&(_, close)| close.ends_with(c)) {
+        return Ok(false);
+    }
+
+    // Pre-audit T22-04: skip when the token AT the cursor (or last token at line end) is a
+    // comment, string, or regex.
+    if ed.token_kind_at(sel.head) != TokenKind::Other {
+        return Ok(false);
+    }
+
+    let line = ed.line_text(row);
+    let col = sel.head - line_range.start;
+    let before_plus = format!("{}{c}", &line[..col]);
+
+    // Find the longest closer ending `before_plus` (that is not also an opener) with only
+    // whitespace before it on this line (`Jjt.onElectricCharacter`).
+    let mut matched: Option<(&str, &str)> = None;
+    for &(open, close) in doc_brackets {
+        if before_plus.ends_with(close)
+            && !doc_brackets.iter().any(|&(o, _)| o == close)
+            && matched.is_none_or(|(_, best)| close.len() > best.len())
+        {
+            let prefix = &before_plus[..before_plus.len() - close.len()];
+            if first_non_ws(prefix).is_none() {
+                matched = Some((open, close));
+            }
+        }
+    }
+    let Some((open, close)) = matched else {
+        return Ok(false);
+    };
+
+    // Search upward up to 500 lines for the matching opener (ignoring strings/comments via
+    // localized `string_and_comment_ranges_in`, R4).
+    let Some(open_row) = find_matching_opener_up(ed, row, open, close) else {
+        return Ok(false);
+    };
+    if open_row == row {
+        return Ok(false);
+    }
+
+    let open_line = ed.line_text(open_row);
+    let target = normalize_indentation(
+        leading_ws(&open_line),
+        ed.indent_size() as usize,
+        ed.options.insert_spaces,
+    );
+    let first_non = first_non_ws(&line).unwrap_or(col);
+    let mid = if first_non < col {
+        &line[first_non..col]
+    } else {
+        ""
+    };
+    let text = format!("{target}{mid}{c}");
+    let offset = text.len();
+    ed.edit_placing(
+        &[(line_range.start..sel.head, text)],
+        &[offset],
+        0,
+        UndoGroup::Typing,
+    )?;
+    // WB 667200: `shouldPushStackElementBefore: false, shouldPushStackElementAfter: true`.
+    ed.buf_mut().break_undo_group();
+    Ok(true)
+}
+
+/// Scan lines strictly above `from_row` (up to [`MAX_ELECTRIC_SCAN_LINES`]) for the matching
+/// `open` of `close`, ignoring occurrences inside strings, comments, or regexes.
+fn find_matching_opener_up(
+    ed: &mut Editor,
+    from_row: usize,
+    open: &str,
+    close: &str,
+) -> Option<usize> {
+    if from_row == 0 {
+        return None;
+    }
+    let min_row = from_row.saturating_sub(MAX_ELECTRIC_SCAN_LINES);
+    let mut depth = 0usize;
+    for r in (min_row..from_row).rev() {
+        let lr = ed.line_range(r);
+        if lr.is_empty() || lr.len() > MAX_INDENT_LINE {
+            continue;
+        }
+        let raw = ed.rope().slice(lr.clone()).into_owned();
+        let literals = ed.string_and_comment_ranges_in(lr.clone());
+        let in_literal = |local_pos: usize| -> bool {
+            let abs = lr.start + local_pos;
+            literals.iter().any(|lit| lit.start <= abs && abs < lit.end)
+        };
+        // Collect non-literal occurrences of `open` and `close` left-to-right, then walk
+        // right-to-left so matching pairs cancel cleanly.
+        let mut events: Vec<bool> = Vec::new(); // true = open, false = close
+        let mut i = 0;
+        let bytes = raw.as_bytes();
+        while i < bytes.len() {
+            if in_literal(i) {
+                i += raw[i..].chars().next().map_or(1, char::len_utf8);
+                continue;
+            }
+            if raw[i..].starts_with(open) {
+                events.push(true);
+                i += open.len();
+            } else if raw[i..].starts_with(close) {
+                events.push(false);
+                i += close.len();
+            } else {
+                i += raw[i..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        for is_open in events.into_iter().rev() {
+            if is_open {
+                if depth == 0 {
+                    return Some(r);
+                }
+                depth -= 1;
+            } else {
+                depth += 1;
+            }
+        }
+    }
+    None
+}
+
+/// VS Code `UCe` (`getGoodIndentForLine`, WB 656250), using document language (pre-audit T22-09).
+fn good_indent_for_line(
+    ed: &mut Editor,
+    row: usize,
+    processed: &mut ProcessedLines,
+    budget: &mut IndentBudget,
+) -> Option<String> {
+    if ed.options.auto_indent.level() < 4 {
+        return None;
+    }
+    let cfg = indent_config(ed.language().id);
+    if !cfg.has_patterns() {
+        return None;
+    }
+    let brackets = ed.language().brackets.brackets;
+    let tab_size = ed.options.tab_size as usize;
+    let indent_size = ed.indent_size() as usize;
+    let insert_spaces = ed.options.insert_spaces;
+
+    let l = inherit_indent(ed, row, true, processed, budget)?;
+    let row_processed = processed.line(ed, row).to_string();
+    if let Some(u) = l.line {
+        let mut all_blank_between = true;
+        for h in u..row.saturating_sub(1) {
+            if first_non_ws(&processed.raw_line(ed, h)).is_some() {
+                all_blank_between = false;
+                break;
+            }
+        }
+        if all_blank_between {
+            let line_u = processed.raw_line(ed, u);
+            if let Some(act) = on_enter(
+                ed.options.auto_indent,
+                cfg,
+                brackets,
+                "",
+                &line_u,
+                "",
+                budget,
+            ) {
+                let mut g = leading_ws(&line_u).to_string();
+                if act.remove_text > 0 {
+                    g.truncate(g.len().saturating_sub(act.remove_text));
+                }
+                match act.indent {
+                    IndentAction::Indent | IndentAction::IndentOutdent => {
+                        g = shift_indent(&g, tab_size, indent_size, insert_spaces);
+                    }
+                    IndentAction::Outdent => {
+                        g = unshift_indent(&g, tab_size, indent_size, insert_spaces);
+                    }
+                    IndentAction::None => {}
+                }
+                if cfg.should_decrease(&row_processed, budget) {
+                    g = unshift_indent(&g, tab_size, indent_size, insert_spaces);
+                }
+                if let Some(app) = act.append_text {
+                    g.push_str(app);
+                }
+                return Some(leading_ws(&g).to_string());
+            }
+        }
+    }
+
+    if cfg.should_decrease(&row_processed, budget) {
+        if l.action == Some(IndentAction::Indent) {
+            Some(l.indentation)
+        } else {
+            Some(unshift_indent(
+                &l.indentation,
+                tab_size,
+                indent_size,
+                insert_spaces,
+            ))
+        }
+    } else if l.action == Some(IndentAction::Indent) {
+        Some(shift_indent(
+            &l.indentation,
+            tab_size,
+            indent_size,
+            insert_spaces,
+        ))
+    } else {
+        Some(l.indentation)
+    }
+}
+
+/// VS Code `lR` (WB 3084736): indentation width counting `\t` as `tab_size` and other chars as 1.
+fn paste_indent_width(ws: &str, tab_size: usize) -> usize {
+    ws.chars()
+        .map(|c| if c == '\t' { tab_size } else { 1 })
+        .sum()
+}
+
+/// VS Code `Xxe` (WB 3084824): format `spaces` columns as tabs+spaces or spaces.
+fn paste_format_indent(spaces: usize, tab_size: usize, insert_spaces: bool) -> String {
+    if insert_spaces {
+        " ".repeat(spaces)
+    } else {
+        let tab = tab_size.max(1);
+        format!("{}{}", "\t".repeat(spaces / tab), " ".repeat(spaces % tab))
+    }
+}
+
+/// VS Code `AutoIndentOnPaste.trigger` (WB 3561400): re-indent a single-cursor paste in its own
+/// undo step when `editor.autoIndentOnPaste` is true and `editor.autoIndent` is `"full"`
+/// (independent of `editor.formatOnPaste`, T21-04; always uses document language, T22-09).
+pub(crate) fn paste_reindent(ed: &mut Editor, range: Range<usize>) -> Result<(), EditorError> {
+    if !ed.options.auto_indent_on_paste
+        || ed.options.auto_indent.level() < 4
+        || ed.selections.len() != 1
+        || range.is_empty()
+    {
+        return Ok(());
+    }
+    // Skip if pasted range contains only whitespace (`rangeContainsOnlyWhitespaceCharacters`).
+    if ed
+        .rope()
+        .slice(range.clone())
+        .chars()
+        .all(char::is_whitespace)
+    {
+        return Ok(());
+    }
+    // Skip when `!autoIndentOnPasteWithinString` and start or end sits in a string (`vwr`, WB 3563605).
+    if !ed.options.auto_indent_on_paste_within_string
+        && (ed.token_kind_at(range.start) == TokenKind::String
+            || ed.token_kind_at(range.end) == TokenKind::String)
+    {
+        return Ok(());
+    }
+    let start_row = ed.row_of(range.start);
+    let end_row = ed.row_of(range.end);
+    if ed.line_range(start_row).len() > MAX_INDENT_LINE {
+        return Ok(());
+    }
+    let cfg = indent_config(ed.language().id);
+    if !cfg.has_patterns() {
+        return Ok(());
+    }
+    cfg.ensure_compiled();
+
+    let tab_size = ed.options.tab_size as usize;
+    let insert_spaces = ed.options.insert_spaces;
+    let mut processed = ProcessedLines::new();
+    let mut budget = IndentBudget::new();
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+
+    let mut h = ed.line_text(start_row);
+    let start_col = range.start - ed.line_start(start_row);
+    if first_non_ws(&h[..start_col]).is_none()
+        && let Some(f) = good_indent_for_line(ed, start_row, &mut processed, &mut budget)
+    {
+        let v = leading_ws(&h);
+        let b = paste_indent_width(&f, tab_size);
+        let s = paste_indent_width(v, tab_size);
+        if b != s {
+            let y = paste_format_indent(b, tab_size, insert_spaces);
+            let ls = ed.line_start(start_row);
+            edits.push((ls..ls + v.len(), y.clone()));
+            h = format!("{y}{}", &h[v.len()..]);
+        } else {
+            let meta = cfg.metadata_with_budget(&h, &mut budget);
+            if meta == 0 || meta == UNINDENT_MASK {
+                return Ok(());
+            }
+        }
+    }
+
+    let mut p = start_row;
+    while p < end_row {
+        if first_non_ws(&ed.line_text(p + 1)).is_none() {
+            p += 1;
+            continue;
+        }
+        break;
+    }
+
+    if p != end_row {
+        processed.with_override(start_row, h);
+        let good = good_indent_for_line(ed, p + 1, &mut processed, &mut budget);
+        processed.clear_override();
+        if let Some(v) = good {
+            let b = paste_indent_width(&v, tab_size);
+            let s = paste_indent_width(leading_ws(&ed.line_text(p + 1)), tab_size);
+            if b != s {
+                let diff = b as isize - s as isize;
+                for w in p + 1..=end_row {
+                    let line_w = ed.line_text(w);
+                    let k = leading_ws(&line_w);
+                    let target_w =
+                        (paste_indent_width(k, tab_size) as isize + diff).max(0) as usize;
+                    let n_str = paste_format_indent(target_w, tab_size, insert_spaces);
+                    if n_str != k {
+                        let ls = ed.line_start(w);
+                        edits.push((ls..ls + k.len(), n_str));
+                    }
+                }
+            }
+        }
+    }
+
+    if !edits.is_empty() {
+        ed.buf_mut().break_undo_group();
+        let delta: isize = edits
+            .iter()
+            .map(|(r, t)| t.len() as isize - r.len() as isize)
+            .sum();
+        ed.edit(&edits, UndoGroup::Break)?;
+        ed.buf_mut().break_undo_group();
+        if let Some(pasted) = &mut ed.pasted {
+            pasted.end = (pasted.end as isize + delta).max(pasted.start as isize) as usize;
+        }
+    }
+    Ok(())
 }

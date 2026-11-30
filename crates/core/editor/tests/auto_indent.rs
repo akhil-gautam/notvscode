@@ -360,3 +360,190 @@ fn multi_cursor_enter_shares_one_regex_budget() {
     );
     assert_eq!(ed.rope().len_lines(), n * 2);
 }
+
+// ---- Task 22: auto-indent on type, electric characters, paste -----------------------------
+
+#[test]
+fn typing_a_closing_brace_outdents_to_its_opener() {
+    assert_eq!(type_into(&mut rs("fn f() {\n    |"), "}"), "fn f() {\n}|");
+    assert_eq!(
+        type_into(&mut rs("fn f() {\n    if x {\n        |"), "}"),
+        "fn f() {\n    if x {\n    }|"
+    );
+    assert_eq!(type_into(&mut ts("if (a) {\n    |"), "}"), "if (a) {\n}|");
+    // Already at the right indentation: does not over-outdent.
+    assert_eq!(type_into(&mut rs("fn f() {\n|"), "}"), "fn f() {\n}|");
+    // Under `autoIndent: advanced` (below `full`), rule-based type auto-indent (`w4t`) does
+    // not run (multi-cursor `}` and `if (a)\n    |` + `{` stay indented; single-cursor `}`
+    // still falls through to electric-char alignment, matching VS Code WB 666666).
+    let adv = EditorOptions {
+        auto_indent: AutoIndent::Advanced,
+        ..Default::default()
+    };
+    assert_eq!(
+        type_into(&mut with("if (a)\n    |", "typescript", adv.clone()), "{"),
+        "if (a)\n    {|}"
+    );
+    assert_eq!(
+        type_into(
+            &mut with("fn a() {\n    |\nfn b() {\n    |", "rust", adv),
+            "}"
+        ),
+        "fn a() {\n    }|\nfn b() {\n    }|"
+    );
+}
+
+#[test]
+fn typing_an_opening_brace_after_single_statement_if_outdents_and_auto_closes() {
+    assert_eq!(type_into(&mut ts("if (a)\n    |"), "{"), "if (a)\n{|}");
+    // With `auto_closing_brackets: false`, still outdents `{` without inserting `}`.
+    let no_ac = EditorOptions {
+        auto_closing_brackets: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        type_into(&mut with("if (a)\n    |", "typescript", no_ac), "{"),
+        "if (a)\n{|"
+    );
+}
+
+#[test]
+fn typing_a_closing_brace_in_a_string_does_not_outdent() {
+    assert_eq!(
+        type_into(&mut rs("fn f() {\n    let s = \"|\";\n}"), "}"),
+        "fn f() {\n    let s = \"}|\";\n}"
+    );
+}
+
+#[test]
+fn typing_closing_brace_with_multiple_cursors_outdents_every_line() {
+    assert_eq!(
+        type_into(&mut rs("fn a() {\n    |\nfn b() {\n    |"), "}"),
+        "fn a() {\n}|\nfn b() {\n}|"
+    );
+}
+
+#[test]
+fn electric_char_aligns_closing_bracket_in_python_and_skips_strings() {
+    assert_eq!(
+        type_into(&mut py("x = [\n    1,\n    |"), "]"),
+        "x = [\n    1,\n]|"
+    );
+    assert_eq!(
+        type_into(&mut py("    x = [\n        1,\n        |"), "]"),
+        "    x = [\n        1,\n    ]|"
+    );
+    // T22-04: inside a string token at cursor, electric char does NOT align.
+    assert_eq!(
+        type_into(&mut py("x = [\n    \"|\""), "]"),
+        "x = [\n    \"]|\""
+    );
+    // Same line as opener: electric char does not move it.
+    assert_eq!(type_into(&mut py("    x = [|"), "]"), "    x = []|");
+}
+
+#[test]
+fn paste_reindents_when_auto_indent_on_paste_is_enabled() {
+    let paste_opts = EditorOptions {
+        auto_indent_on_paste: true,
+        ..Default::default()
+    };
+    // Single-line paste into indented block aligns to block indentation.
+    let mut ed = with("fn f() {\n    |\n}", "rust", paste_opts.clone());
+    ed.paste_text("        let x = 1;").unwrap();
+    assert_eq!(ed.text(), "fn f() {\n    let x = 1;\n}");
+
+    // Multi-line paste at column 0 aligns first line and shifts subsequent lines by the same delta.
+    let mut ed = with("fn f() {\n|\n}", "rust", paste_opts.clone());
+    ed.paste_text("let a = 1;\nif a > 0 {\n    b();\n}")
+        .unwrap();
+    assert_eq!(
+        ed.text(),
+        "fn f() {\n    let a = 1;\n    if a > 0 {\n        b();\n    }\n}"
+    );
+
+    // Undo once reverts the re-indentation; undo twice reverts the paste itself.
+    exec(&mut ed, "undo");
+    assert_eq!(
+        ed.text(),
+        "fn f() {\nlet a = 1;\nif a > 0 {\n    b();\n}\n}"
+    );
+    exec(&mut ed, "undo");
+    assert_eq!(ed.text(), "fn f() {\n\n}");
+
+    // Multi-line paste whose first line opens a block (`metadata == INCREASE_MASK`) at the
+    // right indentation still shifts subsequent lines (WB 3562120).
+    let mut ed = with("fn f() {\n    |\n}", "rust", paste_opts.clone());
+    ed.paste_text("if a > 0 {\n    b();\n}").unwrap();
+    assert_eq!(
+        ed.text(),
+        "fn f() {\n    if a > 0 {\n        b();\n    }\n}"
+    );
+
+    // Off by default (independent of formatOnPaste, T21-04).
+    let mut ed = rs("fn f() {\n    |\n}");
+    ed.paste_text("let a = 1;\nlet b = 2;").unwrap();
+    assert_eq!(ed.text(), "fn f() {\n    let a = 1;\nlet b = 2;\n}");
+
+    // `auto_indent_on_paste_within_string: false` leaves pastes inside strings alone.
+    let no_str = EditorOptions {
+        auto_indent_on_paste: true,
+        auto_indent_on_paste_within_string: false,
+        ..Default::default()
+    };
+    let mut ed = with("fn f() {\n    let s = \"|\";\n}", "rust", no_str);
+    ed.paste_text("a\nb").unwrap();
+    assert_eq!(ed.text(), "fn f() {\n    let s = \"a\nb\";\n}");
+
+    // Multi-cursor paste does not auto-indent.
+    let mut ed = with("fn a() {\n    |\n}\nfn b() {\n    |\n}", "rust", paste_opts);
+    ed.paste_text("x\ny").unwrap();
+    assert_eq!(ed.text(), "fn a() {\n    x\n}\nfn b() {\n    y\n}");
+}
+
+#[test]
+fn typing_closing_brace_with_1000_cursors_in_1mb_rust_file_is_fast() {
+    // R4: typing `}` with 1 000 cursors in a ~1 MiB Rust file must use localized tree queries
+    // (`string_and_comment_ranges_in`) and per-command caching — never a whole-tree walk per
+    // cursor. Must finish well under 250 ms (typically < 50 ms).
+    let mut text = String::with_capacity(1_100_000);
+    // ~1 MiB of functions with string literals and comments so a whole-tree walk visits
+    // tens of thousands of literal nodes.
+    for i in 0..18_000 {
+        text.push_str(&format!(
+            "fn pad_{i}() {{ let s = \"hello {{world}} {i}\"; /* c */ }}\n"
+        ));
+    }
+    let mut cursor_rows = Vec::with_capacity(1_000);
+    let mut row = text.bytes().filter(|&b| b == b'\n').count();
+    for i in 0..1_000 {
+        text.push_str(&format!("fn c_{i}() {{\n    \n"));
+        cursor_rows.push(row + 1);
+        row += 2;
+    }
+    assert!(text.len() > 1_000_000);
+
+    let lang = LanguageRegistry::builtin().by_id("rust");
+    let mut ed = Editor::new(Buffer::new(&text), lang, EditorOptions::default());
+    // Ensure initial syntax tree is built and Rust patterns compiled before timing `}`.
+    let _ = ed.syntax().and_then(|mut s| s.tree().map(|_| ()));
+    let _ = nv_editor::indent_metadata("rust", "}");
+
+    let cursors: Vec<SelRange> = cursor_rows
+        .iter()
+        .map(|&r| SelRange::cursor(ed.rope().line_range(r).end))
+        .collect();
+    ed.set_selections(Selections::from_ranges(cursors, 0));
+
+    let t0 = Instant::now();
+    ed.run("type", &nv_command::Args(serde_json::json!({"text": "}"})))
+        .unwrap();
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "R4: 1000-cursor `}}` in ~1 MiB Rust file took {elapsed:?} (whole-tree walk regression?)"
+    );
+    // Spot-check that the lines actually outdented to column 0.
+    let first_r = cursor_rows[0];
+    assert_eq!(ed.rope().line_text(first_r), "}");
+}

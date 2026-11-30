@@ -27,13 +27,17 @@ pub fn type_command(ed: &mut Editor, args: &Args) -> R {
     type_text(ed, &text)
 }
 
-/// VS Code's typing interceptors in order: overtype, auto-close, surround, plain typing.
+/// VS Code's `typeWithInterceptors` in order (WB 678321, pre-audit T22-01):
+/// Enter, auto-indent on type, overtype, auto-close, surround, electric char, plain typing.
 pub(crate) fn type_text(ed: &mut Editor, text: &str) -> R {
     if text.is_empty() {
         return Ok(());
     }
     if matches!(text, "\n" | "\r\n" | "\r") {
         return newline(ed);
+    }
+    if crate::auto_indent::try_type_indent(ed, text)? {
+        return Ok(());
     }
     let mut chars = text.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
@@ -46,6 +50,9 @@ pub(crate) fn type_text(ed: &mut Editor, text: &str) -> R {
             }
         }
         if surround(ed, c)? {
+            return Ok(());
+        }
+        if crate::auto_indent::try_electric_char(ed, c)? {
             return Ok(());
         }
     }
@@ -124,7 +131,7 @@ fn is_before_closing_brace(ed: &Editor, head: usize) -> bool {
 /// selections empty; the next char is a closer or in `autoCloseBefore`; a one-char quote
 /// pair not right after a word char; the cursor not in a string or comment the pair's
 /// `notIn` excludes.
-fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
+pub(crate) fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
     let brackets = ed.language().brackets;
     let heads: Vec<usize> = ed.selections.ranges().iter().map(|r| r.head).collect();
     if ed.selections.ranges().iter().any(|r| !r.is_empty()) {
