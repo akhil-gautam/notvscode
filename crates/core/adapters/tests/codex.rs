@@ -764,7 +764,9 @@ fn quitting_stops_codex_and_what_it_started() {
         lingering: Some(file.clone()),
         ..FakeCodex::default()
     };
-    let mut client = Client::stopping(codex::start(Arc::new(fake.clone())).unwrap());
+    let mut client = Client::stopping(
+        codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap(),
+    );
     let _session = client.start();
     let started = common::pid_in(&file);
     let quit = Instant::now();
@@ -792,7 +794,9 @@ fn quitting_while_codex_starts_stops_it_too() {
         mute: true,
         ..FakeCodex::default()
     };
-    let mut client = Client::stopping(codex::start(Arc::new(fake.clone())).unwrap());
+    let mut client = Client::stopping(
+        codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap(),
+    );
     client.wait(client.acp.initialize()).unwrap();
     // Codex is launched, and its start waits for an answer that never comes.
     let _ = client.acp.new_session(Path::new("/work/demo"));
@@ -1053,10 +1057,19 @@ fn mcp_startup_failures_reported_by_codex_surface_as_bridge_notices() {
         ],
         ..Default::default()
     };
+    let dir = tempfile::tempdir().unwrap();
+    let stale = dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.json");
+    std::fs::write(&stale, "{}").unwrap();
     let mut client = Client::new({
-        let b = codex::start(Arc::new(fake)).unwrap();
+        let b = codex::start_in(Arc::new(fake), Some(exec_in(dir.path()))).unwrap();
         (b.reader, b.writer)
     });
+    assert!(
+        !stale.exists(),
+        "start_in must sweep the injected cache dir rather than $HOME/Library/Caches"
+    );
     let _session = client.start();
     client.drain(150);
     assert_eq!(

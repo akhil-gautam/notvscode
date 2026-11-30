@@ -574,7 +574,9 @@ fn quitting_stops_claude_and_what_it_started() {
         lingering: Some(file.clone()),
         ..FakeClaude::default()
     };
-    let mut client = Client::stopping(claude::start(Arc::new(fake.clone())).unwrap());
+    let mut client = Client::stopping(
+        claude::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap(),
+    );
     client.wait(client.acp.initialize()).unwrap();
     client
         .wait(client.acp.new_session(Path::new("/work/demo")))
@@ -606,7 +608,9 @@ fn stopping_a_claude_that_stopped_reading_does_not_wait_for_it() {
         deaf_for: Some(Duration::from_secs(5)),
         ..FakeClaude::default()
     };
-    let mut client = Client::stopping(claude::start(Arc::new(fake.clone())).unwrap());
+    let mut client = Client::stopping(
+        claude::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap(),
+    );
     client.wait(client.acp.initialize()).unwrap();
     let new: NewSessionResponse = decode(
         client
@@ -653,7 +657,9 @@ fn a_quit_while_the_bridge_reaps_claude_keeps_its_deadline() {
         deaf_for: Some(Duration::ZERO),
         ..FakeClaude::default()
     };
-    let mut client = Client::stopping(claude::start(Arc::new(fake.clone())).unwrap());
+    let mut client = Client::stopping(
+        claude::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap(),
+    );
     client.wait(client.acp.initialize()).unwrap();
     let _ = client.wait(client.acp.new_session(Path::new("/work/demo")));
     let started = common::pid_in(&file);
@@ -683,7 +689,7 @@ fn a_write_in_progress_at_the_stop_still_gets_claude_a_graceful_eof() {
         exits_on_eof: Some((eof, done.clone())),
         ..FakeClaude::default()
     };
-    let bridged = claude::start(Arc::new(fake.clone())).unwrap();
+    let bridged = claude::start_in(Arc::new(fake.clone()), Some(dir.path().to_path_buf())).unwrap();
     let stop = bridged.stop.clone();
     let mut client = Client::stopping(bridged);
     client.wait(client.acp.initialize()).unwrap();

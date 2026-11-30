@@ -437,10 +437,7 @@ fn the_shims_process_is_the_specs_command_args_and_env_as_they_are() {
 
 #[test]
 fn the_shim_needs_exactly_one_spec_path() {
-    assert_eq!(
-        nv_adapters::mcp_exec::parse_and_load(&[]).unwrap_err().0,
-        2
-    );
+    assert_eq!(nv_adapters::mcp_exec::parse_and_load(&[]).unwrap_err().0, 2);
     assert_eq!(
         nv_adapters::mcp_exec::parse_and_load(&["a".into(), "b".into()])
             .unwrap_err()
