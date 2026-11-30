@@ -858,9 +858,13 @@ impl AgentPanel {
     fn take_message(&mut self, cx: &mut Context<Self>) -> Queued {
         self.mention_state = None;
         self.slash_state = None;
+        let attachments = self.attachments.take();
+        if !attachments.is_empty() {
+            cx.emit(AgentPanelEvent::ContextChanged);
+        }
         Queued {
             text: self.input.update(cx, |i, cx| i.take(cx)),
-            attachments: self.attachments.take(),
+            attachments,
         }
     }
 

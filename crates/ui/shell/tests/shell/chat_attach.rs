@@ -384,3 +384,102 @@ fn deleting_a_file_drops_its_selection_and_file_pills(cx: &mut TestAppContext) {
     );
     assert!(!h.context_true(cx, "chatHasFileAttachments"));
 }
+
+#[gpui::test]
+fn watching_each_attached_file_drops_out_of_folder_and_folderless_pills_and_keeps_live_ones_on_rescan(
+    cx: &mut TestAppContext,
+) {
+    use std::time::{Duration, Instant};
+
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let outside = tempfile::tempdir().unwrap();
+    let outside_del = outside.path().join("outside_del.txt");
+    let outside_keep = outside.path().join("outside_keep.txt");
+    fs::write(&outside_del, "bye\n").unwrap();
+    fs::write(&outside_keep, "stay\n").unwrap();
+
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": outside_del }),
+    );
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": outside_keep }),
+    );
+    assert_eq!(attachments(&h, cx).len(), 2);
+
+    // A rescan must not drop pills for paths that still exist.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        attachments(&h, cx).len(),
+        2,
+        "rescan must keep pills whose paths still exist"
+    );
+
+    // Deleting a file outside the workspace folder must drop its pill via its own
+    // non-recursive watcher (no manual `on_disk_changes` call).
+    fs::remove_file(&outside_del).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while attachments(&h, cx)
+        .iter()
+        .any(|att| matches!(att, Attachment::File { path } if path == &outside_del))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "out-of-folder attached file pill was not dropped after deletion: {:?}",
+            attachments(&h, cx)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        attachments(&h, cx),
+        [Attachment::File {
+            path: outside_keep.clone()
+        }],
+        "only the deleted out-of-folder file pill should drop"
+    );
+
+    // Folderless window: close the folder, attach another file, delete it on disk, and
+    // confirm the per-attachment watcher drops its pill without any workspace watcher.
+    h.window
+        .update(cx, |wb, window, cx| wb.close_folder(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let solo = outside.path().join("folderless.txt");
+    fs::write(&solo, "solo\n").unwrap();
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": solo }),
+    );
+    assert!(
+        attachments(&h, cx)
+            .iter()
+            .any(|att| matches!(att, Attachment::File { path } if path == &solo))
+    );
+    fs::remove_file(&solo).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while attachments(&h, cx)
+        .iter()
+        .any(|att| matches!(att, Attachment::File { path } if path == &solo))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "folderless attached file pill was not dropped after deletion: {:?}",
+            attachments(&h, cx)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        cx.run_until_parked();
+    }
+}

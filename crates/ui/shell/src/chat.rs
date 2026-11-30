@@ -108,7 +108,9 @@ pub(crate) fn new_panel(
         nv_agent_panel::AgentPanelEvent::Warning(text) => {
             wb.notify_warning(text.clone(), cx);
         }
-        nv_agent_panel::AgentPanelEvent::ContextChanged => {}
+        nv_agent_panel::AgentPanelEvent::ContextChanged => {
+            wb.sync_attachment_watchers(window, cx);
+        }
     })
     .detach();
     let wb_entity = cx.entity();

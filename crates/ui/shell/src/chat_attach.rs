@@ -256,10 +256,87 @@ pub fn register_attach_commands(reg: &mut Registry<AppHandler>) {
     .expect("unique");
 }
 
+use futures::StreamExt;
+use nv_fs::watch::{WatchBatch, Watcher};
+use std::collections::{HashMap, HashSet};
+
+/// Non-recursive per-attachment watchers, deduplicated by parent directory (VS Code 1.143.0
+/// `ChatAttachmentModel._watchAttachment`, `workbench.desktop.main.js` offset 10356272:
+/// `fileService.createWatcher(t, { recursive: !1, excludes: [] })`). Covers files outside the
+/// open workspace folder and folderless windows.
+#[derive(Default)]
+pub(crate) struct AttachmentWatchers {
+    watchers: HashMap<PathBuf, Watcher>,
+    tx: Option<futures::channel::mpsc::UnboundedSender<WatchBatch>>,
+}
+
 impl Workbench {
-    /// Drop chat attachment pills whose file or folder was deleted on disk (m-8; VS Code
+    /// Sync the non-recursive watchers to match the chat panel's current file/folder/selection
+    /// attachments. Drops watchers once pills are removed or sent.
+    pub(crate) fn sync_attachment_watchers(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let desired: HashSet<PathBuf> = self
+            .agent_panel
+            .read(cx)
+            .attachments()
+            .iter()
+            .filter_map(|a| a.file_path()?.parent().map(Path::to_path_buf))
+            .collect();
+        self.attachment_watchers
+            .watchers
+            .retain(|dir, _| desired.contains(dir));
+        if desired.is_empty() {
+            self.attachment_watchers.tx = None;
+            return;
+        }
+        let tx = match &self.attachment_watchers.tx {
+            Some(tx) => tx.clone(),
+            None => {
+                let (tx, mut rx) = futures::channel::mpsc::unbounded::<WatchBatch>();
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Some(batch) = rx.next().await {
+                        let applied = crate::documents::update_workbench(&this, cx, |wb, _, cx| {
+                            wb.chat_files_changed(&batch.paths, batch.rescan, cx)
+                        });
+                        if applied.await.is_none() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                self.attachment_watchers.tx = Some(tx.clone());
+                tx
+            }
+        };
+        for dir in desired {
+            if self.attachment_watchers.watchers.contains_key(&dir) {
+                continue;
+            }
+            let tx = tx.clone();
+            match Watcher::new(
+                &dir,
+                false,
+                crate::lsp_files::WATCH_DEBOUNCE,
+                move |batch| {
+                    let _ = tx.unbounded_send(batch);
+                },
+            ) {
+                Ok(w) => {
+                    self.attachment_watchers.watchers.insert(dir, w);
+                }
+                Err(err) => {
+                    tracing::info!(%err, "chat attachment parent dir is not watched");
+                }
+            }
+        }
+    }
+
+    /// Drop chat attachment pills whose file or folder was deleted on disk (m-8 / m-2; VS Code
     /// `ChatAttachmentModel._watchAttachment`, 1.143.0 `workbench.desktop.main.js` offset
-    /// 10356898).
+    /// 10356272).
     pub(crate) fn chat_files_changed(
         &mut self,
         paths: &[PathBuf],
