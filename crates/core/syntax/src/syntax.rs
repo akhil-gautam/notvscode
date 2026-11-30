@@ -265,6 +265,43 @@ impl SyntaxState {
         self.tree.as_ref()
     }
 
+    /// Byte ranges of literal nodes (strings, comments, regexes, char literals, XML
+    /// comments/attributes) overlapping `range`, in order. Uses `goto_first_child_for_byte`
+    /// and prunes siblings past `range.end`, so cost is O(log N + k) rather than a whole-tree
+    /// walk (R4).
+    pub fn literal_ranges_in(&mut self, range: Range<usize>) -> Vec<Range<usize>> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let Some(tree) = self.tree() else {
+            return Vec::new();
+        };
+        let mut ranges = Vec::new();
+        let mut cursor = tree.walk();
+        let root = cursor.node();
+        if root.end_byte() <= range.start || root.start_byte() >= range.end {
+            return ranges;
+        }
+        loop {
+            let node = cursor.node();
+            if node.start_byte() < range.end && node.end_byte() > range.start {
+                if crate::brackets::is_literal_kind(node.kind()) {
+                    ranges.push(node.start_byte()..node.end_byte());
+                } else if cursor.goto_first_child_for_byte(range.start).is_some() {
+                    continue;
+                }
+            }
+            loop {
+                if cursor.goto_next_sibling() && cursor.node().start_byte() < range.end {
+                    break;
+                }
+                if !cursor.goto_parent() {
+                    return ranges;
+                }
+            }
+        }
+    }
+
     /// Installs a finished job's tree (with the edits that arrived meanwhile applied to it)
     /// and starts the one catch-up job those edits need. True when the tree changed.
     /// [`SyntaxState::tree`] and [`SyntaxState::highlights`] call it first. For a text that

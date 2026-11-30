@@ -53,6 +53,14 @@ pub struct EditorOptions {
     pub multi_cursor_limit: usize,
     /// `editor.dragAndDrop`.
     pub drag_and_drop: bool,
+    /// `editor.autoIndent`.
+    pub auto_indent: crate::AutoIndent,
+    /// `editor.autoIndentOnPaste`.
+    pub auto_indent_on_paste: bool,
+    /// `editor.autoIndentOnPasteWithinString`.
+    pub auto_indent_on_paste_within_string: bool,
+    /// `editor.trimAutoWhitespace`.
+    pub trim_auto_whitespace: bool,
 }
 
 impl Default for EditorOptions {
@@ -73,6 +81,10 @@ impl Default for EditorOptions {
             column_selection: false,
             multi_cursor_limit: 10_000,
             drag_and_drop: true,
+            auto_indent: crate::AutoIndent::Full,
+            auto_indent_on_paste: false,
+            auto_indent_on_paste_within_string: true,
+            trim_auto_whitespace: true,
         }
     }
 }
@@ -190,6 +202,9 @@ pub struct Editor {
     pub(crate) cursor_redo: Vec<CursorState>,
     /// Offsets of closing chars the editor auto-inserted (for overtype and pair delete).
     pub(crate) autoclosed: Vec<usize>,
+    /// Rows carrying auto-inserted whitespace from the last Enter / insertLine* edit, trimmed
+    /// on the next edit that leaves them untouched (`_trimAutoWhitespaceLines`, WB 1627743).
+    pub(crate) auto_whitespace_lines: Vec<usize>,
     pub(crate) find_session: Option<FindSession>,
     pub(crate) drag: Option<Drag>,
     /// The unit of the last plain click and the selections it (and its drag) produced; a
@@ -345,6 +360,7 @@ impl Editor {
             cursor_history: Vec::new(),
             cursor_redo: Vec::new(),
             autoclosed: Vec::new(),
+            auto_whitespace_lines: Vec::new(),
             find_session: None,
             composing: false,
             bracket_scans: 0,
@@ -655,6 +671,19 @@ impl Editor {
         }
     }
 
+    /// Byte ranges of literal nodes (strings, comments, regexes, char literals, XML
+    /// comments/attributes) overlapping `range`, via a localized tree walk (R4).
+    pub(crate) fn string_and_comment_ranges_in(
+        &mut self,
+        range: Range<usize>,
+    ) -> Vec<Range<usize>> {
+        let mut syntax = self.syntax.borrow_mut();
+        match syntax.as_mut() {
+            Some(s) => s.literal_ranges_in(range),
+            None => Vec::new(),
+        }
+    }
+
     /// Byte ranges of the strings and comments in the syntax tree, in order (VS Code's
     /// bracket pair tree ignores brackets in them). Empty without a tree.
     pub(crate) fn string_and_comment_ranges(&mut self) -> Vec<Range<usize>> {
@@ -884,13 +913,6 @@ impl Editor {
             .unwrap_or(self.options.tab_size)
             .clamp(1, MAX_TAB_SIZE)
     }
-    pub(crate) fn indent_unit(&self) -> String {
-        if self.options.insert_spaces {
-            " ".repeat(self.indent_size() as usize)
-        } else {
-            "\t".to_string()
-        }
-    }
     pub(crate) fn char_before(&self, offset: usize) -> Option<char> {
         let start = self.line_start(self.row_of(offset));
         self.rope().slice(start..offset).chars().next_back()
@@ -902,6 +924,108 @@ impl Editor {
 
     // ---- edits ----------------------------------------------------------------------------
 
+    /// Compute the extra trim deletes for `self.auto_whitespace_lines` before applying `edits`
+    /// (VS Code `_pushEditOperations`, WB 1627743, pre-audit T21-20), consuming the tracked
+    /// rows.
+    fn take_auto_whitespace_trims(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+    ) -> Vec<(Range<usize>, String)> {
+        let tracked = std::mem::take(&mut self.auto_whitespace_lines);
+        if !self.options.trim_auto_whitespace || tracked.is_empty() || edits.is_empty() {
+            return Vec::new();
+        }
+        // Every selection's line span must overlap at least one edit's line span.
+        let edit_rows: Vec<(usize, usize)> = edits
+            .iter()
+            .map(|(r, _)| (self.row_of(r.start), self.row_of(r.end)))
+            .collect();
+        for sel in self.selections.ranges() {
+            let s_start = self.row_of(sel.start());
+            let s_end = self.row_of(sel.end());
+            let overlaps = edit_rows
+                .iter()
+                .any(|&(e_start, e_end)| !(e_start > s_end || s_start > e_end));
+            if !overlaps {
+                return Vec::new();
+            }
+        }
+        let mut trims = Vec::new();
+        let rope = self.rope();
+        let row_count = self.row_count();
+        for row in tracked {
+            if row >= row_count {
+                continue;
+            }
+            let line_range = self.line_range(row);
+            if line_range.is_empty() {
+                continue;
+            }
+            let line = rope.slice(line_range.clone());
+            if !line.bytes().all(|b| b == b' ' || b == b'\t') {
+                continue;
+            }
+            let mut should_trim = true;
+            for (i, (r, text)) in edits.iter().enumerate() {
+                let (e_start, e_end) = edit_rows[i];
+                if row < e_start || row > e_end {
+                    continue;
+                }
+                let eol_at_end = row == e_start
+                    && r.is_empty()
+                    && r.start == line_range.end
+                    && (text.starts_with('\n') || text.starts_with('\r'));
+                let eol_at_start = row == e_start
+                    && r.is_empty()
+                    && r.start == line_range.start
+                    && (text.ends_with('\n') || text.ends_with('\r'));
+                if !eol_at_end && !eol_at_start {
+                    should_trim = false;
+                    break;
+                }
+            }
+            if should_trim {
+                trims.push((line_range, String::new()));
+            }
+        }
+        trims
+    }
+
+    /// Record whitespace-only rows created by empty auto-whitespace edits (VS Code
+    /// `applyEdits` at WB 1528922).
+    fn record_auto_whitespace_lines(&mut self, pre_edits: &[(usize, usize, bool, bool)]) {
+        if !self.options.trim_auto_whitespace {
+            return;
+        }
+        let mut rows = Vec::new();
+        let row_count = self.row_count();
+        for &(new_start, new_end, was_empty, start_had_non_ws) in pre_edits {
+            if !was_empty {
+                continue;
+            }
+            let r0 = self.row_of(new_start);
+            let r1 = self.row_of(new_end);
+            for r in r0..=r1.min(row_count.saturating_sub(1)) {
+                if r == r0 && start_had_non_ws {
+                    continue;
+                }
+                let lr = self.line_range(r);
+                if !lr.is_empty()
+                    && self
+                        .rope()
+                        .slice(lr)
+                        .bytes()
+                        .all(|b| b == b' ' || b == b'\t')
+                {
+                    rows.push(r);
+                }
+            }
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        self.auto_whitespace_lines = rows;
+    }
+
     /// Apply sorted, non-overlapping edits; selections follow the text (`Selections::map`).
     /// Read-only editors ignore edits.
     pub(crate) fn edit(
@@ -909,7 +1033,20 @@ impl Editor {
         edits: &[(Range<usize>, String)],
         group: UndoGroup,
     ) -> Result<(), EditorError> {
-        self.edit_then_select(edits, group, |_, mapped| mapped.clone())
+        if self.options.read_only || edits.is_empty() {
+            return Ok(());
+        }
+        self.catch_up();
+        let trims = self.take_auto_whitespace_trims(edits);
+        if trims.is_empty() {
+            return self.edit_then_select(edits, group, |_, mapped| mapped.clone());
+        }
+        let mut combined: Vec<(Range<usize>, String)> =
+            Vec::with_capacity(edits.len() + trims.len());
+        combined.extend(edits.iter().cloned());
+        combined.extend(trims);
+        combined.sort_by_key(|(r, _)| (r.start, r.end));
+        self.edit_then_select(&combined, group, |_, mapped| mapped.clone())
     }
 
     /// Like [`Editor::edit`], then `select(new_text, mapped_selections)` picks the final
@@ -925,6 +1062,7 @@ impl Editor {
         }
         // The selections the edit maps must be those of the current text.
         self.catch_up();
+        self.auto_whitespace_lines.clear();
         let refs: Vec<(Range<usize>, &str)> =
             edits.iter().map(|(r, t)| (r.clone(), t.as_str())).collect();
         let before = self.version();
@@ -948,23 +1086,94 @@ impl Editor {
         primary: usize,
         group: UndoGroup,
     ) -> Result<(), EditorError> {
-        let spans: Vec<(usize, usize, usize, usize)> = edits
+        self.edit_placing_inner(edits, offsets, primary, group, false)
+    }
+
+    /// Like [`Editor::edit_placing`], also recording whitespace-only lines created by this edit
+    /// for `editor.trimAutoWhitespace`.
+    pub(crate) fn edit_placing_auto_whitespace(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        offsets: &[usize],
+        primary: usize,
+        group: UndoGroup,
+    ) -> Result<(), EditorError> {
+        self.edit_placing_inner(edits, offsets, primary, group, true)
+    }
+
+    fn edit_placing_inner(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        offsets: &[usize],
+        primary: usize,
+        group: UndoGroup,
+        inserts_auto_whitespace: bool,
+    ) -> Result<(), EditorError> {
+        if self.options.read_only || edits.is_empty() {
+            return Ok(());
+        }
+        self.catch_up();
+        let trims = self.take_auto_whitespace_trims(edits);
+        // Tag each edit as either original (with its placement offset & pre-edit info) or trim.
+        // Sorting by `(r.start, r.end)` places a trim `(start..end, "")` before an empty insert
+        // at `end..end`, and an empty insert at `start..start` before a trim `(start..end, "")`.
+        struct Entry {
+            range: Range<usize>,
+            text: String,
+            orig_offset: Option<usize>,
+            start_had_non_ws: bool,
+        }
+        let mut entries: Vec<Entry> = Vec::with_capacity(edits.len() + trims.len());
+        for ((r, t), &o) in edits.iter().zip(offsets) {
+            let start_had_non_ws = if inserts_auto_whitespace && r.is_empty() {
+                let row = self.row_of(r.start);
+                crate::auto_indent::first_non_ws(&self.line_text(row)).is_some()
+            } else {
+                false
+            };
+            entries.push(Entry {
+                range: r.clone(),
+                text: t.clone(),
+                orig_offset: Some(o),
+                start_had_non_ws,
+            });
+        }
+        for (r, t) in trims {
+            entries.push(Entry {
+                range: r,
+                text: t,
+                orig_offset: None,
+                start_had_non_ws: false,
+            });
+        }
+        entries.sort_by_key(|e| (e.range.start, e.range.end));
+
+        let combined: Vec<(Range<usize>, String)> = entries
             .iter()
-            .zip(offsets)
-            .map(|((r, t), &o)| (r.start, r.len(), t.len(), o))
+            .map(|e| (e.range.clone(), e.text.clone()))
             .collect();
-        self.edit_then_select(edits, group, |_, _| {
-            let mut delta: isize = 0;
-            let ranges = spans
-                .iter()
-                .map(|&(start, removed, added, offset)| {
-                    let at = (start as isize + delta) as usize + offset;
-                    delta += added as isize - removed as isize;
-                    SelRange::cursor(at)
-                })
-                .collect();
-            Selections::from_ranges(ranges, primary)
-        })
+        let mut delta: isize = 0;
+        let mut cursors = Vec::with_capacity(edits.len());
+        let mut new_spans = Vec::with_capacity(edits.len());
+        for e in &entries {
+            let new_start = (e.range.start as isize + delta) as usize;
+            let new_end = new_start + e.text.len();
+            if let Some(offset) = e.orig_offset {
+                cursors.push(SelRange::cursor(new_start + offset));
+                if inserts_auto_whitespace {
+                    new_spans.push((new_start, new_end, e.range.is_empty(), e.start_had_non_ws));
+                }
+            }
+            delta += e.text.len() as isize - e.range.len() as isize;
+        }
+
+        self.edit_then_select(&combined, group, |_, _| {
+            Selections::from_ranges(cursors, primary)
+        })?;
+        if inserts_auto_whitespace {
+            self.record_auto_whitespace_lines(&new_spans);
+        }
+        Ok(())
     }
 
     /// Edits from outside the editing loop (an agent writing the file, a review decision):
@@ -985,6 +1194,7 @@ impl Editor {
             return Ok(());
         }
         self.catch_up();
+        self.auto_whitespace_lines.clear();
         // Every edit takes the document's line endings, whoever made it.
         let eol = self.line_ending();
         let edits: Vec<nv_text::TextEdit> = edits
@@ -1101,6 +1311,7 @@ impl Editor {
     /// after text inserted at it; an empty selection that became non-empty collapses to its
     /// end), then everything `sync_changes` does.
     fn apply_remote(&mut self, change: &Change) {
+        self.auto_whitespace_lines.clear();
         let cs = &change.changes;
         let ranges = self
             .selections

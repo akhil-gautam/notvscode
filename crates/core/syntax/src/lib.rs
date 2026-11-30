@@ -13,7 +13,7 @@ pub use background::{
     last_tree_drop_thread, parse_jobs_running, parse_peak_concurrency, parses_executed,
     reset_parse_peak, trees_dropped_off_thread,
 };
-pub use brackets::BracketRegions;
+pub use brackets::{BracketRegions, is_literal_kind};
 pub use budget::{
     FRAME_CLOCKS, TREE_BUDGET, TREE_BYTES_PER_TEXT_BYTE, advance_visibility_epoch,
     allocate_frame_clock, frame_clock_taken, release_frame_clock, set_tree_budget,

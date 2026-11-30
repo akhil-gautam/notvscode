@@ -182,8 +182,26 @@ pub struct EditorSettings {
     pub smart_select: SmartSelectSettings,
     /// `editor.multiCursorLimit`.
     pub multi_cursor_limit: usize,
+    /// `editor.autoIndent`.
+    pub auto_indent: AutoIndentMode,
+    /// `editor.autoIndentOnPaste`.
+    pub auto_indent_on_paste: bool,
+    /// `editor.autoIndentOnPasteWithinString`.
+    pub auto_indent_on_paste_within_string: bool,
+    /// `editor.trimAutoWhitespace`.
+    pub trim_auto_whitespace: bool,
     /// Folding, wrapping, sticky scroll, rulers, cursor and highlight settings.
     pub display: crate::display_settings::DisplaySettings,
+}
+
+/// `editor.autoIndent` (WB 1.143.0 option 16 at 459952).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoIndentMode {
+    None,
+    Keep,
+    Brackets,
+    Advanced,
+    Full,
 }
 
 /// `editor.semanticHighlighting.enabled`: `true`, `false`, or `"configuredByTheme"` (the
@@ -1115,6 +1133,19 @@ impl Settings {
                 select_subwords: r.bool("editor.smartSelect.selectSubwords"),
             },
             multi_cursor_limit: r.clamped_int("editor.multiCursorLimit", 1, 100_000) as usize,
+            auto_indent: r.one_of(
+                "editor.autoIndent",
+                &[
+                    ("none", AutoIndentMode::None),
+                    ("keep", AutoIndentMode::Keep),
+                    ("brackets", AutoIndentMode::Brackets),
+                    ("advanced", AutoIndentMode::Advanced),
+                    ("full", AutoIndentMode::Full),
+                ],
+            ),
+            auto_indent_on_paste: r.bool("editor.autoIndentOnPaste"),
+            auto_indent_on_paste_within_string: r.bool("editor.autoIndentOnPasteWithinString"),
+            trim_auto_whitespace: r.bool("editor.trimAutoWhitespace"),
             display: crate::display_settings::read(&mut r),
         };
         let workbench = WorkbenchSettings {

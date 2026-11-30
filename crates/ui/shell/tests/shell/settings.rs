@@ -568,3 +568,45 @@ fn diff_editor_gets_editor_options(cx: &mut TestAppContext) {
     assert_eq!(modi.multi_cursor_limit, 33);
     assert!(!orig.comments_insert_space && !modi.comments_insert_space);
 }
+
+#[gpui::test]
+fn auto_indent_settings_reach_open_editors(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = with_user_settings(
+        cx,
+        &h,
+        r#"{
+            "editor.autoIndent": "keep",
+            "editor.autoIndentOnPaste": true,
+            "editor.autoIndentOnPasteWithinString": false,
+            "editor.trimAutoWhitespace": false
+        }"#,
+    );
+    let file = h.dir.join("a.rs");
+    std::fs::write(&file, "fn f() {}").unwrap();
+    h.open(cx, &file);
+    let opts = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).editor().options.clone()
+        })
+        .unwrap();
+    assert_eq!(opts.auto_indent, nv_editor::AutoIndent::Keep);
+    assert!(opts.auto_indent_on_paste);
+    assert!(!opts.auto_indent_on_paste_within_string);
+    assert!(!opts.trim_auto_whitespace);
+
+    std::fs::write(&path, r#"{"editor.autoIndent": "advanced"}"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    let opts = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).editor().options.clone()
+        })
+        .unwrap();
+    assert_eq!(opts.auto_indent, nv_editor::AutoIndent::Advanced);
+    assert!(!opts.auto_indent_on_paste);
+    assert!(opts.auto_indent_on_paste_within_string);
+    assert!(opts.trim_auto_whitespace);
+}

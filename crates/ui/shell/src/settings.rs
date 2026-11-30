@@ -700,6 +700,17 @@ pub(crate) fn apply_editor_options(ed: &mut nv_editor::Editor, settings: &Settin
     ed.options.multi_cursor_limit = settings.editor.multi_cursor_limit;
     ed.options.trim_in_regex_and_strings =
         settings.files.trim_trailing_whitespace_in_regex_and_strings;
+    ed.options.auto_indent = match settings.editor.auto_indent {
+        nv_settings::AutoIndentMode::None => nv_editor::AutoIndent::None,
+        nv_settings::AutoIndentMode::Keep => nv_editor::AutoIndent::Keep,
+        nv_settings::AutoIndentMode::Brackets => nv_editor::AutoIndent::Brackets,
+        nv_settings::AutoIndentMode::Advanced => nv_editor::AutoIndent::Advanced,
+        nv_settings::AutoIndentMode::Full => nv_editor::AutoIndent::Full,
+    };
+    ed.options.auto_indent_on_paste = settings.editor.auto_indent_on_paste;
+    ed.options.auto_indent_on_paste_within_string =
+        settings.editor.auto_indent_on_paste_within_string;
+    ed.options.trim_auto_whitespace = settings.editor.trim_auto_whitespace;
 }
 
 /// One edit of a `settings.json`: a top-level key set to a JSON value, or removed.

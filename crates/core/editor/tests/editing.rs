@@ -225,7 +225,11 @@ fn enter_keeps_indentation_and_indents_after_openers() {
     assert_eq!(type_into(&mut editor("fn a() {|"), "\n"), "fn a() {\n    |");
     assert_eq!(
         type_into(&mut editor("  x = {|}"), "\n"),
-        "  x = {\n      |\n  }"
+        "  x = {\n    |\n  }"
+    );
+    assert_eq!(
+        type_into(&mut editor("    x = {|}"), "\n"),
+        "    x = {\n        |\n    }"
     );
     assert_eq!(type_into(&mut editor("a|b|"), "\n"), "a\n|b\n|");
 }

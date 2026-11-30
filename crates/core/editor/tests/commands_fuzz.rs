@@ -40,6 +40,9 @@ const EDIT_COMMANDS: &[&str] = &[
     "editor.action.transformToKebabcase",
     // 7A-2 Task 12
     "editor.action.removeBrackets",
+    // 7A-2 Task 21
+    "editor.action.insertLineAfter",
+    "editor.action.insertLineBefore",
 ];
 
 /// Commands that only move or extend selections.

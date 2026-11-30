@@ -761,3 +761,39 @@ fn language_blocks_override_new_editor_settings() {
     assert!(rs.editor.drag_and_drop);
     assert_eq!(rs.editor.multi_cursor_limit, 10_000);
 }
+
+#[test]
+fn auto_indent_settings_defaults_and_overrides() {
+    use nv_settings::AutoIndentMode;
+
+    let mut store = SettingsStore::new();
+    let e = &store.settings().editor;
+    assert_eq!(e.auto_indent, AutoIndentMode::Full);
+    assert!(!e.auto_indent_on_paste);
+    assert!(e.auto_indent_on_paste_within_string);
+    assert!(e.trim_auto_whitespace);
+
+    store
+        .set_user(Some(
+            r#"{
+                "editor.autoIndent": "brackets",
+                "editor.autoIndentOnPaste": true,
+                "editor.autoIndentOnPasteWithinString": false,
+                "editor.trimAutoWhitespace": false
+            }"#,
+        ))
+        .unwrap();
+    let e = &store.settings().editor;
+    assert_eq!(e.auto_indent, AutoIndentMode::Brackets);
+    assert!(e.auto_indent_on_paste);
+    assert!(!e.auto_indent_on_paste_within_string);
+    assert!(!e.trim_auto_whitespace);
+    assert_eq!(store.settings().problems, 0);
+
+    // Invalid enum value falls back to default and reports a problem.
+    store
+        .set_user(Some(r#"{"editor.autoIndent": "bogus"}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.auto_indent, AutoIndentMode::Full);
+    assert_eq!(store.settings().problems, 1);
+}
