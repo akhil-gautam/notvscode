@@ -365,13 +365,14 @@ fn edits_still_reach_the_server_after_the_primary_view_is_promoted(cx: &mut Test
     assert_eq!(shape(&h, cx), (1, vec![1]));
     let before = version(&h, cx).unwrap();
     cx.simulate_input(h.any, "// x\n");
+    // VS Code 1.143.0's Rust onEnterRule continues `// ` when text follows the cursor.
     support::fake::until(cx, "the server to hear the edit", |cx| {
-        support::fake::server_text(&h, cx, &p).as_deref() == Some("// x\nfn a() {}\n")
+        support::fake::server_text(&h, cx, &p).as_deref() == Some("// x\n// fn a() {}\n")
     });
     assert!(version(&h, cx).unwrap() > before, "a didChange went out");
     cx.simulate_input(h.any, "// y\n");
     support::fake::until(cx, "the server to hear the second edit", |cx| {
-        support::fake::server_text(&h, cx, &p).as_deref() == Some("// x\n// y\nfn a() {}\n")
+        support::fake::server_text(&h, cx, &p).as_deref() == Some("// x\n// // y\n// fn a() {}\n")
     });
 }
 
