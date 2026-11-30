@@ -8,6 +8,7 @@ mod commands;
 mod comments;
 pub mod diagnostics;
 mod display_commands;
+mod drop_text;
 mod editing;
 mod editor;
 pub mod find;

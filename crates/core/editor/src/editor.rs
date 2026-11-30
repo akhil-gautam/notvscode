@@ -51,6 +51,8 @@ pub struct EditorOptions {
     pub column_selection: bool,
     /// `editor.multiCursorLimit`.
     pub multi_cursor_limit: usize,
+    /// `editor.dragAndDrop`.
+    pub drag_and_drop: bool,
 }
 
 impl Default for EditorOptions {
@@ -70,6 +72,7 @@ impl Default for EditorOptions {
             trim_in_regex_and_strings: true,
             column_selection: false,
             multi_cursor_limit: 10_000,
+            drag_and_drop: true,
         }
     }
 }
