@@ -2,7 +2,7 @@ use crate::delegate::{HostDelegate, match_line_endings, read_lines};
 use nv_acp::{
     AcpClient, AgentInfo, AgentRequest, ClientEvent, Reply, Terminals, classify, decode,
     schema::v1::{
-        ContentBlock, InitializeResponse, LoadSessionResponse, NewSessionResponse,
+        ContentBlock, InitializeResponse, LoadSessionResponse, McpServer, NewSessionResponse,
         PermissionOptionKind, PromptResponse, ReadTextFileResponse, RequestPermissionOutcome,
         RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
         SessionConfigId, SessionConfigOption, SessionConfigValueId, SessionId, SessionModeId,
@@ -127,15 +127,33 @@ pub enum PromptError {
     /// The agent is gone.
     Closed,
     Empty,
+    /// The message and its attachments would be larger than the agent's connection takes
+    /// (about this many MB): refused rather than dropped on the way.
+    TooLarge(usize),
+    /// A message of attachments only, none of which could be sent (why, for each).
+    Refused(Vec<String>),
 }
 
 impl std::fmt::Display for PromptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            PromptError::Busy => "a request is already running",
-            PromptError::Closed => "the agent has stopped",
-            PromptError::Empty => "the message is empty",
-        })
+        match self {
+            PromptError::Busy => f.write_str("a request is already running"),
+            PromptError::Closed => f.write_str("the agent has stopped"),
+            PromptError::Empty => f.write_str("the message is empty"),
+            PromptError::TooLarge(mb) => write!(
+                f,
+                "it is too large to send ({mb} MB; the limit is {} MB)",
+                crate::attach::MAX_PROMPT_BYTES / (1024 * 1024)
+            ),
+            PromptError::Refused(why) => {
+                let why: Vec<&str> = why.iter().map(|w| w.trim_end_matches('.')).collect();
+                write!(
+                    f,
+                    "none of its attachments could be sent ({})",
+                    why.join("; ")
+                )
+            }
+        }
     }
 }
 
@@ -200,6 +218,12 @@ pub struct AgentSession {
     folder: PathBuf,
     /// The window's workspace folders, when the shell says ([`AgentSession::set_workspace`]).
     workspace: Option<Vec<PathBuf>>,
+    /// MCP servers passed to the next `session/new` or `session/load`.
+    mcp_servers: Vec<McpServer>,
+    /// Unfiltered MCP definitions queued before `initialize` reports `mcp_capabilities`.
+    mcp_defs: Vec<crate::mcp::McpDef>,
+    /// Whether this session talks to Codex (which takes no MCP HTTP headers).
+    is_codex: bool,
     thread: Thread,
     store: Option<ThreadStore>,
     log: Option<ThreadLog>,
@@ -211,9 +235,18 @@ pub struct AgentSession {
     replaying: bool,
     modes: Option<SessionModeState>,
     config_options: Vec<SessionConfigOption>,
+    /// The agent's slash commands (its last `available_commands_update`).
+    slash_commands: Vec<crate::commands::SlashCommand>,
     usage: Option<Usage>,
     pending: HashMap<RequestId, Pending>,
     queued: Option<Vec<ContentBlock>>,
+    /// The queued message's attachments while the agent has not said what it takes (it is
+    /// still starting): turned into blocks when the message is sent.
+    queued_attachments: Vec<nv_chat::attachment::Attachment>,
+    /// Their selections' text as it was when the message was sent.
+    queued_snapshot: crate::attach::Snapshot,
+    /// The queued message has text (else it is its attachments only).
+    queued_has_text: bool,
     /// The earlier runs' transcript, sent ahead of this run's first message.
     handoff: Option<String>,
     awaiting_checkpoint: bool,
@@ -271,6 +304,7 @@ impl AgentSession {
         };
         let (mut session, inputs) =
             AgentSession::connect(AgentRef::of(spec), peer, rx, cwd, thread, store);
+        session.is_codex = spec.protocol == Protocol::CodexAppServer;
         // The agent's terminal commands see the PATH the agent itself was started with.
         session.terminals = Terminals::with_path(path_var);
         Ok((session, inputs))
@@ -335,6 +369,9 @@ impl AgentSession {
             cwd,
             folder,
             workspace: None,
+            mcp_servers: Vec::new(),
+            mcp_defs: Vec::new(),
+            is_codex: false,
             thread,
             store,
             log: None,
@@ -345,9 +382,13 @@ impl AgentSession {
             replaying: false,
             modes: None,
             config_options: Vec::new(),
+            slash_commands: Vec::new(),
             usage: None,
             pending: HashMap::new(),
             queued: None,
+            queued_attachments: Vec::new(),
+            queued_snapshot: crate::attach::Snapshot::default(),
+            queued_has_text: false,
             handoff: None,
             awaiting_checkpoint: false,
             diffs_pending: 0,
@@ -411,6 +452,10 @@ impl AgentSession {
     pub fn usage(&self) -> Option<Usage> {
         self.usage
     }
+    /// The agent's slash commands, sorted by name (empty until it says).
+    pub fn slash_commands(&self) -> &[crate::commands::SlashCommand] {
+        &self.slash_commands
+    }
     pub fn permissions(&self) -> &[PermissionPrompt] {
         &self.permissions
     }
@@ -438,7 +483,94 @@ impl AgentSession {
     /// Send the user's message. It is recorded at once; it reaches the agent when its session
     /// is ready and, in a git repository, after the working tree is checkpointed.
     pub fn prompt(&mut self, text: &str) -> Result<(), PromptError> {
-        if text.trim().is_empty() {
+        self.prompt_prepared(text, crate::attach::Prepared::default())
+            .map(|_| ())
+    }
+
+    /// The folders an attachment may come from: the session's directory and folder, the
+    /// workspace folders, and the thread's worktree.
+    pub fn attachment_roots(&self) -> Vec<PathBuf> {
+        [self.cwd.clone(), self.folder.clone()]
+            .into_iter()
+            .chain(self.workspace.iter().flatten().cloned())
+            .chain(self.thread.worktree.as_ref().map(|w| w.path.clone()))
+            .collect()
+    }
+
+    /// [`AgentSession::prompt`] with attachments: their blocks follow the text. Files are
+    /// read here (bounded: [`crate::attach::MAX_TOTAL_BYTES`] of text, one size check per
+    /// file). What was not sent is said in the thread (warning notices) and returned. While
+    /// the agent is still starting, what it takes is not known yet: the attachments are
+    /// turned into blocks when the message goes out.
+    pub fn prompt_with(
+        &mut self,
+        text: &str,
+        attachments: &[nv_chat::attachment::Attachment],
+    ) -> Result<Vec<String>, PromptError> {
+        self.prompt_with_files(text, attachments, &crate::attach::Disk)
+    }
+
+    /// [`AgentSession::prompt_with`], reading the attachments through `files` (a selection's
+    /// text is the open document's, unsaved changes included, as the user sees it). A
+    /// message that waits for the agent to start keeps its selections as read now.
+    pub fn prompt_with_files(
+        &mut self,
+        text: &str,
+        attachments: &[nv_chat::attachment::Attachment],
+        files: &dyn crate::attach::Files,
+    ) -> Result<Vec<String>, PromptError> {
+        if self.info.is_none() {
+            let labels = attachments
+                .iter()
+                .map(nv_chat::attachment::Attachment::label)
+                .collect();
+            let deferred = crate::attach::Prepared {
+                labels,
+                ..crate::attach::Prepared::default()
+            };
+            let snapshot =
+                crate::attach::Snapshot::take(attachments, &self.attachment_roots(), files);
+            let sent = self.prompt_inner(text, deferred, attachments.to_vec());
+            if sent.is_ok() {
+                self.queued_snapshot = snapshot;
+            }
+            return sent;
+        }
+        let prepared = self.prepare_attachments(attachments, files);
+        self.prompt_prepared(text, prepared)
+    }
+
+    fn prepare_attachments(
+        &self,
+        attachments: &[nv_chat::attachment::Attachment],
+        files: &dyn crate::attach::Files,
+    ) -> crate::attach::Prepared {
+        crate::attach::prepare(
+            attachments,
+            crate::attach::Caps::of(self.info.as_ref()),
+            &self.agent.name,
+            &self.attachment_roots(),
+            files,
+        )
+    }
+
+    /// Send the text and the prepared attachments ([`crate::attach::prepare`], which may run
+    /// off this thread). Returns the attachment notices.
+    pub fn prompt_prepared(
+        &mut self,
+        text: &str,
+        prepared: crate::attach::Prepared,
+    ) -> Result<Vec<String>, PromptError> {
+        self.prompt_inner(text, prepared, Vec::new())
+    }
+
+    fn prompt_inner(
+        &mut self,
+        text: &str,
+        prepared: crate::attach::Prepared,
+        deferred: Vec<nv_chat::attachment::Attachment>,
+    ) -> Result<Vec<String>, PromptError> {
+        if text.trim().is_empty() && prepared.labels.is_empty() {
             return Err(PromptError::Empty);
         }
         if self.status == Status::Closed {
@@ -447,16 +579,35 @@ impl AgentSession {
         if self.is_busy() {
             return Err(PromptError::Busy);
         }
-        self.record(ThreadEvent::UserMessage {
-            text: text.to_string(),
-            at: now_ms(),
-        });
+        let has_text = !text.trim().is_empty();
+        if !has_text && deferred.is_empty() && prepared.blocks.is_empty() {
+            return Err(PromptError::Refused(prepared.notices));
+        }
         // The transcript goes with every message until a turn has used it (a first turn that
         // fails, say on sign-in, leaves it for the retry).
         let mut blocks: Vec<ContentBlock> =
             self.handoff.clone().map(text_block).into_iter().collect();
-        blocks.push(text_block(text));
+        if has_text {
+            blocks.push(text_block(text));
+        }
+        blocks.extend(prepared.blocks);
+        let size = crate::attach::approximate_size(&blocks);
+        if size > crate::attach::MAX_PROMPT_BYTES {
+            return Err(PromptError::TooLarge(size.div_ceil(1024 * 1024)));
+        }
+        self.record(ThreadEvent::UserMessage {
+            text: text.to_string(),
+            at: now_ms(),
+        });
+        if !prepared.labels.is_empty() {
+            self.record(ThreadEvent::Attachments {
+                labels: prepared.labels,
+            });
+        }
+        self.attachment_notices(&prepared.notices);
         self.queued = Some(blocks);
+        self.queued_has_text = has_text;
+        self.queued_attachments = deferred;
         self.turn += 1;
         self.before = None;
         if let Some(repo) = self.repo.clone() {
@@ -469,8 +620,19 @@ impl AgentSession {
                     let _ = tx.send_blocking(Input(InputKind::Checkpoint { turn, result }));
                 });
         }
-        self.send_queued();
-        Ok(())
+        self.send_queued(None);
+        Ok(prepared.notices)
+    }
+
+    /// What was left out of a message's attachments, as warnings in the thread.
+    fn attachment_notices(&mut self, notices: &[String]) {
+        for text in notices {
+            self.record(ThreadEvent::Notice {
+                level: NoticeLevel::Warning,
+                text: text.clone(),
+                at: now_ms(),
+            });
+        }
     }
 
     /// `workbench.action.chat.cancel`: stop the turn. Pending permission prompts are answered
@@ -482,6 +644,8 @@ impl AgentSession {
             ));
         }
         if self.queued.take().is_some() {
+            self.queued_attachments.clear();
+            self.queued_snapshot = crate::attach::Snapshot::default();
             self.awaiting_checkpoint = false;
             self.end_turn(Stop::Cancelled);
             return;
@@ -616,6 +780,17 @@ impl AgentSession {
         self.workspace = roots;
     }
 
+    /// Set the ACP MCP servers to send on the next `session/new` or `session/load`.
+    pub fn set_mcp_servers(&mut self, servers: Vec<McpServer>) {
+        self.mcp_servers = servers;
+    }
+
+    /// Set parsed MCP definitions to filter against the agent's `mcp_capabilities` once
+    /// `initialize` completes, then send on `session/new` or `session/load`.
+    pub fn set_mcp_defs(&mut self, defs: Vec<crate::mcp::McpDef>) {
+        self.mcp_defs = defs;
+    }
+
     /// `path`, resolved, if it lies inside the session's directory, its folder or a workspace
     /// folder; else an error for the agent. Relative paths, `..` and symlinks leading out are
     /// not inside.
@@ -666,7 +841,7 @@ impl AgentSession {
                         Ok(cp) => self.before = Some(cp),
                         Err(e) => tracing::warn!("checkpoint failed: {e}"),
                     }
-                    self.send_queued();
+                    self.send_queued(Some(&mut out));
                 }
             }
             InputKind::TurnDiff { files, skipped } => {
@@ -702,6 +877,7 @@ impl AgentSession {
     ) {
         match event {
             ClientEvent::Update(n) => self.update(n.update),
+            ClientEvent::Notice { message } => self.notice(NoticeLevel::Warning, message),
             ClientEvent::Request(req) => self.request(req, docs, out),
             ClientEvent::Response { id, result } => self.response(id, result, out),
             ClientEvent::Closed(info) => {
@@ -725,6 +901,10 @@ impl AgentSession {
     }
 
     fn update(&mut self, update: SessionUpdate) {
+        // The agent's commands are its state, not history: kept while a load replays too.
+        if let SessionUpdate::AvailableCommandsUpdate(u) = &update {
+            self.slash_commands = crate::commands::from_update(u);
+        }
         if self.replaying {
             return;
         }
@@ -899,11 +1079,31 @@ impl AgentSession {
                 Ok(r) => {
                     let info = AgentInfo::from_response(&r);
                     let can_load = info.load_session;
+                    let (mcp_http, mcp_sse) = (info.mcp_http, info.mcp_sse);
                     self.info = Some(info);
+                    let defs = std::mem::take(&mut self.mcp_defs);
+                    if !defs.is_empty() {
+                        let defs = if self.is_codex {
+                            let (filtered, codex_notices) = crate::mcp::filter_for_codex(&defs);
+                            for notice in codex_notices {
+                                self.notice(NoticeLevel::Warning, notice);
+                            }
+                            filtered
+                        } else {
+                            defs
+                        };
+                        let (converted, notices) =
+                            crate::mcp::to_acp(&defs, &self.agent.name, mcp_http, mcp_sse);
+                        for notice in notices {
+                            self.notice(NoticeLevel::Warning, notice);
+                        }
+                        self.mcp_servers.extend(converted);
+                    }
+                    let mcp = self.mcp_servers.clone();
                     match self.resume.clone() {
                         Some(session) if can_load => {
                             self.replaying = true;
-                            let id = self.client.load_session(&session, &self.cwd);
+                            let id = self.client.load_session_with(&session, &self.cwd, mcp);
                             self.pending.insert(id, Pending::LoadSession);
                         }
                         other => {
@@ -912,7 +1112,7 @@ impl AgentSession {
                                 self.resume = None;
                                 self.start_new_run();
                             }
-                            let id = self.client.new_session(&self.cwd);
+                            let id = self.client.new_session_with(&self.cwd, mcp);
                             self.pending.insert(id, Pending::NewSession);
                         }
                     }
@@ -923,7 +1123,7 @@ impl AgentSession {
                 Ok(r) => {
                     self.modes = r.modes;
                     self.config_options = r.config_options.unwrap_or_default();
-                    self.bind(r.session_id);
+                    self.bind(r.session_id, out);
                 }
                 Err(e) => self.fail_start(&e, out),
             },
@@ -937,7 +1137,7 @@ impl AgentSession {
                             self.session_id = Some(s);
                         }
                         self.status = Status::Ready;
-                        self.send_queued();
+                        self.send_queued(Some(out));
                     }
                     Err(e) => {
                         tracing::info!("session/load failed: {e}");
@@ -950,7 +1150,9 @@ impl AgentSession {
                                 self.agent.name
                             ),
                         );
-                        let id = self.client.new_session(&self.cwd);
+                        let id = self
+                            .client
+                            .new_session_with(&self.cwd, self.mcp_servers.clone());
                         self.pending.insert(id, Pending::NewSession);
                     }
                 }
@@ -1006,13 +1208,13 @@ impl AgentSession {
         }
     }
 
-    fn bind(&mut self, session: SessionId) {
+    fn bind(&mut self, session: SessionId, out: &mut Vec<HostEvent>) {
         self.record(ThreadEvent::SessionBound {
             session_id: session.0.to_string(),
         });
         self.session_id = Some(session);
         self.status = Status::Ready;
-        self.send_queued();
+        self.send_queued(Some(out));
     }
 
     /// The agent could not start a session: say why (sign-in problems in the words of the
@@ -1039,13 +1241,45 @@ impl AgentSession {
         out.push(HostEvent::Closed);
     }
 
-    fn send_queued(&mut self) {
+    fn send_queued(&mut self, out: Option<&mut Vec<HostEvent>>) {
         if self.status != Status::Ready || self.awaiting_checkpoint {
             return;
         }
-        let (Some(session), Some(blocks)) = (self.session_id.clone(), self.queued.take()) else {
+        let (Some(session), Some(mut blocks)) = (self.session_id.clone(), self.queued.take())
+        else {
             return;
         };
+        let snapshot = std::mem::take(&mut self.queued_snapshot);
+        if !self.queued_attachments.is_empty() {
+            let attachments = std::mem::take(&mut self.queued_attachments);
+            let prepared = self.prepare_attachments(&attachments, &snapshot);
+            self.attachment_notices(&prepared.notices);
+            let refused = !self.queued_has_text && prepared.blocks.is_empty();
+            blocks.extend(prepared.blocks);
+            let size = crate::attach::approximate_size(&blocks);
+            let refusal = if refused {
+                Some(PromptError::Refused(prepared.notices))
+            } else {
+                (size > crate::attach::MAX_PROMPT_BYTES)
+                    .then(|| PromptError::TooLarge(size.div_ceil(1024 * 1024)))
+            };
+            if let Some(e) = refusal {
+                let message = format!("The message was not sent: {e}.");
+                self.before = None;
+                self.record(ThreadEvent::Notice {
+                    level: NoticeLevel::Error,
+                    text: message.clone(),
+                    at: now_ms(),
+                });
+                self.end_turn(Stop::Error {
+                    message: message.clone(),
+                });
+                if let Some(out) = out {
+                    out.push(HostEvent::TurnEnded(Stop::Error { message }));
+                }
+                return;
+            }
+        }
         let id = self.client.prompt(&session, blocks);
         self.pending.insert(id, Pending::Prompt);
         self.status = Status::Prompting;

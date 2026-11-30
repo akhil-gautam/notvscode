@@ -187,6 +187,10 @@ pub enum Entry {
         run: usize,
         text: String,
         at: u64,
+        /// The attachments' labels (`a.rs`, `a.rs:12-20`), what the transcript lists. Their
+        /// contents went to the agent and are not kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
     },
     Agent {
         run: usize,
@@ -221,6 +225,10 @@ pub enum ThreadEvent {
     UserMessage {
         text: String,
         at: u64,
+    },
+    /// The last user message's attachments, by label.
+    Attachments {
+        labels: Vec<String>,
     },
     AgentText {
         text: String,
@@ -425,8 +433,19 @@ impl Thread {
                     run: self.current_run(),
                     text: text.clone(),
                     at: *at,
+                    attachments: Vec::new(),
                 });
                 self.touch(*at);
+            }
+            ThreadEvent::Attachments { labels } => {
+                if let Some(Entry::User { attachments, .. }) = self
+                    .entries
+                    .iter_mut()
+                    .rev()
+                    .find(|e| matches!(e, Entry::User { .. }))
+                {
+                    *attachments = labels.clone();
+                }
             }
             ThreadEvent::AgentText { text } => self.append_text(text, false),
             ThreadEvent::AgentThought { text } => self.append_text(text, true),
@@ -541,12 +560,22 @@ impl Thread {
         };
         for entry in &self.entries {
             match entry {
-                Entry::User { run, text, at } => {
+                Entry::User {
+                    run,
+                    text,
+                    at,
+                    attachments,
+                } => {
                     start_runs(*run, &mut out);
                     out.push(ThreadEvent::UserMessage {
                         text: text.clone(),
                         at: *at,
                     });
+                    if !attachments.is_empty() {
+                        out.push(ThreadEvent::Attachments {
+                            labels: attachments.clone(),
+                        });
+                    }
                 }
                 Entry::Agent {
                     run,

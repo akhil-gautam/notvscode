@@ -18,6 +18,7 @@ async-channel.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 libc.workspace = true
+nv_adapters.workspace = true
 nv_git.workspace = true
 nv_launch.workspace = true
 nv_settings.workspace = true
@@ -28,6 +29,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+nv_acp.workspace = true
 tempfile.workspace = true
 
 [lints]

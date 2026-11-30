@@ -1,4 +1,6 @@
 //! The agent host against the scripted fake agent, in process.
+// Every git this binary runs is isolated from the real config, before `main` (G-03).
+mod support;
 use nv_agent_host::{
     AgentRef, AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, PromptError, Status,
     exit_message,
@@ -89,11 +91,23 @@ impl Harness {
         thread: Option<Thread>,
         store: Option<ThreadStore>,
     ) -> Harness {
+        Harness::start_configured(agent, script, dir, thread, store, |_| {})
+    }
+
+    fn start_configured(
+        agent: AgentRef,
+        script: Script,
+        dir: tempfile::TempDir,
+        thread: Option<Thread>,
+        store: Option<ThreadStore>,
+        configure: impl FnOnce(&mut AgentSession),
+    ) -> Harness {
         let cwd = dir.path().canonicalize().expect("canonical");
         let thread = thread.unwrap_or_else(|| Thread::with_id("t1".into(), cwd.clone(), 1));
         let (reader, writer) = in_process(script);
         let (peer, peer_rx) = Peer::from_streams(reader, writer);
-        let (session, rx) = AgentSession::connect(agent, peer, peer_rx, cwd, thread, store);
+        let (mut session, rx) = AgentSession::connect(agent, peer, peer_rx, cwd, thread, store);
+        configure(&mut session);
         let mut h = Harness {
             session,
             rx,
@@ -1259,4 +1273,693 @@ fn a_refused_prompt_says_why_in_words() {
     );
     assert_eq!(PromptError::Closed.to_string(), "the agent has stopped");
     assert_eq!(PromptError::Empty.to_string(), "the message is empty");
+}
+
+fn recording(script: Script) -> (Script, nv_fake_agent::Recorder) {
+    let rec = nv_fake_agent::Recorder::default();
+    (
+        Script {
+            record: Some(rec.clone()),
+            ..script
+        },
+        rec,
+    )
+}
+
+#[test]
+fn prompt_with_sends_text_then_attachments() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let a = h.cwd().join("a.rs");
+    fs::write(&a, "fn a() {}\n").unwrap();
+    let notices = h
+        .session
+        .prompt_with(
+            "look",
+            &[nv_chat::attachment::Attachment::File { path: a.clone() }],
+        )
+        .expect("prompt");
+    assert!(notices.is_empty(), "{notices:?}");
+    h.until("the turn ends", |s| !s.is_busy());
+    let prompts = rec.get().prompts;
+    assert_eq!(prompts.len(), 1);
+    let blocks = &prompts[0];
+    assert_eq!(blocks.len(), 2);
+    match &blocks[0] {
+        nv_acp::schema::v1::ContentBlock::Text(t) => assert_eq!(t.text, "look"),
+        other => panic!("the text comes first: {other:?}"),
+    }
+    match &blocks[1] {
+        nv_acp::schema::v1::ContentBlock::Resource(r) => match &r.resource {
+            nv_acp::schema::v1::EmbeddedResourceResource::TextResourceContents(t) => {
+                assert_eq!(t.text, "fn a() {}\n");
+                assert!(t.uri.ends_with("/a.rs"), "{}", t.uri);
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("then the file: {other:?}"),
+    }
+}
+
+#[test]
+fn prompt_with_records_attachment_labels() {
+    let mut h = Harness::new(steps(json!([{"do": "text", "text": "ok"}])));
+    let a = h.cwd().join("a.rs");
+    fs::write(&a, "x").unwrap();
+    h.session
+        .prompt_with("look", &[nv_chat::attachment::Attachment::File { path: a }])
+        .expect("prompt");
+    h.until("the turn ends", |s| !s.is_busy());
+    let last_user = h
+        .session
+        .thread()
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Entry::User {
+                text, attachments, ..
+            } => Some((text.clone(), attachments.clone())),
+            _ => None,
+        })
+        .expect("a user entry");
+    assert_eq!(last_user, ("look".to_string(), vec!["a.rs".to_string()]));
+}
+
+#[test]
+fn prompt_with_returns_notices() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "secret").unwrap();
+    let notices = h
+        .session
+        .prompt_with(
+            "look",
+            &[
+                nv_chat::attachment::Attachment::File { path: secret },
+                nv_chat::attachment::Attachment::Image {
+                    name: "Pasted Image".into(),
+                    mime: "image/png".into(),
+                    data: vec![1, 2, 3],
+                },
+            ],
+        )
+        .expect("prompt");
+    assert_eq!(
+        notices,
+        [
+            "secret.txt is outside the workspace and was not attached.",
+            "Image not sent because Fake Agent does not support images: Pasted Image",
+        ]
+    );
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(rec.get().prompts[0].len(), 1, "only the text went");
+    let warnings: Vec<String> = h
+        .session
+        .thread()
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Notice { level, text, .. } => {
+                assert_eq!(*level, NoticeLevel::Warning);
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings, notices, "the thread says it too");
+}
+
+#[test]
+fn attachments_sent_while_the_agent_starts_wait_for_its_capabilities() {
+    // The panel sends the first message right after starting the agent: what it takes is
+    // not known yet, so the file is turned into a block when the message goes out.
+    let rec = nv_fake_agent::Recorder::default();
+    let script = Script {
+        record: Some(rec.clone()),
+        ..steps(json!([{"do": "text", "text": "ok"}]))
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().unwrap();
+    let a = cwd.join("a.rs");
+    fs::write(&a, "fn a() {}\n").unwrap();
+    let (reader, writer) = in_process(script);
+    let (peer, peer_rx) = Peer::from_streams(reader, writer);
+    let thread = Thread::with_id("t1".into(), cwd.clone(), 1);
+    let (session, rx) = AgentSession::connect(fake(), peer, peer_rx, cwd, thread, None);
+    let mut h = Harness {
+        session,
+        rx,
+        docs: Docs::default(),
+        events: Vec::new(),
+        dir,
+    };
+    assert_eq!(h.session.status(), Status::Starting);
+    let notices = h
+        .session
+        .prompt_with("look", &[nv_chat::attachment::Attachment::File { path: a }])
+        .expect("queued");
+    assert!(notices.is_empty());
+    h.until("the answer", |s| {
+        s.thread()
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Agent { stop: Some(_), .. }))
+    });
+    let blocks = &rec.get().prompts[0];
+    assert!(
+        matches!(&blocks[1], nv_acp::schema::v1::ContentBlock::Resource(_)),
+        "embedded, as the agent takes embedded context: {blocks:?}"
+    );
+}
+
+#[test]
+fn an_agent_that_takes_images_gets_them() {
+    let (script, rec) = recording(Script {
+        image: true,
+        ..steps(json!([{"do": "text", "text": "ok"}]))
+    });
+    let mut h = Harness::new(script);
+    let notices = h
+        .session
+        .prompt_with(
+            "",
+            &[nv_chat::attachment::Attachment::Image {
+                name: "Pasted Image".into(),
+                mime: "image/png".into(),
+                data: vec![1, 2, 3],
+            }],
+        )
+        .expect("an attachments-only message is sent");
+    assert!(notices.is_empty());
+    h.until("the turn ends", |s| !s.is_busy());
+    let blocks = &rec.get().prompts[0];
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert!(
+        matches!(&blocks[0], nv_acp::schema::v1::ContentBlock::Image(i) if i.data == "AQID"),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_file_in_a_workspace_folder_is_inside() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let other = tempfile::tempdir().unwrap();
+    let b = other.path().canonicalize().unwrap().join("b.rs");
+    fs::write(&b, "b").unwrap();
+    h.session
+        .set_workspace(Some(vec![h.cwd(), other.path().to_path_buf()]));
+    let notices = h
+        .session
+        .prompt_with("look", &[nv_chat::attachment::Attachment::File { path: b }])
+        .expect("prompt");
+    assert!(notices.is_empty(), "{notices:?}");
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(rec.get().prompts[0].len(), 2);
+}
+
+#[test]
+fn a_prompt_over_the_line_limit_is_refused() {
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let huge = nv_agent_host::attach::Prepared {
+        blocks: vec![nv_acp::text_block(
+            "x".repeat(nv_agent_host::attach::MAX_PROMPT_BYTES),
+        )],
+        notices: Vec::new(),
+        labels: vec!["huge.txt".into()],
+    };
+    let err = h
+        .session
+        .prompt_prepared("look", huge)
+        .expect_err("refused");
+    assert!(matches!(err, PromptError::TooLarge(49)), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "it is too large to send (49 MB; the limit is 48 MB)"
+    );
+    assert!(!h.session.is_busy());
+    assert!(
+        !h.session
+            .thread()
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::User { .. })),
+        "nothing was recorded"
+    );
+    // The session still works.
+    h.turn("hello");
+    assert_eq!(rec.get().prompts.len(), 1);
+}
+
+#[test]
+fn set_mcp_servers_reaches_session_new_and_session_load() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = McpServer::Stdio(
+        McpServerStdio::new("fs", "npx")
+            .args(vec!["-y".into(), "x".into()])
+            .env(vec![EnvVariable::new("A", "1")]),
+    );
+    let s1 = server.clone();
+    let h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        s.set_mcp_servers(vec![s1]);
+    });
+    assert_eq!(h.session.status(), Status::Ready);
+    let new_reqs = rec.get().new_sessions;
+    assert_eq!(new_reqs.len(), 1);
+    assert_eq!(
+        new_reqs[0]["mcpServers"],
+        json!([{
+            "name": "fs",
+            "command": "npx",
+            "args": ["-y", "x"],
+            "env": [{"name": "A", "value": "1"}]
+        }])
+    );
+
+    // Resume (session/load) also carries mcpServers.
+    let saved_thread = h.session.thread().clone();
+    let (script2, rec2) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir2 = tempfile::tempdir().expect("tempdir");
+    let h2 = Harness::start_configured(fake(), script2, dir2, Some(saved_thread), None, |s| {
+        s.set_mcp_servers(vec![server]);
+    });
+    assert_eq!(h2.session.status(), Status::Ready);
+    let load_reqs = rec2.get().loads;
+    assert_eq!(load_reqs.len(), 1);
+    assert_eq!(load_reqs[0]["mcpServers"][0]["name"], json!("fs"));
+}
+
+#[test]
+fn set_mcp_defs_filters_using_agent_mcp_capabilities() {
+    use nv_agent_host::mcp::McpDef;
+
+    let (mut script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    script.mcp_http = true;
+    script.mcp_sse = false;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        s.set_mcp_defs(vec![
+            McpDef::Stdio {
+                name: "s".into(),
+                command: "echo".into(),
+                args: vec![],
+                env: vec![],
+            },
+            McpDef::Http {
+                name: "h".into(),
+                url: "https://example.test/mcp".into(),
+                headers: vec![],
+            },
+            McpDef::Sse {
+                name: "e".into(),
+                url: "https://example.test/sse".into(),
+                headers: vec![],
+            },
+        ]);
+    });
+    assert_eq!(h.session.status(), Status::Ready);
+
+    let sent = &rec.get().new_sessions[0]["mcpServers"];
+    assert_eq!(sent.as_array().unwrap().len(), 2);
+    assert_eq!(sent[0]["name"], json!("s"));
+    assert_eq!(sent[1]["name"], json!("h"));
+
+    // The skipped SSE server produced a Warning notice in the thread.
+    let notices: Vec<&str> = h
+        .session
+        .thread()
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Notice {
+                level: NoticeLevel::Warning,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notices.contains(&r#"Fake Agent does not support sse MCP servers: skipped "e""#),
+        "notices: {notices:?}"
+    );
+}
+
+#[test]
+fn deferred_attachments_over_limit_end_the_turn_with_error() {
+    use nv_agent_host::attach::MAX_PROMPT_BYTES;
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let big_file = dir.path().join("big.txt");
+    fs::write(&big_file, vec![b'b'; 200 * 1024]).expect("write");
+    let text = "a".repeat(MAX_PROMPT_BYTES - 100 * 1024);
+
+    // First message before `initialize` arrives: text alone fits, attachments are deferred.
+    let mut h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        assert_eq!(s.status(), Status::Starting);
+        s.prompt_with(&text, &[Attachment::File { path: big_file }])
+            .expect("deferred prompt accepted");
+        assert!(s.is_busy());
+    });
+
+    assert_eq!(h.session.status(), Status::Ready);
+    assert!(
+        !h.session.is_busy(),
+        "deferred TooLarge left the turn open forever"
+    );
+    assert!(
+        h.events
+            .iter()
+            .any(|e| matches!(e, HostEvent::TurnEnded(Stop::Error { .. }))),
+        "expected HostEvent::TurnEnded(Stop::Error), got {:?}",
+        h.events
+    );
+    assert!(
+        h.session.thread().entries.iter().any(|e| matches!(
+            e,
+            Entry::Notice {
+                level: NoticeLevel::Error,
+                text,
+                ..
+            } if text.contains("The message was not sent")
+        )),
+        "expected error notice in thread"
+    );
+    assert!(rec.get().prompts.is_empty(), "oversize prompt was sent");
+
+    // Session is usable again for a normal turn.
+    h.turn("hello");
+    assert!(!h.session.is_busy());
+    assert_eq!(rec.get().prompts.len(), 1);
+}
+
+#[test]
+fn attachments_only_message_omits_empty_text_block() {
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let a = h.cwd().join("a.rs");
+    fs::write(&a, "fn main() {}\n").expect("write");
+
+    h.session
+        .prompt_with("", &[Attachment::File { path: a.clone() }])
+        .expect("attachments-only prompt");
+    h.until("first turn ends", |s| !s.is_busy());
+
+    h.session
+        .prompt_with("   ", &[Attachment::File { path: a }])
+        .expect("whitespace + attachment prompt");
+    h.until("second turn ends", |s| !s.is_busy());
+
+    let prompts = rec.get().prompts;
+    assert_eq!(prompts.len(), 2);
+    for (i, blocks) in prompts.iter().enumerate() {
+        assert_eq!(
+            blocks.len(),
+            1,
+            "prompt {i} should only contain the attachment block, got: {blocks:?}"
+        );
+        assert!(
+            matches!(blocks[0], nv_acp::schema::v1::ContentBlock::Resource(_)),
+            "prompt {i} first block should be Resource, got: {:?}",
+            blocks[0]
+        );
+    }
+}
+
+/// An editor buffer for one file: [`nv_agent_host::attach::Files`] that answers a range of
+/// that file from its unsaved text, and the disk for the rest.
+struct Buffer {
+    path: PathBuf,
+    text: std::cell::RefCell<String>,
+}
+
+impl nv_agent_host::attach::Files for Buffer {
+    fn len(&self, path: &Path) -> std::io::Result<u64> {
+        nv_agent_host::attach::Disk.len(path)
+    }
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        nv_agent_host::attach::Disk.read(path)
+    }
+    fn read_range(
+        &self,
+        path: &Path,
+        start: nv_agent_host::attach::TextPos,
+        end: nv_agent_host::attach::TextPos,
+        max_bytes: usize,
+    ) -> std::io::Result<Option<String>> {
+        if path != self.path {
+            return nv_agent_host::attach::Disk.read_range(path, start, end, max_bytes);
+        }
+        let rope = nv_text::Rope::from_str(&self.text.borrow());
+        let at = |p: nv_agent_host::attach::TextPos| {
+            rope.point_to_offset(nv_text::Point::new(p.line as usize, p.column as usize))
+        };
+        Ok(Some(rope.slice(at(start)..at(end)).into_owned()))
+    }
+}
+
+fn resource_texts(blocks: &[nv_acp::schema::v1::ContentBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            nv_acp::schema::v1::ContentBlock::Resource(r) => match &r.resource {
+                nv_acp::schema::v1::EmbeddedResourceResource::TextResourceContents(t) => {
+                    Some(t.text.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_selection_is_read_from_the_open_document_not_the_disk() {
+    use nv_agent_host::attach::TextPos;
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let a = h.cwd().join("lib.rs");
+    fs::write(&a, "fn old() {}\n").unwrap();
+    let buffer = Buffer {
+        path: a.clone(),
+        text: "fn new_one() { panic!() }\n".to_string().into(),
+    };
+    let sel = Attachment::Selection {
+        path: a,
+        start_line: 1,
+        end_line: 1,
+        start: TextPos::new(0, 3),
+        end: TextPos::new(0, 10),
+    };
+    h.session
+        .prompt_with_files("why", &[sel], &buffer)
+        .expect("prompt");
+    h.until("the turn ends", |s| !s.is_busy());
+    let prompts = rec.get().prompts;
+    assert_eq!(resource_texts(&prompts[0]), ["new_one"]);
+}
+
+#[test]
+fn a_deferred_selection_is_the_open_document_at_send() {
+    use nv_agent_host::attach::TextPos;
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let a = dir.path().canonicalize().unwrap().join("lib.rs");
+    fs::write(&a, "fn old() {}\n").unwrap();
+    let buffer = Buffer {
+        path: a.clone(),
+        text: "fn new_one() {}\n".to_string().into(),
+    };
+    let sel = Attachment::Selection {
+        path: a,
+        start_line: 1,
+        end_line: 1,
+        start: TextPos::new(0, 3),
+        end: TextPos::new(0, 10),
+    };
+    let mut h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        assert_eq!(s.status(), Status::Starting);
+        s.prompt_with_files("why", &[sel], &buffer)
+            .expect("deferred prompt accepted");
+    });
+    // Typed after the message was sent: not what was sent.
+    *buffer.text.borrow_mut() = "fn LATER__() {}\n".to_string();
+    h.until("the turn ends", |s| !s.is_busy());
+    let prompts = rec.get().prompts;
+    assert_eq!(resource_texts(&prompts[0]), ["new_one"]);
+}
+
+#[test]
+fn a_message_of_only_refused_attachments_is_not_sent() {
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let mut h = Harness::new(script);
+    let outside = tempfile::tempdir().expect("tempdir");
+    let b = outside.path().join("b.rs");
+    fs::write(&b, "b").unwrap();
+    let err = h
+        .session
+        .prompt_with("  ", &[Attachment::File { path: b }])
+        .expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "none of its attachments could be sent (b.rs is outside the workspace and was not attached)"
+    );
+    assert!(!h.session.is_busy());
+    assert!(
+        !h.session
+            .thread()
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::User { .. })),
+        "nothing was recorded"
+    );
+    h.turn("hello");
+    assert_eq!(rec.get().prompts.len(), 1);
+}
+
+#[test]
+fn a_deferred_message_of_only_refused_attachments_ends_with_the_refusal() {
+    use nv_chat::attachment::Attachment;
+
+    let (script, rec) = recording(steps(json!([{"do": "text", "text": "ok"}])));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gone = dir.path().canonicalize().unwrap().join("gone.rs");
+    let mut h = Harness::start_configured(fake(), script, dir, None, None, |s| {
+        assert_eq!(s.status(), Status::Starting);
+        s.prompt_with("", &[Attachment::File { path: gone }])
+            .expect("deferred prompt accepted");
+    });
+    h.until("the turn ends", |s| !s.is_busy());
+    let ended = h.events.iter().find_map(|e| match e {
+        HostEvent::TurnEnded(Stop::Error { message }) => Some(message.clone()),
+        _ => None,
+    });
+    let message = ended.expect("the turn ends with an error");
+    assert!(
+        message.starts_with("The message was not sent: none of its attachments could be sent (")
+            && message.contains("gone.rs"),
+        "{message}"
+    );
+    assert!(rec.get().prompts.is_empty(), "an empty prompt was sent");
+    h.turn("hello");
+    assert_eq!(rec.get().prompts.len(), 1);
+}
+
+#[test]
+fn a_bridge_notice_is_recorded_in_the_thread_as_a_warning() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().canonicalize().expect("canonical");
+    let (a2c_r, mut a2c_w) = std::io::pipe().expect("pipe");
+    let (_c2a_r, c2a_w) = std::io::pipe().expect("pipe");
+    let (peer, peer_rx) = Peer::from_streams(a2c_r, c2a_w);
+    let thread = Thread::with_id("t1".into(), cwd.clone(), 1);
+    let (mut session, rx) = AgentSession::connect(fake(), peer, peer_rx, cwd, thread, None);
+    let mut docs = Docs::default();
+
+    writeln!(
+        a2c_w,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "method": nv_acp::method::BRIDGE_NOTICE,
+            "params": {"message": "MCP server 'fs' failed to start: spec missing"}
+        })
+    )
+    .expect("write notice");
+    a2c_w.flush().expect("flush");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.thread().entries.iter().any(|e| {
+        matches!(
+            e,
+            Entry::Notice {
+                level: NoticeLevel::Warning,
+                text,
+                ..
+            } if text == "MCP server 'fs' failed to start: spec missing"
+        )
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "bridge notice did not appear in thread entries: {:?}",
+            session.thread().entries
+        );
+        match rx.try_recv() {
+            Ok(input) => {
+                session.handle(input, &mut docs);
+            }
+            Err(async_channel::TryRecvError::Empty) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(async_channel::TryRecvError::Closed) => panic!("closed before notice"),
+        }
+    }
+
+    let huge = "あ".repeat(5_000);
+    writeln!(
+        a2c_w,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "method": nv_acp::method::BRIDGE_NOTICE,
+            "params": {"message": huge}
+        })
+    )
+    .expect("write huge notice");
+    a2c_w.flush().expect("flush");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut persisted: Option<String> = None;
+    while persisted.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "bounded bridge notice did not appear in thread entries: {:?}",
+            session.thread().entries
+        );
+        if let Some(text) = session.thread().entries.iter().find_map(|e| match e {
+            Entry::Notice {
+                level: NoticeLevel::Warning,
+                text,
+                ..
+            } if text.starts_with('あ') => Some(text.clone()),
+            _ => None,
+        }) {
+            persisted = Some(text);
+            break;
+        }
+        match rx.try_recv() {
+            Ok(input) => {
+                session.handle(input, &mut docs);
+            }
+            Err(async_channel::TryRecvError::Empty) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(async_channel::TryRecvError::Closed) => panic!("closed before huge notice"),
+        }
+    }
+    let persisted = persisted.unwrap();
+    assert_eq!(
+        persisted,
+        format!("{}...", "あ".repeat(1000)),
+        "notvscode/notice must be bounded to VS Code's 1000-char MAX_MESSAGE_LENGTH + '...'"
+    );
 }

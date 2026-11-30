@@ -28,11 +28,34 @@ pub struct ChatInputStyle {
     pub cursor: Hsla,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatInputEvent {
     Changed,
     /// Plain enter: send (the owner decides whether it can).
     Submit,
+    /// The cursor or the selection moved; the text did not change.
+    Moved,
+    /// Backspace in an empty input (the owner removes the last attachment).
+    BackspaceWhenEmpty,
+    /// Paste of a clipboard holding an image and no text: a PNG, JPEG, GIF or WebP image.
+    PasteImage {
+        mime: String,
+        data: Vec<u8>,
+    },
+    /// Paste of a clipboard holding only an image of another format.
+    UnsupportedImage,
+}
+
+/// The MIME type of a pasted image an agent can take (ACP agents take these; VS Code's own
+/// paste provider takes png/jpeg/bmp/gif/tiff and re-encodes, pre-audit T15-05).
+fn image_mime(format: gpui::ImageFormat) -> Option<&'static str> {
+    match format {
+        gpui::ImageFormat::Png => Some("image/png"),
+        gpui::ImageFormat::Jpeg => Some("image/jpeg"),
+        gpui::ImageFormat::Gif => Some("image/gif"),
+        gpui::ImageFormat::Webp => Some("image/webp"),
+        _ => None,
+    }
 }
 
 pub struct ChatInput {
@@ -266,6 +289,30 @@ impl ChatInput {
         self.buffer.selection()
     }
 
+    /// The cursor's byte offset (the selection's moving end).
+    pub fn cursor(&self) -> usize {
+        self.buffer.cursor()
+    }
+
+    /// Replace the text and put the cursor at `cursor` (clamped).
+    pub fn set_text_with_cursor(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
+        self.buffer.set_text(text);
+        let mut at = cursor.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        self.buffer.set_selection(at..at);
+        self.marked = None;
+        self.changed(cx);
+    }
+
+    /// Type `text` at the cursor, replacing the selection.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.buffer.insert(text);
+        self.marked = None;
+        self.changed(cx);
+    }
+
     /// Put the selection on the clipboard (and remove it when `cut`). Whether there was a
     /// selection.
     fn copy_selection(&mut self, cut: bool, cx: &mut Context<Self>) -> bool {
@@ -280,15 +327,30 @@ impl ChatInput {
         true
     }
 
-    /// Insert the clipboard's text at the cursor. Whether the text changed.
+    /// Insert the clipboard's text at the cursor. Whether the text changed. A clipboard with
+    /// an image and no text raises [`ChatInputEvent::PasteImage`] instead.
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
-        match cx.read_from_clipboard().and_then(|i| i.text()) {
-            Some(text) => {
-                self.buffer.insert(&text);
-                true
-            }
-            None => false,
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        if let Some(text) = item.text() {
+            self.buffer.insert(&text);
+            return true;
         }
+        let image = item.into_entries().find_map(|e| match e {
+            gpui::ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        });
+        if let Some(image) = image {
+            cx.emit(match image_mime(image.format) {
+                Some(mime) => ChatInputEvent::PasteImage {
+                    mime: mime.to_string(),
+                    data: image.bytes,
+                },
+                None => ChatInputEvent::UnsupportedImage,
+            });
+        }
+        false
     }
 
     /// The Edit menu's items (and the keys') on this input.
@@ -373,6 +435,7 @@ impl ChatInput {
 
     fn moved(&mut self, cx: &mut Context<Self>) {
         self.marked = None;
+        cx.emit(ChatInputEvent::Moved);
         cx.notify();
     }
 
@@ -416,6 +479,11 @@ impl ChatInput {
             ("enter", false, false, false) => {
                 self.buffer.insert("\n");
                 true
+            }
+            ("backspace", false, false, false) if self.buffer.text().is_empty() => {
+                cx.emit(ChatInputEvent::BackspaceWhenEmpty);
+                cx.stop_propagation();
+                return;
             }
             ("backspace", false, false, false) => {
                 self.buffer.backspace();
@@ -506,6 +574,7 @@ impl ChatInput {
         if edited {
             self.changed(cx);
         } else {
+            cx.emit(ChatInputEvent::Moved);
             cx.notify();
         }
     }

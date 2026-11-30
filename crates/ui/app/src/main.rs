@@ -16,10 +16,20 @@ use std::{
 };
 
 fn main() {
+    let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Codex starts an MCP server that has `env` as this binary's exec shim: MUST stay the very
+    // first statement of `main()`, before pre-audit R1's order (`VersionInfo`, `cli::parse` /
+    // `decide`, stdin, `--wait`, `claim_instance`, `primary_log_setup`), since stdout is the
+    // server's JSON-RPC channel and any warning, log or instance hand-off breaks MCP startup.
+    if raw
+        .first()
+        .is_some_and(|a| a == nv_adapters::mcp_exec::EXEC_MCP_ARG)
+    {
+        std::process::exit(nv_adapters::mcp_exec::main(&raw[1..]));
+    }
     // The order is pre-audit R1's: the command line first (help, version and a goto format
     // error touch nothing), then stdin and --wait as `cli.js` does them, then the instance
     // claim, and only then the log and the crash hook, in the primary.
-    let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
     let version = VersionInfo::current();
     let args = match decide(
         cli::parse(raw.iter().cloned()),

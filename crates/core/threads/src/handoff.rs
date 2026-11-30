@@ -48,6 +48,13 @@ fn entry_text(thread: &Thread, entry: &Entry) -> Option<String> {
             .unwrap_or("Agent")
     };
     match entry {
+        Entry::User {
+            text, attachments, ..
+        } if !attachments.is_empty() => Some(format!(
+            "## User\n\n{}\n\n[attached: {}]\n",
+            text.trim_end(),
+            attachments.join(", ")
+        )),
         Entry::User { text, .. } => Some(format!("## User\n\n{}\n", text.trim_end())),
         Entry::Agent { run, parts, .. } => {
             let mut out = format!("## {}\n\n", agent(*run));

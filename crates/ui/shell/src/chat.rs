@@ -13,10 +13,10 @@ use gpui::{
 };
 use nv_agent_host::{PermissionChoice, ReviewDecision};
 use nv_agent_panel::{
-    AgentPanel, Agents, ChatColors, Documents, Launcher, ProcessLauncher, codicon,
+    AgentPanel, Agents, ChatColors, Documents, Launcher, ProcessLauncher, TextPos, codicon,
 };
 use nv_command::{CommandId, CommandMeta, Registry};
-use nv_text::{SelRange, Selections, TextEdit};
+use nv_text::{Point, SelRange, Selections, TextEdit};
 use nv_threads::ThreadStore;
 use std::{
     cell::RefCell,
@@ -41,6 +41,7 @@ impl AgentHostGlobal {
     /// The user's installed CLIs, run unmodified, with chats kept in
     /// [`nv_threads::default_dir`].
     pub fn installed() -> Self {
+        nv_agent_host::sweep_stale_mcp_configs();
         AgentHostGlobal {
             launcher: Rc::new(ProcessLauncher),
             agents: None,
@@ -49,6 +50,12 @@ impl AgentHostGlobal {
         }
     }
 }
+
+/// Test seam (pre-audit T18-07): injects the user `mcp.json` path so shell tests never touch
+/// the real `~/Library` or race each other on the shared test `HOME`.
+#[derive(Clone, Debug)]
+pub struct McpUserConfigGlobal(pub Option<PathBuf>);
+impl Global for McpUserConfigGlobal {}
 
 /// The workbench's chat view, following the theme.
 pub(crate) fn new_panel(
@@ -75,6 +82,10 @@ pub(crate) fn new_panel(
     let cwd = agent_cwd(None, cx);
     let panel = cx.new(|cx| {
         let mut p = AgentPanel::new(colors, cwd, store, launcher, docs, cx);
+        p.set_tooltip(Rc::new(|text, cx| {
+            cx.new(|_| crate::code_actions::ReasonTip(text.to_string()))
+                .into()
+        }));
         p.set_trusted(trusted.get(), cx);
         // A new window has no folder open.
         p.set_workspace(Vec::new());
@@ -91,12 +102,22 @@ pub(crate) fn new_panel(
     })
     .detach();
     // A chat that could not start for want of trust: ask the user.
-    cx.subscribe_in(&panel, window, |wb, _, event, window, cx| {
-        if matches!(event, nv_agent_panel::AgentPanelEvent::TrustRequired) {
-            wb.ask_for_ai_trust(window, cx);
+    cx.subscribe_in(&panel, window, |wb, _, event, window, cx| match event {
+        nv_agent_panel::AgentPanelEvent::TrustRequired => wb.ask_for_ai_trust(window, cx),
+        nv_agent_panel::AgentPanelEvent::McpTrustRequired => wb.ask_for_mcp_trust(window, cx),
+        nv_agent_panel::AgentPanelEvent::Warning(text) => {
+            wb.notify_warning(text.clone(), cx);
+        }
+        nv_agent_panel::AgentPanelEvent::ContextChanged => {
+            wb.sync_attachment_watchers(window, cx);
         }
     })
     .detach();
+    let wb_entity = cx.entity();
+    let panel_for_inline = panel.clone();
+    window.defer(cx, move |window, cx| {
+        crate::inline_review::attach(&wb_entity, &panel_for_inline, window, cx);
+    });
     panel
 }
 
@@ -111,15 +132,16 @@ pub fn agent_cwd(folder: Option<&Path>, cx: &App) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Opening or closing a folder stops a running chat request (the chat starts over there): ask
-/// first, as VS Code does before changing the workspace while a session is in progress.
+/// Opening or closing a folder stops every running chat request, the background chats' too
+/// (the chat starts over there): ask first, as VS Code does before changing the workspace
+/// while a session is in progress.
 pub(crate) fn confirm_workspace_change(
     wb: &mut Workbench,
     window: &mut Window,
     cx: &mut Context<Workbench>,
     change: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
 ) {
-    if !wb.agent_panel.read(cx).is_busy() {
+    if !wb.agent_panel.read(cx).any_busy() {
         return change(wb, window, cx);
     }
     // VS Code's `confirm` for it: a question with its default Yes / Cancel.
@@ -173,12 +195,12 @@ pub(crate) const HISTORY_GLYPH: char = codicon::HISTORY;
 /// their editors (and saved); files changed on disk reload in clean editors.
 pub struct WorkbenchDocuments(pub WeakEntity<Workbench>);
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 /// `doc` is the loaded editor for `path`.
-fn holds(doc: &crate::documents::Document, path: &Path) -> bool {
+pub(crate) fn holds(doc: &crate::documents::Document, path: &Path) -> bool {
     !doc.loading && doc.path.as_deref().is_some_and(|p| same_file(p, path))
 }
 
@@ -232,7 +254,9 @@ impl WorkbenchDocuments {
             }
             cx.notify();
             Ok(())
-        })
+        })?;
+        crate::inline_review::refresh_soon(&wb, cx);
+        Ok(())
     }
 }
 
@@ -300,6 +324,27 @@ impl Documents for WorkbenchDocuments {
             .is_some_and(|(wb, ix)| wb.read(cx).documents[ix].has_unsaved_edits(cx))
     }
 
+    fn open_range(
+        &self,
+        path: &Path,
+        start: TextPos,
+        end: TextPos,
+        max_bytes: usize,
+        cx: &App,
+    ) -> Option<Option<String>> {
+        let (wb, ix) = self.find(path, cx)?;
+        let view = wb.read(cx).documents[ix].primary_view().read(cx);
+        let rope = view.editor().rope();
+        let at = |p: TextPos| {
+            rope.point_to_offset(Point {
+                row: p.line as usize,
+                col: p.column as usize,
+            })
+        };
+        let (start, end) = (at(start), at(end));
+        Some((end.saturating_sub(start) <= max_bytes).then(|| rope.slice(start..end).into_owned()))
+    }
+
     /// The agent's edit goes into the editor as one undo step. VS Code saves the model
     /// afterwards (`textFileService.save(uri,{reason:2,skipSaveParticipants:!0})` in the chat
     /// editing entry's `acceptAgentEdits`); here that save is the document's own: checked
@@ -330,12 +375,14 @@ impl Documents for WorkbenchDocuments {
                 }
             }
         });
+        crate::inline_review::refresh_soon(&wb, cx);
     }
 
     /// Files the agent changed on disk take their new text in clean editors, as edits to
     /// the editor they have (one undo step), and the language servers open them again, as for
     /// every text replaced from disk.
     fn reload(&self, paths: &[PathBuf], cx: &mut App) {
+        let mut touched = None;
         for path in paths {
             let Some((wb, ix)) = self.find(path, cx) else {
                 continue;
@@ -349,7 +396,69 @@ impl Documents for WorkbenchDocuments {
             }
             let id = doc.id;
             wb.update(cx, |wb, cx| reload_clean(wb, id, path, cx));
+            touched = Some(wb);
         }
+        if let Some(wb) = touched {
+            crate::inline_review::refresh_soon(&wb, cx);
+        }
+    }
+
+    /// A chat's worktree opens in a new window (or the window that has it comes forward), as
+    /// VS Code opens a worktree: this window's folder, and so its chats, stay (pre-audit
+    /// T12-02).
+    fn open_folder(&self, path: &Path, window: &mut Window, cx: &mut App) {
+        let Some(wb) = self.0.upgrade() else {
+            return;
+        };
+        let anchor = Some(window.window_bounds());
+        wb.update(cx, |wb, cx| {
+            wb.open_folder_in_new_window(path.to_path_buf(), anchor, window, cx)
+        });
+    }
+
+    fn workspace_files(&self, query: &str, limit: usize, cx: &App) -> Vec<PathBuf> {
+        self.0
+            .upgrade()
+            .map(|wb| crate::chat_attach::workspace_files(wb.read(cx), query, limit, cx))
+            .unwrap_or_default()
+    }
+
+    fn active_selection(&self, cx: &App) -> Option<nv_agent_panel::Attachment> {
+        // The `#selection` item takes a non-empty selection only (the command takes the
+        // cursor's line).
+        crate::chat_attach::selection_of(self.0.upgrade()?.read(cx), false, cx)
+    }
+
+    fn active_file(&self, cx: &App) -> Option<PathBuf> {
+        self.0.upgrade()?.read(cx).active_document()?.path.clone()
+    }
+
+    fn problems(&self, path: Option<&Path>, cx: &App) -> Vec<String> {
+        self.0
+            .upgrade()
+            .map(|wb| crate::chat_attach::problems_of(wb.read(cx), path))
+            .unwrap_or_default()
+    }
+
+    fn mcp_servers(&self, cx: &App) -> nv_agent_host::mcp::McpLoad {
+        let user = match cx.try_global::<McpUserConfigGlobal>() {
+            Some(g) => g.0.clone(),
+            None => std::env::var_os("HOME")
+                .map(|h| nv_agent_host::mcp::user_config_path(&PathBuf::from(h))),
+        };
+        let (folders, trusted) = match self.0.upgrade() {
+            Some(wb) => {
+                let wb = wb.read(cx);
+                (
+                    wb.folder.iter().cloned().collect(),
+                    wb.is_workspace_trusted(),
+                )
+            }
+            None => (Vec::new(), false),
+        };
+        nv_agent_host::mcp::load(user.as_deref(), &folders, trusted, &|k| {
+            std::env::var(k).ok()
+        })
     }
 
     fn open(&self, path: &Path, line: Option<u32>, window: &mut Window, cx: &mut App) {
@@ -434,7 +543,7 @@ pub fn register_chat_commands(reg: &mut Registry<AppHandler>) {
         Rc::new(|_, _window, cx| open_chat(cx)),
     )
     .expect("unique");
-    let actions: [(&'static str, &'static str, PanelAction); 11] = [
+    let actions: [(&'static str, &'static str, PanelAction); 12] = [
         ("workbench.action.chat.submit", "Send", |p, _, cx| {
             p.submit(cx)
         }),
@@ -475,6 +584,12 @@ pub fn register_chat_commands(reg: &mut Registry<AppHandler>) {
             "workbench.action.chat.openModePicker",
             "Open Mode Picker",
             |p, _, cx| p.open_mode_picker(cx),
+        ),
+        // Ours: VS Code has no session worktrees page.
+        (
+            "workbench.action.chat.worktrees",
+            "Manage Worktrees",
+            |p, _, cx| p.show_worktrees(cx),
         ),
     ];
     for (id, title, action) in actions {

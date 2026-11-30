@@ -1,4 +1,6 @@
 //! Keep and Undo in the working set, against files the scripted agent changed.
+// Every git this binary runs is isolated from the real config, before `main` (G-03).
+mod support;
 use nv_agent_host::{
     AgentRef, AgentSession, HostDelegate, Input, ReviewDecision, Status, apply_text_edits,
 };

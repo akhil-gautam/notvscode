@@ -7,11 +7,14 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+base64.workspace = true
 nv_acp.workspace = true
 nv_adapters.workspace = true
 nv_agents.workspace = true
+nv_chat.workspace = true
 nv_fs.workspace = true
 nv_git.workspace = true
+nv_jsonc.workspace = true
 nv_jsonrpc.workspace = true
 nv_review.workspace = true
 nv_text.workspace = true
@@ -21,6 +24,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+libc.workspace = true
 nv_fake_agent.workspace = true
 tempfile.workspace = true
 # live.rs and fuse_lift.rs lift the test fuse; no other crate enables this feature.

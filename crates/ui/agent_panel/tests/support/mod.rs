@@ -6,7 +6,7 @@ use gpui::{
     WindowHandle, div, prelude::*, px,
 };
 use nv_agent_host::{AgentRef, AgentSession, Input};
-use nv_agent_panel::{AgentPanel, Agents, ChatColors, Launcher, NoEditors};
+use nv_agent_panel::{AgentPanel, Agents, ChatColors, Documents, Launcher, NoEditors};
 use nv_agents::{AgentSpec, Detected, Protocol};
 use nv_fake_agent::{Script, Step, Turn, in_process};
 use nv_jsonrpc::Peer;
@@ -20,6 +20,54 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
+};
+
+static ISOLATE: std::sync::Once = std::sync::Once::new();
+static GIT_HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+
+extern "C" fn remove_git_home() {
+    if let Some(home) = GIT_HOME.get() {
+        let _ = std::fs::remove_dir_all(home.path());
+    }
+}
+
+/// Every git of this test binary (the test's and the panel's worktree commands) runs with a
+/// temp HOME, no system config and an empty global config: nothing of the user's (aliases,
+/// credential helpers, `includeIf`, `core.fsmonitor`) reaches a test (pre-audit G-03).
+pub fn isolate() {
+    ISOLATE.call_once(|| {
+        let home = GIT_HOME.get_or_init(|| tempfile::tempdir().unwrap());
+        let global = home.path().join("gitconfig");
+        std::fs::write(&global, "").unwrap();
+        // SAFETY: runs once, before `main` (below), while the process has one thread.
+        unsafe {
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+            std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+            libc::atexit(remove_git_home);
+        }
+    });
+}
+
+/// Runs before `main`: `set_var` is not safe once the test threads read the environment.
+#[cfg(target_os = "macos")]
+#[used]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static ISOLATE_BEFORE_MAIN: extern "C" fn() = {
+    extern "C" fn init() {
+        isolate();
+    }
+    init
+};
+
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static ISOLATE_BEFORE_MAIN: extern "C" fn() = {
+    extern "C" fn init() {
+        isolate();
+    }
+    init
 };
 
 pub fn spec(id: &str, name: &str) -> AgentSpec {
@@ -143,6 +191,7 @@ pub fn setup_with(
 
 /// A git repository with one commit, in `dir`.
 pub fn git_repo(dir: &Path) {
+    isolate();
     let git = |args: &[&str]| {
         let ok = std::process::Command::new("git")
             .arg("-C")
@@ -170,6 +219,18 @@ pub fn setup_in(
     store: Option<ThreadStore>,
     cwd: impl FnOnce(&Path) -> PathBuf,
 ) -> Harness {
+    setup_docs(cx, script, agents, store, cwd, Rc::new(NoEditors))
+}
+
+/// [`setup_in`] with the editors `docs` (a fake that records what the panel asks of them).
+pub fn setup_docs(
+    cx: &mut TestAppContext,
+    script: Script,
+    agents: Option<Agents>,
+    store: Option<ThreadStore>,
+    cwd: impl FnOnce(&Path) -> PathBuf,
+    docs: Rc<dyn Documents>,
+) -> Harness {
     // The fake agent answers from its own threads.
     cx.executor().allow_parking();
     cx.update(|cx| nv_icons::register(cx).expect("codicons"));
@@ -180,7 +241,7 @@ pub fn setup_in(
     let l = launcher.clone();
     let window = cx.add_window(move |window, cx| {
         let panel = cx.new(|cx| {
-            let mut p = AgentPanel::new(colors(), cwd, store, l, Rc::new(NoEditors), cx);
+            let mut p = AgentPanel::new(colors(), cwd, store, l, docs, cx);
             p.watch_focus(window, cx);
             if let Some(agents) = agents {
                 p.set_agents(agents, cx);

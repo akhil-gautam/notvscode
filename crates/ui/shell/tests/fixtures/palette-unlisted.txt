@@ -12,6 +12,13 @@ cancelSelection
 changeEditorIndentation
 chatEditing.acceptAllFiles
 chatEditing.discardAllFiles
+chatEditor.action.accept
+chatEditor.action.acceptHunk
+chatEditor.action.navigateNext
+chatEditor.action.navigatePrevious
+chatEditor.action.reject
+chatEditor.action.toggleDiff
+chatEditor.action.undoHunk
 closeFindWidget
 closeMarkersNavigation
 closeParameterHints
@@ -323,6 +330,8 @@ toggleSuggestionDetails
 type
 workbench.action.acceptSelectedQuickOpenItem
 workbench.action.chat.acceptTool
+workbench.action.chat.attachContext
+workbench.action.chat.attachFolder
 workbench.action.chat.cancel
 workbench.action.chat.focusInput
 workbench.action.chat.history
@@ -332,6 +341,7 @@ workbench.action.chat.openModelPicker
 workbench.action.chat.queueMessage
 workbench.action.chat.skipTool
 workbench.action.chat.submit
+workbench.action.chat.worktrees
 workbench.action.closeGroup
 workbench.action.closeQuickOpen
 workbench.action.configureEditor

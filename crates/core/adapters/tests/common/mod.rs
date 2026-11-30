@@ -22,6 +22,7 @@ pub struct Client {
     pub acp: AcpClient,
     pub rx: async_channel::Receiver<Incoming>,
     pub updates: Vec<SessionUpdate>,
+    pub notices: Vec<String>,
     pub asked: Vec<RequestPermissionRequest>,
     /// The option picked for permission requests.
     pub answer: &'static str,
@@ -46,6 +47,7 @@ impl Client {
             acp: AcpClient::new(peer),
             rx,
             updates: Vec::new(),
+            notices: Vec::new(),
             asked: Vec::new(),
             answer: "allow",
         }
@@ -62,6 +64,7 @@ impl Client {
             };
             match classify(incoming) {
                 Some(ClientEvent::Update(n)) => self.updates.push(n.update),
+                Some(ClientEvent::Notice { message }) => self.notices.push(message),
                 Some(ClientEvent::Request(AgentRequest::RequestPermission(req, reply))) => {
                     self.asked.push(*req);
                     reply.ok(RequestPermissionResponse::new(
@@ -82,11 +85,11 @@ impl Client {
         let deadline = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < deadline {
             match self.rx.try_recv() {
-                Ok(incoming) => {
-                    if let Some(ClientEvent::Update(n)) = classify(incoming) {
-                        self.updates.push(n.update);
-                    }
-                }
+                Ok(incoming) => match classify(incoming) {
+                    Some(ClientEvent::Update(n)) => self.updates.push(n.update),
+                    Some(ClientEvent::Notice { message }) => self.notices.push(message),
+                    _ => {}
+                },
                 Err(_) => thread::sleep(Duration::from_millis(2)),
             }
         }

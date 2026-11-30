@@ -33,7 +33,8 @@ impl Launch for ProcessLaunch {
     fn launch(&self, args: &[String], cwd: &Path) -> io::Result<Transport> {
         let mut cmd = nv_shell_env::agent_fuse::agent_command(&self.binary);
         // The user's login environment (the sign-in variables of their rc files), then the
-        // agent's own `PATH` and variables on top.
+        // agent's own `PATH` and variables on top. No MCP server's env is set here: each
+        // server gets its own (`mcp_args`).
         nv_shell_env::apply(&mut cmd);
         cmd.args(&self.args)
             .args(args)

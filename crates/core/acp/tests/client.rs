@@ -293,3 +293,57 @@ fn unknown_and_malformed_messages_are_answered_or_skipped() {
     drop(remote);
     assert!(matches!(next_event(&rx), Some(ClientEvent::Closed(_))));
 }
+
+#[test]
+fn new_and_load_session_with_send_mcp_servers() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+
+    let (client, _rx, mut remote) = connect();
+    let session = SessionId::new("s-mcp");
+    let server = McpServer::Stdio(
+        McpServerStdio::new("fs", "/usr/bin/npx")
+            .args(vec!["-y".into(), "server".into()])
+            .env(vec![EnvVariable::new("A", "1")]),
+    );
+    client.new_session_with(Path::new("/work/demo"), vec![server.clone()]);
+    client.load_session_with(&session, Path::new("/work/demo"), vec![server]);
+    client.new_session(Path::new("/work/demo"));
+
+    let expected = json!([{
+        "name": "fs",
+        "command": "/usr/bin/npx",
+        "args": ["-y", "server"],
+        "env": [{"name": "A", "value": "1"}]
+    }]);
+    let Message::Request { method, params, .. } = remote.recv() else {
+        panic!()
+    };
+    assert_eq!(method, "session/new");
+    assert_eq!(params["mcpServers"], expected);
+
+    let Message::Request { method, params, .. } = remote.recv() else {
+        panic!()
+    };
+    assert_eq!(method, "session/load");
+    assert_eq!(params["mcpServers"], expected);
+
+    let Message::Request { method, params, .. } = remote.recv() else {
+        panic!()
+    };
+    assert_eq!(method, "session/new");
+    assert_eq!(params["mcpServers"], json!([]));
+}
+
+#[test]
+fn agent_info_reads_mcp_capabilities() {
+    use nv_acp::schema::v1::{AgentCapabilities, McpCapabilities};
+
+    let caps = AgentCapabilities::new()
+        .load_session(true)
+        .mcp_capabilities(McpCapabilities::new().http(true).sse(false));
+    let resp =
+        InitializeResponse::new(nv_acp::schema::ProtocolVersion::V1).agent_capabilities(caps);
+    let info = AgentInfo::from_response(&resp);
+    assert!(info.mcp_http);
+    assert!(!info.mcp_sse);
+}

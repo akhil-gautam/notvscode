@@ -16,12 +16,37 @@ impl EditorView {
         arrow: Option<Hsla>,
         cx: &mut Context<Self>,
     ) -> ZoneId {
+        self.add_zone_widget_with_reveal(offset, rows, view, arrow, true, cx)
+    }
+
+    /// Like [`Self::add_zone_widget`], without scrolling the viewport to reveal the new zone
+    /// (pre-audit T20-03: inline review zones must not jump the editor while the agent edits).
+    pub fn add_zone_widget_silent(
+        &mut self,
+        offset: usize,
+        rows: f32,
+        view: AnyView,
+        arrow: Option<Hsla>,
+        cx: &mut Context<Self>,
+    ) -> ZoneId {
+        self.add_zone_widget_with_reveal(offset, rows, view, arrow, false, cx)
+    }
+
+    fn add_zone_widget_with_reveal(
+        &mut self,
+        offset: usize,
+        rows: f32,
+        view: AnyView,
+        arrow: Option<Hsla>,
+        reveal: bool,
+        cx: &mut Context<Self>,
+    ) -> ZoneId {
         let id = self.update_editor(cx, |ed| {
             let id = ed.add_zone(offset, rows);
             if arrow.is_some() {
                 ed.set_zone_arrow(id, Some(offset));
             }
-            if let Some(z) = ed.zones().into_iter().find(|z| z.id == id) {
+            if reveal && let Some(z) = ed.zones().into_iter().find(|z| z.id == id) {
                 ed.reveal_layout_rows(z.top - 1.0, z.top + z.rows);
             }
             id

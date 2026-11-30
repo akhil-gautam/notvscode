@@ -287,6 +287,8 @@ pub struct Workbench {
     pub(crate) picker_ignore_once: Option<(usize, usize)>,
     /// The chat view, in the secondary side bar.
     pub agent_panel: Entity<AgentPanel>,
+    /// Non-recursive watchers for attached chat files/folders (m-2; VS Code `_watchAttachment`).
+    pub(crate) attachment_watchers: crate::chat_attach::AttachmentWatchers,
     /// The window's language servers (none without [`crate::lsp::LspConfig`]).
     pub(crate) lsp: Option<crate::lsp::LspState>,
     /// A range (from a server, or the Problems view) to select once its file is active.
@@ -775,6 +777,7 @@ impl Workbench {
             notif,
             _focus_subscriptions: focus_subscriptions,
             agent_panel,
+            attachment_watchers: Default::default(),
         }
     }
 
@@ -937,6 +940,7 @@ impl Workbench {
                 "markersNavigationVisible",
                 self.markers_navigation_visible_in(focused),
             );
+            crate::inline_review::write_context(self, doc, focused, &mut view, cx);
         } else if let Some(input) = self.scm_input()
             && editor_focused(window, input, cx)
         {

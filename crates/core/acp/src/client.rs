@@ -11,7 +11,7 @@ use crate::schema::{
         AuthMethod, CancelNotification, ClientCapabilities, ContentBlock, CreateTerminalRequest,
         CreateTerminalResponse, FileSystemCapabilities, Implementation, InitializeRequest,
         InitializeResponse, KillTerminalRequest, KillTerminalResponse, LoadSessionRequest,
-        NewSessionRequest, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
+        McpServer, NewSessionRequest, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
         ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionRequest,
         RequestPermissionResponse, SessionConfigId, SessionConfigOptionValue, SessionConfigValueId,
         SessionId, SessionModeId, SessionNotification, SetSessionConfigOptionRequest,
@@ -43,6 +43,8 @@ pub mod method {
     pub const TERMINAL_WAIT_FOR_EXIT: &str = "terminal/wait_for_exit";
     pub const TERMINAL_KILL: &str = "terminal/kill";
     pub const TERMINAL_RELEASE: &str = "terminal/release";
+    /// Bridge-to-host warning notice (notvscode extension, e.g. Codex MCP server start error).
+    pub const BRIDGE_NOTICE: &str = "notvscode/notice";
 }
 
 /// What notvscode tells agents it can do: read and write files (through open buffers) and
@@ -84,6 +86,8 @@ pub struct AgentInfo {
     pub load_session: bool,
     pub prompt_image: bool,
     pub prompt_embedded_context: bool,
+    pub mcp_http: bool,
+    pub mcp_sse: bool,
     pub auth_methods: Vec<AuthMethodInfo>,
 }
 
@@ -98,6 +102,8 @@ impl AgentInfo {
             load_session: caps.load_session,
             prompt_image: caps.prompt_capabilities.image,
             prompt_embedded_context: caps.prompt_capabilities.embedded_context,
+            mcp_http: caps.mcp_capabilities.http,
+            mcp_sse: caps.mcp_capabilities.sse,
             auth_methods: r
                 .auth_methods
                 .iter()
@@ -141,18 +147,31 @@ impl AcpClient {
     }
 
     pub fn new_session(&self, cwd: &Path) -> RequestId {
+        self.new_session_with(cwd, Vec::new())
+    }
+
+    pub fn new_session_with(&self, cwd: &Path, mcp: Vec<McpServer>) -> RequestId {
         self.peer.send_request(
             method::SESSION_NEW,
-            encode(&NewSessionRequest::new(cwd).mcp_servers(Vec::new())),
+            encode(&NewSessionRequest::new(cwd).mcp_servers(mcp)),
         )
     }
 
     /// Resume a session the agent stored; it replays the conversation as `session/update`s
     /// before answering.
     pub fn load_session(&self, session: &SessionId, cwd: &Path) -> RequestId {
+        self.load_session_with(session, cwd, Vec::new())
+    }
+
+    pub fn load_session_with(
+        &self,
+        session: &SessionId,
+        cwd: &Path,
+        mcp: Vec<McpServer>,
+    ) -> RequestId {
         self.peer.send_request(
             method::SESSION_LOAD,
-            encode(&LoadSessionRequest::new(session.clone(), cwd).mcp_servers(Vec::new())),
+            encode(&LoadSessionRequest::new(session.clone(), cwd).mcp_servers(mcp)),
         )
     }
 
@@ -262,6 +281,10 @@ impl AgentRequest {
 #[derive(Debug)]
 pub enum ClientEvent {
     Update(Box<SessionNotification>),
+    /// A warning notice emitted by a bridge (e.g. a Codex MCP server startup failure).
+    Notice {
+        message: String,
+    },
     Request(AgentRequest),
     /// The response to one of [`AcpClient`]'s requests, by id; decode it with [`decode`].
     Response {
@@ -286,6 +309,21 @@ fn request<P: DeserializeOwned, R: Serialize>(
     }
 }
 
+/// Maximum character length of a `notvscode/notice` message before truncation with `...`,
+/// matching VS Code 1.143.0 `NotificationViewItem.MAX_MESSAGE_LENGTH` (`workbench.desktop.main.js`
+/// offset 6121501 / `normalizeLinkedText` offset 6122401).
+pub const MAX_BRIDGE_NOTICE_CHARS: usize = 1000;
+
+fn bound_notice(message: &str) -> String {
+    let mut chars = message.chars();
+    let bounded: String = chars.by_ref().take(MAX_BRIDGE_NOTICE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{bounded}...")
+    } else {
+        bounded
+    }
+}
+
 /// Type one incoming message. Returns `None` for what needs no handling: requests for methods
 /// notvscode does not implement (answered `-32601` here), malformed requests (answered
 /// `-32602`), `session/update`s of a kind this build does not know, and other notifications
@@ -301,6 +339,14 @@ pub fn classify(incoming: Incoming) -> Option<ClientEvent> {
                     None
                 }
             }
+        }
+        Incoming::Notification { method, params } if method == method::BRIDGE_NOTICE => {
+            params["message"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .map(|m| ClientEvent::Notice {
+                    message: bound_notice(m),
+                })
         }
         Incoming::Notification { method, .. } => {
             tracing::debug!(method, "ignoring notification");

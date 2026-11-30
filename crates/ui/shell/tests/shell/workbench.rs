@@ -43,7 +43,7 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
     cx.update(nv_shell::init);
     cx.update(|cx| {
         let km = cx.global::<nv_shell::KeymapGlobal>();
-        // Only the registered commands' bindings load: about 500 today, far fewer than the
+        // Only the registered commands' bindings load: 560 after 7E chunks 1 and 2, far fewer than the
         // default keymap's 2000+. The ceiling leaves room for a few more commands, not for
         // loading bindings of unregistered ones.
         // The keymap also keeps default bindings of unimplemented terminal commands (they
@@ -57,7 +57,7 @@ fn keymap_reports_loaded_bindings_only_for_registered_commands(cx: &mut TestAppC
             &|id| registered.0.contains(id),
         );
         assert!(
-            report.loaded >= 60 && report.loaded < 560,
+            report.loaded >= 60 && report.loaded < 700,
             "loaded = {}",
             report.loaded
         );

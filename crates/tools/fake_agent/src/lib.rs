@@ -8,18 +8,19 @@
 use agent_client_protocol_schema::{
     ProtocolVersion,
     v1::{
-        AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-        CreateTerminalRequest, CreateTerminalResponse, CurrentModeUpdate, Diff, Implementation,
-        InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionResponse,
-        PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
-        PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse, ReadTextFileRequest,
+        AgentCapabilities, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
+        ContentBlock, ContentChunk, CreateTerminalRequest, CreateTerminalResponse,
+        CurrentModeUpdate, Diff, Implementation, InitializeResponse, LoadSessionRequest,
+        LoadSessionResponse, McpCapabilities, NewSessionResponse, PermissionOption,
+        PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+        PromptCapabilities, PromptRequest, PromptResponse, ReadTextFileRequest,
         ReadTextFileResponse, ReleaseTerminalRequest, RequestPermissionOutcome,
         RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption,
         SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
         SessionNotification, SessionUpdate, SetSessionConfigOptionResponse, SetSessionModeResponse,
         StopReason, Terminal, TerminalOutputRequest, TerminalOutputResponse, ToolCall,
         ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-        ToolKind, WaitForTerminalExitRequest, WriteTextFileRequest,
+        ToolKind, UnstructuredCommandInput, WaitForTerminalExitRequest, WriteTextFileRequest,
     },
 };
 use futures::executor::block_on;
@@ -55,6 +56,48 @@ pub struct Script {
     /// A `model` select option as `(id, name)`, the first current;
     /// `session/set_config_option` switches.
     pub models: Vec<(String, String)>,
+    /// Advertise `promptCapabilities.image` (default false).
+    pub image: bool,
+    /// Advertise `mcpCapabilities.http` (default false).
+    pub mcp_http: bool,
+    /// Advertise `mcpCapabilities.sse` (default false).
+    pub mcp_sse: bool,
+    /// Where the agent writes down what the client sent it (tests; not part of the JSON).
+    #[serde(skip)]
+    pub record: Option<Recorder>,
+}
+
+/// A slash command the agent offers ([`Step::SlashCommands`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SlashSpec {
+    pub name: String,
+    pub description: String,
+    /// `input: { hint }` (unstructured input).
+    pub hint: Option<String>,
+}
+
+/// What a fake agent was sent, for tests to read: every prompt's blocks and the params of
+/// every `session/new` and `session/load`.
+#[derive(Clone, Debug, Default)]
+pub struct Recorded {
+    pub prompts: Vec<Vec<ContentBlock>>,
+    pub new_sessions: Vec<Value>,
+    pub loads: Vec<Value>,
+}
+
+/// A shared [`Recorded`]: keep a clone, put one in [`Script::record`].
+#[derive(Clone, Debug, Default)]
+pub struct Recorder(Arc<Mutex<Recorded>>);
+
+impl Recorder {
+    pub fn get(&self) -> Recorded {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn with(&self, f: impl FnOnce(&mut Recorded)) {
+        f(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()));
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,6 +156,10 @@ pub enum Step {
     },
     Commands {
         names: Vec<String>,
+    },
+    /// `available_commands_update` with descriptions and input hints.
+    SlashCommands {
+        commands: Vec<SlashSpec>,
     },
     /// `fs/read_text_file`; with `echo` the content (or the error) is sent back as text.
     Read {
@@ -323,7 +370,16 @@ impl Agent {
                 );
                 let caps = AgentCapabilities::new()
                     .load_session(self.script.load_session.unwrap_or(true))
-                    .prompt_capabilities(PromptCapabilities::new().embedded_context(true));
+                    .prompt_capabilities(
+                        PromptCapabilities::new()
+                            .embedded_context(true)
+                            .image(self.script.image),
+                    )
+                    .mcp_capabilities(
+                        McpCapabilities::new()
+                            .http(self.script.mcp_http)
+                            .sse(self.script.mcp_sse),
+                    );
                 responder.respond(Ok(to_value(
                     &InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(caps)
@@ -331,6 +387,9 @@ impl Agent {
                 )));
             }
             "session/new" => {
+                if let Some(r) = &self.script.record {
+                    r.with(|r| r.new_sessions.push(params.clone()));
+                }
                 if let Some(e) = &self.script.new_session_error {
                     responder.respond(Err(RpcError::new(e.code, e.message.clone())));
                     return;
@@ -384,6 +443,9 @@ impl Agent {
                 ))));
             }
             "session/load" => {
+                if let Some(r) = &self.script.record {
+                    r.with(|r| r.loads.push(params.clone()));
+                }
                 let Ok(req) = serde_json::from_value::<LoadSessionRequest>(params) else {
                     responder.respond(Err(RpcError::invalid_params("session/load")));
                     return;
@@ -435,6 +497,9 @@ impl Agent {
 
     fn turn(&self, req: PromptRequest, responder: Responder) {
         let session = req.session_id.0.to_string();
+        if let Some(r) = &self.script.record {
+            r.with(|r| r.prompts.push(req.prompt.clone()));
+        }
         let text = prompt_text(&req.prompt);
         let cancelled = self
             .sessions()
@@ -563,6 +628,21 @@ impl Agent {
                     names
                         .into_iter()
                         .map(|n| AvailableCommand::new(n.clone(), format!("Run {n}")))
+                        .collect(),
+                )),
+            ),
+            Step::SlashCommands { commands } => self.update(
+                session,
+                SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(
+                    commands
+                        .into_iter()
+                        .map(|c| {
+                            AvailableCommand::new(c.name, c.description).input(c.hint.map(|h| {
+                                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
+                                    h,
+                                ))
+                            }))
+                        })
                         .collect(),
                 )),
             ),

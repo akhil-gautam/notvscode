@@ -5,6 +5,7 @@ pub mod breadcrumb_picker;
 pub mod breadcrumbs;
 pub mod centered_layout;
 pub mod chat;
+pub mod chat_attach;
 pub mod code_actions;
 pub mod code_lens;
 pub mod commands;
@@ -47,6 +48,7 @@ pub mod hot_exit;
 pub mod hover;
 pub mod icon_theme_picker;
 pub mod inlay_hints;
+pub mod inline_review;
 pub mod instance;
 pub mod keybindings_commands;
 pub mod keybindings_editor;
@@ -154,7 +156,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 223] = [
+pub const CONTEXT_KEYS: [&str; 228] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -299,7 +301,12 @@ pub const CONTEXT_KEYS: [&str; 223] = [
     "chatSessionRequestInProgress",
     "chatSessionHasActiveRequest",
     "chatHasToolConfirmation",
+    "chatHasFileAttachments",
     "hasUndecidedChatEditingResource",
+    "chatEdits.hasEditorModifications",
+    "chatEdits.cursorInChangeRange",
+    "chatEdits.isCurrentlyBeingModified",
+    "chatEdits.isRequestInProgress",
     "terminalProcessSupported",
     "terminalHasBeenCreated",
     "terminalIsOpen",
@@ -418,6 +425,8 @@ pub fn init(cx: &mut App) {
     commands::register_workbench_commands(&mut reg);
     editor_commands::register_editor_commands(&mut reg);
     chat::register_chat_commands(&mut reg);
+    chat_attach::register_attach_commands(&mut reg);
+    inline_review::register(&mut reg);
     shell_command::register(&mut reg);
     let mut keymap = Keymap::new();
     let report = keymap.load_layer(Layer::Default, Keymap::default_macos_json(), &|id| {

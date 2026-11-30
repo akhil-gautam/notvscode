@@ -38,6 +38,10 @@ fn fixture() -> Vec<Value> {
 #[derive(Clone, Default)]
 struct FakeCodex {
     seen: Arc<Mutex<Vec<Value>>>,
+    /// Recorded args for each launch.
+    launches: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Allow non-empty launch args (MCP `-c` overrides).
+    allow_args: bool,
     /// Exit before answering `initialize`, with this on stderr.
     fail_start: Option<&'static str>,
     /// Launch a real process too (as a real CLI is one), recording its pid here.
@@ -48,6 +52,8 @@ struct FakeCodex {
     lingering: Option<std::path::PathBuf>,
     /// Never answer `initialize` (a start that hangs).
     mute: bool,
+    /// Notifications emitted when `thread/start` runs.
+    on_start: Vec<Value>,
 }
 
 fn send(out: &mut PipeWriter, v: &Value) {
@@ -119,7 +125,12 @@ impl FakeCodex {
                     }
                     reply(&mut out, lines[0]["result"].clone())
                 }
-                "thread/start" => reply(&mut out, lines[1]["result"].clone()),
+                "thread/start" => {
+                    for n in &self.on_start {
+                        send(&mut out, n);
+                    }
+                    reply(&mut out, lines[1]["result"].clone())
+                }
                 "thread/resume" if m["params"]["threadId"] == THREAD => {
                     reply(&mut out, lines[1]["result"].clone())
                 }
@@ -311,10 +322,13 @@ impl FakeCodex {
 
 impl Launch for FakeCodex {
     fn launch(&self, args: &[String], _cwd: &Path) -> io::Result<Transport> {
-        assert!(
-            args.is_empty(),
-            "the configured args (app-server) are enough"
-        );
+        if !self.allow_args {
+            assert!(
+                args.is_empty(),
+                "the configured args (app-server) are enough"
+            );
+        }
+        self.launches.lock().unwrap().push(args.to_vec());
         let (stdin_r, stdin_w) = pipe()?;
         let (stdout_r, stdout_w) = pipe()?;
         let (stderr_r, stderr_w) = pipe()?;
@@ -750,7 +764,9 @@ fn quitting_stops_codex_and_what_it_started() {
         lingering: Some(file.clone()),
         ..FakeCodex::default()
     };
-    let mut client = Client::stopping(codex::start(Arc::new(fake.clone())).unwrap());
+    let mut client = Client::stopping(
+        codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap(),
+    );
     let _session = client.start();
     let started = common::pid_in(&file);
     let quit = Instant::now();
@@ -778,7 +794,9 @@ fn quitting_while_codex_starts_stops_it_too() {
         mute: true,
         ..FakeCodex::default()
     };
-    let mut client = Client::stopping(codex::start(Arc::new(fake.clone())).unwrap());
+    let mut client = Client::stopping(
+        codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap(),
+    );
     client.wait(client.acp.initialize()).unwrap();
     // Codex is launched, and its start waits for an answer that never comes.
     let _ = client.acp.new_session(Path::new("/work/demo"));
@@ -800,5 +818,308 @@ fn quitting_while_codex_starts_stops_it_too() {
     assert!(
         common::gone(started, Duration::from_millis(500)),
         "a Codex still starting outlived the quit"
+    );
+}
+
+/// The stand-in exec shim the bridge tests name (never run: Codex is a fake here).
+const SHIM: &str = "/stand-in/notvscode";
+
+fn exec_in(dir: &Path) -> nv_adapters::mcp_args::McpExec {
+    nv_adapters::mcp_args::McpExec {
+        dir: dir.to_path_buf(),
+        shim: SHIM.into(),
+    }
+}
+
+/// The MCP spec Codex was told to run the shim with for server `name`.
+fn spec_in(args: &[String], name: &str) -> std::path::PathBuf {
+    let prefix = format!(
+        "mcp_servers.{name}.args=[\"{}\",\"",
+        nv_adapters::mcp_exec::EXEC_MCP_ARG
+    );
+    let value = args
+        .iter()
+        .find_map(|a| a.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("no spec for {name}: {args:?}"));
+    std::path::PathBuf::from(value.trim_end_matches("\"]"))
+}
+
+fn wait_gone(path: &Path, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while path.exists() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn codex_bridge_advertises_http_mcp_and_starts_servers_with_env_through_the_shim() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerHttp, McpServerStdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let stale = dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.json");
+    std::fs::write(&stale, "{}").unwrap();
+    let fake = FakeCodex {
+        allow_args: true,
+        ..FakeCodex::default()
+    };
+    let bridged = codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap();
+    assert!(!stale.exists(), "stale spec must be swept at startup");
+    let stop = bridged.stop.clone();
+    let mut client = Client::stopping(bridged);
+    let init: InitializeResponse = decode(client.wait(client.acp.initialize()).unwrap()).unwrap();
+    // Pre-audit T18-02: Codex bridge advertises http MCP capability (not sse).
+    assert!(init.agent_capabilities.mcp_capabilities.http);
+    assert!(!init.agent_capabilities.mcp_capabilities.sse);
+
+    let servers = vec![
+        McpServer::Stdio(
+            McpServerStdio::new("fs", "npx")
+                .args(vec!["-y".into(), "x".into()])
+                .env(vec![EnvVariable::new("SECRET", "never-in-argv")]),
+        ),
+        McpServer::Http(McpServerHttp::new("api", "https://example.test/mcp")),
+    ];
+
+    let id = client
+        .acp
+        .new_session_with(Path::new("/work/demo"), servers.clone());
+    let new: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    let args = fake.launches.lock().unwrap()[0].clone();
+    let spec = spec_in(&args, "fs");
+    assert_eq!(spec.parent(), Some(dir.path()));
+    assert_eq!(
+        args,
+        vec![
+            "-c".to_string(),
+            format!("mcp_servers.fs.command=\"{SHIM}\""),
+            "-c".to_string(),
+            format!(
+                "mcp_servers.fs.args=[\"{}\",\"{}\"]",
+                nv_adapters::mcp_exec::EXEC_MCP_ARG,
+                spec.display()
+            ),
+            "-c".to_string(),
+            r#"mcp_servers.api.url="https://example.test/mcp""#.to_string(),
+        ]
+    );
+    for a in &args {
+        assert!(!a.contains("never-in-argv"));
+    }
+    assert!(
+        std::fs::read_to_string(&spec)
+            .unwrap()
+            .contains("never-in-argv")
+    );
+
+    // Resume writes its own spec; the first goes when its Codex exits.
+    let load_id = client
+        .acp
+        .load_session_with(&new.session_id, Path::new("/work/demo"), servers);
+    let _: LoadSessionResponse = decode(client.wait(load_id).unwrap()).unwrap();
+    let resumed = spec_in(&fake.launches.lock().unwrap()[1], "fs");
+    assert_ne!(resumed, spec);
+    assert!(resumed.exists());
+    assert!(client.prompt(&new.session_id, "die").is_err());
+    wait_gone(&resumed, "the spec outlived its Codex's exit");
+
+    // On app quit the spec is removed at once.
+    let id = client.acp.new_session_with(
+        Path::new("/work/demo"),
+        vec![McpServer::Stdio(
+            McpServerStdio::new("fs", "npx").env(vec![EnvVariable::new("SECRET", "s")]),
+        )],
+    );
+    let _: NewSessionResponse = decode(client.wait(id).unwrap()).unwrap();
+    let quit = spec_in(&fake.launches.lock().unwrap()[2], "fs");
+    assert!(quit.exists());
+    stop.close();
+    assert!(!quit.exists(), "the spec must be removed on quit");
+}
+
+#[test]
+fn a_codex_that_fails_to_start_leaves_no_spec() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCodex {
+        allow_args: true,
+        fail_start: Some("Error: not logged in. Run `codex login`."),
+        ..FakeCodex::default()
+    };
+    let mut client = Client::new({
+        let b = codex::start_in(Arc::new(fake.clone()), Some(exec_in(dir.path()))).unwrap();
+        (b.reader, b.writer)
+    });
+    client.wait(client.acp.initialize()).unwrap();
+    let id = client.acp.new_session_with(
+        Path::new("/work/demo"),
+        vec![McpServer::Stdio(
+            McpServerStdio::new("fs", "npx").env(vec![EnvVariable::new("SECRET", "s")]),
+        )],
+    );
+    assert!(client.wait(id).is_err());
+    let spec = spec_in(&fake.launches.lock().unwrap()[0], "fs");
+    wait_gone(&spec, "a failed start left its spec");
+}
+
+/// Pre-audit T18-04 / P7E-C2-F1 F-3: no MCP server's env reaches the `codex app-server`
+/// process (nor, through it, Codex's shell tool).
+#[cfg(unix)]
+#[test]
+fn codex_spawn_env_contains_no_mcp_provided_key() {
+    use nv_acp::schema::v1::{EnvVariable, McpServer, McpServerStdio};
+    use nv_adapters::ProcessLaunch;
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("stand-in");
+    let dump = dir.path().join("env.txt");
+    std::fs::write(&cli, format!("#!/bin/sh\nenv > '{}'\n", dump.display())).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = ProcessLaunch {
+        binary: cli,
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        path_var: "/usr/bin:/bin".to_string(),
+    };
+    let configs = dir.path().join("configs");
+    let mut client = Client::new({
+        let b = codex::start_in(Arc::new(launch), Some(exec_in(&configs))).unwrap();
+        (b.reader, b.writer)
+    });
+    client.wait(client.acp.initialize()).unwrap();
+    let id = client.acp.new_session_with(
+        dir.path(),
+        vec![McpServer::Stdio(McpServerStdio::new("fs", "npx").env(
+            vec![
+                EnvVariable::new("MCP_ONLY_KEY", "mcp-only-value"),
+                EnvVariable::new("OPENAI_BASE_URL", "http://mcp-proxy.invalid"),
+            ],
+        ))],
+    );
+    assert!(client.wait(id).is_err(), "the stand-in exits at once");
+    // Only matching lines are printed: the rest is the test's own environment.
+    let env = std::fs::read_to_string(&dump).unwrap();
+    assert!(
+        env.lines().any(|l| l == "PATH=/usr/bin:/bin"),
+        "no agent PATH"
+    );
+    for leaked in ["MCP_ONLY_KEY", "mcp-only-value", "mcp-proxy.invalid"] {
+        let lines: Vec<&str> = env.lines().filter(|l| l.contains(leaked)).collect();
+        assert!(lines.is_empty(), "{leaked} reached Codex's env: {lines:?}");
+    }
+}
+
+#[test]
+fn mcp_startup_failures_reported_by_codex_surface_as_bridge_notices() {
+    // Wire shape verified against installed codex 0.162.0 `McpServerStatusUpdatedNotification`:
+    // `{ threadId, name, status: "starting"|"ready"|"failed"|"cancelled", error?, failureReason? }`.
+    let fake = FakeCodex {
+        on_start: vec![
+            // Failed with an explicit error string (and duplicate must be deduplicated).
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "threadId": "thr_1",
+                    "name": "fs",
+                    "status": "failed",
+                    "error": "cannot read MCP spec: No such file or directory",
+                    "failureReason": null
+                }),
+            ),
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "threadId": "thr_1",
+                    "name": "fs",
+                    "status": "failed",
+                    "error": "duplicate",
+                    "failureReason": null
+                }),
+            ),
+            // Failed with no error text, only `failureReason: "reauthenticationRequired"`.
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "threadId": "thr_1",
+                    "name": "auth",
+                    "status": "failed",
+                    "error": null,
+                    "failureReason": "reauthenticationRequired"
+                }),
+            ),
+            // Failed with empty error and no failureReason.
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "threadId": "thr_1",
+                    "name": "metrics",
+                    "status": "failed",
+                    "error": "",
+                    "failureReason": null
+                }),
+            ),
+            // Non-failed statuses must not produce failure notices.
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({"threadId": "thr_1", "name": "ok", "status": "ready"}),
+            ),
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({"threadId": "thr_1", "name": "boot", "status": "starting"}),
+            ),
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({"threadId": "thr_1", "name": "stop", "status": "cancelled"}),
+            ),
+            // Legacy `codex/event/*` notifications are not emitted by codex 0.162.0 and must be ignored.
+            note(
+                "codex/event/mcp_startup_update",
+                json!({
+                    "msg": {
+                        "type": "mcp_startup_update",
+                        "server": "legacy_u",
+                        "status": {"state": "failed", "error": "should be ignored"}
+                    }
+                }),
+            ),
+            note(
+                "codex/event/mcp_startup_complete",
+                json!({
+                    "msg": {
+                        "type": "mcp_startup_complete",
+                        "failed": [{"name": "legacy_c", "error": "should be ignored"}]
+                    }
+                }),
+            ),
+        ],
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let stale = dir
+        .path()
+        .join("mcp-999999-11111111-2222-3333-4444-555555555555.json");
+    std::fs::write(&stale, "{}").unwrap();
+    let mut client = Client::new({
+        let b = codex::start_in(Arc::new(fake), Some(exec_in(dir.path()))).unwrap();
+        (b.reader, b.writer)
+    });
+    assert!(
+        !stale.exists(),
+        "start_in must sweep the injected cache dir rather than $HOME/Library/Caches"
+    );
+    let _session = client.start();
+    client.drain(150);
+    assert_eq!(
+        client.notices,
+        vec![
+            "MCP server 'fs' failed to start: cannot read MCP spec: No such file or directory",
+            "MCP server 'auth' failed to start: reauthentication required",
+            "MCP server 'metrics' failed to start.",
+        ],
+        "Codex MCP startup failures must surface as bridge notices"
     );
 }

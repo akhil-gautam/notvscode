@@ -279,10 +279,6 @@ impl AgentSession {
         let Some(entry) = undecided.iter().find(|f| f.path == path) else {
             return;
         };
-        let files = &mut self.review_mut().files;
-        match files.iter_mut().find(|f| f.path == path) {
-            Some(f) => *f = entry.clone(),
-            None => files.push(entry.clone()),
-        }
+        self.review_mut().restore_entry(entry.clone());
     }
 }

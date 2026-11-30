@@ -103,6 +103,8 @@ pub mod strings {
     pub const TERMINAL_TRUST: &str = "Creating a terminal process requires executing code"; // nls 22342
     pub const TERMINAL_DENIED: &str = "Cannot launch a terminal process in an untrusted workspace"; // nls 22351
     pub const AI_TRUST: &str = "AI features are currently only supported in trusted workspaces."; // nls 10220
+    /// VS Code 1.143.0 nls 21947 (1.141.0 nls 20398; WB 16043617).
+    pub const MCP_TRUST: &str = nv_agent_host::mcp::MCP_WORKSPACE_TRUST_MESSAGE;
 
     // The Manage Workspace Trust editor (Task 6).
     pub const EDITOR_INPUT_NAME: &str = "Workspace Trust"; // nls 26125
@@ -1217,6 +1219,24 @@ impl Workbench {
     /// message stays in the input to be sent again.
     pub(crate) fn ask_for_ai_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_ai_trust(window, cx).detach();
+    }
+
+    /// `_checkTrust` of MCP (VS Code 1.143.0 WB 16043617, nls 21947; pre-audit T17-04):
+    /// true at once when trusted; otherwise ask with "This MCP server definition is defined
+    /// in your workspace files."
+    pub fn ensure_mcp_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.is_workspace_trusted() {
+            return Task::ready(true);
+        }
+        let req = TrustRequest {
+            message: Some(strings::MCP_TRUST.to_string()),
+            buttons: None,
+        };
+        self.request_workspace_trust(req, window, cx)
+    }
+
+    pub(crate) fn ask_for_mcp_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_mcp_trust(window, cx).detach();
     }
 }
 

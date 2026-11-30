@@ -310,7 +310,13 @@ impl Workbench {
             path,
             doc.loading,
         ) else {
-            doc.for_each_view(cx, |v, cx| v.set_decorations(Decorations::default(), cx));
+            doc.for_each_view(cx, |v, cx| {
+                // Pre-audit T20-04: preserve inline review `lines` (and other decorations) when
+                // clearing quick-diff marks.
+                let mut dec = v.decorations().clone();
+                dec.marks.clear();
+                v.set_decorations(dec, cx);
+            });
             self.quick_diffs.originals.remove(&id);
             if self.quick_diffs.changes.remove(&id).is_some() {
                 self.quick_diffs.changes_epoch += 1;
@@ -368,10 +374,11 @@ impl Workbench {
                 // Every view of the document shows the marks.
                 if let Some(doc) = wb.doc(id) {
                     doc.for_each_view(cx, |v, cx| {
+                        // Pre-audit T20-04 (I3): preserve inline review `lines` across quick-diff updates.
                         v.set_decorations(
                             Decorations {
                                 marks: marks.clone(),
-                                ..Decorations::default()
+                                ..v.decorations().clone()
                             },
                             cx,
                         )

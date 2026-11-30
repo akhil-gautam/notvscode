@@ -181,12 +181,18 @@ fn a_chat_left_mid_turn_reopens_ready_to_continue(cx: &mut TestAppContext) {
     });
     let first = h.read(|p, _| p.thread().id.clone());
     new_chat(&mut h);
+    // Concurrent chats (P7E-T10): the chat waiting on the user was parked, not stopped; it
+    // comes back still asking, and goes on once answered.
     h.panel.update(&mut h.cx, |p, cx| p.open_thread(&first, cx));
     h.cx.run_until_parked();
     assert!(
-        !h.read(|p, _| p.is_busy()),
-        "a reopened chat is not stuck busy"
+        h.read(|p, _| p.session().is_some_and(|s| !s.permissions().is_empty())),
+        "the reopened chat lost its question"
     );
+    h.panel.update(&mut h.cx, |p, cx| {
+        p.answer_permission(nv_agent_host::PermissionChoice::Reject, cx)
+    });
+    h.until("the turn ends", |p, _| !p.is_busy());
     send(&mut h, "Again");
     h.until("the second message is answered", |p, _| {
         !p.is_busy() && said(p) == "again"

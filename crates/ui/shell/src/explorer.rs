@@ -246,6 +246,7 @@ impl Workbench {
     ) {
         self.read_only_cache.take();
         self.nav_files_changed(paths);
+        self.chat_files_changed(paths, rescan, cx);
         // `files.watcherExclude`: nothing looks at these (a rescan names no paths).
         let watched: Vec<PathBuf>;
         let paths = match self.folder.as_deref() {

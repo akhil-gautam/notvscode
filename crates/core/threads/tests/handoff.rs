@@ -161,3 +161,29 @@ fn statuses_read_as_words_and_the_closing_tag_cannot_be_forged() {
     assert!(text.contains("(in progress)"), "{text}");
     assert_eq!(text.matches("</conversation-so-far>").count(), 1, "{text}");
 }
+
+#[test]
+fn handoff_transcript_lists_attachments() {
+    let mut t = Thread::with_id("t".into(), "/w".into(), 0);
+    t.apply(&run("OpenCode", 0));
+    t.apply(&ThreadEvent::UserMessage {
+        text: "Look at these".into(),
+        at: 1,
+    });
+    t.apply(&ThreadEvent::Attachments {
+        labels: vec!["a.rs".into(), "b.rs".into()],
+    });
+    t.apply(&ThreadEvent::AgentText {
+        text: "Seen.".into(),
+    });
+    t.apply(&ThreadEvent::TurnEnded {
+        stop: Stop::EndTurn,
+        at: 2,
+    });
+    t.apply(&run("Claude Code", 3));
+    let text = handoff::for_current_run(&t).expect("transcript");
+    assert!(
+        text.contains("## User\n\nLook at these\n\n[attached: a.rs, b.rs]\n"),
+        "{text}"
+    );
+}

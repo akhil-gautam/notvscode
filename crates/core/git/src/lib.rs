@@ -3,8 +3,10 @@
 //! review what an agent changed on disk, and worktrees to give a session its own checkout.
 pub mod askpass;
 mod run;
+mod worktree_ops;
 
 pub use run::{command, output};
+pub use worktree_ops::MergeOutcome;
 
 use std::{
     ffi::OsStr,

@@ -5,6 +5,9 @@
 //! Codex edits files itself; the agent host reviews them through git like any agent that does.
 use crate::{
     launch::Launch,
+    mcp_args::{
+        CodexMcp, McpExec, McpSpecFile, codex_args_in, sweep_stale_configs, sweep_stale_configs_in,
+    },
     server::{
         Bridged, Decision, Process, Processes, StderrTail, ask_permission, exit_status, notify,
         spawn_server, tail, to_value,
@@ -15,8 +18,8 @@ use agent_client_protocol_schema::{
     v1::{
         AgentCapabilities, ContentBlock, ContentChunk, Diff, EmbeddedResourceResource,
         Implementation, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
-        NewSessionRequest, NewSessionResponse, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-        PromptCapabilities, PromptRequest, PromptResponse, SessionConfigOption,
+        McpCapabilities, NewSessionRequest, NewSessionResponse, Plan, PlanEntry, PlanEntryPriority,
+        PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse, SessionConfigOption,
         SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
         SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
         SetSessionModeRequest, SetSessionModeResponse, StopReason, ToolCall, ToolCallContent,
@@ -76,6 +79,17 @@ pub fn bridge(launch: Arc<dyn Launch>) -> std::io::Result<(PipeReader, PipeWrite
 
 /// [`bridge`], with the Codex processes it starts, for the client to stop on quit.
 pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
+    start_in(launch, None)
+}
+
+/// [`start`], writing MCP specs in `exec`'s dir and running them with its shim when `Some`
+/// (tests inject a tempdir, so they never write into `gate-home` or `~/Library`, and a shim
+/// that is not the installed app); else the app's own ([`McpExec::app`]).
+pub fn start_in(launch: Arc<dyn Launch>, exec: Option<McpExec>) -> std::io::Result<Bridged> {
+    match &exec {
+        Some(exec) => sweep_stale_configs_in(&exec.dir),
+        None => sweep_stale_configs(),
+    };
     let processes = Processes::default();
     let stop = Arc::new(processes.clone());
     let (reader, writer) = spawn_server("codex-bridge", move |peer, rx| {
@@ -84,6 +98,7 @@ pub fn start(launch: Arc<dyn Launch>) -> std::io::Result<Bridged> {
             launch,
             sessions: Mutex::new(HashMap::new()),
             processes,
+            exec,
         });
         while let Ok(incoming) = rx.recv_blocking() {
             match incoming {
@@ -140,6 +155,7 @@ struct Bridge {
     launch: Arc<dyn Launch>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     processes: Processes,
+    exec: Option<McpExec>,
 }
 
 impl Bridge {
@@ -151,6 +167,20 @@ impl Bridge {
         self.sessions().get(id).cloned()
     }
 
+    /// The `-c` overrides for `servers`, and their spec files (logging what was left out; the
+    /// panel has told the user, `nv_agent_host::mcp::filter_for_codex`).
+    fn mcp(
+        &self,
+        servers: &[agent_client_protocol_schema::v1::McpServer],
+    ) -> Result<CodexMcp, RpcError> {
+        let mcp = codex_args_in(self.exec.as_ref(), servers)
+            .map_err(|e| RpcError::internal(format!("cannot write MCP config: {e}")))?;
+        for notice in &mcp.notices {
+            tracing::warn!("{notice}");
+        }
+        Ok(mcp)
+    }
+
     fn request(self: Arc<Self>, method: &str, params_value: Value, responder: Responder) {
         let unknown = || RpcError::invalid_params("unknown session");
         match method {
@@ -159,7 +189,8 @@ impl Bridge {
                     .load_session(true)
                     .prompt_capabilities(
                         PromptCapabilities::new().image(true).embedded_context(true),
-                    );
+                    )
+                    .mcp_capabilities(McpCapabilities::new().http(true));
                 responder.respond(Ok(to_value(
                     &InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(caps)
@@ -171,7 +202,10 @@ impl Bridge {
                     thread::spawn(move || {
                         let cwd = req.cwd.to_string_lossy().into_owned();
                         let result = self
-                            .start(&req.cwd, "thread/start", json!({"cwd": cwd}))
+                            .mcp(&req.mcp_servers)
+                            .and_then(|mcp| {
+                                self.start(&req.cwd, mcp, "thread/start", json!({"cwd": cwd}))
+                            })
                             .map(|(s, modes, config)| {
                                 to_value(
                                     &NewSessionResponse::new(s.id.clone())
@@ -192,15 +226,16 @@ impl Bridge {
                             "cwd": req.cwd.to_string_lossy(),
                             "excludeTurns": true,
                         });
-                        let result = self.start(&req.cwd, "thread/resume", resume).map(
-                            |(_, modes, config)| {
+                        let result = self
+                            .mcp(&req.mcp_servers)
+                            .and_then(|mcp| self.start(&req.cwd, mcp, "thread/resume", resume))
+                            .map(|(_, modes, config)| {
                                 to_value(
                                     &LoadSessionResponse::new()
                                         .modes(modes)
                                         .config_options(config),
                                 )
-                            },
-                        );
+                            });
                         responder.respond(result);
                     });
                 }
@@ -246,16 +281,20 @@ impl Bridge {
         }
     }
 
-    /// Start `codex app-server` in `cwd`, then open its thread with `method`.
+    /// Start `codex app-server` in `cwd` with `mcp`'s servers, then open its thread with
+    /// `method`. The spec files go with the process: when it fails to start, exits or is
+    /// stopped.
     fn start(
         self: &Arc<Self>,
         cwd: &Path,
+        mcp: CodexMcp,
         method: &str,
         thread_params: Value,
     ) -> Result<(Arc<Session>, SessionModeState, Vec<SessionConfigOption>), RpcError> {
+        let specs = Arc::new(SpecFiles(Mutex::new(mcp.specs)));
         let transport = self
             .launch
-            .launch(&[], cwd)
+            .launch(&mcp.args, cwd)
             .map_err(|e| RpcError::internal(format!("cannot start Codex: {e}")))?;
         let stderr = StderrTail::default();
         stderr.follow(transport.stderr);
@@ -265,6 +304,7 @@ impl Bridge {
         let starting: Arc<dyn Process> = Arc::new(Starting {
             child: child.clone(),
             codex: codex.clone(),
+            specs: specs.clone(),
         });
         self.processes.add(Arc::downgrade(&starting));
         // Read Codex from the start: what it sends before answering (notifications) would
@@ -336,6 +376,8 @@ impl Bridge {
             model_override: Mutex::new(None),
             mode: Mutex::new(None),
             items: Mutex::new(HashMap::new()),
+            specs,
+            reported_mcp_failures: Mutex::new(HashSet::new()),
         });
         self.sessions().insert(id, session.clone());
         let process: Arc<dyn Process> = session.clone();
@@ -391,6 +433,21 @@ struct Session {
     model_override: Mutex<Option<String>>,
     mode: Mutex<Option<String>>,
     items: Mutex<HashMap<String, Item>>,
+    specs: Arc<SpecFiles>,
+    /// MCP server names whose startup failure has already been surfaced to the user.
+    reported_mcp_failures: Mutex<HashSet<String>>,
+}
+
+/// Must match `nv_acp::method::BRIDGE_NOTICE`.
+const BRIDGE_NOTICE: &str = "notvscode/notice";
+
+/// A Codex process's MCP spec files, removed (synchronously) once it stops or exits.
+struct SpecFiles(Mutex<Vec<McpSpecFile>>);
+
+impl SpecFiles {
+    fn remove(&self) {
+        lock(&self.0).clear();
+    }
 }
 
 fn chunk(text: &str) -> ContentChunk {
@@ -400,6 +457,20 @@ fn chunk(text: &str) -> ContentChunk {
 impl Session {
     fn update(&self, update: SessionUpdate) {
         notify(&self.acp, &self.id, update);
+    }
+
+    /// Surface an MCP server startup failure reported by Codex to the user (once per server).
+    fn report_mcp_failure(&self, server: &str, error: Option<&str>) {
+        if server.is_empty() || !lock(&self.reported_mcp_failures).insert(server.to_string()) {
+            return;
+        }
+        let message = match error.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(err) => format!("MCP server '{server}' failed to start: {err}"),
+            None => format!("MCP server '{server}' failed to start."),
+        };
+        tracing::warn!("{message}");
+        self.acp
+            .notify(BRIDGE_NOTICE, json!({ "message": message }));
     }
 
     fn say(&self, text: &str) {
@@ -524,6 +595,7 @@ impl Session {
 
     /// Close stdin (the app server exits on EOF), then kill it if it is still running soon after.
     fn close(self: &Arc<Self>) {
+        self.specs.remove();
         self.codex.shutdown();
         let s = self.clone();
         thread::spawn(move || {
@@ -560,6 +632,7 @@ impl Session {
             }
         }
         self.alive.store(false, Ordering::SeqCst);
+        self.specs.remove();
         self.stderr.settle(Duration::from_millis(500));
         let status = exit_status(&self.child);
         let what = match status.and_then(|s| s.code()) {
@@ -613,6 +686,21 @@ impl Session {
                     usage["modelContextWindow"].as_u64(),
                 ) {
                     self.update(SessionUpdate::UsageUpdate(UsageUpdate::new(used, size)));
+                }
+            }
+            // Codex 0.162.0 `McpServerStatusUpdatedNotification` (v2):
+            // `{ threadId, name, status: "starting"|"ready"|"failed"|"cancelled", error?, failureReason? }`.
+            "mcpServer/startupStatus/updated" => {
+                if p["status"].as_str() == Some("failed") {
+                    let server = p["name"].as_str().unwrap_or("");
+                    let error = p["error"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let detail = error.or_else(|| {
+                        p["failureReason"].as_str().map(|r| match r {
+                            "reauthenticationRequired" => "reauthentication required",
+                            other => other,
+                        })
+                    });
+                    self.report_mcp_failure(server, detail);
                 }
             }
             "error" if !p["willRetry"].as_bool().unwrap_or(false) => {
@@ -916,13 +1004,14 @@ fn plan(steps: &Value) -> Option<Plan> {
 /// A prompt block as Codex input; resources are inlined as text.
 fn user_input(block: &ContentBlock) -> Option<Value> {
     Some(match block {
+        ContentBlock::Text(t) if t.text.trim().is_empty() => return None,
         ContentBlock::Text(t) => json!({"type": "text", "text": t.text}),
         ContentBlock::Image(i) => json!({
             "type": "image",
             "url": format!("data:{};base64,{}", i.mime_type, i.data),
         }),
         ContentBlock::ResourceLink(l) => {
-            json!({"type": "text", "text": format!("@{}", l.uri.trim_start_matches("file://"))})
+            json!({"type": "text", "text": format!("@{}", crate::file_uri_path(&l.uri))})
         }
         ContentBlock::Resource(r) => match &r.resource {
             EmbeddedResourceResource::TextResourceContents(t) => json!({
@@ -937,6 +1026,7 @@ fn user_input(block: &ContentBlock) -> Option<Value> {
 
 impl Process for Session {
     fn close_input(&self) -> bool {
+        self.specs.remove();
         self.codex.shutdown();
         true
     }
@@ -950,10 +1040,12 @@ impl Process for Session {
 struct Starting {
     child: Arc<Mutex<Option<nv_process::GroupChild>>>,
     codex: Peer,
+    specs: Arc<SpecFiles>,
 }
 
 impl Process for Starting {
     fn close_input(&self) -> bool {
+        self.specs.remove();
         self.codex.shutdown();
         true
     }

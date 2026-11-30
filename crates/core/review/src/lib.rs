@@ -7,6 +7,8 @@ use nv_text::TextEdit;
 use similar::{Algorithm, DiffOp, TextDiff};
 use std::{ops::Range, path::PathBuf, time::Duration};
 
+pub mod inline;
+
 /// How long a diff may search for a minimal result before settling for a coarser one.
 pub const DIFF_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -259,18 +261,43 @@ impl FileReview {
 }
 
 /// Every file an agent changed in a thread (VS Code's chat "working set").
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct ReviewSet {
     pub files: Vec<FileReview>,
+    generation: u64,
+}
+
+impl PartialEq for ReviewSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+    }
 }
 
 impl ReviewSet {
+    /// Monotonic counter bumped whenever the review set changes (for cheap cache signatures).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     pub fn file(&self, path: &std::path::Path) -> Option<&FileReview> {
         self.files.iter().find(|f| f.path == path)
     }
 
     pub fn file_mut(&mut self, path: &std::path::Path) -> Option<&mut FileReview> {
         self.files.iter_mut().find(|f| f.path == path)
+    }
+
+    /// Put `entry` back into the review set (e.g. when applying an undo fails).
+    pub fn restore_entry(&mut self, entry: FileReview) {
+        match self.files.iter_mut().find(|f| f.path == entry.path) {
+            Some(f) => *f = entry,
+            None => self.files.push(entry),
+        }
+        self.bump();
     }
 
     /// Record that the agent changed `path` from `before` to `after`. The baseline is the text
@@ -289,6 +316,7 @@ impl ReviewSet {
             }),
         }
         self.files.retain(|f| !f.is_settled());
+        self.bump();
     }
 
     /// [`record`](Self::record) for exact file contents: a side that is not UTF-8 makes the
@@ -321,22 +349,31 @@ impl ReviewSet {
             }),
         }
         self.files.retain(|f| !f.is_settled());
+        self.bump();
     }
 
     /// The file's text changed outside the agent (the user typed, or the file was reloaded).
     /// An opaque change has no text to follow and is left as it is.
     pub fn sync_current(&mut self, path: &std::path::Path, text: Option<String>) {
+        let mut changed = false;
         if let Some(f) = self.file_mut(path)
             && f.opaque.is_none()
+            && f.current != text
         {
             f.current = text;
+            changed = true;
         }
+        let before_len = self.files.len();
         self.files.retain(|f| !f.is_settled());
+        if changed || self.files.len() != before_len {
+            self.bump();
+        }
     }
 
     /// `from` (a file, or a folder with files under it) was moved to `to` by the user: the
     /// entries follow it, so a decision applies to the file where it now is.
     pub fn path_moved(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let mut moved = false;
         for f in &mut self.files {
             if let Ok(rest) = f.path.strip_prefix(from) {
                 f.path = if rest.as_os_str().is_empty() {
@@ -344,7 +381,11 @@ impl ReviewSet {
                 } else {
                     to.join(rest)
                 };
+                moved = true;
             }
+        }
+        if moved {
+            self.bump();
         }
     }
 
@@ -360,28 +401,44 @@ impl ReviewSet {
     pub fn keep_hunk(&mut self, path: &std::path::Path, index: usize) -> bool {
         let kept = self.file_mut(path).is_some_and(|f| f.keep(index));
         self.files.retain(|f| !f.is_settled());
+        if kept {
+            self.bump();
+        }
         kept
     }
 
     pub fn undo_hunk(&mut self, path: &std::path::Path, index: usize) -> Option<ReviewAction> {
         let action = self.file_mut(path).and_then(|f| f.undo(index));
         self.files.retain(|f| !f.is_settled());
+        if action.is_some() {
+            self.bump();
+        }
         action
     }
 
     pub fn keep_file(&mut self, path: &std::path::Path) {
+        let before_len = self.files.len();
         self.files.retain(|f| f.path != path);
+        if self.files.len() != before_len {
+            self.bump();
+        }
     }
 
     pub fn undo_file(&mut self, path: &std::path::Path) -> Option<ReviewAction> {
         let action = self.file_mut(path).and_then(FileReview::undo_all);
         self.files.retain(|f| !f.is_settled());
+        if action.is_some() {
+            self.bump();
+        }
         action
     }
 
     /// `chatEditing.acceptAllFiles`.
     pub fn keep_all(&mut self) {
-        self.files.clear();
+        if !self.files.is_empty() {
+            self.files.clear();
+            self.bump();
+        }
     }
 
     /// `chatEditing.discardAllFiles`.
@@ -391,7 +448,10 @@ impl ReviewSet {
             .iter_mut()
             .filter_map(FileReview::undo_all)
             .collect();
-        self.files.clear();
+        if !self.files.is_empty() {
+            self.files.clear();
+            self.bump();
+        }
         actions
     }
 }

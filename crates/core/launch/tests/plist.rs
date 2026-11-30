@@ -231,7 +231,123 @@ fn plist_registers_the_notvscode_scheme() {
     assert_eq!(urls[0].strings("CFBundleURLSchemes"), ["notvscode"]);
 }
 
-/// A grammar added to the registry (7A-2) without a plist row fails here.
+/// Built-in grammar extensions deliberately omitted from `packaging/macos/Info.plist` because
+/// VS Code 1.143.0's own `/Applications/Visual Studio Code.app/Contents/Info.plist` omits them
+/// (7A2 chunk 3 added these secondary extensions to the language registry, while VS Code's
+/// `CFBundleDocumentTypes` keeps only the primary extensions):
+///
+/// Any other new grammar extension must be added to `packaging/macos/Info.plist`.
+const VSCODE_PLIST_OMITTED_EXTENSIONS: &[&str] = &[
+    // HTML (VS Code Info.plist `HTML document` declares htm, html, xhtml only)
+    "xht",
+    "volt",
+    "ejs",
+    "rhtml",
+    // YAML (VS Code Info.plist `YAML document` omits these secondary extensions)
+    "cff",
+    "yaml-tmlanguage",
+    "yaml-tmpreferences",
+    "yaml-tmtheme",
+    "winget",
+    // Shell Script
+    "bash_aliases",
+    "ebuild",
+    "eclass",
+    "xprofile",
+    "xsession",
+    "xsessionrc",
+    "zsh-theme",
+    "fish",
+    "ksh",
+    "csh",
+    "cshrc",
+    "tcshrc",
+    "yashrc",
+    "yash_profile",
+    // XML
+    "xsd",
+    "atom",
+    "axml",
+    "axaml",
+    "bpmn",
+    "cpt",
+    "csl",
+    "csproj.user",
+    "dita",
+    "ditamap",
+    "ent",
+    "mod",
+    "dtml",
+    "fsproj",
+    "fxml",
+    "iml",
+    "isml",
+    "jmx",
+    "launch",
+    "menu",
+    "mxml",
+    "nuspec",
+    "opml",
+    "owl",
+    "proj",
+    "props",
+    "pt",
+    "publishsettings",
+    "pubxml",
+    "pubxml.user",
+    "rbxlx",
+    "rbxmx",
+    "rdf",
+    "rng",
+    "rss",
+    "shproj",
+    "slnx",
+    "storyboard",
+    "targets",
+    "tld",
+    "tmx",
+    "vbproj",
+    "vbproj.user",
+    "vcxproj",
+    "vcxproj.filters",
+    "wixproj",
+    "wsdl",
+    "xbl",
+    "xib",
+    "xlf",
+    "xliff",
+    "xpdl",
+    "xul",
+    "xoml",
+    // C
+    "i",
+    // C++
+    "cppm",
+    "ccm",
+    "cxxm",
+    "c++m",
+    "ii",
+    "ino",
+    "inl",
+    "ipp",
+    "ixx",
+    "mpp",
+    "mxx",
+    "tpp",
+    "txx",
+    "hpp.in",
+    "h.in",
+    // Ruby
+    "rbx",
+    "rjs",
+    "rake",
+    "ru",
+    "podspec",
+    "rbi",
+];
+
+/// A grammar added to the registry (7A-2) without a plist row fails here, except for the
+/// named extensions VS Code 1.143.0's own Info.plist omits.
 #[test]
 fn plist_declares_every_builtin_extension() {
     let types = document_types();
@@ -239,9 +355,18 @@ fn plist_declares_every_builtin_extension() {
         .iter()
         .flat_map(|t| t.strings("CFBundleTypeExtensions"))
         .collect();
+    for ext in VSCODE_PLIST_OMITTED_EXTENSIONS {
+        assert!(
+            !declared.contains(ext),
+            "exempt extension .{ext} is declared in the plist; remove it from VSCODE_PLIST_OMITTED_EXTENSIONS"
+        );
+    }
     let registry = nv_syntax::LanguageRegistry::builtin();
     for language in registry.languages() {
         for ext in language.config.extensions {
+            if VSCODE_PLIST_OMITTED_EXTENSIONS.contains(ext) {
+                continue;
+            }
             assert!(
                 declared.contains(ext),
                 "the plist does not declare .{ext} ({})",

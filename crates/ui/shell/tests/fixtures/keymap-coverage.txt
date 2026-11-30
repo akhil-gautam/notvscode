@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 430 implemented, 574 deferred
-# when keys: 148 implemented, 288 deferred
+# commands: 439 implemented, 565 deferred
+# when keys: 152 implemented, 284 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -12,6 +12,14 @@ implemented cancelRenameInput
 implemented cancelSelection
 implemented chatEditing.acceptAllFiles
 implemented chatEditing.discardAllFiles
+implemented chatEditor.action.accept
+implemented chatEditor.action.acceptAllEdits
+implemented chatEditor.action.acceptHunk
+implemented chatEditor.action.navigateNext
+implemented chatEditor.action.navigatePrevious
+implemented chatEditor.action.reject
+implemented chatEditor.action.toggleDiff
+implemented chatEditor.action.undoHunk
 implemented closeFindWidget
 implemented closeMarkersNavigation
 implemented closeParameterHints
@@ -279,6 +287,7 @@ implemented toggleSearchWholeWord
 implemented toggleSuggestionDetails
 implemented undo
 implemented workbench.action.chat.acceptTool
+implemented workbench.action.chat.attachContext
 implemented workbench.action.chat.cancel
 implemented workbench.action.chat.focusInput
 implemented workbench.action.chat.newChat
@@ -459,15 +468,7 @@ deferred cancelLinkedEditingInput
 deferred chat.action.focus
 deferred chat.inlineResourceAnchor.copyResource
 deferred chat.inlineResourceAnchor.openToSide
-deferred chatEditor.action.accept
-deferred chatEditor.action.acceptAllEdits
-deferred chatEditor.action.acceptHunk
-deferred chatEditor.action.navigateNext
-deferred chatEditor.action.navigatePrevious
-deferred chatEditor.action.reject
 deferred chatEditor.action.showAccessibleDiffView
-deferred chatEditor.action.toggleDiff
-deferred chatEditor.action.undoHunk
 deferred clearFilterCodeActionWidget
 deferred closeBreakpointWidget
 deferred closeQuickDiff
@@ -848,7 +849,6 @@ deferred workbench.action.browser.zoomIn
 deferred workbench.action.browser.zoomOut
 deferred workbench.action.chat.acceptElicitation
 deferred workbench.action.chat.applyInEditor
-deferred workbench.action.chat.attachContext
 deferred workbench.action.chat.cancelSpeechToText
 deferred workbench.action.chat.editRequests
 deferred workbench.action.chat.find
@@ -1013,6 +1013,10 @@ when-implemented activeEditorIsPinned
 when-implemented canNavigateBack
 when-implemented canNavigateForward
 when-implemented cancellableOperation
+when-implemented chatEdits.cursorInChangeRange
+when-implemented chatEdits.hasEditorModifications
+when-implemented chatEdits.isCurrentlyBeingModified
+when-implemented chatEdits.isRequestInProgress
 when-implemented chatHasToolConfirmation
 when-implemented chatInputHasSendableContent
 when-implemented chatInputHasText
@@ -1204,10 +1208,6 @@ when-deferred chatAgentKind
 when-deferred chatAttachmentResource
 when-deferred chatCursorAtTop
 when-deferred chatEditingSentRequest
-when-deferred chatEdits.cursorInChangeRange
-when-deferred chatEdits.hasEditorModifications
-when-deferred chatEdits.isCurrentlyBeingModified
-when-deferred chatEdits.isRequestInProgress
 when-deferred chatFindInputFocused
 when-deferred chatFindSupported
 when-deferred chatFindWidgetFocused
