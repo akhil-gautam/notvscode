@@ -5,6 +5,7 @@ mod brackets;
 mod budget;
 mod edit;
 mod highlight;
+mod injections;
 mod language;
 mod outline;
 mod syntax;
@@ -21,7 +22,13 @@ pub use budget::{
 };
 pub use edit::input_edits;
 pub use highlight::{HIGHLIGHT_NAMES, HighlightId, highlight_id_for_capture};
-pub use language::{HighlightQuery, Language, LanguageConfig, LanguageRegistry, reverse_patterns};
+pub use injections::{
+    INJECTION_BUDGET, MAX_CACHED_INJECTION_BYTES, MAX_CACHED_LAYERS, MAX_INJECTION_BYTES,
+    MAX_INJECTION_DEPTH, MAX_INJECTIONS, fence_language, script_language,
+};
+pub use language::{
+    HighlightQuery, InjectionQuery, Language, LanguageConfig, LanguageRegistry, reverse_patterns,
+};
 pub use outline::{
     FlatSymbol, Symbol, SymbolKind, document_symbols, flatten, symbol_at_indices,
     symbol_indices_at, symbol_path_at,

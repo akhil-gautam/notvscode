@@ -287,6 +287,7 @@ fn a_query_that_does_not_compile_disables_syntax_for_good() {
         last_pattern_wins: false,
         filename_patterns: &[],
         first_line: None,
+        injections: None,
     }));
     let mut b = Buffer::new("fn a() {}");
     let mut s = SyntaxState::new(lang, b.rope());

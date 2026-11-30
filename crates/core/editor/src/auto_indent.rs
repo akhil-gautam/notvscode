@@ -332,6 +332,24 @@ pub(crate) struct EnterAction {
     pub indentation: String,
 }
 
+/// VS Code `v4t` (WB 648604, pre-audit T23-16): true when the cursor's language run on
+/// `row` starts after column 0 and differs from column 0's language.
+fn is_mixed_language_line(ed: &mut Editor, row: usize, offset: usize) -> bool {
+    if !ed.has_injections() {
+        return false;
+    }
+    let line_range = ed.line_range(row);
+    if offset <= line_range.start {
+        return false;
+    }
+    let probe = if offset == line_range.end && line_range.end > line_range.start {
+        offset - 1
+    } else {
+        offset
+    };
+    ed.language_id_at(probe) != ed.language_id_at(line_range.start)
+}
+
 /// VS Code `_J` (`getEnterAction`, WB 648730).
 pub(crate) fn enter_action(
     ed: &mut Editor,
@@ -344,9 +362,12 @@ pub(crate) fn enter_action(
     let start_line_start = ed.line_start(start_row);
     let end_line_end = ed.line_range(end_row).end;
 
-    let lang_id = ed.language().id;
-    let brackets = ed.language().brackets.brackets;
+    // T23-18: `enter_action` uses the language at the selection start.
+    let scoped = ed.language_info_at(sel.start());
+    let lang_id = scoped.id;
+    let brackets = scoped.brackets.brackets;
     let cfg = indent_config(lang_id);
+    cfg.ensure_compiled();
 
     let prev = if start_row > 0 {
         processed.line(ed, start_row - 1).to_string()
@@ -462,6 +483,48 @@ fn preceding_valid_line(
     let mut last_skipped: Option<usize> = None;
     let mut non_empty_scanned = 0usize;
     let rope = ed.rope();
+
+    // T23-15: `npr` (WB 655084) stops at the first line whose column-0 language differs from
+    // `target_row`'s column-0 language (returning `last_skipped`, or None if none skipped).
+    if ed.has_injections() {
+        let clamped_target = target_row.min((ed.line_count() as usize).saturating_sub(1));
+        let target_lang = ed.language_id_at(ed.line_start(clamped_target));
+        for i in (0..target_row).rev() {
+            let row_lang = ed.language_id_at(ed.line_start(i));
+            if row_lang != target_lang {
+                return match last_skipped {
+                    Some(r) => PrecedingLine::Row(r),
+                    None => PrecedingLine::None,
+                };
+            }
+            if processed.is_empty_row(&rope, i) {
+                last_skipped = Some(i);
+                continue;
+            }
+            all_empty = false;
+            let raw = processed.raw_line(ed, i);
+            if first_non_ws(&raw).is_none() {
+                last_skipped = Some(i);
+                continue;
+            }
+            non_empty_scanned += 1;
+            if non_empty_scanned > MAX_INDENT_SCAN_LINES || budget.was_exhausted() {
+                return PrecedingLine::None;
+            }
+            let line = processed.line(ed, i).to_string();
+            if cfg.should_ignore(&line, budget) {
+                last_skipped = Some(i);
+                continue;
+            }
+            return PrecedingLine::Row(i);
+        }
+        return if all_empty {
+            PrecedingLine::AllEmpty
+        } else {
+            PrecedingLine::None
+        };
+    }
+
     let mut cur_end = target_row;
 
     // Handle `override_row` individually if it lies below `cur_end`.
@@ -672,15 +735,24 @@ fn indent_for_enter(
     if ed.options.auto_indent.level() < 4 {
         return None;
     }
-    let cfg = indent_config(ed.language().id);
+    // T23-18: rule gate uses the language at the selection start.
+    let scoped_lang = ed.language_id_at(sel.start());
+    let cfg = indent_config(scoped_lang);
     if !cfg.has_patterns() {
         return None;
     }
+    cfg.ensure_compiled();
 
     let start_row = ed.row_of(sel.start());
     let end_row = ed.row_of(sel.end());
     let start_line_start = ed.line_start(start_row);
     let end_line_end = ed.line_range(end_row).end;
+
+    // T23-16: mixed-language line (`v4t`) keeps the line's own indentation for both lines.
+    if is_mixed_language_line(ed, start_row, sel.start()) {
+        let cur = ed.line_text(start_row);
+        return Some(leading_ws(&cur).to_string());
+    }
 
     let before = processed_slice(ed, start_line_start..sel.start());
     let after = processed_slice(ed, sel.end()..end_line_end);
@@ -939,11 +1011,17 @@ fn indent_for_type(
     if ed.options.auto_indent.level() < 4 {
         return None;
     }
-    let cfg = indent_config(ed.language().id);
+    let start_row = ed.row_of(sel.start());
+    // T23-16: mixed-language line (`v4t`) returns None.
+    if is_mixed_language_line(ed, start_row, sel.start()) {
+        return None;
+    }
+    let scoped = ed.language_info_at(sel.start());
+    let cfg = indent_config(scoped.id);
     if !cfg.has_patterns() {
         return None;
     }
-    let start_row = ed.row_of(sel.start());
+    cfg.ensure_compiled();
     let end_row = ed.row_of(sel.end());
     let start_line_start = ed.line_start(start_row);
     let end_line_end = ed.line_range(end_row).end;
@@ -974,8 +1052,7 @@ fn indent_for_type(
             let k = leading_ws(&cur_line);
             let r_eq = shift_indent(&w, tab_size, indent_size, insert_spaces) == k;
             let n_blank = first_non_ws(&f).is_none();
-            let opens_pair = ed
-                .language()
+            let opens_pair = scoped
                 .brackets
                 .auto_closing_pairs
                 .iter()
@@ -1118,12 +1195,15 @@ pub(crate) fn try_electric_char(ed: &mut Editor, c: char) -> Result<bool, Editor
     let col = sel.head - line_range.start;
     let before_plus = format!("{}{c}", &line[..col]);
 
+    // T23-17: `onElectricCharacter` (matching closer & alignment) uses the scoped language
+    // at the cursor, gated above by the document language's trigger set.
+    let scoped_brackets = ed.language_info_at(sel.head).brackets.brackets;
     // Find the longest closer ending `before_plus` (that is not also an opener) with only
     // whitespace before it on this line (`Jjt.onElectricCharacter`).
     let mut matched: Option<(&str, &str)> = None;
-    for &(open, close) in doc_brackets {
+    for &(open, close) in scoped_brackets {
         if before_plus.ends_with(close)
-            && !doc_brackets.iter().any(|&(o, _)| o == close)
+            && !scoped_brackets.iter().any(|&(o, _)| o == close)
             && matched.is_none_or(|(_, best)| close.len() > best.len())
         {
             let prefix = &before_plus[..before_plus.len() - close.len()];

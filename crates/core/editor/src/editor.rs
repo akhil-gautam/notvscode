@@ -484,6 +484,38 @@ impl Editor {
     pub fn language(&self) -> &LanguageInfo {
         &self.language
     }
+
+    /// Whether the document's syntax grammar declares any language injections.
+    pub(crate) fn has_injections(&self) -> bool {
+        self.syntax
+            .borrow_mut()
+            .as_ref()
+            .is_some_and(|s| s.language().config.injections.is_some())
+    }
+
+    /// The language id at `offset` (innermost injected layer if any, else the document
+    /// language; `"plaintext"` when the document has no language).
+    pub fn language_id_at(&mut self, offset: usize) -> &'static str {
+        let mut guard = self.syntax.borrow_mut();
+        if let Some(s) = guard.as_mut()
+            && s.language().config.injections.is_some()
+        {
+            return s.language_at(offset).config.id;
+        }
+        self.language.id
+    }
+
+    /// Language metadata at `offset` (innermost injected layer if any, else the document).
+    pub(crate) fn language_info_at(&mut self, offset: usize) -> LanguageInfo {
+        let mut guard = self.syntax.borrow_mut();
+        if let Some(s) = guard.as_mut()
+            && s.language().config.injections.is_some()
+        {
+            let lang = s.language_at(offset);
+            return language_info(Some(&lang));
+        }
+        self.language
+    }
     /// The text state's id, which undo and redo return to (VS Code `alternativeVersionId`);
     /// compare with the id at save time to know whether the document is dirty.
     pub fn alternative_version(&self) -> u64 {
@@ -576,28 +608,33 @@ impl Editor {
         )
     }
 
-    /// A background parse is running, or edits wait for one (a big text): the view polls
-    /// [`Editor::poll_syntax`] until this is false. Never true for a text that parses in place.
+    /// A background parse is running, or edits wait for one (a big text), or injection
+    /// layers were deferred by the per-frame budget (R2): the view polls [`Editor::poll_syntax`]
+    /// until this is false.
     pub fn syntax_parsing(&self) -> bool {
         self.syntax.borrow_mut().as_ref().is_some_and(|s| {
             s.is_parsing()
                 || (s.is_stale() && s.parses_in_background())
                 || s.generation() != self.syntax_seen
+                || s.layers_pending()
         })
     }
 
     /// Takes in the tree a finished background parse produced and starts the next one if
-    /// edits arrived meanwhile. True when the tree changed: what was derived from the old one
-    /// (outline, bracket colours, sticky lines) is dropped and the view repaints.
+    /// edits arrived meanwhile. True when the tree changed or deferred injection layers need
+    /// another frame: what was derived from the old one (outline, bracket colours, sticky
+    /// lines) is dropped and the view repaints.
     pub fn poll_syntax(&mut self) -> bool {
         let seen = self.syntax_seen;
         let mut generation = seen;
+        let mut layers_pending = false;
         if let Some(s) = self.syntax.borrow_mut().as_mut() {
             s.poll();
             generation = s.generation();
+            layers_pending = s.take_layers_pending();
         }
         // A result taken in by a row build or a highlight query counts too.
-        let changed = generation != seen;
+        let changed = generation != seen || layers_pending;
         if changed {
             self.syntax_followed();
         }

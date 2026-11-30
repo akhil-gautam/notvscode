@@ -289,7 +289,12 @@ pub fn last_tree_drop_thread() -> Option<ThreadId> {
 
 /// Frees `tree`, which describes a text of `text_bytes`: a big one on the drop thread.
 pub(crate) fn discard_tree(tree: Tree, text_bytes: usize) {
-    if text_bytes < OFF_THREAD_DROP_BYTES {
+    discard_tree_if_over(tree, text_bytes, OFF_THREAD_DROP_BYTES);
+}
+
+/// Frees `tree` on the drop thread when `text_bytes >= threshold`.
+pub(crate) fn discard_tree_if_over(tree: Tree, text_bytes: usize, threshold: usize) {
+    if text_bytes < threshold {
         return;
     }
     let sender = DROPPER.get_or_init(|| {

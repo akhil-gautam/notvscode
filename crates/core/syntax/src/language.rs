@@ -33,6 +33,9 @@ pub struct LanguageConfig {
     /// file name matched no language. VS Code anchors it with `^` when it does not start
     /// with one (so only the first alternative of `a|b` is anchored).
     pub first_line: Option<&'static str>,
+    /// Injection query text (capture protocol: `@injection.content`, `@injection.info`,
+    /// `@injection.tag`, or `(#set! injection.language "<id>")`); `None` = no injections.
+    pub injections: Option<fn() -> String>,
 }
 
 /// A compiled highlights query and the vocabulary id of each of its captures.
@@ -42,9 +45,19 @@ pub struct HighlightQuery {
     pub capture_ids: Vec<Option<HighlightId>>,
 }
 
+/// A compiled injection query and its capture indices.
+pub struct InjectionQuery {
+    pub query: tree_sitter::Query,
+    pub content_capture: Option<u32>,
+    pub info_capture: Option<u32>,
+    pub tag_capture: Option<u32>,
+    pub pattern_languages: Vec<Option<String>>,
+}
+
 pub struct Language {
     pub config: LanguageConfig,
     query: OnceLock<Result<HighlightQuery, String>>,
+    injection_query: OnceLock<Result<Option<InjectionQuery>, String>>,
     /// `config.first_line`, compiled the first time a first line is tested.
     first_line: OnceLock<Option<regex::Regex>>,
 }
@@ -54,8 +67,51 @@ impl Language {
         Self {
             config,
             query: OnceLock::new(),
+            injection_query: OnceLock::new(),
             first_line: OnceLock::new(),
         }
+    }
+
+    /// Compiled on first use like [`Language::highlight_query`]; `Ok(None)` when the config
+    /// has no injections.
+    pub fn injection_query(&self) -> Result<Option<&InjectionQuery>, &str> {
+        self.injection_query
+            .get_or_init(|| {
+                let Some(source_fn) = self.config.injections else {
+                    return Ok(None);
+                };
+                let source = source_fn();
+                let query = tree_sitter::Query::new(&self.ts_language(), &source).map_err(|e| {
+                    tracing::error!(
+                        lang = self.config.id,
+                        %e,
+                        "injections query does not compile"
+                    );
+                    e.to_string()
+                })?;
+                let content_capture = query.capture_index_for_name("injection.content");
+                let info_capture = query.capture_index_for_name("injection.info");
+                let tag_capture = query.capture_index_for_name("injection.tag");
+                let pattern_languages = (0..query.pattern_count())
+                    .map(|i| {
+                        query
+                            .property_settings(i)
+                            .iter()
+                            .find(|p| p.key.as_ref() == "injection.language")
+                            .and_then(|p| p.value.as_ref().map(|v| v.to_string()))
+                    })
+                    .collect();
+                Ok(Some(InjectionQuery {
+                    query,
+                    content_capture,
+                    info_capture,
+                    tag_capture,
+                    pattern_languages,
+                }))
+            })
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(String::as_str)
     }
 
     /// Whether the language's `firstLine` pattern matches `line`.
@@ -143,29 +199,36 @@ impl LanguageRegistry {
 
     /// Rust, TypeScript, TSX, JavaScript, JSX, JSON, Markdown, Python, TOML, HTML, CSS, YAML,
     /// Compose, Shell Script, XML, Go, Java, C, C++, Ruby.
+    ///
+    /// Hands out the same `Arc<Language>` objects on every call (one process-wide list), so
+    /// highlight and injection queries are compiled once per language.
     pub fn builtin() -> Self {
         let mut reg = Self::new();
-        for config in crate::language::builtin_configs() {
-            reg.add(config);
+        for lang in builtin_languages() {
+            reg.add_arc(lang.clone());
         }
         reg
     }
 
     pub fn add(&mut self, config: LanguageConfig) {
+        self.add_arc(Arc::new(Language::new(config)));
+    }
+
+    fn add_arc(&mut self, lang: Arc<Language>) {
         let ix = self.languages.len();
-        for ext in config.extensions {
+        for ext in lang.config.extensions {
             self.by_extension.insert(ext.to_ascii_lowercase(), ix);
         }
-        for name in config.filenames {
+        for name in lang.config.filenames {
             self.by_filename.insert(name.to_string(), ix);
             self.by_filename
                 .entry(name.to_ascii_lowercase())
                 .or_insert(ix);
         }
-        for pattern in config.filename_patterns {
+        for pattern in lang.config.filename_patterns {
             self.patterns.push((pattern.to_ascii_lowercase(), ix));
         }
-        self.languages.push(Arc::new(Language::new(config)));
+        self.languages.push(lang);
     }
 
     pub fn languages(&self) -> &[Arc<Language>] {
@@ -174,6 +237,14 @@ impl LanguageRegistry {
 
     pub fn by_id(&self, id: &str) -> Option<Arc<Language>> {
         self.languages.iter().find(|l| l.config.id == id).cloned()
+    }
+
+    /// Look up a built-in language by id from the shared process-wide list.
+    pub fn builtin_language(id: &str) -> Option<Arc<Language>> {
+        builtin_languages()
+            .iter()
+            .find(|l| l.config.id == id)
+            .cloned()
     }
 
     /// The language a first line names: a `#!` interpreter line (`python`, `node`, `deno`,
@@ -621,6 +692,31 @@ const RUBY_EXTRA: &str = r##"
 (module name: (scope_resolution name: (constant) @type))
 "##;
 
+fn markdown_injections() -> String {
+    // WB: fenced_code_block_* and frontMatter in extensions/markdown-basics/syntaxes/markdown.tmLanguage.json
+    "(fenced_code_block (info_string) @injection.info (code_fence_content) @injection.content)\n\
+     ((minus_metadata) @injection.content (#set! injection.language \"yaml\"))\n"
+        .to_string()
+}
+
+fn html_injections() -> String {
+    // WB: tags-valid script and style rules in extensions/html/syntaxes/html.tmLanguage.json
+    "(script_element (start_tag) @injection.tag (raw_text) @injection.content)\n\
+     ((style_element (raw_text) @injection.content) (#set! injection.language \"css\"))\n"
+        .to_string()
+}
+
+static BUILTIN_LANGUAGES: OnceLock<Vec<Arc<Language>>> = OnceLock::new();
+
+fn builtin_languages() -> &'static [Arc<Language>] {
+    BUILTIN_LANGUAGES.get_or_init(|| {
+        builtin_configs()
+            .into_iter()
+            .map(|c| Arc::new(Language::new(c)))
+            .collect()
+    })
+}
+
 fn rust_highlights() -> String {
     format!("{RUST_EXTRA}{}", tree_sitter_rust::HIGHLIGHTS_QUERY)
 }
@@ -710,6 +806,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         LanguageConfig {
             id: "typescript",
@@ -723,6 +820,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         LanguageConfig {
             id: "typescriptreact",
@@ -736,6 +834,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         LanguageConfig {
             id: "javascript",
@@ -749,6 +848,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         LanguageConfig {
             id: "javascriptreact",
@@ -762,6 +862,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         LanguageConfig {
             id: "json",
@@ -775,6 +876,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         LanguageConfig {
             id: "markdown",
@@ -788,6 +890,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: Some(markdown_injections),
         },
         LanguageConfig {
             id: "python",
@@ -801,6 +904,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         LanguageConfig {
             id: "toml",
@@ -814,6 +918,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         // extensions/html/package.json, language-configuration.json
         LanguageConfig {
@@ -831,6 +936,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: Some(html_injections),
         },
         // extensions/css/package.json, language-configuration.json
         LanguageConfig {
@@ -845,6 +951,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         // extensions/yaml/package.json, language-configuration.json
         LanguageConfig {
@@ -869,6 +976,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: Some("^#cloud-config"),
+            injections: None,
         },
         // extensions/yaml/package.json: the same grammar and configuration as YAML.
         LanguageConfig {
@@ -890,6 +998,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
                 "*docker*compose*.yaml",
             ],
             first_line: None,
+            injections: None,
         },
         // extensions/shellscript/package.json, language-configuration.json (`.Xsession` is
         // `.xsession` ignoring case).
@@ -947,6 +1056,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             first_line: Some(
                 r"^#!.*\b(bash|fish|zsh|sh|ksh|dtksh|pdksh|mksh|ash|dash|yash|sh|csh|jcsh|tcsh|itcsh).*|^#\s*-\*-[^*]*mode:\s*shell-script[^*]*-\*-",
             ),
+            injections: None,
         },
         // extensions/xml/package.json, xml.language-configuration.json (`xsl` is a separate
         // language, not added). firstLine `(\<\?xml.*)|(\<svg)|(\<\!doctype\s+svg)` with
@@ -1027,6 +1137,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: Some(r"(<\?xml.*)|(<svg)|(<!doctype\s+svg)"),
+            injections: None,
         },
         // extensions/go/package.json, language-configuration.json
         LanguageConfig {
@@ -1041,6 +1152,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: false,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         // extensions/java/package.json, language-configuration.json. The crate query opens
         // with `(identifier) @variable`, so its later, more specific patterns must win.
@@ -1056,6 +1168,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: true,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         // extensions/cpp/package.json (`.h` is C++), language-configuration.json. Both
         // queries open with `(identifier) @variable`, so their later patterns must win.
@@ -1071,6 +1184,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: true,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         // The C++ query extends the C one, so the C query goes first.
         LanguageConfig {
@@ -1089,6 +1203,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: true,
             filename_patterns: &[],
             first_line: None,
+            injections: None,
         },
         // extensions/ruby/package.json, language-configuration.json (`.erb` is highlighted as
         // plain Ruby: no injections). The query opens with `(identifier) @variable`.
@@ -1130,6 +1245,7 @@ fn builtin_configs() -> Vec<LanguageConfig> {
             last_pattern_wins: true,
             filename_patterns: &[],
             first_line: Some(r"^#!\s*/.*\bruby\b"),
+            injections: None,
         },
     ]
 }

@@ -99,7 +99,6 @@ struct Line {
 }
 
 fn line_comments(ed: &mut Editor, kind: Kind) -> R {
-    let lang = *ed.language();
     let insert_space = ed.options.comments_insert_space;
     let ignore_empty = ed.options.comments_ignore_empty_lines;
     let indent = ed.indent_size() as usize;
@@ -110,7 +109,12 @@ fn line_comments(ed: &mut Editor, kind: Kind) -> R {
     // document owns it, see the report.)
     let mut cmds = Vec::with_capacity(ranges.len());
     for (i, r) in ranges.iter().enumerate() {
-        let ignore_first = i > 0 && ed.row_of(ranges[i - 1].end()) == ed.row_of(r.start());
+        let s_row = ed.row_of(r.start());
+        let ignore_first = i > 0 && ed.row_of(ranges[i - 1].end()) == s_row;
+        // T23-14: line comments (and their block-comment fallback) use column 0 of `startLine`
+        // (`getLanguageIdAtPosition(startLine, 1)`, WB 2932498 / 2935097).
+        let line_start = ed.line_start(s_row);
+        let lang = ed.language_info_at(line_start);
         cmds.push(line_comment_cmd(
             ed,
             *r,
@@ -451,25 +455,37 @@ fn add_block_ops(
 
 /// `editor.action.blockComment`: one `BlockCommentCommand` per selection.
 pub fn toggle_block_comment(ed: &mut Editor, _: &Args) -> R {
-    let Some((start, end)) = ed.language().block_comment else {
-        return Ok(());
-    };
     let insert_space = ed.options.comments_insert_space;
     let ranges = ed.selections.ranges().to_vec();
-    let cmds = ranges
-        .iter()
-        .map(|sel| {
+    let mut cmds = Vec::with_capacity(ranges.len());
+    let mut any_supported = false;
+    for sel in &ranges {
+        // T23-14: Toggle Block Comment uses `(startLine, startColumn)` (WB 2931589).
+        let lang = ed.language_info_at(sel.start());
+        if let Some((start, end)) = lang.block_comment {
+            any_supported = true;
             let ops = block_comment_ops(ed, sel, start, end, insert_space);
             let used_end = (ops.len() == 1 && !ops[0].1.is_empty()).then_some(end.len());
-            Cmd {
+            cmds.push(Cmd {
                 ops,
                 cursor: Cursor::Inverse {
                     sel: *sel,
                     used_end,
                 },
-            }
-        })
-        .collect();
+            });
+        } else {
+            cmds.push(Cmd {
+                ops: Vec::new(),
+                cursor: Cursor::Inverse {
+                    sel: *sel,
+                    used_end: None,
+                },
+            });
+        }
+    }
+    if !any_supported {
+        return Ok(());
+    }
     apply(ed, cmds, false)
 }
 
