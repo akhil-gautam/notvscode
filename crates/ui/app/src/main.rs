@@ -17,8 +17,10 @@ use std::{
 
 fn main() {
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // Codex starts an MCP server that has `env` as this binary's exec shim: before anything
-    // else, since its stdout is the server's MCP channel.
+    // Codex starts an MCP server that has `env` as this binary's exec shim: MUST stay the very
+    // first statement of `main()`, before pre-audit R1's order (`VersionInfo`, `cli::parse` /
+    // `decide`, stdin, `--wait`, `claim_instance`, `primary_log_setup`), since stdout is the
+    // server's JSON-RPC channel and any warning, log or instance hand-off breaks MCP startup.
     if raw
         .first()
         .is_some_and(|a| a == nv_adapters::mcp_exec::EXEC_MCP_ARG)

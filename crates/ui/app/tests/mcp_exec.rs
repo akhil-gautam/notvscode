@@ -9,12 +9,17 @@ use nv_adapters::{
     mcp_args::{McpExec, codex_args_in},
     mcp_exec::EXEC_MCP_ARG,
 };
+use nv_workspace::instance::{Claim, Request, claim};
 use std::{
+    io::Read,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 const PAYLOAD: &str = "$(echo INJECTED-RAN >&2)";
+const SHIM_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The TOML basic string at the start of `s` (as `toml_string` writes it), and the rest.
 fn toml_basic(s: &str) -> (String, &str) {
@@ -60,15 +65,86 @@ fn entry(args: &[String], key: &str) -> (String, Vec<String>) {
     (command.expect("a command"), list)
 }
 
-/// Run server `key` as Codex does, with only `PATH` and `locale` (as `LANG`) inherited.
+/// Spawn `cmd` with a hard deadline: if the shim ever falls through into the GUI app, kill the
+/// child pid and panic instead of hanging the test runner.
+fn run_with_deadline(cmd: &mut Command) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shim process starts");
+    let mut stdout_pipe = child.stdout.take().unwrap();
+    let mut stderr_pipe = child.stderr.take().unwrap();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > SHIM_DEADLINE {
+            let pid = child.id();
+            let _ = child.kill();
+            let _ = child.wait();
+            let stdout = out_reader.join().unwrap_or_default();
+            let stderr = err_reader.join().unwrap_or_default();
+            panic!(
+                "shim child {pid} did not exit within {SHIM_DEADLINE:?} \
+                 (stdout={:?}, stderr={:?})",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+/// Isolated `HOME` and `TMPDIR` inside a tempdir (never `/tmp`, never real `HOME`), plus the
+/// `NOTVSCODE_WINDOW_BOUNDS` fuse so a regressed dispatch cannot claim an instance, forward to a
+/// running one, or create logs.
+fn configure_isolated_shim(cmd: &mut Command, home: &Path, tmp: &Path, with_fuse: bool) {
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("TMPDIR", tmp)
+        .env(nv_shell::window::BACKGROUND_ENV, "1");
+    if with_fuse {
+        cmd.env(nv_shell::window::BOUNDS_ENV, "36,41,800,600");
+    }
+}
+
+/// Run server `key` as Codex does, with isolated `HOME`/`TMPDIR`, the no-primary fuse, and
+/// optional `locale` (as `LANG`).
 fn run_as_codex(args: &[String], key: &str, locale: Option<&str>) -> Output {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("home");
+    let tmp = sandbox.path().join("tmp");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
     let (command, argv) = entry(args, key);
     let mut cmd = Command::new(command);
-    cmd.args(argv).env_clear().env("PATH", "/usr/bin:/bin");
+    cmd.args(argv);
+    configure_isolated_shim(&mut cmd, &home, &tmp, true);
     if let Some(locale) = locale {
         cmd.env("LANG", locale);
     }
-    cmd.output().expect("the server starts")
+    run_with_deadline(&mut cmd)
 }
 
 fn stdio(name: &str, command: &str, args: &[&str], env: &[(&str, &str)]) -> McpServer {
@@ -98,6 +174,10 @@ fn assert_exact(out: &Output, expected: &str) {
         "a value ran as code: {stderr}"
     );
     assert!(out.status.success(), "{out:?}");
+    assert!(
+        stderr.is_empty(),
+        "expected empty stderr on shim success, got: {stderr}"
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{stderr}");
 }
 
@@ -110,6 +190,10 @@ fn assert_printed(out: &Output, names: &[&str], expected: &[&str]) {
         "a value ran as code: {stderr}"
     );
     assert!(out.status.success(), "{out:?}");
+    assert!(
+        stderr.is_empty(),
+        "expected empty stderr on shim success, got: {stderr}"
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let printed: Vec<&str> = names
         .iter()
@@ -199,15 +283,18 @@ fn bash_read_only_names_are_passed_through() {
     );
 }
 
-/// Run the shim on its own with `args` after [`EXEC_MCP_ARG`].
+/// Run the shim on its own with `args` after [`EXEC_MCP_ARG`], under an isolated `HOME`/`TMPDIR`,
+/// the no-primary fuse, and a hard deadline.
 fn run_shim(args: &[&Path]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_notvscode"))
-        .arg(EXEC_MCP_ARG)
-        .args(args)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .output()
-        .unwrap()
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("home");
+    let tmp = sandbox.path().join("tmp");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_notvscode"));
+    cmd.arg(EXEC_MCP_ARG).args(args);
+    configure_isolated_shim(&mut cmd, &home, &tmp, true);
+    run_with_deadline(&mut cmd)
 }
 
 #[test]
@@ -289,4 +376,72 @@ fn a_command_starting_with_a_dash_is_just_a_name_on_the_path() {
     let servers = vec![stdio("dash", "-echo", &["hi"], &[("PATH", &path)])];
     let mcp = codex_entries(dir.path(), &servers);
     assert_exact(&run_as_codex(&mcp.args, "dash", None), "hi\n");
+}
+
+#[test]
+fn shim_runs_before_cli_parse_instance_claim_and_log_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec_dir = dir.path().join("specs");
+    std::fs::create_dir_all(&spec_dir).unwrap();
+    let servers = vec![stdio(
+        "pin",
+        "/usr/bin/printenv",
+        &["PIN_PAYLOAD"],
+        &[("PIN_PAYLOAD", "exact-mcp-payload")],
+    )];
+    let mcp = codex_entries(&spec_dir, &servers);
+    let (command, argv) = entry(&mcp.args, "pin");
+
+    // Case 1: empty isolated HOME without the BOUNDS fuse — if cli::parse/decide ran first,
+    // stderr would contain the unknown-option warning; if claim_instance or primary_log_setup
+    // ran first, HOME would contain an instance socket or ~/Library/Logs/notvscode.
+    let home_empty = dir.path().join("home-empty");
+    let tmp_empty = dir.path().join("tmp-empty");
+    std::fs::create_dir_all(&home_empty).unwrap();
+    std::fs::create_dir_all(&tmp_empty).unwrap();
+    let mut cmd = Command::new(&command);
+    cmd.args(&argv);
+    configure_isolated_shim(&mut cmd, &home_empty, &tmp_empty, false);
+    let out = run_with_deadline(&mut cmd);
+    assert_exact(&out, "exact-mcp-payload\n");
+    let created: Vec<_> = std::fs::read_dir(&home_empty)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        created.is_empty(),
+        "shim must not create log dir or instance socket in HOME, found: {created:?}"
+    );
+
+    // Case 2: a running test instance holds HOME's user data folder — if claim_instance ran
+    // first, the shim would forward its args to that instance instead of execing printenv.
+    let home_live = dir.path().join("home-live");
+    let tmp_live = dir.path().join("tmp-live");
+    std::fs::create_dir_all(&home_live).unwrap();
+    std::fs::create_dir_all(&tmp_live).unwrap();
+    let user_data = home_live.join("Library/Application Support/notvscode");
+    let mut first = match claim(&user_data, env!("CARGO_PKG_VERSION"), &Request::default()) {
+        Ok(Claim::Primary(instance)) => instance,
+        Ok(Claim::Forwarded) => panic!("expected primary instance, got Forwarded"),
+        Err(err) => panic!("expected primary instance, got Err({err})"),
+    };
+    let (tx, requests) = mpsc::channel();
+    first.serve(move |req, reply| {
+        let _ = tx.send(req);
+        reply.done();
+    });
+
+    let mut cmd = Command::new(&command);
+    cmd.args(&argv);
+    configure_isolated_shim(&mut cmd, &home_live, &tmp_live, false);
+    let out = run_with_deadline(&mut cmd);
+    assert_exact(&out, "exact-mcp-payload\n");
+    assert!(
+        requests.try_recv().is_err(),
+        "shim must never forward --exec-mcp-server to a running instance"
+    );
+    assert!(
+        !home_live.join("Library/Logs").exists(),
+        "shim must not create Library/Logs under HOME"
+    );
 }
