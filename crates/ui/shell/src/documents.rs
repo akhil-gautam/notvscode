@@ -847,11 +847,13 @@ impl Workbench {
         &mut self,
         path: Option<PathBuf>,
         untitled: Option<u32>,
-        editor: Editor,
+        mut editor: Editor,
         meta: FileMeta,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocId {
+        let settings = self.settings.for_language(editor.language().id);
+        crate::settings::apply_editor_options(&mut editor, &settings);
         let id = self.next_doc_id;
         self.next_doc_id += 1;
         let saved_version = editor.alternative_version();
@@ -1062,6 +1064,7 @@ impl Workbench {
             language,
             options,
         );
+        crate::settings::apply_editor_options(&mut editor, &settings);
         editor.set_word_wrap_override(word_wrap_override);
         let style = self.editor_style_for(&settings, cx);
         let blinks = crate::settings::cursor_blinks(&settings);
@@ -2904,13 +2907,14 @@ impl Workbench {
             doc.for_each_view(cx, |v, cx| {
                 v.set_style(style.clone(), cx);
                 v.set_cursor_blinking(blinks, cx);
-                if reindent {
-                    v.update_editor(cx, |ed| {
+                v.update_editor(cx, |ed| {
+                    crate::settings::apply_editor_options(ed, &settings);
+                    if reindent {
                         let (tab_size, insert_spaces) = indentation.resolve(&ed.rope());
                         ed.set_tab_size(tab_size);
                         ed.options.insert_spaces = insert_spaces;
-                    });
-                }
+                    }
+                });
             });
         }
         self.apply_terminal_settings(cx);

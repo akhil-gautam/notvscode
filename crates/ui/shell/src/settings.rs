@@ -691,6 +691,17 @@ pub fn cursor_blinks(settings: &Settings) -> bool {
     settings.editor.cursor_blinking != CursorBlinking::Solid
 }
 
+/// Copy the settings the editor core reads into `ed.options`.
+pub(crate) fn apply_editor_options(ed: &mut nv_editor::Editor, settings: &Settings) {
+    ed.options.comments_insert_space = settings.editor.comments.insert_space;
+    ed.options.comments_ignore_empty_lines = settings.editor.comments.ignore_empty_lines;
+    ed.options.column_selection = settings.editor.column_selection;
+    ed.options.drag_and_drop = settings.editor.drag_and_drop;
+    ed.options.multi_cursor_limit = settings.editor.multi_cursor_limit;
+    ed.options.trim_in_regex_and_strings =
+        settings.files.trim_trailing_whitespace_in_regex_and_strings;
+}
+
 /// One edit of a `settings.json`: a top-level key set to a JSON value, or removed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {

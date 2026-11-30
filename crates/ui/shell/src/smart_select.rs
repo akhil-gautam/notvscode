@@ -167,8 +167,10 @@ impl Workbench {
         let language = view.read(cx).editor().language().id;
         let editor_settings = &self.settings.for_language(language).editor;
         let options = Options {
-            select_subwords: editor_settings.smart_select_subwords,
-            select_leading_and_trailing_whitespace: editor_settings.smart_select_whitespace,
+            select_subwords: editor_settings.smart_select.select_subwords,
+            select_leading_and_trailing_whitespace: editor_settings
+                .smart_select
+                .select_leading_and_trailing_whitespace,
         };
         let rope = view.read(cx).editor().rope();
         let from_server = selection_range::chains(reply, &heads, &rope);

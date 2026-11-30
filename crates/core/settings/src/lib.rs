@@ -24,13 +24,13 @@ pub use terminal::{
 };
 pub use typed::{
     AcceptOnEnter, AutoReveal, AutoSave, BannerMode, BracketPairColorization, CodeLensSettings,
-    ConfirmBeforeClose, CursorBlinking, EditorSettings, Eol, EolSetting, ExcludeValue,
-    ExplorerSettings, FilesSettings, FormatOnSaveMode, GitSettings, GuideSettings, HotExit,
-    HoverSettings, InlayHintsMode, InlayHintsSettings, Lightbulb, MinimapSettings,
+    CommentsSettings, ConfirmBeforeClose, CursorBlinking, EditorSettings, Eol, EolSetting,
+    ExcludeValue, ExplorerSettings, FilesSettings, FormatOnSaveMode, GitSettings, GuideSettings,
+    HotExit, HoverSettings, InlayHintsMode, InlayHintsSettings, Lightbulb, MinimapSettings,
     NewWindowDimensions, OnOffDefault, ParameterHintsSettings, PromptToSave, RenderWhitespace,
     RestoreWindows, SaveConflictResolution, SearchSettings, SecuritySettings, SemanticHighlighting,
-    Settings, SnippetSuggestions, StartupEditor, StartupPrompt, SuggestSettings, UntrustedFiles,
-    WindowSettings, WordWrap, WorkbenchSettings, scoped_builds,
+    Settings, SmartSelectSettings, SnippetSuggestions, StartupEditor, StartupPrompt,
+    SuggestSettings, UntrustedFiles, WindowSettings, WordWrap, WorkbenchSettings, scoped_builds,
 };
 
 use serde_json::Value;

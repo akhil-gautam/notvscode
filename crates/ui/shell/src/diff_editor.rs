@@ -467,10 +467,9 @@ impl Workbench {
             style.minimap = None;
             style.folding = false;
         }
-        (
-            Editor::new(Buffer::new(&pane.text), language, options),
-            style,
-        )
+        let mut editor = Editor::new(Buffer::new(&pane.text), language, options);
+        crate::settings::apply_editor_options(&mut editor, &settings);
+        (editor, style)
     }
 
     /// `diffEditor.renderSideBySide`, unless toggled this session.

@@ -10,10 +10,14 @@ editor.codeActionWidget.showHeaders
 editor.codeLens
 editor.codeLensFontFamily
 editor.codeLensFontSize
+editor.columnSelection
+editor.comments.ignoreEmptyLines
+editor.comments.insertSpace
 editor.cursorBlinking
 editor.cursorStyle
 editor.cursorWidth
 editor.detectIndentation
+editor.dragAndDrop
 editor.folding
 editor.foldingHighlight
 editor.foldingImportsByDefault
@@ -55,6 +59,7 @@ editor.minimap.showSlider
 editor.minimap.side
 editor.minimap.size
 editor.mouseWheelZoom
+editor.multiCursorLimit
 editor.occurrencesHighlight
 editor.occurrencesHighlightDelay
 editor.overviewRulerBorder
