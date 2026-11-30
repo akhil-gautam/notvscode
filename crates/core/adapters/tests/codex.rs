@@ -1015,25 +1015,74 @@ fn codex_spawn_env_contains_no_mcp_provided_key() {
 
 #[test]
 fn mcp_startup_failures_reported_by_codex_surface_as_bridge_notices() {
+    // Wire shape verified against installed codex 0.162.0 `McpServerStatusUpdatedNotification`:
+    // `{ threadId, name, status: "starting"|"ready"|"failed"|"cancelled", error?, failureReason? }`.
     let fake = FakeCodex {
         on_start: vec![
-            // v2 notification (e.g. shim exited 1 because spec was deleted after validation)
+            // Failed with an explicit error string (and duplicate must be deduplicated).
             note(
                 "mcpServer/startupStatus/updated",
                 json!({
+                    "threadId": "thr_1",
                     "name": "fs",
                     "status": "failed",
-                    "error": "cannot read MCP spec: No such file or directory"
+                    "error": "cannot read MCP spec: No such file or directory",
+                    "failureReason": null
                 }),
             ),
-            // legacy update + complete for the same server (must deduplicate) and a second server
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "threadId": "thr_1",
+                    "name": "fs",
+                    "status": "failed",
+                    "error": "duplicate",
+                    "failureReason": null
+                }),
+            ),
+            // Failed with no error text, only `failureReason: "reauthenticationRequired"`.
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "threadId": "thr_1",
+                    "name": "auth",
+                    "status": "failed",
+                    "error": null,
+                    "failureReason": "reauthenticationRequired"
+                }),
+            ),
+            // Failed with empty error and no failureReason.
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({
+                    "threadId": "thr_1",
+                    "name": "metrics",
+                    "status": "failed",
+                    "error": "",
+                    "failureReason": null
+                }),
+            ),
+            // Non-failed statuses must not produce failure notices.
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({"threadId": "thr_1", "name": "ok", "status": "ready"}),
+            ),
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({"threadId": "thr_1", "name": "boot", "status": "starting"}),
+            ),
+            note(
+                "mcpServer/startupStatus/updated",
+                json!({"threadId": "thr_1", "name": "stop", "status": "cancelled"}),
+            ),
+            // Legacy `codex/event/*` notifications are not emitted by codex 0.162.0 and must be ignored.
             note(
                 "codex/event/mcp_startup_update",
                 json!({
                     "msg": {
                         "type": "mcp_startup_update",
-                        "server": "db",
-                        "status": {"state": "failed", "error": "exec failed: permission denied"}
+                        "server": "legacy_u",
+                        "status": {"state": "failed", "error": "should be ignored"}
                     }
                 }),
             ),
@@ -1042,17 +1091,9 @@ fn mcp_startup_failures_reported_by_codex_surface_as_bridge_notices() {
                 json!({
                     "msg": {
                         "type": "mcp_startup_complete",
-                        "failed": [
-                            {"name": "db", "error": "exec failed: permission denied"},
-                            {"name": "metrics", "error": ""}
-                        ]
+                        "failed": [{"name": "legacy_c", "error": "should be ignored"}]
                     }
                 }),
-            ),
-            // A ready server must not produce a failure notice.
-            note(
-                "mcpServer/startupStatus/updated",
-                json!({"name": "ok", "status": "ready"}),
             ),
         ],
         ..Default::default()
@@ -1076,7 +1117,7 @@ fn mcp_startup_failures_reported_by_codex_surface_as_bridge_notices() {
         client.notices,
         vec![
             "MCP server 'fs' failed to start: cannot read MCP spec: No such file or directory",
-            "MCP server 'db' failed to start: exec failed: permission denied",
+            "MCP server 'auth' failed to start: reauthentication required",
             "MCP server 'metrics' failed to start.",
         ],
         "Codex MCP startup failures must surface as bridge notices"

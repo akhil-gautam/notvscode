@@ -688,41 +688,19 @@ impl Session {
                     self.update(SessionUpdate::UsageUpdate(UsageUpdate::new(used, size)));
                 }
             }
+            // Codex 0.162.0 `McpServerStatusUpdatedNotification` (v2):
+            // `{ threadId, name, status: "starting"|"ready"|"failed"|"cancelled", error?, failureReason? }`.
             "mcpServer/startupStatus/updated" => {
-                let failed = p["status"].as_str() == Some("failed")
-                    || p["status"]["state"].as_str() == Some("failed");
-                if failed {
-                    let server = p["name"]
-                        .as_str()
-                        .or_else(|| p["server"].as_str())
-                        .unwrap_or("");
-                    let error = p["error"]
-                        .as_str()
-                        .or_else(|| p["status"]["error"].as_str());
-                    self.report_mcp_failure(server, error);
-                }
-            }
-            "codex/event/mcp_startup_update" => {
-                let msg = &p["msg"];
-                if msg["status"]["state"].as_str() == Some("failed") {
-                    let server = msg["server"]
-                        .as_str()
-                        .or_else(|| msg["name"].as_str())
-                        .unwrap_or("");
-                    let error = msg["status"]["error"].as_str();
-                    self.report_mcp_failure(server, error);
-                }
-            }
-            "codex/event/mcp_startup_complete" => {
-                if let Some(failed) = p["msg"]["failed"].as_array() {
-                    for entry in failed {
-                        let server = entry["name"]
-                            .as_str()
-                            .or_else(|| entry["server"].as_str())
-                            .unwrap_or("");
-                        let error = entry["error"].as_str();
-                        self.report_mcp_failure(server, error);
-                    }
+                if p["status"].as_str() == Some("failed") {
+                    let server = p["name"].as_str().unwrap_or("");
+                    let error = p["error"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                    let detail = error.or_else(|| {
+                        p["failureReason"].as_str().map(|r| match r {
+                            "reauthenticationRequired" => "reauthentication required",
+                            other => other,
+                        })
+                    });
+                    self.report_mcp_failure(server, detail);
                 }
             }
             "error" if !p["willRetry"].as_bool().unwrap_or(false) => {
