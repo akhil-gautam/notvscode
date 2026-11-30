@@ -125,21 +125,25 @@ pub fn load(path: &Path) -> Result<McpExecSpec, String> {
     Ok(spec)
 }
 
+/// Parse the shim's arguments (following [`EXEC_MCP_ARG`]) and load/validate the spec without
+/// calling `exec`. On failure returns `(exit_code, message)` for stderr.
+pub fn parse_and_load(args: &[OsString]) -> Result<McpExecSpec, (i32, String)> {
+    let [spec] = args else {
+        return Err((2, "expected exactly one spec path".into()));
+    };
+    load(Path::new(spec)).map_err(|why| (1, why))
+}
+
 /// The shim's entry point. `args` follow [`EXEC_MCP_ARG`] and must be just the spec path.
 /// On success the process becomes the server and this never returns; otherwise the reason
 /// is on stderr (Codex logs a server's stderr) and the exit code is returned. Nothing is
 /// written to stdout: it is the server's MCP channel.
 pub fn main(args: &[OsString]) -> i32 {
-    let [spec] = args else {
-        eprintln!("notvscode {EXEC_MCP_ARG}: expected exactly one spec path");
-        return 2;
-    };
-    let spec_path = Path::new(spec);
-    let spec = match load(spec_path) {
+    let spec = match parse_and_load(args) {
         Ok(spec) => spec,
-        Err(why) => {
+        Err((code, why)) => {
             eprintln!("notvscode {EXEC_MCP_ARG}: {why}");
-            return 1;
+            return code;
         }
     };
     exec(spec)
