@@ -6,8 +6,8 @@ use gpui::{TestAppContext, WindowHandle};
 use nv_shell::{
     Workbench,
     open_paths::{
-        OpenOrigin, OpenPlan, OpenTarget, Tri, open_urls, paths_from_urls, plan_open,
-        should_open_new_window,
+        OpenOrigin, OpenPlan, OpenTarget, Tri, WindowForce, open_urls, paths_from_urls, plan_open,
+        position_offset, should_open_new_window, should_open_new_window_with,
     },
 };
 use std::path::PathBuf;
@@ -579,4 +579,241 @@ fn dock_urls_that_arrive_while_the_app_is_busy_still_open(cx: &mut TestAppContex
         std::thread::sleep(std::time::Duration::from_millis(5));
         cx.run_until_parked();
     }
+}
+
+/// T4-05: `-n` and `-r` decide for folders and files, over the settings; `--wait` and `-r`
+/// take back the command line's preference for a new window (MAIN 933274).
+#[test]
+fn force_flags_decide_over_the_settings() {
+    let cli = OpenOrigin::CommandLine;
+    let new = WindowForce {
+        force_new: true,
+        ..WindowForce::default()
+    };
+    let reuse = WindowForce {
+        force_reuse: true,
+        ..WindowForce::default()
+    };
+    let wait = WindowForce {
+        prefer_new: Some(false),
+        ..WindowForce::default()
+    };
+    assert_eq!(
+        should_open_new_window_with(cli, new, Tri::Off, Tri::Off, true),
+        (true, true)
+    );
+    assert_eq!(
+        should_open_new_window_with(cli, reuse, Tri::On, Tri::On, true),
+        (false, false)
+    );
+    assert_eq!(
+        should_open_new_window_with(cli, wait, Tri::Default, Tri::Default, true),
+        (false, false),
+        "--wait does not prefer a new window for a folder"
+    );
+    assert_eq!(
+        should_open_new_window_with(cli, wait, Tri::Default, Tri::On, true),
+        (true, false),
+        "the setting still decides"
+    );
+    assert_eq!(
+        should_open_new_window_with(
+            cli,
+            WindowForce::default(),
+            Tri::Default,
+            Tri::Default,
+            true
+        ),
+        should_open_new_window(cli, Tri::Default, Tri::Default, true)
+    );
+}
+
+/// T4-03: a file URL with a host other than this machine is not a path.
+#[test]
+fn file_urls_from_another_host_are_not_paths() {
+    assert!(paths_from_urls(&["file://other-host/x".to_string()]).is_empty());
+    assert_eq!(
+        paths_from_urls(&["file:///a/b%20".to_string()]),
+        [PathBuf::from("/a/b ")]
+    );
+}
+
+/// M-6 / M-4: an unrecognized URL is logged with scheme, host and port only — never userinfo,
+/// path, query string, or fragment.
+#[test]
+fn unknown_protocol_url_log_strips_userinfo_path_query_and_fragment() {
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log(
+            "notvscode://my.ext/did-authenticate?code=secret&state=123#frag"
+        ),
+        "notvscode://my.ext"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log(
+            "notvscode://user:token@my.ext:8080/callback/secret-path?code=1#frag"
+        ),
+        "notvscode://my.ext:8080"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("notvscode://u:p@ss@my.ext/cb"),
+        "notvscode://my.ext"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("file://user:pw@otherhost/etc/passwd"),
+        "file://otherhost"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("notvscode://my.ext/path#only-frag"),
+        "notvscode://my.ext"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("notvscode://my.ext/plain"),
+        "notvscode://my.ext"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("mailto:alice@example.com?subject=hi"),
+        "mailto:"
+    );
+    // M-4: validate RFC 3986 scheme before splitting on `://` or `:`, and never log a
+    // scheme-less or invalid-scheme input whole.
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("x:SECRET/a://b"),
+        "x:"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("secret-token-without-scheme"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log(""),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("://secret/path"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("123://secret/path"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("bad scheme:secret"),
+        "<unparseable>"
+    );
+    assert_eq!(
+        nv_shell::open_paths::sanitize_url_for_log("vscode+insiders://my.ext/path?k=v"),
+        "vscode+insiders://my.ext"
+    );
+}
+
+#[test]
+fn position_offset_clamps_line_and_column() {
+    let rope = nv_text::Rope::from_str("ab\ncd\u{e9}f\n");
+    assert_eq!(position_offset(&rope, 1, 1), 0);
+    assert_eq!(position_offset(&rope, 2, 3), 5);
+    assert_eq!(
+        position_offset(&rope, 2, 4),
+        7,
+        "after the two-byte character"
+    );
+    assert_eq!(position_offset(&rope, 2, 99), 8, "the line's end");
+    assert_eq!(position_offset(&rope, 0, 0), 0);
+    assert_eq!(position_offset(&rope, 99, 1), 9, "the last line");
+}
+
+fn cursor_position(h: &Harness, cx: &mut TestAppContext) -> Option<(String, (u32, u32))> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let name = wb.active_document().map(|d| d.file_name())?;
+            let pos = wb.active_view()?.read(cx).editor().cursor_position();
+            Some((name, pos))
+        })
+        .unwrap()
+}
+
+fn settle(cx: &mut TestAppContext) {
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn dialog_message(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, cx| wb.dialog_message_for_test(cx))
+        .unwrap()
+}
+
+/// T4-01, T4-02: `notvscode://file/<path>:line:col` asks first (`shouldBlockOpenable`), then
+/// opens the file at the position.
+#[gpui::test]
+fn a_notvscode_url_asks_first_then_opens_at_the_line(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "one\ntwo\nthree\n");
+    let url = format!("notvscode://file{}:2:3", a.display());
+    cx.update(|cx| open_urls(cx, vec![url]));
+    settle(cx);
+    let message = dialog_message(&h, cx).expect("the confirmation shows");
+    assert_eq!(
+        message,
+        format!(
+            "An external application wants to open '{}' in notvscode. Do you want to open this file or folder?",
+            nv_shell::folder::tildify(&a)
+        )
+    );
+    assert_eq!(h.tabs(cx), 0, "nothing opens before the answer");
+    cx.simulate_keystrokes(h.any, "enter");
+    settle(cx);
+    assert_eq!(
+        cursor_position(&h, cx),
+        Some(("a.txt".to_string(), (2, 3))),
+        "line 2, column 3"
+    );
+}
+
+#[gpui::test]
+fn no_to_the_notvscode_url_opens_nothing(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let a = h.file("a.txt", "x\n");
+    cx.update(|cx| open_urls(cx, vec![format!("notvscode://file{}", a.display())]));
+    settle(cx);
+    assert!(dialog_message(&h, cx).is_some());
+    cx.simulate_keystrokes(h.any, "escape");
+    settle(cx);
+    assert_eq!(h.tabs(cx), 0);
+}
+
+/// The checkbox turns `security.promptForLocalFileProtocolHandling` off; then no prompt.
+#[gpui::test]
+fn allow_without_asking_turns_the_prompt_off(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let settings = user_settings(cx, "{}");
+    let a = h.file("a.txt", "x\n");
+    let b = h.file("b.txt", "y\n");
+    cx.update(|cx| open_urls(cx, vec![format!("notvscode://file{}", a.display())]));
+    settle(cx);
+    cx.simulate_keystrokes(h.any, "shift-tab space tab enter");
+    settle(cx);
+    assert_eq!(h.tabs(cx), 1);
+    let written = std::fs::read_to_string(settings.path().join("settings.json")).unwrap();
+    assert!(
+        written.contains("\"security.promptForLocalFileProtocolHandling\": false"),
+        "{written}"
+    );
+    cx.update(|cx| open_urls(cx, vec![format!("notvscode://file{}", b.display())]));
+    settle(cx);
+    assert!(dialog_message(&h, cx).is_none(), "no second prompt");
+    assert_eq!(h.tabs(cx), 2);
+}
+
+/// A `file://` URL from the Dock is not an external application's request: no prompt.
+#[gpui::test]
+fn a_file_url_does_not_ask(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let _s = user_settings(cx, r#"{ "window.openFilesInNewWindow": "off" }"#);
+    let a = h.file("a.txt", "x\n");
+    cx.update(|cx| open_urls(cx, vec![format!("file://{}", a.display())]));
+    settle(cx);
+    assert!(dialog_message(&h, cx).is_none());
+    assert_eq!(h.tabs(cx), 1);
 }

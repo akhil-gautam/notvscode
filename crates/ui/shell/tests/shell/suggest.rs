@@ -591,6 +591,31 @@ fn snippet_variables_name_the_file_the_folder_and_the_clipboard() {
     assert_eq!(vars("UNKNOWN"), None);
 }
 
+#[test]
+fn snippet_time_variables_use_iana_timezone_and_single_instant() {
+    // I3 / SV-04: CURRENT_TIMEZONE_NAME is the IANA zone name (not the UTC offset), and all
+    // time variables in one insertion share a single captured `now()`.
+    let vars = nv_shell::suggest_accept::snippet_variables(None, None, None);
+    let tz = vars("CURRENT_TIMEZONE_NAME").expect("CURRENT_TIMEZONE_NAME");
+    let offset = vars("CURRENT_TIMEZONE_OFFSET").expect("CURRENT_TIMEZONE_OFFSET");
+    assert!(
+        !tz.is_empty() && !tz.starts_with('+') && !tz.starts_with('-') && tz != offset,
+        "expected IANA timezone name, got {tz:?} (offset {offset:?})"
+    );
+    assert!(
+        tz.contains('/') || tz == "UTC" || tz == "GMT",
+        "expected IANA timezone identifier, got {tz:?}"
+    );
+
+    let ms1 = vars("CURRENT_MILLISECONDS_UNIX").expect("CURRENT_MILLISECONDS_UNIX");
+    std::thread::sleep(Duration::from_millis(5));
+    let ms2 = vars("CURRENT_MILLISECONDS_UNIX").expect("CURRENT_MILLISECONDS_UNIX");
+    assert_eq!(
+        ms1, ms2,
+        "all time variables in one insertion must share a single now()"
+    );
+}
+
 fn resolves(h: &Harness, cx: &mut TestAppContext) -> usize {
     server_log(h, cx)
         .into_iter()
@@ -868,4 +893,283 @@ fn the_details_are_not_built_again_for_the_same_item(cx: &mut TestAppContext) {
     typed(&h, cx, "p");
     assert_eq!(labels(&h, cx), ["apple"]);
     assert_eq!(builds(cx), before, "rebuilt for the same item");
+}
+
+fn set_user_settings(h: &Harness, cx: &mut TestAppContext, json: &str) {
+    h.window
+        .update(cx, |wb, _, _| wb.settings.set_user(Some(json)).unwrap())
+        .unwrap();
+}
+
+#[gpui::test]
+fn without_a_server_snippets_still_complete(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let p = h.file("a.js", "");
+    h.open(cx, &p);
+    typed(&h, cx, "lo");
+    quick(&h, cx);
+    assert_eq!(state(&h, cx), Some(WidgetState::Open));
+    assert_eq!(labels(&h, cx), ["log"]);
+    keys(&h, cx, "enter");
+    assert_eq!(h.text(cx), "console.log();\n");
+    let (in_snip, head) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let e = wb.active_view().unwrap().read(cx).editor();
+            (e.in_snippet_mode(), e.selections().primary().head)
+        })
+        .unwrap();
+    assert!(in_snip);
+    assert_eq!(head, "console.log(".len());
+}
+
+#[gpui::test]
+fn snippet_items_merge_with_server_items_and_survive_a_server_error(cx: &mut TestAppContext) {
+    // Fake server answers `local` and `loop` from words in the file; JS built-in adds `log`.
+    let h = setup(cx, &[]);
+    // Register fake server for javascript too by using a `.rs` file with a user snippet `log`,
+    // since `support::fake::setup` registers the fake server for `rust`.
+    let user_dir = h.dir.join("user-snips");
+    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::write(
+        user_dir.join("rust.json"),
+        r#"{"Log": {"prefix": "log", "body": "println!(\"$1\");"}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::snippets::load_user_snippets(cx, Some(user_dir.clone())));
+
+    let p = h.file("a.rs", "let local = 1;\nlet looper = 2;\nlo");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 33);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "merged suggestions", |cx| open(&h, cx));
+    let got = labels(&h, cx);
+    assert!(got.contains(&"local".to_string()), "got: {got:?}");
+    assert!(got.contains(&"looper".to_string()), "got: {got:?}");
+    assert_eq!(
+        got.iter().filter(|l| l.as_str() == "log").count(),
+        1,
+        "got: {got:?}"
+    );
+
+    // Server without a completion provider (`--bare`) still lists `log`.
+    let h2 = setup(cx, &["--bare"]);
+    cx.update(|cx| nv_shell::snippets::load_user_snippets(cx, Some(user_dir.clone())));
+    let p2 = h2.file("b.rs", "lo");
+    h2.open(cx, &p2);
+    ready(&h2, cx);
+    cursor_at(&h2, cx, 2);
+    keys(&h2, cx, "ctrl-space");
+    assert_eq!(state(&h2, cx), Some(WidgetState::Open));
+    assert_eq!(labels(&h2, cx), ["log"]);
+
+    // Server that errors/crashes on `lo` still lists `log` and is not stuck Pending/Loading.
+    let h3 = setup(cx, &["--crash-on", "lo"]);
+    cx.update(|cx| nv_shell::snippets::load_user_snippets(cx, Some(user_dir)));
+    let p3 = h3.file("c.rs", "");
+    h3.open(cx, &p3);
+    ready(&h3, cx);
+    typed(&h3, cx, "lo");
+    keys(&h3, cx, "ctrl-space");
+    until(cx, "snippet fallback on server error", |cx| {
+        state(&h3, cx) == Some(WidgetState::Open)
+    });
+    assert_eq!(labels(&h3, cx), ["log"]);
+}
+
+#[gpui::test]
+fn snippet_suggestions_setting(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let user_dir = h.dir.join("user-snips");
+    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::write(
+        user_dir.join("rust.json"),
+        r#"{"Log": {"prefix": "log", "body": "println!(\"$1\");"}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::snippets::load_user_snippets(cx, Some(user_dir)));
+
+    // File contains `lo_z` (server variable) and `fnsnip` is always returned by fake_lsp as
+    // CompletionItemKind::SNIPPET (T17-02).
+    let p = h.file("a.rs", "let lo_z = 1;\nfn");
+    h.open(cx, &p);
+    ready(&h, cx);
+
+    // T17-02: `editor.snippetSuggestions: "none"` drops BOTH file snippets AND server
+    // Snippet-kind items (`fnsnip`).
+    set_user_settings(&h, cx, r#"{"editor.snippetSuggestions": "none"}"#);
+    cursor_at(&h, cx, 16); // after `fn`
+    keys(&h, cx, "ctrl-space");
+    until(cx, "filtered", |cx| {
+        state(&h, cx).is_some_and(|s| s != WidgetState::Pending && s != WidgetState::Loading)
+    });
+    assert!(
+        !labels(&h, cx).contains(&"fnsnip".to_string()),
+        "server Snippet item should be dropped when snippetSuggestions is none: {:?}",
+        labels(&h, cx)
+    );
+    keys(&h, cx, "escape");
+
+    // `editor.suggest.showSnippets: false` also drops both file and server snippets.
+    set_user_settings(&h, cx, r#"{"editor.suggest.showSnippets": false}"#);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "filtered showSnippets false", |cx| {
+        state(&h, cx).is_some_and(|s| s != WidgetState::Pending && s != WidgetState::Loading)
+    });
+    assert!(!labels(&h, cx).contains(&"fnsnip".to_string()));
+    keys(&h, cx, "escape");
+
+    // Ordering: `"top"`, `"bottom"`, `"inline"` with `lo` (`lo_z` vs `log`).
+    let p2 = h.file("b.rs", "let lo_z = 1;\nlo");
+    h.open(cx, &p2);
+    ready(&h, cx);
+    set_user_settings(&h, cx, r#"{"editor.snippetSuggestions": "top"}"#);
+    cursor_at(&h, cx, 16);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "top order", |cx| open(&h, cx));
+    assert_eq!(labels(&h, cx).first().map(String::as_str), Some("log"));
+    keys(&h, cx, "escape");
+
+    set_user_settings(&h, cx, r#"{"editor.snippetSuggestions": "bottom"}"#);
+    keys(&h, cx, "ctrl-space");
+    until(cx, "bottom order", |cx| open(&h, cx));
+    assert_eq!(labels(&h, cx).last().map(String::as_str), Some("log"));
+    keys(&h, cx, "escape");
+}
+
+#[gpui::test]
+fn snippet_accept_replaces_the_prefix_text(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let p = h.file("a.js", "log()");
+    h.open(cx, &p);
+    cursor_at(&h, cx, 2); // `lo|g()`
+    keys(&h, cx, "ctrl-space");
+    assert_eq!(state(&h, cx), Some(WidgetState::Open));
+    keys(&h, cx, "enter");
+    assert_eq!(h.text(cx), "console.log();\ng()");
+
+    // With `editor.suggest.insertMode: "replace"`, `g` is consumed too.
+    set_user_settings(&h, cx, r#"{"editor.suggest.insertMode": "replace"}"#);
+    let p2 = h.file("b.js", "log()");
+    h.open(cx, &p2);
+    cursor_at(&h, cx, 2);
+    keys(&h, cx, "ctrl-space");
+    assert_eq!(state(&h, cx), Some(WidgetState::Open));
+    keys(&h, cx, "enter");
+    assert_eq!(h.text(cx), "console.log();\n()");
+}
+
+#[gpui::test]
+fn untitled_and_read_only_documents_snippets(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.files.newUntitledFile", window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_language(Some(
+                        nv_syntax::LanguageRegistry::builtin()
+                            .by_id("javascript")
+                            .unwrap(),
+                    ));
+                });
+            });
+        })
+        .unwrap();
+    typed(&h, cx, "lo");
+    quick(&h, cx);
+    assert_eq!(state(&h, cx), Some(WidgetState::Open));
+    assert_eq!(labels(&h, cx), ["log"]);
+
+    // Read-only editor shows nothing.
+    let p = h.file("ro.js", "lo");
+    h.open(cx, &p);
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().update(cx, |v, cx| {
+                v.update_editor(cx, |e| e.options.read_only = true);
+            });
+        })
+        .unwrap();
+    cursor_at(&h, cx, 2);
+    keys(&h, cx, "ctrl-space");
+    assert_eq!(state(&h, cx), None);
+}
+
+/// T17-03: `editor.suggest.snippetsPreventQuickSuggestions` suppresses quick suggestions while
+/// `in_snippet_mode()` is true, while Ctrl+Space still works.
+#[gpui::test]
+fn snippets_prevent_quick_suggestions(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let p = h.file("a.js", "");
+    h.open(cx, &p);
+    set_user_settings(
+        &h,
+        cx,
+        r#"{"editor.suggest.snippetsPreventQuickSuggestions": true}"#,
+    );
+    // Enter snippet mode via `insertSnippet`.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command_with(
+                "editor.action.insertSnippet",
+                &nv_command::Args(serde_json::json!({"snippet": "wrap($1)$0"})),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // Typing `lo` while in snippet mode must NOT trigger quick suggestions.
+    typed(&h, cx, "lo");
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    assert_eq!(state(&h, cx), None);
+    // Explicit Ctrl+Space still opens suggest!
+    keys(&h, cx, "ctrl-space");
+    assert_eq!(state(&h, cx), Some(WidgetState::Open));
+    assert_eq!(labels(&h, cx), ["log"]);
+}
+
+/// I2 / R3: `suggest_request` must slice only a bounded window around the cursor rather than
+/// copying the whole current line on every request.
+#[gpui::test]
+fn suggest_request_on_three_megabyte_line_is_bounded(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let mut big = "x".repeat(3_000_000);
+    big.push_str(" lo");
+    let end = big.len();
+    let p = h.file("big.js", &big);
+    h.open(cx, &p);
+    cursor_at(&h, cx, end);
+
+    let start = std::time::Instant::now();
+    keys(&h, cx, "ctrl-space");
+    let elapsed = start.elapsed();
+
+    assert_eq!(state(&h, cx), Some(WidgetState::Open));
+    assert_eq!(labels(&h, cx), ["log"]);
+    let sliced = h
+        .window
+        .read_with(cx, |wb, _| wb.last_snippet_window_bytes())
+        .unwrap();
+    assert!(
+        sliced < 32_768,
+        "suggest_request copied {sliced} bytes of a 3 MB line (expected bounded window < 32 KiB)"
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "suggest_request on 3 MB line took {elapsed:?}"
+    );
+
+    // Accepting the snippet still replaces `lo` at the true document byte offset.
+    keys(&h, cx, "enter");
+    let text = h.text(cx);
+    assert!(text.ends_with(" console.log();\n"));
 }

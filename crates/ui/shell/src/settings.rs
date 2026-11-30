@@ -217,9 +217,68 @@ impl SettingsWatch {
         }
     }
 
+    /// Non-recursive watch on directory `dir` (or its nearest existing parent if `dir` does not
+    /// exist yet), signalling on any direct child change in `dir` or creation of `dir` (T16-05).
+    pub(crate) fn new_dir(cx: &mut App, dir: &Path, on_change: fn(&mut App)) -> Self {
+        let target = dir_watch_target(dir);
+        let mut watchers = Vec::new();
+        if cx.has_global::<FileWatching>() {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            let dir_owned = dir.to_path_buf();
+            for watch_dir in &target.dirs {
+                let (tx, paths, dir_owned) = (tx.clone(), target.paths.clone(), dir_owned.clone());
+                let watcher = Watcher::new(watch_dir, false, WATCH_DEBOUNCE, move |batch| {
+                    if batch.rescan
+                        || batch.paths.iter().any(|p| {
+                            p == &dir_owned
+                                || p.parent() == Some(dir_owned.as_path())
+                                || paths.contains(p)
+                        })
+                    {
+                        let _ = tx.unbounded_send(());
+                    }
+                });
+                match watcher {
+                    Ok(w) => watchers.push(w),
+                    Err(err) => tracing::info!(%err, "directory is not watched"),
+                }
+            }
+            drop(tx);
+            let windows = cx.default_global::<WorkbenchWindows>().clone();
+            cx.spawn(async move |cx| {
+                while rx.next().await.is_some() {
+                    update_through_a_window_when_free(&windows, cx, on_change).await;
+                }
+            })
+            .detach();
+        }
+        Self {
+            target,
+            _watchers: watchers,
+        }
+    }
+
+    /// Re-arm a directory watch if `dir` appeared or disappeared since it was made.
+    pub(crate) fn follow_dir(&mut self, cx: &mut App, dir: &Path, on_change: fn(&mut App)) {
+        if dir_watch_target(dir) != self.target {
+            *self = Self::new_dir(cx, dir, on_change);
+        }
+    }
+
     pub(crate) fn dirs(&self) -> &[PathBuf] {
         &self.target.dirs
     }
+}
+
+fn dir_watch_target(dir: &Path) -> WatchTarget {
+    let mut target = WatchTarget::default();
+    if dir.is_dir() {
+        target.dirs.push(dir.to_path_buf());
+        target.paths.push(dir.to_path_buf());
+    } else {
+        target.add(dir);
+    }
+    target
 }
 
 /// The workbench windows opened so far, shared with the settings watchers: a change applies

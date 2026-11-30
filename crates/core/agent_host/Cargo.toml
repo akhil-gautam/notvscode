@@ -27,7 +27,7 @@ tracing.workspace = true
 libc.workspace = true
 nv_fake_agent.workspace = true
 tempfile.workspace = true
-# live.rs lifts the test fuse; no other crate enables this feature.
+# live.rs and fuse_lift.rs lift the test fuse; no other crate enables this feature.
 nv_agents = { workspace = true, features = ["live-agents"] }
 
 [lints]

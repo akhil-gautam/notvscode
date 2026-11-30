@@ -6,7 +6,7 @@
 
 ## Disclaimer of warranties
 
-Both fonts are provided under CC-BY-4.0, whose Section 5 disclaims all warranties and limits liability. Quoted verbatim from the licence (Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/legalcode):
+Both fonts and `codicon-sync.svg` are provided under CC-BY-4.0, whose Section 5 disclaims all warranties and limits liability. Quoted verbatim from the licence (Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/legalcode):
 
 ```
 Section 5 -- Disclaimer of Warranties and Limitation of Liability.

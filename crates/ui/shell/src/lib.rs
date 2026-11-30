@@ -105,7 +105,9 @@ pub mod session;
 pub mod settings;
 pub mod settings_commands;
 pub mod settings_editor;
+pub mod shell_command;
 pub mod smart_select;
+pub mod snippets;
 pub mod statusbar;
 pub mod suggest;
 pub mod suggest_accept;
@@ -154,7 +156,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 226] = [
+pub const CONTEXT_KEYS: [&str; 228] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -193,6 +195,8 @@ pub const CONTEXT_KEYS: [&str; 226] = [
     "editorHasMultipleSelections",
     "editorLangId",
     "editorReadonly",
+    "editorColumnSelection",
+    "selectionAnchorSet",
     "foldingEnabled",
     "editorWordWrap",
     "canToggleWordWrap",
@@ -423,6 +427,7 @@ pub fn init(cx: &mut App) {
     chat::register_chat_commands(&mut reg);
     chat_attach::register_attach_commands(&mut reg);
     inline_review::register(&mut reg);
+    shell_command::register(&mut reg);
     let mut keymap = Keymap::new();
     let report = keymap.load_layer(Layer::Default, Keymap::default_macos_json(), &|id| {
         reg.contains(id)
@@ -438,6 +443,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(keyboard::KeyboardLayoutGlobal(
         nv_keymap::KeyboardLayout::us(),
     ));
+    cx.set_global(snippets::SnippetStore::default());
     cx.intercept_keystrokes(keys::handle_keystroke).detach();
 
     menus::install(cx);

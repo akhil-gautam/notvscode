@@ -1,6 +1,6 @@
 //! Document symbols (outline, breadcrumbs, Go to Symbol) from the syntax tree, shaped like
 //! the providers VS Code uses: TypeScript's navtree kinds for JS/TS, rust-analyzer's for Rust,
-//! the JSON and Markdown language services for JSON and Markdown.
+//! the JSON, Markdown and CSS language services for JSON, Markdown and CSS.
 use crate::SyntaxState;
 use nv_text::Rope;
 use std::ops::Range;
@@ -247,9 +247,9 @@ pub fn document_symbols(state: &mut SyntaxState) -> Vec<Symbol> {
         "json" => json_children(&cx, root, 0, &mut out),
         "toml" => toml_symbols(&cx, root, &mut out),
         "markdown" => markdown_symbols(&cx, root, &mut out),
-        "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python" => {
-            walk(&cx, root, None, 0, &mut out)
-        }
+        "css" => css_symbols(&cx, root, &mut out),
+        "rust" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python"
+        | "go" | "java" | "c" | "cpp" | "ruby" => walk(&cx, root, None, 0, &mut out),
         _ => {}
     }
     out
@@ -359,6 +359,11 @@ fn walk(cx: &Cx, node: Node, parent: Option<SymbolKind>, depth: usize, out: &mut
         let found = match cx.id {
             "rust" => rust_symbol(cx, child, parent),
             "python" => python_symbol(cx, child, parent),
+            "go" => go_symbol(cx, child),
+            "java" => java_symbol(cx, child),
+            "c" => c_symbol(cx, child, false),
+            "cpp" => c_symbol(cx, child, true),
+            "ruby" => ruby_symbol(cx, child, parent),
             _ => js_symbol(cx, child, parent, depth),
         };
         match found {
@@ -410,6 +415,358 @@ fn rust_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found>
         _ => None,
     };
     s.map(Found::Symbol)
+}
+
+/// Go, shaped like gopls: types (struct fields and interface methods as children), functions,
+/// methods named `(Receiver).Name`, and every const and var name. Function bodies are not
+/// walked (gopls lists no locals).
+fn go_symbol(cx: &Cx, node: Node) -> Option<Found> {
+    use SymbolKind::*;
+    let names = |kind: SymbolKind, name_kind: &str| {
+        let mut cursor = node.walk();
+        let many: Vec<Symbol> = node
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() == name_kind)
+            .map(|n| symbol(kind, cx.text(n), node, n))
+            .collect();
+        Some(Found::Many(many))
+    };
+    match node.kind() {
+        "type_spec" | "type_alias" => {
+            let kind = match node.child_by_field_name("type").map(|t| t.kind()) {
+                Some("struct_type") => Struct,
+                Some("interface_type") => Interface,
+                _ => Class,
+            };
+            named(cx, kind, node, "name").map(Found::Symbol)
+        }
+        "field_declaration" => names(Field, "field_identifier"),
+        "method_elem" => named(cx, Method, node, "name").map(|s| Found::Many(vec![s])),
+        "function_declaration" => named(cx, Function, node, "name").map(|s| Found::Many(vec![s])),
+        "method_declaration" => {
+            let name = node.child_by_field_name("name")?;
+            let receiver = node
+                .child_by_field_name("receiver")?
+                .named_children(&mut node.walk())
+                .find(|n| n.kind() == "parameter_declaration")
+                .and_then(|p| p.child_by_field_name("type"))
+                .map(|t| cx.text(t))
+                .unwrap_or_default();
+            let label = format!("({receiver}).{}", cx.text(name));
+            Some(Found::Many(vec![symbol(Method, label, node, name)]))
+        }
+        "const_spec" => names(Constant, "identifier"),
+        "var_spec" => names(Variable, "identifier"),
+        // Local declarations stay out of the outline.
+        "block" => Some(Found::Many(Vec::new())),
+        _ => None,
+    }
+}
+
+/// Java, shaped like jdtls: types nest; fields one per declarator; methods and constructors
+/// named with their parameter types (`m(String, int[])`, `v(String...)`); bodies not walked.
+fn java_symbol(cx: &Cx, node: Node) -> Option<Found> {
+    use SymbolKind::*;
+    let callable = |kind: SymbolKind| {
+        let name = node.child_by_field_name("name")?;
+        let mut types = Vec::new();
+        if let Some(params) = node.child_by_field_name("parameters") {
+            let mut cursor = params.walk();
+            for p in params.named_children(&mut cursor) {
+                match p.kind() {
+                    "formal_parameter" | "receiver_parameter" => {
+                        if let Some(t) = p.child_by_field_name("type") {
+                            types.push(java_param_type(cx, p, t));
+                        }
+                    }
+                    "spread_parameter" => {
+                        let mut c = p.walk();
+                        if let Some(t) = p
+                            .named_children(&mut c)
+                            .find(|n| n.kind() != "modifiers" && n.kind() != "variable_declarator")
+                        {
+                            types.push(format!("{}...", cx.text(t)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let label = format!("{}({})", cx.text(name), types.join(", "));
+        Some(Found::Many(vec![symbol(kind, label, node, name)]))
+    };
+    match node.kind() {
+        "class_declaration" => named(cx, Class, node, "name").map(Found::Symbol),
+        "record_declaration" => named(cx, Struct, node, "name").map(Found::Symbol),
+        "interface_declaration" | "annotation_type_declaration" => {
+            named(cx, Interface, node, "name").map(Found::Symbol)
+        }
+        "enum_declaration" => named(cx, Enum, node, "name").map(Found::Symbol),
+        "enum_constant" => named(cx, EnumMember, node, "name").map(|s| Found::Many(vec![s])),
+        "field_declaration" | "constant_declaration" => {
+            let mut cursor = node.walk();
+            let many = node
+                .children_by_field_name("declarator", &mut cursor)
+                .filter_map(|d| {
+                    let name = d.child_by_field_name("name")?;
+                    Some(symbol(Field, cx.text(name), node, name))
+                })
+                .collect();
+            Some(Found::Many(many))
+        }
+        "method_declaration" | "annotation_type_element_declaration" => callable(Method),
+        "constructor_declaration" | "compact_constructor_declaration" => callable(Constructor),
+        "block" | "constructor_body" => Some(Found::Many(Vec::new())),
+        _ => None,
+    }
+}
+
+/// A parameter's type as written, with C-style array brackets on the name (`int n[]`) moved
+/// onto the type.
+fn java_param_type(cx: &Cx, param: Node, ty: Node) -> String {
+    let dims = param
+        .child_by_field_name("dimensions")
+        .map(|d| cx.text(d))
+        .unwrap_or_default();
+    format!("{}{}", cx.text(ty), dims)
+}
+
+/// C and C++, shaped like clangd: macros, types with their fields or enumerators, functions,
+/// prototypes and file-scope variables; in C++ also namespaces and classes whose member
+/// functions are methods (constructors when named after the class), and `A::m` definitions
+/// as methods. Function bodies are not walked.
+fn c_symbol(cx: &Cx, node: Node, cpp: bool) -> Option<Found> {
+    use SymbolKind::*;
+    let one = |s: Symbol| Some(Found::Many(vec![s]));
+    match node.kind() {
+        "preproc_def" => one(named(cx, Constant, node, "name")?),
+        "preproc_function_def" => one(named(cx, Function, node, "name")?),
+        "function_definition" => {
+            let (name, kind) = c_function_name(cx, node, cpp)?;
+            one(symbol(kind, cx.text(name), node, name))
+        }
+        "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier" => {
+            c_type(cx, node, None).map(|s| Found::Many(vec![s]))
+        }
+        "type_definition" => {
+            let name = c_leaf(node.child_by_field_name("declarator")?)?;
+            let ty = node.child_by_field_name("type");
+            let s = match ty.and_then(|t| c_type(cx, t, Some((node, name)))) {
+                Some(s) => s,
+                None => symbol(Class, cx.text(name), node, name),
+            };
+            one(s)
+        }
+        "declaration" | "field_declaration" => {
+            let mut many = Vec::new();
+            if let Some(s) = node
+                .child_by_field_name("type")
+                .and_then(|t| c_type(cx, t, None))
+            {
+                many.push(s);
+            }
+            let in_class = cpp && c_class_name(cx, node).is_some();
+            let mut cursor = node.walk();
+            for d in node.children_by_field_name("declarator", &mut cursor) {
+                let Some(name) = c_leaf(d) else { continue };
+                let kind = if c_is_function(d) {
+                    if in_class {
+                        c_member_kind(cx, node, name)
+                    } else {
+                        c_free_function_kind(cx, name)
+                    }
+                } else if node.kind() == "field_declaration" || in_class {
+                    Field
+                } else {
+                    // File or namespace scope: function bodies are not walked.
+                    Variable
+                };
+                many.push(symbol(kind, cx.text(name), node, name));
+            }
+            Some(Found::Many(many))
+        }
+        "enumerator" => one(named(cx, EnumMember, node, "name")?),
+        "namespace_definition" if cpp => {
+            let s = match node.child_by_field_name("name") {
+                Some(name) => symbol(Namespace, cx.text(name), node, name),
+                None => {
+                    let start = node.start_byte();
+                    Symbol {
+                        selection_range: start..start,
+                        ..symbol(Namespace, "(anonymous namespace)".into(), node, node)
+                    }
+                }
+            };
+            Some(Found::Symbol(s))
+        }
+        "compound_statement" => Some(Found::Many(Vec::new())),
+        _ => None,
+    }
+}
+
+/// A struct, union, enum or class with a body, as a symbol whose children are its members.
+/// `typedef_name` names an anonymous body after the typedef (`typedef struct { … } T;`).
+fn c_type(cx: &Cx, ty: Node, typedef_name: Option<(Node, Node)>) -> Option<Symbol> {
+    use SymbolKind::*;
+    let body = ty.child_by_field_name("body")?;
+    let kind = match ty.kind() {
+        "struct_specifier" | "union_specifier" => Struct,
+        "enum_specifier" => Enum,
+        "class_specifier" => Class,
+        _ => return None,
+    };
+    let mut s = match (typedef_name, ty.child_by_field_name("name")) {
+        (Some((decl, name)), _) => symbol(kind, cx.text(name), decl, name),
+        (None, Some(name)) => symbol(kind, cx.text(name), ty, name),
+        (None, None) => return None,
+    };
+    walk(cx, body, Some(kind), 1, &mut s.children);
+    Some(s)
+}
+
+/// The function's name node, following `declarator` fields, and its kind.
+fn c_function_name<'t>(cx: &Cx, node: Node<'t>, cpp: bool) -> Option<(Node<'t>, SymbolKind)> {
+    let name = c_leaf(node.child_by_field_name("declarator")?)?;
+    let kind = if cpp && c_class_name(cx, node).is_some() {
+        c_member_kind(cx, node, name)
+    } else {
+        c_free_function_kind(cx, name)
+    };
+    Some((name, kind))
+}
+
+/// A function outside a class body: `Function`, or for a qualified name (`A::m`, an
+/// out-of-class member) `Method`, and `Constructor` when it is named after its own class
+/// (`A::A`, `n::A::A`, `A<T>::A`), the kind clangd gives a constructor's definition.
+fn c_free_function_kind(cx: &Cx, name: Node) -> SymbolKind {
+    if name.kind() != "qualified_identifier" {
+        SymbolKind::Function
+    } else if c_names_its_class(cx, name) {
+        SymbolKind::Constructor
+    } else {
+        SymbolKind::Method
+    }
+}
+
+/// Whether a `qualified_identifier`'s last name is its innermost scope's name: `A::A`, and
+/// through nesting `n::A::A` and a template scope `A<T>::A`. A destructor (`A::~A`) is not.
+fn c_names_its_class(cx: &Cx, mut q: Node) -> bool {
+    for _ in 0..MAX_DEPTH {
+        let Some(name) = q.child_by_field_name("name") else {
+            return false;
+        };
+        if name.kind() == "qualified_identifier" {
+            q = name;
+            continue;
+        }
+        let Some(scope) = q.child_by_field_name("scope") else {
+            return false;
+        };
+        let scope = match scope.kind() {
+            "template_type" => match scope.child_by_field_name("name") {
+                Some(n) => n,
+                None => return false,
+            },
+            _ => scope,
+        };
+        return name.kind() == "identifier" && cx.text(scope) == cx.text(name);
+    }
+    false
+}
+
+/// Follows `declarator` fields through pointer, reference, array, function and parenthesized
+/// declarators to the name.
+fn c_leaf(mut d: Node) -> Option<Node> {
+    for _ in 0..MAX_DEPTH {
+        match d.kind() {
+            "identifier"
+            | "field_identifier"
+            | "type_identifier"
+            | "qualified_identifier"
+            | "destructor_name"
+            | "operator_name"
+            | "primitive_type" => return Some(d),
+            _ => {
+                d = d
+                    .child_by_field_name("declarator")
+                    .or_else(|| d.named_child(0))?;
+            }
+        }
+    }
+    None
+}
+
+/// Whether a declarator declares a function (its chain reaches a function declarator).
+fn c_is_function(mut d: Node) -> bool {
+    for _ in 0..MAX_DEPTH {
+        if d.kind() == "function_declarator" {
+            return true;
+        }
+        match d.child_by_field_name("declarator") {
+            Some(next) => d = next,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// The name of the class or struct whose body directly holds `member`, looking through
+/// `template <…>` (a `template_declaration` is the symbol of the declaration inside it, so a
+/// template member is still a member).
+fn c_class_name(cx: &Cx, member: Node) -> Option<String> {
+    let mut parent = member.parent();
+    for _ in 0..MAX_DEPTH {
+        match parent {
+            Some(p) if p.kind() == "template_declaration" => parent = p.parent(),
+            _ => break,
+        }
+    }
+    let list = parent.filter(|p| p.kind() == "field_declaration_list")?;
+    let class = list.parent()?;
+    matches!(class.kind(), "class_specifier" | "struct_specifier")
+        .then(|| class.child_by_field_name("name").map(|n| cx.text(n)))
+        .flatten()
+}
+
+fn c_member_kind(cx: &Cx, member: Node, name: Node) -> SymbolKind {
+    if c_class_name(cx, member).is_some_and(|c| c == cx.text(name)) {
+        SymbolKind::Constructor
+    } else {
+        SymbolKind::Method
+    }
+}
+
+/// Ruby, shaped like Solargraph: classes (named as written, `A::B` whole), modules, methods
+/// (functions at the top level), singleton methods named `self.name`, and constant
+/// assignments. Method bodies are not walked.
+fn ruby_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
+    use SymbolKind::*;
+    match node.kind() {
+        "class" | "singleton_class" => named(cx, Class, node, "name").map(Found::Symbol),
+        "module" => named(cx, Module, node, "name").map(Found::Symbol),
+        "method" => {
+            let kind = if parent.is_some() { Method } else { Function };
+            named(cx, kind, node, "name").map(|s| Found::Many(vec![s]))
+        }
+        "singleton_method" => {
+            let name = node.child_by_field_name("name")?;
+            let object = node.child_by_field_name("object")?;
+            let label = format!("{}.{}", cx.text(object), cx.text(name));
+            Some(Found::Many(vec![symbol(Method, label, node, name)]))
+        }
+        "assignment" => {
+            let left = node
+                .child_by_field_name("left")
+                .filter(|l| l.kind() == "constant")?;
+            Some(Found::Many(vec![symbol(
+                Constant,
+                cx.text(left),
+                node,
+                left,
+            )]))
+        }
+        _ => None,
+    }
 }
 
 fn python_symbol(cx: &Cx, node: Node, parent: Option<SymbolKind>) -> Option<Found> {
@@ -739,5 +1096,227 @@ fn strip_line_break(rope: &Rope, start: usize, end: usize) -> usize {
         end - 1
     } else {
         end
+    }
+}
+
+// ---- CSS: the CSS language service's `findDocumentSymbols` ------------------------------
+
+/// A symbol in document order and the range its children must lie in (its declarations
+/// block), as `collectDocumentSymbols` reports them.
+struct Flat {
+    symbol: Symbol,
+    holds: Option<Range<usize>>,
+}
+
+/// VS Code's css-language-features server (`findDocumentSymbols` over
+/// `collectDocumentSymbols`): every selector of a rule set is a `Class` from the selector to
+/// the end of the rule; `@media <queries>` and `@scope` are `Module`s; `@keyframes <name>`
+/// and `@font-face` are `Class`es. A symbol is the child of the most recent symbol whose
+/// declarations block contains it, found on a stack, so in `.a, .b { .c {} }` `.c` is a
+/// child of `.b` only.
+fn css_symbols(cx: &Cx, root: Node, out: &mut Vec<Symbol>) {
+    let mut flat = Vec::new();
+    css_collect(cx, root, 0, &mut flat);
+    // Arena: each entry's children as indices, then built bottom-up.
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); flat.len()];
+    let mut roots = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for i in 0..flat.len() {
+        let range = flat[i].symbol.range.clone();
+        let mut parent = stack.pop();
+        while let Some(p) = parent {
+            let holds = flat[p].holds.as_ref().expect("only holders are stacked");
+            if holds.start <= range.start && range.end <= holds.end {
+                break;
+            }
+            parent = stack.pop();
+        }
+        match parent {
+            Some(p) => {
+                children[p].push(i);
+                stack.push(p);
+            }
+            None => roots.push(i),
+        }
+        if flat[i].holds.is_some() {
+            stack.push(i);
+        }
+    }
+    let mut built: Vec<Option<Symbol>> = flat.into_iter().map(|f| Some(f.symbol)).collect();
+    for i in (0..built.len()).rev() {
+        let kids: Vec<Symbol> = children[i]
+            .iter()
+            .filter_map(|&c| built[c].take())
+            .collect();
+        if let Some(s) = built[i].as_mut() {
+            s.children = kids;
+        }
+    }
+    out.extend(roots.into_iter().filter_map(|i| built[i].take()));
+}
+
+fn css_flat(
+    kind: SymbolKind,
+    name: String,
+    range: Range<usize>,
+    selection: Option<Range<usize>>,
+    holds: Option<Node>,
+) -> Flat {
+    let selection = selection
+        .filter(|s| range.start <= s.start && s.end <= range.end)
+        .unwrap_or(range.start..range.start);
+    Flat {
+        symbol: Symbol {
+            name,
+            detail: None,
+            kind,
+            range,
+            selection_range: selection,
+            children: Vec::new(),
+            deprecated: false,
+        },
+        holds: holds.map(|n| n.byte_range()),
+    }
+}
+
+/// Pre-order, as the CSS parser's `accept` visits nodes.
+fn css_collect(cx: &Cx, node: Node, depth: usize, out: &mut Vec<Flat>) {
+    use SymbolKind::{Class, Module};
+    if depth > MAX_DEPTH {
+        return;
+    }
+    fn block(n: Node) -> Option<Node> {
+        let mut c = n.walk();
+        n.named_children(&mut c).find(|k| k.kind() == "block")
+    }
+    match node.kind() {
+        "rule_set" => {
+            let mut c = node.walk();
+            let selectors = node
+                .named_children(&mut c)
+                .find(|k| k.kind() == "selectors");
+            if let Some(selectors) = selectors {
+                let mut c = selectors.walk();
+                for sel in selectors.named_children(&mut c) {
+                    if sel.kind() == "comment" {
+                        continue;
+                    }
+                    let range = sel.start_byte()..node.end_byte();
+                    out.push(css_flat(
+                        Class,
+                        cx.text(sel),
+                        range,
+                        Some(sel.byte_range()),
+                        block(node),
+                    ));
+                }
+            }
+        }
+        "media_statement" => {
+            let mut c = node.walk();
+            let queries: Vec<Node> = node
+                .named_children(&mut c)
+                .filter(|k| !matches!(k.kind(), "block" | "comment"))
+                .collect();
+            if let (Some(first), Some(last)) = (queries.first(), queries.last()) {
+                let list = first.start_byte()..last.end_byte();
+                let name = format!("@media {}", cx.rope.slice(list.clone()));
+                out.push(css_flat(
+                    Module,
+                    name,
+                    node.byte_range(),
+                    Some(list),
+                    block(node),
+                ));
+            }
+        }
+        "keyframes_statement" => {
+            let mut c = node.walk();
+            let name = node
+                .named_children(&mut c)
+                .find(|k| k.kind() == "keyframes_name");
+            let mut c = node.walk();
+            let list = node
+                .named_children(&mut c)
+                .find(|k| k.kind() == "keyframe_block_list");
+            let text = name.map(|n| cx.text(n)).unwrap_or_default();
+            out.push(css_flat(
+                Class,
+                format!("@keyframes {text}"),
+                node.byte_range(),
+                name.map(|n| n.byte_range()),
+                list,
+            ));
+        }
+        "at_rule" => {
+            let is_font_face = node
+                .named_child(0)
+                .is_some_and(|k| k.kind() == "at_keyword" && cx.text(k) == "@font-face");
+            if is_font_face {
+                out.push(css_flat(
+                    Class,
+                    "@font-face".into(),
+                    node.byte_range(),
+                    None,
+                    block(node),
+                ));
+            }
+        }
+        "scope_statement" => {
+            // `@scope (<start>) to (<end>)`: the limits run from the first `(` to the last
+            // `)`, and are named `<start> → <end>` (`ScopeLimits.getName`).
+            let mut c = node.walk();
+            let kids: Vec<Node> = node.children(&mut c).collect();
+            let mut start = None;
+            let mut end = None;
+            let mut after_to = false;
+            let mut limits: Option<Range<usize>> = None;
+            for k in &kids {
+                match k.kind() {
+                    "(" | ")" => {
+                        let r = k.byte_range();
+                        limits = Some(limits.map_or(r.clone(), |l| l.start..r.end));
+                    }
+                    "to" => after_to = true,
+                    "@scope" | "block" | "comment" => {}
+                    _ if k.is_named() => {
+                        if after_to {
+                            end = Some(*k);
+                        } else {
+                            start = Some(*k);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut name = String::new();
+            if let Some(s) = start {
+                name.push_str(&cx.text(s));
+            }
+            if let Some(e) = end {
+                if start.is_some() {
+                    name.push(' ');
+                }
+                name.push_str("\u{2192} ");
+                name.push_str(&cx.text(e));
+            }
+            let full = if name.is_empty() {
+                "@scope".to_string()
+            } else {
+                format!("@scope {name}")
+            };
+            out.push(css_flat(
+                Module,
+                full,
+                node.byte_range(),
+                limits,
+                block(node),
+            ));
+        }
+        _ => {}
+    }
+    let mut c = node.walk();
+    for child in node.named_children(&mut c) {
+        css_collect(cx, child, depth + 1, out);
     }
 }

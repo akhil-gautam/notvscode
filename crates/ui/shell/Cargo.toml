@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+chrono.workspace = true
+iana-time-zone.workspace = true
 futures.workspace = true
 gpui.workspace = true
 libc.workspace = true
@@ -22,6 +24,7 @@ nv_git.workspace = true
 nv_icons.workspace = true
 nv_jsonc.workspace = true
 nv_keymap.workspace = true
+nv_launch.workspace = true
 nv_lsp.workspace = true
 nv_output.workspace = true
 nv_process.workspace = true
@@ -41,6 +44,7 @@ nv_icon_theme.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

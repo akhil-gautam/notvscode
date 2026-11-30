@@ -709,6 +709,42 @@ fn reading_remote_tags_is_a_read_that_runs_beside_a_fetch(cx: &mut TestAppContex
         .unwrap();
 }
 
+/// G2F1 M-5: the `ls-remote` read ends with its window, as the remote operations do.
+#[gpui::test]
+fn closing_the_window_ends_a_stalled_remote_tag_read(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h, cx);
+    with_origin(&h, cx);
+    git(
+        &h.dir,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            "sleep 30; git upload-pack",
+        ],
+    );
+    // Started without parking: parking would run the stalled read inline.
+    let token = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.pick_remote_tag_for_test("origin".into(), window, cx);
+            wb.scm_window_cancel_token()
+        })
+        .unwrap();
+    assert!(!token.is_cancelled());
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    let started = std::time::Instant::now();
+    cx.run_until_parked();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the read ran on after its window closed ({:?})",
+        started.elapsed()
+    );
+    assert!(token.is_cancelled());
+}
+
 #[gpui::test]
 fn delete_remote_tag_without_remotes_is_an_error(cx: &mut TestAppContext) {
     let h = setup(cx);

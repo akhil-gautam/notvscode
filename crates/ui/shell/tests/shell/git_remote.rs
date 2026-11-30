@@ -1360,6 +1360,50 @@ fn cancel_and_finish(h: &Harness, cx: &mut TestAppContext) {
     canceller.join().unwrap();
 }
 
+/// G2F1 M-3: the queue drains at the running operation's own end, not only through the test
+/// hook: a pull asked during a stalled fetch runs once that fetch ends (here, cancelled).
+#[gpui::test]
+fn a_pull_asked_during_a_fetch_runs_when_the_fetch_really_ends(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let root = scratch();
+    slow_origin(&h, cx, root.path());
+    // Both asked without parking (parking would run the stalled fetch inline), through the
+    // runner `git.fetch` and `git.pull` end in (the commands read the remotes first).
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_remote(
+                RemoteKind::Fetch,
+                "Fetching",
+                |repo, p| repo.fetch(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+            wb.run_remote(
+                RemoteKind::Pull,
+                "Pulling",
+                |repo, p| repo.pull(&Default::default(), p),
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    assert!(!log_has(&h, cx, "git pull"), "the pull waits");
+    // Only the running fetch stalls: the pull, once it starts, reads the origin at once.
+    git(
+        &h.dir,
+        &["config", "remote.origin.uploadpack", "git upload-pack"],
+    );
+    cancel_and_finish(&h, cx);
+    until(&h, cx, "the waiting pull", |h, cx| {
+        log_has(h, cx, "> git pull")
+    });
+    until(&h, cx, "the pull's end", |h, cx| {
+        !h.window.update(cx, |wb, _, _| wb.remote_running()).unwrap()
+    });
+}
+
 #[gpui::test]
 fn a_slow_fetch_shows_no_progress_notification(cx: &mut TestAppContext) {
     let h = setup(cx);
@@ -1503,6 +1547,58 @@ fn sync_with_support_cancellation_shows_the_cancellable_notification(cx: &mut Te
         .unwrap();
     assert_eq!(notifications(&h, cx), Vec::<String>::new());
     cancel_and_finish(&h, cx);
+}
+
+fn cancellable_sync_harness(cx: &mut TestAppContext) -> (Harness, tempfile::TempDir) {
+    let dir = scratch();
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, r#"{"git.supportCancellation": true}"#).unwrap();
+    let h = setup_with(cx, move |cx| nv_shell::load_user_settings(cx, settings));
+    (h, dir)
+}
+
+/// G2F1 M-4: the end of a sync's pull closes that sync's notification only. A wake that
+/// comes after its sync ended, with the next sync running, leaves the next one's notification.
+#[gpui::test]
+fn a_late_pull_wake_closes_only_its_own_syncs_notification(cx: &mut TestAppContext) {
+    let (h, _dir) = cancellable_sync_harness(cx);
+    let root = scratch();
+    with_origin(&h, cx, root.path());
+    let start_sync = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                // Cancelled: no first-good-operation question follows.
+                wb.run_remote(
+                    RemoteKind::Sync,
+                    "Syncing",
+                    |_, _| -> Result<(), ScmError> {
+                        Err(ScmError::Cancelled {
+                            command: "pull".into(),
+                        })
+                    },
+                    |_, _, _, _| {},
+                    window,
+                    cx,
+                );
+                wb.remote_cancel_token().expect("running")
+            })
+            .unwrap()
+    };
+    let first = start_sync(&h, cx);
+    cx.run_until_parked();
+    assert!(notifications(&h, cx).is_empty(), "the first sync ended");
+    let second = start_sync(&h, cx);
+    let syncing = "Syncing. Cancelling may cause serious damages to the repository";
+    assert_eq!(notifications(&h, cx), [syncing]);
+    h.window
+        .update(cx, |wb, _, cx| wb.end_sync_notice_for_test(&first, cx))
+        .unwrap();
+    assert_eq!(notifications(&h, cx), [syncing], "not the first sync's");
+    h.window
+        .update(cx, |wb, _, cx| wb.end_sync_notice_for_test(&second, cx))
+        .unwrap();
+    assert!(notifications(&h, cx).is_empty(), "its own");
+    cx.run_until_parked();
 }
 
 #[gpui::test]

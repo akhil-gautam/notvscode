@@ -41,6 +41,8 @@ pub enum QuickKind {
     Sources(crate::notifications::SourcePick),
     /// The status bar's pickers: language mode, end of line, indentation, tab size.
     Items(crate::pickers::ItemsPick),
+    /// `editor.action.insertSnippet` picker.
+    Snippet(crate::snippets::SnippetPick),
 }
 
 /// What an input box's text is for.
@@ -73,6 +75,8 @@ pub enum InputPurpose {
     StashMessage {
         untracked: bool,
         staged: bool,
+        /// The checkout picker's Stash & Checkout / Migrate Changes: what runs after.
+        then: Option<crate::git_history::StashThen>,
     },
     /// `git.createTag`'s name box, then its message box.
     TagName,
@@ -456,6 +460,10 @@ impl Workbench {
             self.refresh_items_pick(&query, cx);
             return;
         }
+        if let QuickKind::Snippet(_) = &q.kind {
+            self.refresh_snippet_pick(&query, cx);
+            return;
+        }
         if let QuickKind::Sources(_) = &q.kind {
             let (items, ids) = self.source_rows(&query);
             if let Some(QuickKind::Sources(pick)) = self.quick.as_mut().map(|q| &mut q.kind) {
@@ -516,6 +524,7 @@ impl Workbench {
             QuickKind::Language(_) => self.accept_language_row(row, window, cx),
             QuickKind::Sources(_) => self.accept_source_row(row, window, cx),
             QuickKind::Items(_) => self.accept_items_row(row, window, cx),
+            QuickKind::Snippet(_) => self.accept_snippet_row(row, window, cx),
             QuickKind::Editors(pick) => {
                 if let Some(picked) = pick.rows.get(row).copied() {
                     self.close_quick(window, cx);
@@ -605,9 +614,11 @@ impl Workbench {
                 self.run_commit(text, all, empty, window, cx)
             }
             InputPurpose::BranchName { from, .. } => self.create_branch(text, from, window, cx),
-            InputPurpose::StashMessage { untracked, staged } => {
-                self.stash_message_entered(text, untracked, staged, window, cx)
-            }
+            InputPurpose::StashMessage {
+                untracked,
+                staged,
+                then,
+            } => self.stash_message_entered(text, untracked, staged, then, window, cx),
             InputPurpose::TagName => self.tag_name_entered(text, window, cx),
             InputPurpose::TagMessage { name } => self.tag_message_entered(name, text, window, cx),
             InputPurpose::CherryPickHash => self.cherry_pick_entered(text, window, cx),

@@ -64,7 +64,7 @@ impl Editor {
 
 /// Replace every range with `f(range)` = (new head, goal). `select` keeps anchors. The
 /// affinity of a moved head is `After`.
-fn move_each(
+pub(crate) fn move_each(
     ed: &mut Editor,
     select: bool,
     f: impl Fn(&Editor, &SelRange) -> (usize, Option<f32>),

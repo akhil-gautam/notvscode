@@ -19,16 +19,21 @@ use gpui::{
     Render, ScrollWheelEvent, SharedString, StyledText, WeakEntity, Window, div, point, prelude::*,
     px,
 };
-use nv_editor::Editor;
+use nv_editor::{
+    Editor,
+    snippet_files::{SnippetCompletion, snippet_completions},
+};
 use nv_editor_view::{ContentWidget, EditorView, Placement};
 use nv_icons::{Icon, icon};
 use nv_keymap::ContextKeys;
-use nv_lsp::completion::{CompletionRequest, Match, parse_response};
+use nv_lsp::completion::{CompletionRequest, Match, SnippetOrder, parse_response};
 use nv_lsp::lsp::{
-    CompletionContext, CompletionParams, CompletionTriggerKind, TextDocumentIdentifier,
-    TextDocumentPositionParams,
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
+    CompletionParams, CompletionTriggerKind, Documentation, InsertTextFormat, MarkupContent,
+    MarkupKind, TextDocumentIdentifier, TextDocumentPositionParams,
 };
 use nv_lsp::{CompletionModel, FuzzyOptions, Suggestion};
+use nv_settings::SnippetSuggestions;
 use std::{ops::Range, time::Duration};
 
 /// The suggest widget's content widget id.
@@ -418,24 +423,40 @@ fn highlighted(text: &str, ranges: &[Range<usize>], color: Hsla) -> StyledText {
     StyledText::new(text.to_string()).with_highlights(highlights)
 }
 
+/// Bounded slice around `offset` within its line for word lookup (avoids copying multi-MB lines).
+const WORD_WINDOW_BYTES: usize = 4096;
+
+fn word_window(rope: &nv_text::Rope, offset: usize) -> (usize, std::borrow::Cow<'_, str>) {
+    let line = rope.line_range(rope.byte_to_line(offset));
+    let at = offset.clamp(line.start, line.end);
+    let start = rope.clip(
+        at.saturating_sub(WORD_WINDOW_BYTES).max(line.start),
+        nv_text::Bias::Left,
+    );
+    let end = rope.clip(
+        at.saturating_add(WORD_WINDOW_BYTES).min(line.end),
+        nv_text::Bias::Right,
+    );
+    (start, rope.slice(start..end))
+}
+
 /// The start of the word the cursor ends (`getWordUntilPosition`), else the cursor.
 fn word_start(editor: &Editor, offset: usize) -> usize {
     let rope = editor.rope();
-    let line = rope.line_range(rope.byte_to_line(offset));
-    let text = rope.slice(line.clone()).into_owned();
-    let col = offset - line.start;
+    let (base, text) = word_window(&rope, offset);
+    let col = offset.saturating_sub(base).min(text.len());
     nv_editor::words::word_at(&text, col, &editor.options.word_separators)
         .filter(|w| w.start < col)
-        .map_or(offset, |w| line.start + w.start)
+        .map_or(offset, |w| base + w.start)
 }
 
 /// The word around the cursor (`getWordAtPosition`), as the default replace range.
 fn word_range(editor: &Editor, offset: usize) -> Range<usize> {
     let rope = editor.rope();
-    let line = rope.line_range(rope.byte_to_line(offset));
-    let text = rope.slice(line.clone()).into_owned();
-    nv_editor::words::word_at(&text, offset - line.start, &editor.options.word_separators)
-        .map_or(offset..offset, |w| line.start + w.start..line.start + w.end)
+    let (base, text) = word_window(&rope, offset);
+    let col = offset.saturating_sub(base).min(text.len());
+    nv_editor::words::word_at(&text, col, &editor.options.word_separators)
+        .map_or(offset..offset, |w| base + w.start..base + w.end)
 }
 
 /// The line's bytes after `offset`.
@@ -463,8 +484,9 @@ fn makes_text_edit(s: &Suggestion, editor: &Editor, smart_auto: bool) -> bool {
 
 fn leading_whitespace(editor: &Editor, offset: usize) -> String {
     let rope = editor.rope();
-    rope.line_text(rope.byte_to_line(offset))
-        .chars()
+    let line = rope.line_range(rope.byte_to_line(offset));
+    rope.chunks_in(line)
+        .flat_map(str::chars)
         .take_while(|c| *c == ' ' || *c == '\t')
         .collect()
 }
@@ -508,6 +530,10 @@ pub(crate) struct SuggestSession {
 }
 
 impl Workbench {
+    /// Bytes sliced from the current line in the last snippet completion request (R3).
+    pub fn last_snippet_window_bytes(&self) -> usize {
+        self.last_snippet_window_bytes
+    }
     /// A details panel styled for `view`'s editor (`.suggest-details`).
     fn suggest_details_entity(
         &self,
@@ -536,7 +562,7 @@ impl Workbench {
         }
     }
 
-    /// Ask the server of document `id` for completions at the cursor.
+    /// Ask the server (if any) and the snippet store for completions at the cursor.
     pub(crate) fn suggest_request(
         &mut self,
         id: DocId,
@@ -551,15 +577,9 @@ impl Workbench {
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
-        let Some(path) = doc.path.clone() else { return };
+        let path = doc.path.clone();
         let view = doc.cursor_view().clone();
-        let Some(server) = self.server_for(id) else {
-            return;
-        };
-        if server.capabilities.completion_provider.is_none() {
-            return;
-        }
-        let (cursor, rope, word, start, indentation, language, suffix) = {
+        let (cursor, rope, word, start, indentation, language, suffix, brackets) = {
             let editor = view.read(cx).editor();
             if editor.options.read_only {
                 return;
@@ -573,8 +593,133 @@ impl Workbench {
                 leading_whitespace(editor, cursor),
                 editor.language().id,
                 line_suffix(editor, cursor),
+                editor.language().brackets,
             )
         };
+        let settings = self.settings.for_language(language).editor.suggest.clone();
+        let allow_snippets =
+            settings.snippet_suggestions != SnippetSuggestions::None && settings.show_snippets;
+        let snippet_order = match settings.snippet_suggestions {
+            SnippetSuggestions::Top => SnippetOrder::Top,
+            SnippetSuggestions::Bottom => SnippetOrder::Bottom,
+            SnippetSuggestions::Inline | SnippetSuggestions::None => SnippetOrder::Inline,
+        };
+        let trigger_char = match trigger {
+            Trigger::Character(c) => Some(c),
+            Trigger::Incomplete | Trigger::Invoked => None,
+        };
+        let snippet_items = if allow_snippets {
+            let snips = crate::snippets::snippets_for_language_and_path(
+                cx,
+                language,
+                path.as_deref(),
+                false,
+            );
+            // R3 / I2: slice only the bounded window around `cursor` that `snippet_completions`
+            // can read, never copying the whole line per request.
+            const WORD_RADIUS: usize = 2048;
+            let line_ix = rope.byte_to_line(cursor);
+            let line_range = rope.line_range(line_ix);
+            let cursor_in_line = cursor.clamp(line_range.start, line_range.end);
+            let max_prefix_chars = snips
+                .iter()
+                .map(|s| s.prefix_low.chars().count())
+                .max()
+                .unwrap_or(0);
+            let before_bytes = max_prefix_chars
+                .saturating_mul(4)
+                .saturating_add(WORD_RADIUS * 2);
+            let after_bytes = (max_prefix_chars + 1).saturating_mul(4).max(WORD_RADIUS);
+            let win_start = rope.clip(
+                cursor_in_line
+                    .saturating_sub(before_bytes)
+                    .max(line_range.start),
+                nv_text::Bias::Left,
+            );
+            let win_end = rope.clip(
+                cursor_in_line
+                    .saturating_add(after_bytes)
+                    .min(line_range.end),
+                nv_text::Bias::Right,
+            );
+            let win_text = rope.slice(win_start..win_end);
+            self.last_snippet_window_bytes = win_text.len();
+            let col = cursor_in_line - win_start;
+            let completions =
+                snippet_completions(&snips, &win_text, col, trigger_char, language, brackets);
+            completions
+                .iter()
+                .map(|c| snippet_suggestion(c, win_start))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let server_with_completion = path.as_ref().and_then(|p| {
+            self.server_for(id)
+                .filter(|s| s.capabilities.completion_provider.is_some())
+                .map(|s| (p.clone(), s))
+        });
+
+        let options = FuzzyOptions {
+            first_match_can_be_weak: !settings.match_on_word_start_only,
+            ..FuzzyOptions::default()
+        };
+
+        // No server with completion provider (or untitled doc): fill synchronously with snippets.
+        let Some((path, server)) = server_with_completion else {
+            if snippet_items.is_empty() && auto {
+                return;
+            }
+            self.suggest_epoch += 1;
+            let epoch = self.suggest_epoch;
+            let widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade(), cx);
+            let session = SuggestSession {
+                doc: id,
+                widget: cx.new(|_| widget),
+                view: view.clone(),
+                cursor,
+                word_start: start,
+                line: rope.byte_to_line(cursor),
+                indentation,
+                suffix,
+                auto,
+                epoch,
+                choice: false,
+                details: self.suggest_details_entity(&view, cx),
+                list_rect: None,
+            };
+            match self.suggest.take() {
+                Some(old) if old.doc == id && old.widget.read(cx).state != WidgetState::Pending => {
+                    self.suggest = Some(SuggestSession {
+                        widget: old.widget,
+                        ..session
+                    });
+                }
+                old => {
+                    if let Some(old) = old {
+                        old.view.update(cx, hide_widgets);
+                    }
+                    self.suggest = Some(session);
+                }
+            }
+            self.suggest_task = None;
+            let mut model = CompletionModel::new(snippet_items, false, options);
+            model.graceful = settings.filter_graceful;
+            model.snippet_order = snippet_order;
+            if let Some(s) = &self.suggest {
+                let widget = s.widget.clone();
+                widget.update(cx, |w, _| {
+                    w.model = Some(model);
+                    w.selected = 0;
+                    w.top = 0;
+                });
+            }
+            self.suggest_refilter(cx);
+            self.suggest_resolve_selected(cx);
+            return;
+        };
+
         let (trigger_kind, trigger_character) = match trigger {
             Trigger::Character(c) => (
                 CompletionTriggerKind::TRIGGER_CHARACTER,
@@ -604,11 +749,6 @@ impl Workbench {
             });
         self.suggest_epoch += 1;
         let epoch = self.suggest_epoch;
-        let settings = self.settings.for_language(language).editor.suggest.clone();
-        let options = FuzzyOptions {
-            first_match_can_be_weak: !settings.match_on_word_start_only,
-            ..FuzzyOptions::default()
-        };
         let widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade(), cx);
         let session = SuggestSession {
             doc: id,
@@ -673,12 +813,20 @@ impl Workbench {
                         None
                     }
                 };
-                let (items, incomplete) = match response {
+                let (mut items, incomplete) = match response {
                     Some(r) => Suggestion::from_response(r, &rope, cursor, word),
                     None => (Vec::new(), false),
                 };
+                // T17-02 (`createSuggestFilter`, 1.143.0 WB 3281590): `snippetSuggestions === "none"`
+                // or `!showSnippets` adds kind 28 (Snippet) to `itemKind`, dropping server
+                // Snippet-kind items too.
+                if !allow_snippets {
+                    items.retain(|s| s.item.kind != Some(CompletionItemKind::SNIPPET));
+                }
+                items.extend(snippet_items);
                 let mut model = CompletionModel::new(items, incomplete, options);
                 model.graceful = settings.filter_graceful;
+                model.snippet_order = snippet_order;
                 let widget = s.widget.clone();
                 widget.update(cx, |w, _| {
                     w.model = Some(model);
@@ -1051,15 +1199,22 @@ impl Workbench {
             if editor.selections().len() != 1 || !editor.selections().primary().is_empty() {
                 return false;
             }
+            let suggest = self
+                .settings
+                .for_language(editor.language().id)
+                .editor
+                .suggest
+                .clone();
+            // T17-03 (`_doTriggerQuickSuggest`, WB 3270674): when true, active snippet mode
+            // suppresses quick suggestions (explicit Ctrl+Space and trigger chars unaffected).
+            if suggest.snippets_prevent_quick_suggestions && editor.in_snippet_mode() {
+                return false;
+            }
             let word = word_range(editor, head);
             if word.is_empty() || word.end != head {
                 return false;
             }
-            self.settings
-                .for_language(editor.language().id)
-                .editor
-                .suggest
-                .clone()
+            suggest
         };
         // The token type before the cursor (VS Code's `StandardTokenType`), from the
         // highlight captures.
@@ -1214,5 +1369,39 @@ pub(crate) fn register_suggest_commands(
             std::rc::Rc::new(move |_, _window, cx| Workbench::update_active(cx, run)),
         )
         .expect("unique");
+    }
+}
+
+/// A snippet completion as a suggestion on the line starting at `line_start`.
+fn snippet_suggestion(c: &SnippetCompletion, line_start: usize) -> Suggestion {
+    let documentation = if c.documentation.is_empty() {
+        None
+    } else {
+        Some(Documentation::MarkupContent(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: format!("```\n{}\n```", c.documentation),
+        }))
+    };
+    let item = CompletionItem {
+        label: c.label.clone(),
+        label_details: Some(CompletionItemLabelDetails {
+            detail: None,
+            description: Some(c.name.clone()),
+        }),
+        kind: Some(CompletionItemKind::SNIPPET),
+        detail: Some(c.detail.clone()),
+        documentation,
+        sort_text: Some(c.sort_text.clone()),
+        insert_text: Some(c.body.clone()),
+        insert_text_format: Some(InsertTextFormat::SNIPPET),
+        ..Default::default()
+    };
+    Suggestion {
+        item,
+        insert: (line_start + c.insert.start)..(line_start + c.insert.end),
+        replace: (line_start + c.replace.start)..(line_start + c.replace.end),
+        text: c.body.clone(),
+        is_snippet: true,
+        resolved: true,
     }
 }

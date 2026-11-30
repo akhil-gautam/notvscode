@@ -124,6 +124,42 @@ fn the_log_poll_sleeps_while_no_server_runs(cx: &mut TestAppContext) {
     });
 }
 
+/// G2F1 I-2: a server that is still in `initialize` is polled too; its boot output reaches
+/// its channel as it comes, before `initialized` (VS Code shows stderr on its `data` event).
+#[gpui::test]
+fn a_starting_servers_stderr_reaches_its_channel_before_it_initializes(cx: &mut TestAppContext) {
+    // The line is written while `initialize` waits for its 15 s reply.
+    let h = setup(
+        cx,
+        &["--init-stderr", "booting up", "--init-delay", "15000"],
+    );
+    let p = h.file("a.rs", "fn a() {}\n");
+    h.open(cx, &p);
+    // At most 20 polls (12 s of the test clock): the hub's 30 s idle check, which drains
+    // the logs too, never fires here.
+    let mut seen = false;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(50));
+        poll(cx);
+        seen = channel_text(&h, cx, "lsp:Fake")
+            .iter()
+            .any(|(_, t)| t.ends_with("[error] booting up"));
+        if seen {
+            break;
+        }
+    }
+    assert!(seen, "the boot line while the server starts");
+    let initialized = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.active_document()
+                .is_some_and(|d| wb.server_for(d.id).is_some())
+        })
+        .unwrap();
+    assert!(!initialized, "the line came before `initialized`");
+    assert!(log_polls(&h, cx) > 0, "the starting server is polled");
+}
+
 #[gpui::test]
 fn each_server_has_an_output_channel_with_its_stderr_and_log_messages(cx: &mut TestAppContext) {
     let h = setup(cx, &["--stderr", "booting up"]);

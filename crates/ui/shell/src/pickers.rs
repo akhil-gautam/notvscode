@@ -480,6 +480,12 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 impl Workbench {
     /// The language a file has: `files.associations` first, then the extension and file name.
     pub(crate) fn language_for(&self, path: &Path) -> Option<Arc<nv_syntax::Language>> {
+        self.path_language(path).flatten()
+    }
+
+    /// The path association, as [`Self::language_for`] finds it: `Some(None)` is a match with
+    /// plain text (an association with `plaintext`, or a `.txt` file), `None` no match.
+    fn path_language(&self, path: &Path) -> Option<Option<Arc<nv_syntax::Language>>> {
         if let Some(map) = self
             .settings
             .value(FILES_ASSOCIATIONS)
@@ -511,21 +517,25 @@ impl Workbench {
                     best = pat.len();
                 }
             }
-            if let Some(language) = found {
-                return language;
+            if found.is_some() {
+                return found;
             }
         }
-        self.languages.for_path(path)
+        self.languages.match_path(path)
     }
 
     /// The language of a file by its name, else by the first line (`#!/usr/bin/env python3`).
+    /// A name that matches plain text (`notes.txt`) is plain text whatever its first line: VS
+    /// Code reads the first line only when the path matches nothing (`ugn`, 1.143.0 WB 5547358).
     pub(crate) fn detect_language(
         &self,
         path: Option<&Path>,
         first_line: &str,
     ) -> Option<Arc<nv_syntax::Language>> {
-        path.and_then(|p| self.language_for(p))
-            .or_else(|| self.languages.for_first_line(first_line))
+        match path.and_then(|p| self.path_language(p)) {
+            Some(language) => language,
+            None => self.languages.for_first_line(first_line),
+        }
     }
 
     /// The active tab's document, when it is a text editor.

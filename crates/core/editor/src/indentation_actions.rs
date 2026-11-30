@@ -2,9 +2,11 @@
 //! leading whitespace of lines between spaces and tabs, re-indenting lines, and the commands
 //! that run them (`editor.action.indentationToSpaces`, `indentationToTabs`, `reindentlines`,
 //! `reindentselectedlines`, `detectIndentation`).
-use crate::{Editor, EditorError, TextEdit, guess_indentation};
+use crate::editing::own_undo_step;
+use crate::save_actions::{self, SaveContext, SaveReason};
+use crate::{Editor, EditorError, TextEdit, guess_indentation, multi_edit};
 use nv_command::Args;
-use nv_text::{Rope, UndoGroup};
+use nv_text::{Point, Rope, Selections, UndoGroup};
 use std::ops::Range;
 
 type R = Result<(), EditorError>;
@@ -188,17 +190,61 @@ pub(crate) fn detect(ed: &mut Editor, _: &Args) -> R {
     Ok(())
 }
 
-/// `editor.action.trimTrailingWhitespace`: the spaces and tabs at the end of every line go.
-pub(crate) fn trim_trailing_whitespace(ed: &mut Editor, _: &Args) -> R {
-    let rope = ed.rope();
-    let mut edits = Vec::new();
-    for row in 0..rope.len_lines() {
-        let line = rope.line_text(row);
-        let kept = line.trim_end_matches([' ', '\t']).len();
-        if kept < line.len() {
-            let start = rope.line_range(row).start;
-            edits.push((start + kept..start + line.len(), String::new()));
-        }
+/// `editor.action.trimTrailingWhitespace` (`tyt.run`, WB 3097313; command `tXt`, WB 3082110):
+/// the save participant's trim ([`save_actions::trim_trailing_whitespace`], pre-audit T10-15)
+/// over the whole text. The cursor lines keep their whitespace only when the args say
+/// `"reason": "auto-save"` (T10-14). The edit is one `executeCommands` command that tracks
+/// only the primary selection, so the other selections go. Whitespace that ends a line inside
+/// a string or regex token stays unless `trim_in_regex_and_strings` (T10-16, T10-17).
+pub(crate) fn trim_trailing_whitespace(ed: &mut Editor, args: &Args) -> R {
+    if ed.options.read_only {
+        return Ok(());
     }
-    ed.edit(&edits, UndoGroup::Break)
+    let rope = ed.rope();
+    let auto = args.get::<String>("reason").as_deref() == Some("auto-save");
+    let cursors: Vec<Point> = if auto {
+        ed.selections
+            .ranges()
+            .iter()
+            .map(|s| rope.offset_to_point(s.head))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let strings = ed.string_or_regex_ranges();
+    let in_strings = |row: usize, col: usize| {
+        let at = rope.line_range(row).start + col;
+        strings.iter().any(|r| r.start <= at && at < r.end)
+    };
+    let ctx = SaveContext {
+        reason: if auto {
+            SaveReason::AutoAfterDelay
+        } else {
+            SaveReason::Explicit
+        },
+        cursors: &cursors,
+        snippet_rows: None,
+        eol: ed.eol(),
+        in_string_or_regex: &in_strings,
+    };
+    let edits: Vec<(Range<usize>, String)> =
+        save_actions::trim_trailing_whitespace(&rope, &ctx, ed.options.trim_in_regex_and_strings)
+            .into_iter()
+            .map(|e| (e.range, e.new_text))
+            .collect();
+    // A command with no operations changes nothing, the selections included.
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let primary = *ed.selections.primary();
+    own_undo_step(ed, |ed| {
+        ed.edit_then_select(&edits, UndoGroup::Break, |new, _| {
+            let tracker = multi_edit::Tracker::new(
+                &rope,
+                new,
+                edits.iter().map(|(r, t)| (r.clone(), t.as_str())),
+            );
+            Selections::single(tracker.track_selection(&primary))
+        })
+    })
 }

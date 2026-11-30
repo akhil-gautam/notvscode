@@ -256,6 +256,16 @@ pub enum AcceptOnEnter {
     Off,
 }
 
+/// `editor.snippetSuggestions` (1.143.0 option 130).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SnippetSuggestions {
+    Top,
+    Bottom,
+    #[default]
+    Inline,
+    None,
+}
+
 /// IntelliSense: `editor.quickSuggestions` and the settings around the suggest widget.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SuggestSettings {
@@ -278,6 +288,12 @@ pub struct SuggestSettings {
     pub filter_graceful: bool,
     /// `editor.suggest.matchOnWordStartOnly`.
     pub match_on_word_start_only: bool,
+    /// `editor.snippetSuggestions`.
+    pub snippet_suggestions: SnippetSuggestions,
+    /// `editor.suggest.showSnippets`.
+    pub show_snippets: bool,
+    /// `editor.suggest.snippetsPreventQuickSuggestions` (T17-03).
+    pub snippets_prevent_quick_suggestions: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -725,6 +741,35 @@ fn suggest_settings(r: &mut Reader) -> SuggestSettings {
         ),
         filter_graceful: r.bool("editor.suggest.filterGraceful"),
         match_on_word_start_only: r.bool("editor.suggest.matchOnWordStartOnly"),
+        snippet_suggestions: r.one_of(
+            "editor.snippetSuggestions",
+            &[
+                ("top", SnippetSuggestions::Top),
+                ("bottom", SnippetSuggestions::Bottom),
+                ("inline", SnippetSuggestions::Inline),
+                ("none", SnippetSuggestions::None),
+            ],
+        ),
+        show_snippets: r.bool("editor.suggest.showSnippets"),
+        // T17-03 bundle quirk (`s2i`, WB 447267): a non-boolean value falls back to
+        // `defaultValue.filterGraceful` (`true`), while the default itself is `false`.
+        snippets_prevent_quick_suggestions: match r
+            .raw("editor.suggest.snippetsPreventQuickSuggestions")
+        {
+            Some(Value::Bool(b)) => b,
+            other => {
+                if other != r.default_raw("editor.suggest.snippetsPreventQuickSuggestions") {
+                    tracing::warn!(
+                        key = "editor.suggest.snippetsPreventQuickSuggestions",
+                        "setting has an invalid value; using filterGraceful default (true)"
+                    );
+                    r.problems += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+        },
     }
 }
 

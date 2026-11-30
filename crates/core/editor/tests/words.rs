@@ -13,7 +13,9 @@ fn delete_word_targets_follow_the_whitespace_heuristic() {
     assert_eq!(delete_word_left_target("  x", 2, SEPS), 0);
     assert_eq!(delete_word_right_target("foo bar", 0, SEPS), 3);
     assert_eq!(delete_word_right_target("foo  bar", 3, SEPS), 5);
-    assert_eq!(delete_word_right_target("foo bar", 3, SEPS), 7);
+    // Pre-audit T9-07: on the right one whitespace char is enough (VS Code
+    // `_deleteWordRightWhitespace`); this pinned 7 before.
+    assert_eq!(delete_word_right_target("foo bar", 3, SEPS), 4);
     assert_eq!(delete_word_right_target("foo", 3, SEPS), 3);
     // NBSP is not whitespace, so it does not trigger the heuristic.
     assert_eq!(delete_word_left_target("a\u{a0}\u{a0}", 5, SEPS), 0);

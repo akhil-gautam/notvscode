@@ -141,10 +141,11 @@ fn nested_brackets_go_outwards_and_a_multi_line_pair_adds_its_leading_lines() {
 #[test]
 fn only_spaces_and_tabs_make_a_line_blank() {
     use nv_editor::smart_select::builtin;
-    // A line of ideographic spaces is text: only its word range, not also a blank line's.
+    // A line of ideographic spaces is neither a word (matched by `\s` in DEFAULT_WORD_PATTERN,
+    // G-02) nor blank (`getLineFirstNonWhitespaceColumn` only skips space and tab): no line range.
     let rope = Rope::from_str("x\n\u{3000}\u{3000}\ny\n");
     let own = builtin(&rope, 5, SEPS, false);
-    assert_eq!(own.iter().filter(|r| **r == (2..8)).count(), 1, "{own:?}");
+    assert!(!own.contains(&(2..8)), "{own:?}");
     // A line of spaces and a tab is blank: its own range.
     let rope = Rope::from_str("x\n \t \ny\n");
     let own = builtin(&rope, 3, SEPS, true);
@@ -172,4 +173,128 @@ fn every_range_holds_the_position_and_nests_with_blank_lines_about() {
             );
         }
     }
+}
+
+fn walk_plain(text: &str, pos: usize, opts: Options) -> Vec<std::ops::Range<usize>> {
+    use nv_editor::smart_select::chain_for_language;
+    let mut ed = nv_editor::Editor::new(
+        nv_text::Buffer::new(text),
+        None,
+        nv_editor::EditorOptions::default(),
+    );
+    let extra = ed.bracket_ranges(pos);
+    let rope = ed.rope();
+    let ranges = chain_for_language(&rope, pos, &extra, "plaintext", opts);
+    let mut w = Walker::new(pos..pos, ranges);
+    let mut steps = Vec::new();
+    loop {
+        let prev = w.current();
+        w.step(true);
+        let next = w.current();
+        if next == prev {
+            break;
+        }
+        steps.push(next);
+    }
+    steps
+}
+
+#[test]
+fn word_chain_in_plain_text() {
+    // Subwords -> word -> document.
+    assert_eq!(
+        walk_plain("fooBarBaz qux", 4, Options::default()),
+        vec![3..6, 0..9, 0..13]
+    );
+    // `select_subwords: false`.
+    let no_sub = Options {
+        select_subwords: false,
+        ..Options::default()
+    };
+    assert_eq!(walk_plain("fooBarBaz qux", 4, no_sub), vec![0..9, 0..13]);
+    assert_eq!(
+        walk_plain("snake_case_word", 8, Options::default()),
+        vec![6..10, 0..15]
+    );
+    // Plain text uses DEFAULT_WORD_REGEXP (G-02), where `-` is a separator.
+    assert_eq!(
+        walk_plain("foo-bar baz", 6, Options::default()),
+        vec![4..7, 0..11]
+    );
+    // A cursor touching no word expands straight to the document.
+    assert_eq!(walk_plain("a   b", 2, Options::default()), vec![0..5]);
+}
+
+#[test]
+fn brackets_join_the_chain_without_a_server() {
+    assert_eq!(
+        walk_plain("f(a, bc)", 6, Options::default()),
+        vec![5..7, 2..7, 1..8, 0..8]
+    );
+    assert_eq!(
+        walk_plain("((a)", 3, Options::default()),
+        vec![2..3, 1..4, 0..4]
+    );
+    assert_eq!(
+        walk_plain("{\n  x\n}", 5, Options::default()),
+        vec![4..5, 2..5, 1..6, 0..7]
+    );
+    assert_eq!(
+        walk_plain("if (a)\n{\n  x\n}", 12, Options::default()),
+        vec![11..12, 9..12, 8..13, 7..14, 0..14]
+    );
+}
+
+#[test]
+fn whitespace_lines_and_blank_lines() {
+    assert_eq!(
+        walk_plain("a\n  \nb", 4, Options::default()),
+        vec![2..4, 0..6]
+    );
+    assert_eq!(walk_plain("a\n\nb", 2, Options::default()), vec![0..4]);
+}
+
+#[test]
+fn smart_select_on_one_huge_line_is_bounded() {
+    use nv_editor::brackets::{MAX_LOOKAHEAD, MAX_LOOKBACK};
+    use nv_editor::smart_select::chain_for_language;
+    use nv_editor::testing::bracket_work;
+    use nv_editor::{Editor, EditorOptions};
+    use nv_text::Buffer;
+    use std::time::Instant;
+
+    let text = "word ".repeat(600_000);
+    let len = text.len();
+    let mut ed = Editor::new(Buffer::new(&text), None, EditorOptions::default());
+    let work_before = bracket_work(&ed);
+    let t0 = Instant::now();
+    let extra = ed.bracket_ranges(1_500_002);
+    let rope = ed.rope();
+    let ranges = chain_for_language(&rope, 1_500_002, &extra, "plaintext", Options::default());
+    let mut w = Walker::new(1_500_002..1_500_002, ranges);
+    w.step(true);
+    assert_eq!(w.current(), 1_500_000..1_500_004);
+    w.step(true);
+    assert_eq!(w.current(), 0..len);
+    assert!(t0.elapsed().as_millis() < 500, "took {:?}", t0.elapsed());
+    let work = bracket_work(&ed) - work_before;
+    assert!(
+        work <= 2 * MAX_LOOKBACK + 3 * MAX_LOOKAHEAD,
+        "bracket_work grew by {work}"
+    );
+
+    // Pre-audit T13-09 / G-02: language word definition uses a 1000-UTF-16-unit window,
+    // truncating a longer run to that 1000-unit slice, then the document.
+    let ones = "a".repeat(1_000_000);
+    let mut ed = Editor::new(Buffer::new(&ones), None, EditorOptions::default());
+    let extra = ed.bracket_ranges(500_000);
+    let rope = ed.rope();
+    let ranges = chain_for_language(&rope, 500_000, &extra, "plaintext", Options::default());
+    let mut w = Walker::new(500_000..500_000, ranges);
+    w.step(true);
+    let first = w.current();
+    assert_eq!(first.len(), 1000);
+    assert!(first.start <= 500_000 && 500_000 <= first.end);
+    w.step(true);
+    assert_eq!(w.current(), 0..1_000_000);
 }

@@ -1,10 +1,18 @@
-//! Expand and Shrink Selection (VS Code `SmartSelectController`): the ranges around a
-//! position that Expand walks outwards through. A language server's chain (if any) is merged
-//! with the editor's own: the subword, the word, a blank line and the whole text. Offsets are
-//! bytes of the text.
-use crate::words;
-use nv_text::Rope;
+//! Expand and Shrink Selection (VS Code `SmartSelectController`, WB 1.143.0 ~3650753): the
+//! ranges around a position that Expand walks outwards through. External ranges (LSP
+//! `textDocument/selectionRange` or syntax tree ancestors) are merged with the editor's own
+//! (subword, word via language word definition, whitespace-only line, whole text); when no
+//! external ranges exist, the bracket provider joins in. Offsets are bytes of the text.
+use crate::word_definition;
+use nv_text::{Bias, Rope};
 use std::ops::Range;
+
+/// Maximum bytes scanned from each end of a line for whitespace expansions (T13-10 deviation).
+const MAX_WS_SCAN: usize = 10_000;
+/// Bytes sliced on each side of the cursor when looking up the word on a long line.
+/// 500 UTF-16 code units are at most 1500 UTF-8 bytes, so 2048 bytes on each side covers
+/// `word_definition::word_at`'s 1000-UTF-16-unit window with margin while staying O(1).
+const WORD_SLICE_RADIUS: usize = 2048;
 
 /// `editor.smartSelect.*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +30,8 @@ impl Default for Options {
     }
 }
 
-/// `_addInWordRanges`: the hump or `_`/`-` separated part of the word `word` (line-relative
-/// bytes) that the line-relative column `pos` is in.
+/// `_addInWordRanges`: the hump or `_`/`-` separated part of the word `word` (slice-relative
+/// bytes) that the slice-relative column `pos` is in.
 fn in_word(text: &str, word: Range<usize>, pos: usize) -> Option<Range<usize>> {
     let chars: Vec<(usize, char)> = text[word.clone()]
         .char_indices()
@@ -46,7 +54,7 @@ fn in_word(text: &str, word: Range<usize>, pos: usize) -> Option<Range<usize>> {
         if c as usize != a && (p == '_' || p == '-') {
             break;
         }
-        if p.is_lowercase() && u.is_uppercase() {
+        if p.is_ascii_lowercase() && u.is_ascii_uppercase() {
             break;
         }
         u = p;
@@ -55,7 +63,7 @@ fn in_word(text: &str, word: Range<usize>, pos: usize) -> Option<Range<usize>> {
     c += 1;
     while l < chars.len() {
         let p = chars[l].1;
-        if p.is_uppercase() && u.is_lowercase() {
+        if p.is_ascii_uppercase() && u.is_ascii_lowercase() {
             break;
         }
         if p == '_' || p == '-' {
@@ -72,26 +80,54 @@ fn in_word(text: &str, word: Range<usize>, pos: usize) -> Option<Range<usize>> {
     Some(chars[c].0..end)
 }
 
-/// The editor's own chain at `pos`, innermost first and not yet filtered: the subword, the
-/// word, the whole line when it is only whitespace, and the whole text.
-pub fn builtin(rope: &Rope, pos: usize, separators: &str, subwords: bool) -> Vec<Range<usize>> {
+/// The editor's own chain at `pos` under `language_id`'s word definition (G-02 / T13-09),
+/// innermost first and not yet filtered: the subword, the word, a whitespace-only line, and
+/// the whole text.
+pub fn builtin_for_language(
+    rope: &Rope,
+    pos: usize,
+    language_id: &str,
+    subwords: bool,
+) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let row = rope.byte_to_line(pos);
     let line = rope.line_range(row);
-    let text = rope.line_text(row);
-    let col = pos.saturating_sub(line.start).min(text.len());
-    if let Some(w) = words::word_at(&text, col, separators) {
-        let word = line.start + w.start..line.start + w.end;
+    let clamped = pos.clamp(line.start, line.end);
+    // Slice at most ±WORD_SLICE_RADIUS around `clamped` so huge lines stay O(1).
+    let slice_start = if clamped.saturating_sub(line.start) > WORD_SLICE_RADIUS {
+        rope.clip(clamped - WORD_SLICE_RADIUS, Bias::Left)
+            .max(line.start)
+    } else {
+        line.start
+    };
+    let slice_end = if line.end.saturating_sub(clamped) > WORD_SLICE_RADIUS {
+        rope.clip(clamped + WORD_SLICE_RADIUS, Bias::Right)
+            .min(line.end)
+    } else {
+        line.end
+    };
+    let text = rope.slice(slice_start..slice_end);
+    let col = clamped - slice_start;
+    if let Some(w) = word_definition::word_at(&text, col, language_id) {
+        let word = slice_start + w.start..slice_start + w.end;
         if subwords && let Some(r) = in_word(&text, w, col) {
-            out.push(line.start + r.start..line.start + r.end);
+            out.push(slice_start + r.start..slice_start + r.end);
         }
         out.push(word);
     }
-    if !text.is_empty() && first_non_blank(&text).is_none() {
-        out.push(line.clone());
+    if !line.is_empty() && line.len() <= MAX_WS_SCAN {
+        let full = rope.line_text(row);
+        if first_non_blank(&full).is_none() {
+            out.push(line);
+        }
     }
     out.push(0..rope.len_bytes());
     out
+}
+
+/// The editor's own chain at `pos` using the default word definition (`plaintext`).
+pub fn builtin(rope: &Rope, pos: usize, _separators: &str, subwords: bool) -> Vec<Range<usize>> {
+    builtin_for_language(rope, pos, "plaintext", subwords)
 }
 
 /// The byte of the first character that is not a space or a tab (`getLineFirstNonWhitespaceColumn`
@@ -106,25 +142,54 @@ fn last_non_blank(text: &str) -> Option<usize> {
         .map(|i| i + text[i..].chars().next().map_or(1, char::len_utf8))
 }
 
+/// First non-whitespace byte offset within `row`, scanning at most `MAX_WS_SCAN` bytes.
+fn first_non_blank_in(rope: &Rope, row: usize) -> Option<usize> {
+    let line = rope.line_range(row);
+    let end = if line.len() > MAX_WS_SCAN {
+        rope.clip(line.start + MAX_WS_SCAN, Bias::Left)
+            .max(line.start)
+    } else {
+        line.end
+    };
+    first_non_blank(&rope.slice(line.start..end))
+}
+
+/// Last non-whitespace end byte offset within `row`, scanning at most `MAX_WS_SCAN` bytes
+/// from the end of the line.
+fn last_non_blank_in(rope: &Rope, row: usize) -> Option<usize> {
+    let line = rope.line_range(row);
+    let start = if line.len() > MAX_WS_SCAN {
+        rope.clip(line.end - MAX_WS_SCAN, Bias::Right).min(line.end)
+    } else {
+        line.start
+    };
+    last_non_blank(&rope.slice(start..line.end)).map(|col| (start - line.start) + col)
+}
+
 fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
-/// `C5o` for one position: `extra` (a server's chain) and the editor's own ranges that hold
-/// `pos`, innermost first, each strictly larger than the one before; with
-/// `select_leading_and_trailing_whitespace`, a range between two lines' ends is first
-/// tried without and then with the whitespace around the lines it covers.
-pub fn chain(
+/// `C5o` for one position using `language_id`'s word definition: `extra` (external ranges)
+/// and the editor's own ranges that hold `pos`, innermost first, each strictly larger than
+/// the one before; with `select_leading_and_trailing_whitespace`, a range between two lines'
+/// ends is first tried without and then with the whitespace around the lines it covers.
+pub fn chain_for_language(
     rope: &Rope,
     pos: usize,
     extra: &[Range<usize>],
-    separators: &str,
+    language_id: &str,
     options: Options,
 ) -> Vec<Range<usize>> {
     let mut all: Vec<Range<usize>> = extra
         .iter()
         .cloned()
-        .chain(builtin(rope, pos, separators, options.select_subwords))
+        .chain(builtin_for_language(
+            rope,
+            pos,
+            language_id,
+            options.select_subwords,
+        ))
         .filter(|r| r.start <= pos && pos <= r.end)
         .collect();
     // Later starts first, then earlier ends.
@@ -141,7 +206,7 @@ pub fn chain(
     let mut p = vec![l[0].clone()];
     // A position as the bundle's (line, column) with column 0 for a blank line's first and last
     // non-blank column: a range that starts there starts before the line.
-    let pos = |at: usize| {
+    let to_pos = |at: usize| {
         let row = rope.byte_to_line(at);
         (row, at - rope.line_range(row).start + 1)
     };
@@ -149,31 +214,47 @@ pub fn chain(
                   inner: &((usize, usize), (usize, usize))| {
         outer.0 <= inner.0 && inner.1 <= outer.1
     };
-    let tuple = |r: &Range<usize>| (pos(r.start), pos(r.end));
+    let tuple = |r: &Range<usize>| (to_pos(r.start), to_pos(r.end));
     for i in 1..l.len() {
         let (g, f) = (&l[i - 1], &l[i]);
         let (g_start, g_end) = (rope.byte_to_line(g.start), rope.byte_to_line(g.end));
         if g_start != rope.byte_to_line(f.start) || g_end != rope.byte_to_line(f.end) {
-            let first = rope.line_text(g_start);
-            let last = rope.line_text(g_end);
-            // 1-based columns, 0 when the line is blank.
-            let first_col = first_non_blank(&first).map_or(0, |c| c + 1);
-            let last_col = last_non_blank(&last).map_or(0, |c| c + 1);
-            let v = ((g_start, first_col), (g_end, last_col));
-            let (gt, ft) = (tuple(g), tuple(f));
-            let to_offset =
-                |(row, col): (usize, usize)| rope.line_range(row).start + col.saturating_sub(1);
-            if within(&v, &gt) && v != gt && within(&ft, &v) && v != ft {
-                p.push(to_offset(v.0)..to_offset(v.1));
-            }
-            let b = ((g_start, 1), (g_end, rope.line_text(g_end).len() + 1));
-            if within(&b, &gt) && b != v && within(&ft, &b) && b != ft {
-                p.push(to_offset(b.0)..to_offset(b.1));
+            let start_line = rope.line_range(g_start);
+            let end_line = rope.line_range(g_end);
+            // T13-10: lines longer than MAX_WS_SCAN with no non-ws in the scan window get no
+            // whitespace expansions.
+            let first_col = first_non_blank_in(rope, g_start).map_or(0, |c| c + 1);
+            let last_col = last_non_blank_in(rope, g_end).map_or(0, |c| c + 1);
+            let skip_ws = (start_line.len() > MAX_WS_SCAN && first_col == 0)
+                || (end_line.len() > MAX_WS_SCAN && last_col == 0);
+            if !skip_ws {
+                let v = ((g_start, first_col), (g_end, last_col));
+                let (gt, ft) = (tuple(g), tuple(f));
+                let to_offset =
+                    |(row, col): (usize, usize)| rope.line_range(row).start + col.saturating_sub(1);
+                if within(&v, &gt) && v != gt && within(&ft, &v) && v != ft {
+                    p.push(to_offset(v.0)..to_offset(v.1));
+                }
+                let b = ((g_start, 1), (g_end, end_line.len() + 1));
+                if within(&b, &gt) && b != v && within(&ft, &b) && b != ft {
+                    p.push(to_offset(b.0)..to_offset(b.1));
+                }
             }
         }
         p.push(f.clone());
     }
     p
+}
+
+/// `C5o` for one position using the default word definition (`plaintext`).
+pub fn chain(
+    rope: &Rope,
+    pos: usize,
+    extra: &[Range<usize>],
+    _separators: &str,
+    options: Options,
+) -> Vec<Range<usize>> {
+    chain_for_language(rope, pos, extra, "plaintext", options)
 }
 
 /// One selection's walk through its chain (`Z4i`).

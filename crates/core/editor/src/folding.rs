@@ -544,7 +544,95 @@ pub const FOLD_LANGUAGES: &[FoldLanguage] = &[
         )),
         block_comment_start: Some("<!--"),
     },
+    // extensions/html/language-configuration.json
+    FoldLanguage {
+        id: "html",
+        off_side: false,
+        markers: Some((
+            r"^\s*<!--\s*#region\b.*-->",
+            r"^\s*<!--\s*#endregion\b.*-->",
+        )),
+        block_comment_start: Some("<!--"),
+    },
+    // extensions/css/language-configuration.json
+    FoldLanguage {
+        id: "css",
+        off_side: false,
+        markers: Some((
+            r"^\s*\/\*\s*#region\b\s*(.*?)\s*\*\/",
+            r"^\s*\/\*\s*#endregion\b.*\*\/",
+        )),
+        block_comment_start: Some("/*"),
+    },
+    // extensions/yaml/language-configuration.json, also the `dockercompose` language's.
+    yaml("yaml"),
+    yaml("dockercompose"),
+    // extensions/shellscript/language-configuration.json
+    FoldLanguage {
+        id: "shellscript",
+        off_side: false,
+        markers: Some((r"^\s*#\s*#?region\b.*", r"^\s*#\s*#?endregion\b.*")),
+        block_comment_start: None,
+    },
+    // extensions/xml/xml.language-configuration.json
+    FoldLanguage {
+        id: "xml",
+        off_side: false,
+        markers: Some((
+            r"^\s*<!--\s*#region\b.*-->",
+            r"^\s*<!--\s*#endregion\b.*-->",
+        )),
+        block_comment_start: Some("<!--"),
+    },
+    // extensions/go/language-configuration.json
+    FoldLanguage {
+        id: "go",
+        off_side: false,
+        markers: Some((r"^\s*//\s*#?region\b", r"^\s*//\s*#?endregion\b")),
+        block_comment_start: Some("/*"),
+    },
+    // extensions/java/language-configuration.json
+    FoldLanguage {
+        id: "java",
+        off_side: false,
+        markers: Some((
+            r"^\s*//\s*(?:(?:#?region\b)|(?:<editor-fold\b))",
+            r"^\s*//\s*(?:(?:#?endregion\b)|(?:</editor-fold>))",
+        )),
+        block_comment_start: Some("/*"),
+    },
+    // extensions/cpp/language-configuration.json, shared by `c` and `cpp`.
+    pragma_region("c"),
+    pragma_region("cpp"),
+    // extensions/ruby/language-configuration.json: no `folding` block.
+    FoldLanguage {
+        id: "ruby",
+        off_side: false,
+        markers: None,
+        block_comment_start: Some("=begin"),
+    },
 ];
+
+const fn pragma_region(id: &'static str) -> FoldLanguage {
+    FoldLanguage {
+        id,
+        off_side: false,
+        markers: Some((
+            r"^\s*#\s*pragma\s+region\b",
+            r"^\s*#\s*pragma\s+endregion\b",
+        )),
+        block_comment_start: Some("/*"),
+    }
+}
+
+const fn yaml(id: &'static str) -> FoldLanguage {
+    FoldLanguage {
+        id,
+        off_side: true,
+        markers: Some((r"^\s*#\s*region\b", r"^\s*#\s*endregion\b")),
+        block_comment_start: None,
+    }
+}
 
 /// TOML, plain text and anything unlisted.
 pub const NO_FOLD_LANGUAGE: FoldLanguage = FoldLanguage {

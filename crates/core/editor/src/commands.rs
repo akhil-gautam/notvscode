@@ -1,8 +1,9 @@
 //! The editor command table: VS Code id → pure function over `Editor`.
 use crate::display_commands::DISPLAY_COMMANDS;
 use crate::{
-    Editor, EditorError, editing, find, history, indentation_actions, lines, movement, multi,
-    snippet_session,
+    Editor, EditorError, bracket_match, column_select, comments, editing, find, history,
+    indentation_actions, line_keys, line_ops, lines, movement, multi, multi_extras,
+    snippet_session, transform_case, word_parts,
 };
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 
@@ -236,7 +237,7 @@ pub const COMMANDS: &[EditorCommand] = &[
         "editor.action.commentLine",
         "Toggle Line Comment",
         Edit,
-        lines::comment_line,
+        comments::toggle_line_comment,
     ),
     cmd("outdent", "Outdent", Edit, lines::outdent_lines),
     cmd(
@@ -473,6 +474,333 @@ pub const COMMANDS: &[EditorCommand] = &[
     ),
     cmd("undo", "Undo", History, history::undo),
     cmd("redo", "Redo", History, history::redo),
+    // 7A-2 Task 7
+    cmd(
+        "editor.action.addCommentLine",
+        "Add Line Comment",
+        Edit,
+        comments::add_line_comment,
+    ),
+    cmd(
+        "editor.action.removeCommentLine",
+        "Remove Line Comment",
+        Edit,
+        comments::remove_line_comment,
+    ),
+    cmd(
+        "editor.action.blockComment",
+        "Toggle Block Comment",
+        Edit,
+        comments::toggle_block_comment,
+    ),
+    // 7A-2 Task 8
+    cmd(
+        "cursorLineStart",
+        "Cursor Line Start",
+        Movement,
+        line_keys::cursor_line_start,
+    ),
+    cmd(
+        "cursorLineStartSelect",
+        "Cursor Line Start Select",
+        Movement,
+        line_keys::cursor_line_start_select,
+    ),
+    cmd(
+        "cursorLineEnd",
+        "Cursor Line End",
+        Movement,
+        line_keys::cursor_line_end,
+    ),
+    cmd(
+        "cursorLineEndSelect",
+        "Cursor Line End Select",
+        Movement,
+        line_keys::cursor_line_end_select,
+    ),
+    cmd(
+        "deleteAllRight",
+        "Delete All Right",
+        Edit,
+        line_keys::delete_all_right,
+    ),
+    cmd(
+        "expandLineSelection",
+        "Expand Line Selection",
+        Movement,
+        line_keys::expand_line_selection,
+    ),
+    cmd(
+        "lineBreakInsert",
+        "Line Break Insert",
+        Edit,
+        line_keys::line_break_insert,
+    ),
+    cmd(
+        "editor.action.transposeLetters",
+        "Transpose Letters",
+        Edit,
+        line_keys::transpose_letters,
+    ),
+    cmd(
+        "editor.action.transpose",
+        "Transpose Characters around the Cursor",
+        Edit,
+        line_keys::transpose,
+    ),
+    // 7A-2 Task 9
+    cmd(
+        "cursorWordPartLeft",
+        "Cursor Word Part Left",
+        Movement,
+        word_parts::cursor_word_part_left,
+    ),
+    cmd(
+        "cursorWordPartLeftSelect",
+        "Cursor Word Part Left Select",
+        Movement,
+        word_parts::cursor_word_part_left_select,
+    ),
+    cmd(
+        "cursorWordPartRight",
+        "Cursor Word Part Right",
+        Movement,
+        word_parts::cursor_word_part_right,
+    ),
+    cmd(
+        "cursorWordPartRightSelect",
+        "Cursor Word Part Right Select",
+        Movement,
+        word_parts::cursor_word_part_right_select,
+    ),
+    cmd(
+        "deleteWordPartLeft",
+        "Delete Word Part Left",
+        Edit,
+        word_parts::delete_word_part_left,
+    ),
+    cmd(
+        "deleteWordPartRight",
+        "Delete Word Part Right",
+        Edit,
+        word_parts::delete_word_part_right,
+    ),
+    // `registerCommandAlias` (WB 3704044): keybindings.json files use these ids.
+    cmd(
+        "cursorWordPartStartLeft",
+        "Cursor Word Part Left",
+        Movement,
+        word_parts::cursor_word_part_left,
+    ),
+    cmd(
+        "cursorWordPartStartLeftSelect",
+        "Cursor Word Part Left Select",
+        Movement,
+        word_parts::cursor_word_part_left_select,
+    ),
+    // 7A-2 Task 10 (Trim Trailing Whitespace is `indentation_actions::trim_trailing_whitespace`)
+    cmd(
+        "editor.action.joinLines",
+        "Join Lines",
+        Edit,
+        line_ops::join_lines,
+    ),
+    cmd(
+        "editor.action.sortLinesAscending",
+        "Sort Lines Ascending",
+        Edit,
+        line_ops::sort_lines_ascending,
+    ),
+    cmd(
+        "editor.action.sortLinesDescending",
+        "Sort Lines Descending",
+        Edit,
+        line_ops::sort_lines_descending,
+    ),
+    cmd(
+        "editor.action.reverseLines",
+        "Reverse lines",
+        Edit,
+        line_ops::reverse_lines,
+    ),
+    cmd(
+        "editor.action.removeDuplicateLines",
+        "Delete Duplicate Lines",
+        Edit,
+        line_ops::remove_duplicate_lines,
+    ),
+    cmd(
+        "editor.action.duplicateSelection",
+        "Duplicate Selection",
+        Edit,
+        line_ops::duplicate_selection,
+    ),
+    // 7A-2 Task 11
+    cmd(
+        "editor.action.transformToUppercase",
+        "Transform to Uppercase",
+        Edit,
+        transform_case::transform_to_uppercase,
+    ),
+    cmd(
+        "editor.action.transformToLowercase",
+        "Transform to Lowercase",
+        Edit,
+        transform_case::transform_to_lowercase,
+    ),
+    cmd(
+        "editor.action.transformToTitlecase",
+        "Transform to Title Case",
+        Edit,
+        transform_case::transform_to_titlecase,
+    ),
+    cmd(
+        "editor.action.transformToSnakecase",
+        "Transform to Snake Case",
+        Edit,
+        transform_case::transform_to_snakecase,
+    ),
+    cmd(
+        "editor.action.transformToCamelcase",
+        "Transform to Camel Case",
+        Edit,
+        transform_case::transform_to_camelcase,
+    ),
+    cmd(
+        "editor.action.transformToPascalcase",
+        "Transform to Pascal Case",
+        Edit,
+        transform_case::transform_to_pascalcase,
+    ),
+    cmd(
+        "editor.action.transformToKebabcase",
+        "Transform to Kebab Case",
+        Edit,
+        transform_case::transform_to_kebabcase,
+    ),
+    // 7A-2 Task 12
+    cmd(
+        "editor.action.jumpToBracket",
+        "Go to Bracket",
+        Movement,
+        bracket_match::jump_to_bracket,
+    ),
+    cmd(
+        "editor.action.selectToBracket",
+        "Select to Bracket",
+        Movement,
+        bracket_match::select_to_bracket,
+    ),
+    cmd(
+        "editor.action.removeBrackets",
+        "Remove Brackets",
+        Edit,
+        bracket_match::remove_brackets,
+    ),
+    // 7A-2 Task 14
+    cmd(
+        "cursorColumnSelectLeft",
+        "Column Selection Left",
+        Movement,
+        column_select::left,
+    ),
+    cmd(
+        "cursorColumnSelectRight",
+        "Column Selection Right",
+        Movement,
+        column_select::right,
+    ),
+    cmd(
+        "cursorColumnSelectUp",
+        "Column Selection Up",
+        Movement,
+        column_select::up,
+    ),
+    cmd(
+        "cursorColumnSelectDown",
+        "Column Selection Down",
+        Movement,
+        column_select::down,
+    ),
+    cmd(
+        "cursorColumnSelectPageUp",
+        "Column Selection Page Up",
+        Movement,
+        column_select::page_up,
+    ),
+    cmd(
+        "cursorColumnSelectPageDown",
+        "Column Selection Page Down",
+        Movement,
+        column_select::page_down,
+    ),
+    cmd(
+        "editor.action.toggleColumnSelection",
+        "Toggle Column Selection Mode",
+        Movement,
+        column_select::toggle,
+    ),
+    // 7A-2 Task 18: multi-cursor extras and selection anchor
+    cmd(
+        "editor.action.addSelectionToPreviousFindMatch",
+        "Add Selection to Previous Find Match",
+        FindMatch,
+        multi_extras::add_selection_to_previous_find_match,
+    ),
+    cmd(
+        "editor.action.moveSelectionToNextFindMatch",
+        "Move Last Selection to Next Find Match",
+        FindMatch,
+        multi_extras::move_selection_to_next_find_match,
+    ),
+    cmd(
+        "editor.action.moveSelectionToPreviousFindMatch",
+        "Move Last Selection to Previous Find Match",
+        FindMatch,
+        multi_extras::move_selection_to_previous_find_match,
+    ),
+    cmd(
+        "editor.action.insertCursorAtEndOfEachLineSelected",
+        "Add Cursors to Line Ends",
+        Movement,
+        multi_extras::insert_cursor_at_end_of_each_line_selected,
+    ),
+    cmd(
+        "editor.action.addCursorsToBottom",
+        "Add Cursors to Bottom",
+        Movement,
+        multi_extras::add_cursors_to_bottom,
+    ),
+    cmd(
+        "editor.action.addCursorsToTop",
+        "Add Cursors to Top",
+        Movement,
+        multi_extras::add_cursors_to_top,
+    ),
+    cmd(
+        "editor.action.setSelectionAnchor",
+        "Set Selection Anchor",
+        Movement,
+        multi_extras::set_selection_anchor,
+    ),
+    cmd(
+        "editor.action.goToSelectionAnchor",
+        "Go to Selection Anchor",
+        Movement,
+        multi_extras::go_to_selection_anchor,
+    ),
+    cmd(
+        "editor.action.selectFromAnchorToCursor",
+        "Select from Anchor to Cursor",
+        Movement,
+        multi_extras::select_from_anchor_to_cursor,
+    ),
+    cmd(
+        "editor.action.cancelSelectionAnchor",
+        "Cancel Selection Anchor",
+        Movement,
+        multi_extras::cancel_selection_anchor,
+    ),
 ];
 
 pub fn find_command(id: &str) -> Option<&'static EditorCommand> {

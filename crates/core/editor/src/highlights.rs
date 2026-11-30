@@ -1,6 +1,7 @@
 //! What the editor highlights around the selections: the matching-bracket pair
 //! (`editor.matchBrackets`, VS Code's bracket controller `a5`) and the other occurrences of
 //! the selected text (`editor.selectionHighlight`, its `mae` / `n2i` / `P5t`).
+use crate::brackets::BRACKET_CALL_BUDGET;
 use crate::{Editor, search, words};
 use nv_settings::{MatchBrackets, SelectedTextMatchMode};
 use nv_text::Selections;
@@ -21,9 +22,6 @@ pub const SELECTION_HIGHLIGHT_LIMIT: usize = 999;
 pub const BRACKET_DELAY_MS: u64 = 50;
 /// `mae.updateSoon`, ms: how long after a content change the occurrences are searched again.
 pub const SELECTION_HIGHLIGHT_DELAY_MS: u64 = 300;
-
-/// The most bytes the pair searches of one call read in all, whatever the cursor count.
-const BRACKET_CALL_BUDGET: usize = 1 << 20;
 
 /// A bracket pair to highlight, buffer bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]

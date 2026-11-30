@@ -273,11 +273,22 @@ impl Workbench {
     /// Run a command from a click in this window (clicks re-point the active workbench the
     /// way keystrokes do).
     pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_command_with(id, &nv_command::Args::none(), window, cx);
+    }
+
+    /// Run a command with arguments in this window.
+    pub fn run_command_with(
+        &mut self,
+        id: &str,
+        args: &nv_command::Args,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.set_global(ActiveWorkbench {
             window: window.window_handle(),
             workbench: cx.entity().downgrade(),
         });
-        dispatch_command(id, &nv_command::Args::none(), window, cx);
+        dispatch_command(id, args, window, cx);
     }
 
     fn render_title_bar(

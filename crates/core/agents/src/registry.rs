@@ -45,6 +45,18 @@ impl AgentSpec {
         }
     }
 
+    /// The CLIs that start this builtin agent another way: its ACP adapters (Zed's
+    /// `claude-code-acp`, …). Only the test fuse reads them; a custom agent has none.
+    pub fn adapters(&self) -> &'static [&'static str] {
+        if !self.builtin {
+            return &[];
+        }
+        BUILTIN_ADAPTERS
+            .iter()
+            .find(|(id, _)| *id == self.id)
+            .map_or(&[], |(_, adapters)| *adapters)
+    }
+
     /// The command that starts this agent from `binary`, working in `cwd`, with `path_var` as
     /// its `PATH`. The environment is the login shell's (the user's own variables, such as
     /// the key an agent signs in with, as in a terminal tab), then `PATH`, then the spec's.
@@ -58,6 +70,14 @@ impl AgentSpec {
         cmd
     }
 }
+
+/// The ACP adapter CLIs of the builtin agents, by agent id: `@zed-industries/claude-code-acp`
+/// (renamed `claude-agent-acp`) and `@zed-industries/codex-acp`. Gemini CLI and OpenCode speak
+/// ACP themselves.
+const BUILTIN_ADAPTERS: &[(&str, &[&str])] = &[
+    ("claude", &["claude-code-acp", "claude-agent-acp"]),
+    ("codex", &["codex-acp"]),
+];
 
 /// The agents notvscode knows out of the box. Gemini CLI and OpenCode speak ACP themselves;
 /// Claude Code and Codex are driven through their own machine interfaces.

@@ -69,6 +69,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::references_view::register_references_commands(reg);
     crate::format::register_format_commands(reg);
     crate::suggest::register_suggest_commands(reg);
+    crate::snippets::register_snippet_commands(reg);
     crate::hover::register_hover_commands(reg);
     crate::code_lens::register_code_lens_commands(reg);
     crate::smart_select::register_smart_select_commands(reg);

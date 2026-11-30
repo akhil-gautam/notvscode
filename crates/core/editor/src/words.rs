@@ -127,25 +127,46 @@ fn whitespace_run_after(line: &str, col: usize) -> usize {
         .sum()
 }
 
-/// `deleteWordLeft` start column: two or more whitespace chars before the cursor delete just
-/// the whitespace; otherwise delete back to the start of the previous word.
-pub fn delete_word_left_target(line: &str, col: usize, separators: &str) -> usize {
-    let ws = whitespace_run_before(line, col);
-    if line[col - ws..col].chars().count() >= 2 {
-        return col - ws;
+/// `cursorWordEndLeft` (`moveWordLeft` type 2, WordEnd) target within the line: the end of the
+/// previous word, skipping the word the cursor is in or right after (0 when there is none).
+pub fn word_end_left(line: &str, col: usize, separators: &str) -> usize {
+    let toks = tokens(line, separators);
+    let prev = |c: usize| toks.iter().rev().find(|t| t.start < c);
+    let mut t = prev(col);
+    if let Some(tok) = t
+        && col <= tok.end
+    {
+        t = prev(tok.start);
     }
-    tokens(line, separators)
-        .iter()
-        .rev()
-        .find(|t| t.start < col)
-        .map(|t| t.start)
-        .unwrap_or(0)
+    t.map(|t| t.end).unwrap_or(0)
 }
 
-/// `deleteWordRight` end column, mirroring [`delete_word_left_target`].
+/// `_deleteWordLeftWhitespace`: two or more whitespace chars before the cursor delete just the
+/// whitespace.
+fn whitespace_delete_left(line: &str, col: usize) -> Option<usize> {
+    let ws = whitespace_run_before(line, col);
+    (line[col - ws..col].chars().count() >= 2).then_some(col - ws)
+}
+
+/// `deleteWordLeft` start column: the whitespace rule, otherwise back to the start of the
+/// previous word.
+pub fn delete_word_left_target(line: &str, col: usize, separators: &str) -> usize {
+    whitespace_delete_left(line, col)
+        .unwrap_or_else(|| word_start_left(line, col, separators, true))
+}
+
+/// `deleteWordLeft` type 2 (WordEnd) start column: the whitespace rule, otherwise back to the
+/// end of the previous word ([`word_end_left`]).
+pub fn delete_word_end_left_target(line: &str, col: usize, separators: &str) -> usize {
+    whitespace_delete_left(line, col).unwrap_or_else(|| word_end_left(line, col, separators))
+}
+
+/// `deleteWordRight` end column: whitespace after the cursor (one char is enough, unlike the
+/// left side: `_deleteWordRightWhitespace` fires when `i < n`, WB 517586) deletes just the
+/// whitespace; otherwise delete to the end of the next word.
 pub fn delete_word_right_target(line: &str, col: usize, separators: &str) -> usize {
     let ws = whitespace_run_after(line, col);
-    if line[col..col + ws].chars().count() >= 2 {
+    if ws > 0 {
         return col + ws;
     }
     tokens(line, separators)

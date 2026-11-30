@@ -61,6 +61,15 @@ pub const PALETTE_WHEN: &str = "config.git.enabled && !git.missing";
 /// notification's is `git_remote::CANCEL_COMMAND`: each cancels only its own operation).
 pub const CANCEL_CLONE_COMMAND: &str = "nv.git.cancelClone";
 
+/// A clone asked while another runs.
+pub(crate) struct QueuedClone {
+    url: String,
+    parent: PathBuf,
+    recursive: bool,
+    /// Its progress notification, shown while it waits.
+    notification: Option<NotificationId>,
+}
+
 /// The clone in flight (at most one per window).
 pub struct CloneOp {
     cancel: CancelToken,
@@ -156,10 +165,56 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.scm.clone_op.is_some() {
-            // It waits its turn (the extension refuses nothing; see FW-4).
-            self.scm.queued_clones.push_back((url, parent, recursive));
+            // It waits its turn (the extension refuses nothing; see FW-4), with its progress
+            // notification shown at once, as each clone of the extension shows its own
+            // (G2F1 M-7). Its Cancel takes it out of the queue.
+            let notification = self.clone_notification(&url, cx);
+            self.scm.queued_clones.push_back(QueuedClone {
+                url,
+                parent,
+                recursive,
+                notification,
+            });
+            cx.notify();
             return;
         }
+        self.run_clone(url, parent, recursive, None, window, cx)
+    }
+
+    /// The clone's "Cloning git repository" progress notification, with its Cancel button.
+    fn clone_notification(&mut self, url: &str, cx: &mut Context<Self>) -> Option<NotificationId> {
+        // Shown at once, with a bar that fills as git reports (the extension's first report
+        // has no increment, so the bar is indeterminate until the first one).
+        self.notify(
+            NotificationSpec {
+                severity: Some(Severity::Info),
+                message: strings::cloning(url),
+                progress: Some(NotifyProgress::Infinite),
+                actions: Actions {
+                    primary: vec![Action {
+                        id: "cancel".into(),
+                        label: remote_strings::CANCEL.into(),
+                        command: Some(CANCEL_CLONE_COMMAND.into()),
+                        run: None,
+                    }],
+                    secondary: Vec::new(),
+                },
+                ..NotificationSpec::default()
+            },
+            cx,
+        )
+    }
+
+    /// Start the clone; `notification` is the one it showed while it waited.
+    fn run_clone(
+        &mut self,
+        url: String,
+        parent: PathBuf,
+        recursive: bool,
+        notification: Option<NotificationId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let cancel = CancelToken::new();
         let options = CloneOptions {
             url: url.clone(),
@@ -190,26 +245,10 @@ impl Workbench {
                 )
             })
         });
-        // Shown at once, with a bar that fills as git reports (the extension's first report
-        // has no increment, so the bar is indeterminate until the first one).
-        let notification = self.notify(
-            NotificationSpec {
-                severity: Some(Severity::Info),
-                message: strings::cloning(&url),
-                progress: Some(NotifyProgress::Infinite),
-                actions: Actions {
-                    primary: vec![Action {
-                        id: "cancel".into(),
-                        label: remote_strings::CANCEL.into(),
-                        command: Some(CANCEL_CLONE_COMMAND.into()),
-                        run: None,
-                    }],
-                    secondary: Vec::new(),
-                },
-                ..NotificationSpec::default()
-            },
-            cx,
-        );
+        let notification = match notification {
+            Some(id) => Some(id),
+            None => self.clone_notification(&url, cx),
+        };
         let progress = cx.spawn_in(window, async move |this, cx| {
             while let Some(percent) = percents.next().await {
                 update_workbench(&this, cx, move |wb, _, cx| wb.clone_progress(percent, cx)).await;
@@ -231,8 +270,15 @@ impl Workbench {
                     Err(ScmError::Cancelled { .. }) => {}
                     Err(err) => wb.present_git_error(err, window, cx),
                 }
-                if let Some((url, parent, recursive)) = wb.scm.queued_clones.pop_front() {
-                    wb.start_clone(url, parent, recursive, window, cx);
+                if let Some(next) = wb.scm.queued_clones.pop_front() {
+                    wb.run_clone(
+                        next.url,
+                        next.parent,
+                        next.recursive,
+                        next.notification,
+                        window,
+                        cx,
+                    );
                 }
             })
             .await;
@@ -270,6 +316,29 @@ impl Workbench {
     pub fn cancel_clone(&mut self) {
         if let Some(op) = &self.scm.clone_op {
             op.cancel.cancel();
+        }
+    }
+
+    /// The Cancel button of clone notification `id`: the clone it belongs to, the running one
+    /// or one that waits (which leaves the queue, its notification closed).
+    pub(crate) fn cancel_clone_of(&mut self, id: NotificationId, cx: &mut Context<Self>) {
+        if let Some(ix) = self
+            .scm
+            .queued_clones
+            .iter()
+            .position(|q| q.notification == Some(id))
+        {
+            self.scm.queued_clones.remove(ix);
+            self.notif.model.close(id);
+            self.pump_notifications(cx);
+            cx.notify();
+        } else if self
+            .scm
+            .clone_op
+            .as_ref()
+            .is_some_and(|op| op.notification == Some(id))
+        {
+            self.cancel_clone();
         }
     }
 

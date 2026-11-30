@@ -40,6 +40,17 @@ pub struct EditorOptions {
     /// 256 MiB; only tests change it).
     #[doc(hidden)]
     pub heap_operation_threshold: usize,
+    /// `editor.comments.insertSpace`: a space follows an inserted comment token.
+    pub comments_insert_space: bool,
+    /// `editor.comments.ignoreEmptyLines`: toggling line comments skips blank lines.
+    pub comments_ignore_empty_lines: bool,
+    /// `files.trimTrailingWhitespaceInRegexAndStrings` (language-overridden): Trim Trailing
+    /// Whitespace also trims whitespace that ends a line inside a string or regex.
+    pub trim_in_regex_and_strings: bool,
+    /// `editor.columnSelection`.
+    pub column_selection: bool,
+    /// `editor.multiCursorLimit`.
+    pub multi_cursor_limit: usize,
 }
 
 impl Default for EditorOptions {
@@ -54,6 +65,11 @@ impl Default for EditorOptions {
             scroll_beyond_last_line: true,
             large_file_optimizations: true,
             heap_operation_threshold: crate::large_file::LARGE_FILE_HEAP_OPERATION_THRESHOLD,
+            comments_insert_space: true,
+            comments_ignore_empty_lines: true,
+            trim_in_regex_and_strings: true,
+            column_selection: false,
+            multi_cursor_limit: 10_000,
         }
     }
 }
@@ -66,6 +82,8 @@ pub struct LanguageInfo {
     pub name: &'static str,
     pub line_comment: Option<&'static str>,
     pub brackets: &'static BracketConfig,
+    /// The language's `blockComment` tokens.
+    pub block_comment: Option<(&'static str, &'static str)>,
 }
 
 pub const PLAIN_TEXT: LanguageInfo = LanguageInfo {
@@ -73,6 +91,7 @@ pub const PLAIN_TEXT: LanguageInfo = LanguageInfo {
     name: "Plain Text",
     line_comment: None,
     brackets: &PLAIN_TEXT_BRACKETS,
+    block_comment: None,
 };
 
 /// Whether an offset sits inside a string or a comment (VS Code's `notIn` token types).
@@ -129,6 +148,7 @@ fn language_info(language: Option<&Language>) -> LanguageInfo {
             name: l.config.name,
             line_comment: l.config.line_comment,
             brackets: bracket_config(l.config.id),
+            block_comment: l.config.block_comment,
         })
         .unwrap_or(PLAIN_TEXT)
 }
@@ -244,6 +264,10 @@ pub struct Editor {
     pub(crate) word_wrap_setting: bool,
     /// Snippet mode, while a snippet's placeholders are being filled in.
     pub(crate) snippet: Option<crate::snippet_session::SnippetSession>,
+    /// Column selection state (kept while version and selections still match).
+    pub(crate) column_select: Option<crate::column_select::ColumnSelectState>,
+    /// Selection anchor byte offset (7A-2 Task 18), mapped through edits via `Assoc::After` (T18-07).
+    pub(crate) selection_anchor: Option<usize>,
 }
 
 impl Editor {
@@ -358,6 +382,8 @@ impl Editor {
             word_wrap_override: None,
             word_wrap_setting: false,
             snippet: None,
+            column_select: None,
+            selection_anchor: None,
         }
     }
 
@@ -782,7 +808,13 @@ impl Editor {
 
     /// Scroll so the primary cursor's row is visible.
     pub fn reveal_primary(&mut self) {
-        let row = self.layout_row(self.cursor_display_point().row);
+        let head = self.selections.primary();
+        let display_row = if head.affinity == nv_text::Affinity::Before {
+            self.cursor_display_point().row
+        } else {
+            self.display_row(head.head)
+        };
+        let row = self.layout_row(display_row);
         let rows = self.viewport_rows as f32;
         if row < self.scroll_row {
             self.set_scroll_row(row);
@@ -999,6 +1031,7 @@ impl Editor {
         self.map_diagnostics(changes);
         self.map_semantic_tokens(changes);
         self.map_zones(changes);
+        self.map_anchor(changes);
         self.map_injections(changes, text_after);
         self.map_snippet(changes);
         self.fold_after_change(changes, text_after);

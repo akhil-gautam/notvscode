@@ -265,6 +265,11 @@ fn word_deletes_follow_vs_code_rules() {
     assert_eq!(run("|foo bar", "deleteWordRight"), "| bar");
     assert_eq!(run("foo|   bar", "deleteWordRight"), "foo|bar");
     assert_eq!(run("a|\nb", "deleteWordRight"), "a|b");
+    // Pre-audit T9-07: one whitespace char is enough on the right (`_deleteWordRightWhitespace`
+    // fires when `i < n`); the left needs two (`n + 1 < i`).
+    assert_eq!(run("foo| bar", "deleteWordRight"), "foo|bar");
+    assert_eq!(run("foo|\tbar", "deleteWordRight"), "foo|bar");
+    assert_eq!(run("foo |bar", "deleteWordLeft"), "|bar");
 }
 
 #[test]
