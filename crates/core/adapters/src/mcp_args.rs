@@ -393,18 +393,34 @@ pub fn codex_args_in(exec: Option<&McpExec>, servers: &[McpServer]) -> io::Resul
                         None => &*app.insert(McpExec::app()?),
                     },
                 };
+                let Some(shim_str) = exec.shim.to_str() else {
+                    out.notices.push(server_not_started_notice(
+                        &s.name,
+                        "the app executable path is not valid UTF-8",
+                    ));
+                    continue;
+                };
+                if exec.dir.to_str().is_none() {
+                    out.notices.push(server_not_started_notice(
+                        &s.name,
+                        "the MCP config directory path is not valid UTF-8",
+                    ));
+                    continue;
+                }
                 let (spec, notices) = exec_spec(s, command);
                 out.notices.extend(notices);
                 let json = serde_json::to_vec(&spec).map_err(io::Error::other)?;
                 let path = create_private_file(&exec.dir, "json", 0o600, &json)?;
                 let file = McpSpecFile { path };
-                let shim_args = [EXEC_MCP_ARG.to_string(), file.path.to_string_lossy().into()];
-                push_command(
-                    &mut out.args,
-                    &key,
-                    &exec.shim.to_string_lossy(),
-                    &shim_args,
-                );
+                let Some(spec_str) = file.path.to_str() else {
+                    out.notices.push(server_not_started_notice(
+                        &s.name,
+                        "the MCP config file path is not valid UTF-8",
+                    ));
+                    continue;
+                };
+                let shim_args = [EXEC_MCP_ARG.to_string(), spec_str.to_string()];
+                push_command(&mut out.args, &key, shim_str, &shim_args);
                 out.specs.push(file);
             }
             McpServer::Http(h) => {

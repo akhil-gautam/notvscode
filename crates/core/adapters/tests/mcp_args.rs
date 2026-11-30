@@ -490,6 +490,58 @@ fn sweep_removes_stale_codex_specs_and_launchers_and_keeps_live_ones() {
 
 #[cfg(unix)]
 #[test]
+fn non_utf8_shim_or_spec_dir_refuses_with_visible_notice() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let servers = vec![McpServer::Stdio(
+        McpServerStdio::new("fs", "/usr/bin/printenv").env(vec![EnvVariable::new("K", "v")]),
+    )];
+
+    // Non-UTF-8 shim path must not emit a lossy U+FFFD command; it must refuse with a notice.
+    let bad_shim = McpExec {
+        dir: dir.path().to_path_buf(),
+        shim: PathBuf::from(OsString::from_vec(b"/non-utf8-\xff/notvscode".to_vec())),
+    };
+    let mcp = codex_args_in(Some(&bad_shim), &servers).unwrap();
+    assert!(
+        mcp.args.is_empty(),
+        "must not emit lossy shim args: {:?}",
+        mcp.args
+    );
+    assert!(mcp.specs.is_empty(), "must not write a spec file");
+    assert_eq!(mcp.notices.len(), 1, "{:?}", mcp.notices);
+    assert!(
+        mcp.notices[0].contains("was not started") && mcp.notices[0].contains("UTF-8"),
+        "{:?}",
+        mcp.notices
+    );
+
+    // Non-UTF-8 spec dir path must also refuse with a visible notice.
+    let bad_dir = McpExec {
+        dir: dir
+            .path()
+            .join(OsString::from_vec(b"mcp-cfg-\xff".to_vec())),
+        shim: PathBuf::from("/stand-in/notvscode"),
+    };
+    let mcp = codex_args_in(Some(&bad_dir), &servers).unwrap();
+    assert!(
+        mcp.args.is_empty(),
+        "must not emit lossy spec args: {:?}",
+        mcp.args
+    );
+    assert!(mcp.specs.is_empty(), "must not write a spec file");
+    assert_eq!(mcp.notices.len(), 1, "{:?}", mcp.notices);
+    assert!(
+        mcp.notices[0].contains("was not started") && mcp.notices[0].contains("UTF-8"),
+        "{:?}",
+        mcp.notices
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn process_launch_sets_the_agents_own_env_over_the_login_env() {
     use nv_adapters::{Launch, ProcessLaunch};
     use std::{collections::BTreeMap, io::Read, os::unix::fs::PermissionsExt};
