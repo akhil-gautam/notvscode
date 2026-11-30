@@ -1211,8 +1211,9 @@ impl AgentPanel {
         self.agent_id = Some(id.to_string());
         if self.current.has_pending_review() {
             // Keep the closed session so `ensure_session` carries its ReviewSet into the
-            // picked agent's session, as VS Code's editing session persists across agent
-            // switches (P7E-C2-F1 I-2).
+            // picked agent's session, matching VS Code 1.143.0 `commitChatSession` (`Vdi`,
+            // `workbench.desktop.main.js` offset 5993267: transfers `editingSession` via
+            // `transferOutEditingSession()` with no prompt) (P7E-C2-F1 I-2).
             if let Some(s) = self.session_mut() {
                 s.shutdown();
             }
