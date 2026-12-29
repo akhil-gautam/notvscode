@@ -92,3 +92,21 @@ fn outside_edits_take_the_documents_line_endings() {
     .unwrap();
     assert_eq!(crlf.rope().to_string(), "one\r\nx\r\ny\r\ntwo\r\n");
 }
+
+#[test]
+fn untrack_changes_stops_the_log_until_tracking_starts_again() {
+    let mut ed = editor("ab|cd");
+    ed.track_changes();
+    type_into(&mut ed, "1");
+    assert!(!ed.take_changes().is_empty());
+    ed.untrack_changes();
+    assert!(ed.take_changes().is_empty());
+    type_into(&mut ed, "xyz");
+    assert!(ed.take_changes().is_empty(), "no log while untracked");
+    ed.track_changes();
+    assert!(ed.take_changes().is_empty(), "tracking restarts from now");
+    type_into(&mut ed, "!");
+    let log = ed.take_changes();
+    assert!(!log.is_empty());
+    assert_eq!(replay("ab1xyzcd", &log), ed.text());
+}

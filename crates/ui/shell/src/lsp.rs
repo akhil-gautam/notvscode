@@ -194,6 +194,7 @@ impl Workbench {
             if let Some(old) = lsp.open.remove(&id) {
                 lsp.hub.close(&old);
             }
+            doc.for_each_editor(cx, |ed| ed.untrack_changes());
             return;
         }
         let (language, rope) = doc.primary_view().update(cx, |v, cx| {
@@ -246,23 +247,31 @@ impl Workbench {
         }
     }
 
-    /// The primary view changed hands: the new one tracks the edits from here on. The hub
-    /// holds the text as of the last `lsp_changed`, which is what the new primary has seen.
+    /// The primary view changed hands: the new one tracks the edits from here on, and every
+    /// other view stops (only the primary's log is sent). The hub holds the text as of the
+    /// last `lsp_changed`, which is what the new primary has seen.
     pub(crate) fn lsp_retrack(&mut self, id: DocId, cx: &mut Context<Self>) {
-        let Some(lsp) = &self.lsp else { return };
-        if !lsp.open.contains_key(&id) {
-            return;
-        }
+        let followed = self.lsp.as_ref().is_some_and(|l| l.open.contains_key(&id));
         let Some(doc) = self.documents.iter().find(|d| d.id == id) else {
             return;
         };
-        doc.primary_view().update(cx, |v, cx| {
-            v.catch_up(cx);
-            v.update_editor(cx, |ed| {
-                ed.track_changes();
-                ed.take_changes();
+        let primary = doc.primary_view().entity_id();
+        for (_, view) in doc.views() {
+            let primary_view = followed && view.entity_id() == primary;
+            view.update(cx, |v, cx| {
+                if primary_view {
+                    v.catch_up(cx);
+                }
+                v.update_editor(cx, |ed| {
+                    if primary_view {
+                        ed.track_changes();
+                        ed.take_changes();
+                    } else {
+                        ed.untrack_changes();
+                    }
+                });
             });
-        });
+        }
     }
 
     /// A document was written; saved under a new path it opens again there.
@@ -290,12 +299,30 @@ impl Workbench {
 
     /// The folder opened or closed: servers restart for the new roots.
     pub(crate) fn lsp_folder_changed(&mut self, cx: &mut Context<Self>) {
+        let mut removed = Vec::new();
         if let Some(lsp) = &mut self.lsp {
             lsp.hub.set_workspace(self.folder.clone());
             // The hub dropped the documents outside the new folder: their tabs stay as plain
             // text, and a later open of one asks the trust rules again.
-            let dropped = lsp.hub.take_dropped_documents();
-            lsp.open.retain(|_, path| !dropped.contains(path));
+            let dropped: std::collections::HashSet<_> = lsp
+                .hub
+                .take_dropped_documents()
+                .into_iter()
+                .map(|p| nv_fs::clean_path(&p))
+                .collect();
+            lsp.open.retain(|id, path| {
+                let keep = !dropped.contains(&nv_fs::clean_path(path));
+                if !keep {
+                    removed.push(*id);
+                }
+                keep
+            });
+        }
+        // No server hears their edits, so their editors stop recording them.
+        for id in removed {
+            if let Some(doc) = self.documents.iter().find(|d| d.id == id) {
+                doc.for_each_editor(cx, |ed| ed.untrack_changes());
+            }
         }
         // The old servers' problems go now, not with the next server event.
         self.lsp_drain(cx);

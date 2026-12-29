@@ -1007,6 +1007,11 @@ impl Editor {
         self.tracked.get_or_insert_with(Vec::new);
     }
 
+    /// Stop keeping a log of edits and drop what was logged.
+    pub fn untrack_changes(&mut self) {
+        self.tracked = None;
+    }
+
     /// The edits since tracking started or the last call, oldest first; each applies to the
     /// text the one before it left. Empty when tracking is off.
     pub fn take_changes(&mut self) -> Vec<ChangeSet> {
