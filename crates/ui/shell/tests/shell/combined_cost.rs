@@ -12,7 +12,7 @@ use nv_editor_view::EditorView;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use support::{
     Harness,
-    fake::{fake_config, server_log, server_runs},
+    fake::{fake_config, server_log, server_runs, server_text},
     git::{git, init_repo, open_folder},
 };
 
@@ -542,6 +542,20 @@ fn p1_cursor_moves(s: &Scenario, cx: &mut TestAppContext) {
     assert_eq!(total.outline, 0, "P1 outline builds {total:#?}");
 }
 
+/// A fixed point for work from the real server thread: FIFO pipes put every notification and
+/// request sent before this round trip ahead of it, and the fake's `publishDiagnostics` and
+/// request replies ahead of this reply. Once it returns, `run_until_parked` drains the tasks
+/// those messages woke, so their app updates land now rather than across the next snapshot by
+/// thread timing. The client's request timeout bounds the wait (a timeout returns `None` and
+/// panics here). The fence itself sends one request and adds no `_when_free` update.
+fn flush_server(h: &Harness, cx: &mut TestAppContext, path: &Path) {
+    assert!(
+        server_text(h, cx, path).is_some(),
+        "the server answered the LSP fence"
+    );
+    cx.run_until_parked();
+}
+
 /// P2 (R-2): 50 characters at 30 ms into one line of view A, then a 2 s settle. Returns the
 /// burst's delta and each keystroke's.
 fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> (Delta, Vec<Delta>) {
@@ -558,6 +572,8 @@ fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> (Delta, Vec<Delta>) {
     });
     draw(&s.h, cx);
     wait(cx, 2_000);
+    let path = s.h.dir.join("src").join("big.rs");
+    flush_server(&s.h, cx, &path);
     let start = s.snapshot(cx);
     let mut keys = Vec::with_capacity(50);
     let mut before = s.snapshot(cx);
@@ -565,6 +581,7 @@ fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> (Delta, Vec<Delta>) {
         cx.simulate_input(s.h.any, "z");
         draw(&s.h, cx);
         wait(cx, 30);
+        flush_server(&s.h, cx, &path);
         let after = s.snapshot(cx);
         keys.push(delta(&before, &after));
         before = after;
@@ -581,7 +598,9 @@ fn p2_typing(s: &Scenario, cx: &mut TestAppContext) -> (Delta, Vec<Delta>) {
         burst.scoped_builds as f64 / 50.,
         (burst.a.zone_layouts_built + burst.b.zone_layouts_built) as f64 / 50.
     );
-    assert!(burst.updates_run <= 12 * 50, "P2 updates_run {burst:#?}");
+    // Superseded debounce timers are cancelled, so none reach the app during a burst: only
+    // the 50 per-keystroke diagnostics pump updates and the 3 periodic 500 ms log polls do.
+    assert!(burst.updates_run <= 60, "P2 updates_run {burst:#?}");
     assert!(
         burst.scoped_builds <= 10 * 50,
         "P2 scoped_builds {burst:#?}"
