@@ -514,3 +514,69 @@ fn other_tool_confirmation_shows_readable_json(cx: &mut TestAppContext) {
         "{all}"
     );
 }
+
+#[gpui::test]
+fn confirmation_header_is_escaped_and_bounded_and_buttons_stay_on_card(cx: &mut TestAppContext) {
+    let long_title = format!(
+        "HEADER_START \u{202e}SPOOFED\u{202c} {}TITLE_END_SENTINEL",
+        "unbrokensegment".repeat(300)
+    );
+    let long_label = format!("ALLOW_BIDI_\u{202e}EVIL\u{202c}_{}", "x".repeat(3000));
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "tool", "id": "ht1", "title": "Tool", "kind": "execute"},
+            {"do": "permission", "tool": "ht1", "title": long_title, "options": [
+                ["allow", long_label, "allow_once"],
+                ["reject", "Reject", "reject_once"]
+            ], "raw_input": {"command": "printf visible"}},
+        ])),
+    );
+    send(&mut h, "run it");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    let card = h
+        .bounds("chat-confirmation")
+        .expect("the confirmation card");
+    card_and_detail(&mut h, "chat-confirmation-command");
+    let hb = h
+        .bounds("chat-confirmation-header")
+        .expect("bounded header selector drawn");
+    assert!(
+        hb.size.height <= gpui::px(72.),
+        "header height bounded: {hb:?}"
+    );
+    assert!(
+        hb.size.width <= card.size.width,
+        "header width bounded: {hb:?} {card:?}"
+    );
+    let htext = h
+        .read(|p, _| p.confirmation_header_text())
+        .expect("header text");
+    assert!(
+        !htext.contains('\u{202e}'),
+        "header bidi must be escaped: {htext}"
+    );
+    assert!(htext.contains("[U+202E]"), "{htext}");
+    assert!(
+        htext.ends_with("TITLE_END_SENTINEL"),
+        "full header text kept: {}",
+        htext.len()
+    );
+
+    let labels = h.read(|p, _| p.confirmation_labels());
+    assert!(
+        !labels[0].contains('\u{202e}') && labels[0].contains("[U+202E]"),
+        "button label controls escaped: {labels:?}"
+    );
+    let ab = h.bounds("chat-allow").expect("allow button drawn");
+    assert!(
+        ab.size.width <= card.size.width,
+        "long option label must not make the button wider than the card: {ab:?} vs {card:?}"
+    );
+    assert!(
+        ab.size.height <= gpui::px(30.),
+        "button stays single-row height: {ab:?}"
+    );
+}

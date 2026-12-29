@@ -37,6 +37,7 @@ pub(crate) fn text_button(
         .debug_selector(move || selector.into())
         .flex_none()
         .min_w(px(60.))
+        .max_w_full()
         .h(px(26.))
         .px(px(8.))
         .flex()
@@ -55,12 +56,24 @@ pub(crate) fn text_button(
         .line_height(px(16.))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(label.into())
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.into()),
+        )
 }
 
-/// The confirmation's buttons: the agent's own options, in its order, with its labels. The
-/// first one-time allow (else the first allow) is the primary button.
-fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, &str, &str, bool)> {
+/// The confirmation header's title, with invisible controls made visible and on one line.
+fn header_title_text(title: &str) -> String {
+    nv_display::visible_controls(title, false)
+}
+
+/// The confirmation's buttons: the agent's own options, in its order, with its labels (controls
+/// made visible). The first one-time allow (else the first allow) is the primary button.
+fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, String, &str, bool)> {
     use PermissionOptionKind as K;
     let primary = prompt
         .options
@@ -80,7 +93,12 @@ fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, &str, &
                 // A kind from a newer protocol: shown, never primary.
                 _ => "chat-permission-option",
             };
-            (selector, o.name.as_str(), o.id.as_str(), primary == Some(i))
+            (
+                selector,
+                nv_display::visible_controls(&o.name, false),
+                o.id.as_str(),
+                primary == Some(i),
+            )
         })
         .collect()
 }
@@ -103,6 +121,13 @@ impl AgentPanel {
             .unwrap_or_default()
     }
 
+    /// The header title text of the oldest confirmation card as drawn.
+    pub fn confirmation_header_text(&self) -> Option<String> {
+        self.session()
+            .and_then(|s| s.permissions().first())
+            .map(|p| header_title_text(&p.title))
+    }
+
     /// The labels on the oldest confirmation's buttons, in order.
     pub fn confirmation_labels(&self) -> Vec<String> {
         self.session()
@@ -110,7 +135,7 @@ impl AgentPanel {
             .map(|p| {
                 confirmation_buttons(p)
                     .into_iter()
-                    .map(|(_, name, _, _)| name.to_string())
+                    .map(|(_, name, _, _)| name)
                     .collect()
             })
             .unwrap_or_default()
@@ -581,7 +606,7 @@ impl AgentPanel {
                     self,
                     ElementId::NamedInteger(format!("chat-permission-{i}").into(), n as u64),
                     selector,
-                    label.to_string(),
+                    label,
                     primary,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -600,13 +625,19 @@ impl AgentPanel {
             .flex_col()
             .child(
                 div()
+                    .id("chat-confirmation-header")
+                    .debug_selector(|| "chat-confirmation-header".into())
                     .px(px(8.))
                     .py(px(4.))
                     .border_b_1()
                     .border_color(c.request_border)
                     .text_color(c.foreground)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(prompt.title.clone())),
+                    .line_height(px(18.))
+                    .max_h(px(64.))
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .child(SharedString::from(header_title_text(&prompt.title))),
             );
         for (j, sec) in prompt.sections().into_iter().enumerate() {
             let selector = sec.selector;
