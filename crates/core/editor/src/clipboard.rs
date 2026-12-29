@@ -156,6 +156,9 @@ impl Editor {
             None => self.simple_paste(&normalize_eol(text, eol), on_new_line)?,
         }
         self.buf_mut().break_undo_group();
+        if let Some(range) = self.pasted.clone() {
+            crate::auto_indent::paste_reindent(self, range)?;
+        }
         self.reveal_primary();
         Ok(())
     }

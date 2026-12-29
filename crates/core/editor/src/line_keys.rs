@@ -8,7 +8,7 @@
 //! - `lineBreakInsert`: WB 711788 (709011), `_enter(…, keepPosition = true, …)` WB 668246.
 //! - `editor.action.transposeLetters`: `N8i`, WB 2313696 (`eqi`, 2308674).
 //! - `editor.action.transpose`: `k7i`, WB 3104931 (`z$i`, 3098083).
-use crate::editing::{self, own_undo_step};
+use crate::editing::own_undo_step;
 use crate::movement::{self, next_grapheme, prev_grapheme};
 use crate::multi_edit::{self, Op};
 use crate::{Editor, EditorError};
@@ -129,10 +129,9 @@ pub fn expand_line_selection(ed: &mut Editor, _: &Args) -> R {
 /// cursor left at the start of its edit (`ReplaceCommandWithoutChangingPosition`). The bundle
 /// pushes an undo stop before it.
 pub fn line_break_insert(ed: &mut Editor, _: &Args) -> R {
-    let (edits, offsets) = editing::newline_edits(ed);
-    let at_start = vec![0; offsets.len()];
+    let (edits, offsets) = crate::auto_indent::enter_edits(ed, true);
     let primary = ed.selections.primary_index();
-    ed.edit_placing(&edits, &at_start, primary, UndoGroup::Break)
+    ed.edit_placing_auto_whitespace(&edits, &offsets, primary, UndoGroup::Break)
 }
 
 /// How a transpose command's cursor is computed.

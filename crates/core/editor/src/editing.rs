@@ -18,16 +18,6 @@ fn is_quote(c: char) -> bool {
     matches!(c, '"' | '\'' | '`')
 }
 
-/// The brackets Enter indents after (and splits when the closer follows).
-fn bracket_close(open: char) -> Option<char> {
-    match open {
-        '(' => Some(')'),
-        '[' => Some(']'),
-        '{' => Some('}'),
-        _ => None,
-    }
-}
-
 /// `type` with `{"text": "…"}`.
 pub fn type_command(ed: &mut Editor, args: &Args) -> R {
     let text: String = args.get("text").ok_or(EditorError::BadArgs {
@@ -37,13 +27,17 @@ pub fn type_command(ed: &mut Editor, args: &Args) -> R {
     type_text(ed, &text)
 }
 
-/// VS Code's typing interceptors in order: overtype, auto-close, surround, plain typing.
+/// VS Code's `typeWithInterceptors` in order (WB 678321, pre-audit T22-01):
+/// Enter, auto-indent on type, overtype, auto-close, surround, electric char, plain typing.
 pub(crate) fn type_text(ed: &mut Editor, text: &str) -> R {
     if text.is_empty() {
         return Ok(());
     }
     if matches!(text, "\n" | "\r\n" | "\r") {
         return newline(ed);
+    }
+    if crate::auto_indent::try_type_indent(ed, text)? {
+        return Ok(());
     }
     let mut chars = text.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
@@ -56,6 +50,9 @@ pub(crate) fn type_text(ed: &mut Editor, text: &str) -> R {
             }
         }
         if surround(ed, c)? {
+            return Ok(());
+        }
+        if crate::auto_indent::try_electric_char(ed, c)? {
             return Ok(());
         }
     }
@@ -134,7 +131,7 @@ fn is_before_closing_brace(ed: &Editor, head: usize) -> bool {
 /// selections empty; the next char is a closer or in `autoCloseBefore`; a one-char quote
 /// pair not right after a word char; the cursor not in a string or comment the pair's
 /// `notIn` excludes.
-fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
+pub(crate) fn auto_closing_pair(ed: &mut Editor, c: char) -> Option<AutoClosingPair> {
     let brackets = ed.language().brackets;
     let heads: Vec<usize> = ed.selections.ranges().iter().map(|r| r.head).collect();
     if ed.selections.ranges().iter().any(|r| !r.is_empty()) {
@@ -338,59 +335,18 @@ fn surround(ed: &mut Editor, open: char) -> Result<bool, EditorError> {
     Ok(true)
 }
 
-/// Enter: line break plus the current line's indentation; one more level after an opening
-/// bracket, and when its closer follows (after spaces or tabs, VS Code's `^\s*}`) the closer
-/// moves to its own line.
+/// Enter (`EJ._enter`, WB 668141): pushes an undo stop before (not after), applies
+/// `onEnterRules`, bracket splitting, and `indentationRules`, and records auto-whitespace
+/// lines for `editor.trimAutoWhitespace`.
 pub fn newline(ed: &mut Editor) -> R {
-    let (edits, offsets) = newline_edits(ed);
-    ed.edit_placing(
+    let (edits, offsets) = crate::auto_indent::enter_edits(ed, false);
+    ed.buf_mut().break_undo_group();
+    ed.edit_placing_auto_whitespace(
         &edits,
         &offsets,
         ed.selections.primary_index(),
         UndoGroup::Typing,
     )
-}
-
-/// Enter's edit for every selection (VS Code `_enter`), with how far into its text each
-/// cursor lands. `lineBreakInsert` applies the same edits with the cursors kept in place.
-pub(crate) fn newline_edits(ed: &Editor) -> (Vec<(Range<usize>, String)>, Vec<usize>) {
-    let eol = ed.eol();
-    let unit = ed.indent_unit();
-    let mut edits = Vec::new();
-    let mut offsets = Vec::new();
-    for r in ed.selections.ranges() {
-        let row = ed.row_of(r.start());
-        let line = ed.line_text(row);
-        let col = r.start() - ed.line_start(row);
-        let ws = line.len() - line.trim_start_matches([' ', '\t']).len();
-        let indent = &line[..ws.min(col)];
-        let before = line[..col]
-            .trim_end_matches([' ', '\t'])
-            .chars()
-            .next_back();
-        let after = if ed.row_of(r.end()) == row {
-            text_after(ed, r.end(), usize::MAX)
-                .trim_start_matches([' ', '\t'])
-                .chars()
-                .next()
-        } else {
-            None
-        };
-        let close = before.and_then(bracket_close);
-        let first = if close.is_some() {
-            format!("{eol}{indent}{unit}")
-        } else {
-            format!("{eol}{indent}")
-        };
-        offsets.push(first.len());
-        let text = if close.is_some() && close == after {
-            format!("{first}{eol}{indent}")
-        } else {
-            first
-        };
-        edits.push((r.range(), text));
-    }
-    (edits, offsets)
 }
 
 /// Sort and merge overlapping delete ranges, drop empty ones, then delete them.

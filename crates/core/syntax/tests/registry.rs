@@ -48,6 +48,7 @@ fn config(
         last_pattern_wins: false,
         filename_patterns: &[],
         first_line: None,
+        injections: None,
     }
 }
 

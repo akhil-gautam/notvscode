@@ -447,3 +447,166 @@ fn the_app_settings_are_built_once_per_change_of_the_user_file(cx: &mut TestAppC
     assert_eq!(c.workbench.command_palette_history, 9, "the change is seen");
     assert!(std::sync::Arc::ptr_eq(&c, &read(cx)));
 }
+
+#[gpui::test]
+fn editor_options_follow_the_settings(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = with_user_settings(
+        cx,
+        &h,
+        r#"{
+            "editor.comments.insertSpace": false,
+            "editor.comments.ignoreEmptyLines": false,
+            "editor.dragAndDrop": false,
+            "editor.multiCursorLimit": 7,
+            "files.trimTrailingWhitespaceInRegexAndStrings": false,
+            "[markdown]": {
+                "editor.comments.insertSpace": true,
+                "editor.multiCursorLimit": 19
+            }
+        }"#,
+    );
+    let rs = h.file("a.rs", "fn main() {}\n");
+    h.open(cx, &rs);
+    let opts = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view().unwrap().read(cx).editor().options.clone()
+            })
+            .unwrap()
+    };
+    let o = opts(cx);
+    assert!(!o.comments_insert_space);
+    assert!(!o.comments_ignore_empty_lines);
+    assert!(!o.drag_and_drop);
+    assert_eq!(o.multi_cursor_limit, 7);
+    assert!(!o.trim_in_regex_and_strings);
+
+    // `[markdown]` block applies to `a.md` and not `a.rs`.
+    let md = h.file("a.md", "# hi\n");
+    h.open(cx, &md);
+    let md_o = opts(cx);
+    assert!(md_o.comments_insert_space);
+    assert_eq!(md_o.multi_cursor_limit, 19);
+
+    // Rewriting the user settings file to defaults restores both editors on reload.
+    std::fs::write(&path, "{}").unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    let md_after = opts(cx);
+    assert!(md_after.comments_insert_space);
+    assert!(md_after.comments_ignore_empty_lines);
+    assert!(md_after.drag_and_drop);
+    assert_eq!(md_after.multi_cursor_limit, 10_000);
+    assert!(md_after.trim_in_regex_and_strings);
+
+    // `editor.columnSelection: true` applies to open editors; toggling flips only the open editor
+    // until the next settings change re-applies the file value.
+    std::fs::write(&path, r#"{"editor.columnSelection": true}"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert!(opts(cx).column_selection);
+
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("editor.action.toggleColumnSelection", window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!opts(cx).column_selection);
+
+    std::fs::write(
+        &path,
+        r#"{"editor.columnSelection": true, "editor.fontSize": 13}"#,
+    )
+    .unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    assert!(opts(cx).column_selection);
+}
+
+#[gpui::test]
+fn diff_editor_gets_editor_options(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    support::git::changed_repo(&h, cx);
+    with_user_settings(
+        cx,
+        &h,
+        r#"{
+            "editor.dragAndDrop": false,
+            "editor.multiCursorLimit": 33,
+            "editor.comments.insertSpace": false
+        }"#,
+    );
+    let file = h.dir.join("a.txt");
+    h.open(cx, &file);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("git.openChange", window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (orig, modi) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let d = wb
+                .active_document()
+                .unwrap()
+                .diff
+                .as_ref()
+                .expect("diff tab")
+                .editor
+                .read(cx);
+            (
+                d.original.read(cx).editor().options.clone(),
+                d.modified.read(cx).editor().options.clone(),
+            )
+        })
+        .unwrap();
+    assert!(!orig.drag_and_drop && !modi.drag_and_drop);
+    assert_eq!(orig.multi_cursor_limit, 33);
+    assert_eq!(modi.multi_cursor_limit, 33);
+    assert!(!orig.comments_insert_space && !modi.comments_insert_space);
+}
+
+#[gpui::test]
+fn auto_indent_settings_reach_open_editors(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = with_user_settings(
+        cx,
+        &h,
+        r#"{
+            "editor.autoIndent": "keep",
+            "editor.autoIndentOnPaste": true,
+            "editor.autoIndentOnPasteWithinString": false,
+            "editor.trimAutoWhitespace": false
+        }"#,
+    );
+    let file = h.dir.join("a.rs");
+    std::fs::write(&file, "fn f() {}").unwrap();
+    h.open(cx, &file);
+    let opts = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).editor().options.clone()
+        })
+        .unwrap();
+    assert_eq!(opts.auto_indent, nv_editor::AutoIndent::Keep);
+    assert!(opts.auto_indent_on_paste);
+    assert!(!opts.auto_indent_on_paste_within_string);
+    assert!(!opts.trim_auto_whitespace);
+
+    std::fs::write(&path, r#"{"editor.autoIndent": "advanced"}"#).unwrap();
+    cx.update(nv_shell::reload_user_settings);
+    cx.run_until_parked();
+    let opts = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view().unwrap().read(cx).editor().options.clone()
+        })
+        .unwrap();
+    assert_eq!(opts.auto_indent, nv_editor::AutoIndent::Advanced);
+    assert!(!opts.auto_indent_on_paste);
+    assert!(opts.auto_indent_on_paste_within_string);
+    assert!(opts.trim_auto_whitespace);
+}

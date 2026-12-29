@@ -256,6 +256,7 @@ fn json_config(highlights: fn() -> String, last_pattern_wins: bool) -> Arc<Langu
         last_pattern_wins,
         filename_patterns: &[],
         first_line: None,
+        injections: None,
     }))
 }
 

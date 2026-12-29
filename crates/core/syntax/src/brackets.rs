@@ -37,7 +37,7 @@ enum Class {
 /// Node kinds whose text brackets never pair in: the tree-sitter counterpart of the
 /// `comment`, `string` and `regex` token types. Kind names are compared ignoring ASCII case
 /// (tree-sitter-xml's `Comment`, `AttValue`); a kind is classified once per tree walk.
-fn is_literal(kind: &str) -> bool {
+pub fn is_literal_kind(kind: &str) -> bool {
     const KINDS: &[&str] = &[
         "char_literal",
         "character_literal",
@@ -106,7 +106,7 @@ impl Classes {
         let kind = node.kind();
         let class = if kind == "template_string" {
             Class::Template
-        } else if is_literal(kind) {
+        } else if is_literal_kind(kind) {
             Class::Literal
         } else if angle_parents.contains(&kind) {
             Class::Angled
@@ -340,7 +340,7 @@ fn push_skip(out: &mut BracketRegions, range: Range<usize>) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_literal;
+    use super::is_literal_kind;
 
     #[test]
     fn literal_kinds_cover_the_new_grammars() {
@@ -373,7 +373,7 @@ mod tests {
             "PubidLiteral",
             "EntityValue",
         ] {
-            assert!(is_literal(kind), "{kind}");
+            assert!(is_literal_kind(kind), "{kind}");
         }
         for kind in [
             "identifier",
@@ -386,7 +386,7 @@ mod tests {
             "flow_node",
             "",
         ] {
-            assert!(!is_literal(kind), "{kind}");
+            assert!(!is_literal_kind(kind), "{kind}");
         }
     }
 }

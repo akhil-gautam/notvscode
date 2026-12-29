@@ -627,3 +627,173 @@ fn snippet_suggest_settings() {
             .snippets_prevent_quick_suggestions
     );
 }
+
+#[test]
+fn new_editor_settings_default_to_the_bundle_values() {
+    let s = Settings::default();
+    assert_eq!(
+        s.editor.comments,
+        nv_settings::CommentsSettings {
+            insert_space: true,
+            ignore_empty_lines: true,
+        }
+    );
+    assert!(!s.editor.column_selection);
+    assert!(s.editor.drag_and_drop);
+    assert_eq!(
+        s.editor.smart_select,
+        nv_settings::SmartSelectSettings {
+            select_leading_and_trailing_whitespace: true,
+            select_subwords: true,
+        }
+    );
+    assert_eq!(s.editor.multi_cursor_limit, 10_000);
+    assert!(s.files.trim_trailing_whitespace_in_regex_and_strings);
+}
+
+#[test]
+fn new_editor_settings_read_from_the_user_file() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{
+                "editor.comments.insertSpace": false,
+                "editor.comments.ignoreEmptyLines": false,
+                "editor.columnSelection": true,
+                "editor.dragAndDrop": false,
+                "editor.smartSelect.selectLeadingAndTrailingWhitespace": false,
+                "editor.smartSelect.selectSubwords": false,
+                "editor.multiCursorLimit": 25,
+                "files.trimTrailingWhitespaceInRegexAndStrings": false
+            }"#,
+        ))
+        .unwrap();
+    let s = store.settings();
+    assert_eq!(s.problems, 0);
+    assert_eq!(
+        s.editor.comments,
+        nv_settings::CommentsSettings {
+            insert_space: false,
+            ignore_empty_lines: false,
+        }
+    );
+    assert!(s.editor.column_selection);
+    assert!(!s.editor.drag_and_drop);
+    assert_eq!(
+        s.editor.smart_select,
+        nv_settings::SmartSelectSettings {
+            select_leading_and_trailing_whitespace: false,
+            select_subwords: false,
+        }
+    );
+    assert_eq!(s.editor.multi_cursor_limit, 25);
+    assert!(!s.files.trim_trailing_whitespace_in_regex_and_strings);
+}
+
+#[test]
+fn wrong_types_fall_back_and_count_a_problem() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(r#"{"editor.dragAndDrop": "yes"}"#))
+        .unwrap();
+    assert!(store.settings().editor.drag_and_drop);
+    assert_eq!(store.settings().problems, 1);
+
+    store
+        .set_user(Some(r#"{"editor.multiCursorLimit": "many"}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.multi_cursor_limit, 10_000);
+    assert_eq!(store.settings().problems, 1);
+
+    // Clamping counts no problem.
+    store
+        .set_user(Some(r#"{"editor.multiCursorLimit": 0}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.multi_cursor_limit, 1);
+    assert_eq!(store.settings().problems, 0);
+
+    store
+        .set_user(Some(r#"{"editor.multiCursorLimit": 1000000000}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.multi_cursor_limit, 100_000);
+    assert_eq!(store.settings().problems, 0);
+
+    // T20-04: VS Code's clampedInt (`parseInt(value, 10)`) accepts numeric strings and truncates floats.
+    store
+        .set_user(Some(r#"{"editor.multiCursorLimit": "25"}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.multi_cursor_limit, 25);
+    assert_eq!(store.settings().problems, 0);
+
+    store
+        .set_user(Some(r#"{"editor.multiCursorLimit": "12abc"}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.multi_cursor_limit, 12);
+    assert_eq!(store.settings().problems, 0);
+
+    store
+        .set_user(Some(r#"{"editor.multiCursorLimit": 1.9}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.multi_cursor_limit, 1);
+    assert_eq!(store.settings().problems, 0);
+}
+
+#[test]
+fn language_blocks_override_new_editor_settings() {
+    let mut store = SettingsStore::new();
+    store
+        .set_user(Some(
+            r#"{
+                "[markdown]": {
+                    "editor.comments.insertSpace": false,
+                    "editor.dragAndDrop": false,
+                    "editor.multiCursorLimit": 42
+                }
+            }"#,
+        ))
+        .unwrap();
+    let md = store.for_language("markdown");
+    let rs = store.for_language("rust");
+    assert!(!md.editor.comments.insert_space);
+    assert!(!md.editor.drag_and_drop);
+    assert_eq!(md.editor.multi_cursor_limit, 42);
+    assert!(rs.editor.comments.insert_space);
+    assert!(rs.editor.drag_and_drop);
+    assert_eq!(rs.editor.multi_cursor_limit, 10_000);
+}
+
+#[test]
+fn auto_indent_settings_defaults_and_overrides() {
+    use nv_settings::AutoIndentMode;
+
+    let mut store = SettingsStore::new();
+    let e = &store.settings().editor;
+    assert_eq!(e.auto_indent, AutoIndentMode::Full);
+    assert!(!e.auto_indent_on_paste);
+    assert!(e.auto_indent_on_paste_within_string);
+    assert!(e.trim_auto_whitespace);
+
+    store
+        .set_user(Some(
+            r#"{
+                "editor.autoIndent": "brackets",
+                "editor.autoIndentOnPaste": true,
+                "editor.autoIndentOnPasteWithinString": false,
+                "editor.trimAutoWhitespace": false
+            }"#,
+        ))
+        .unwrap();
+    let e = &store.settings().editor;
+    assert_eq!(e.auto_indent, AutoIndentMode::Brackets);
+    assert!(e.auto_indent_on_paste);
+    assert!(!e.auto_indent_on_paste_within_string);
+    assert!(!e.trim_auto_whitespace);
+    assert_eq!(store.settings().problems, 0);
+
+    // Invalid enum value falls back to default and reports a problem.
+    store
+        .set_user(Some(r#"{"editor.autoIndent": "bogus"}"#))
+        .unwrap();
+    assert_eq!(store.settings().editor.auto_indent, AutoIndentMode::Full);
+    assert_eq!(store.settings().problems, 1);
+}

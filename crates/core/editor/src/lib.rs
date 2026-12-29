@@ -1,5 +1,6 @@
 //! Editor state and every editor command as a pure function over it, registered under its
 //! VS Code command id. No UI dependencies: the view feeds it offsets and paints its state.
+mod auto_indent;
 mod bracket_match;
 pub mod brackets;
 mod clipboard;
@@ -8,6 +9,7 @@ mod commands;
 mod comments;
 pub mod diagnostics;
 mod display_commands;
+mod drop_text;
 mod editing;
 mod editor;
 pub mod find;
@@ -16,6 +18,8 @@ mod goto;
 pub mod guides;
 mod highlights;
 mod history;
+mod indent_config;
+pub mod indent_rules;
 pub mod indentation;
 mod indentation_actions;
 mod injections;
@@ -63,6 +67,7 @@ pub use highlights::{
     BRACKET_DELAY_MS, BracketHighlight, MAX_BRACKET_CURSORS, SELECTION_HIGHLIGHT_DELAY_MS,
     SELECTION_HIGHLIGHT_LIMIT, SelectionHighlightOptions,
 };
+pub use indent_rules::{AutoIndent, IndentAction, indent_metadata};
 pub use indentation::{GuessedIndentation, guess_indentation};
 pub use indentation_actions::{convert_indentation, reindent_lines};
 pub use injections::InjectOwner;

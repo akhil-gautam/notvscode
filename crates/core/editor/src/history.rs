@@ -40,6 +40,7 @@ pub fn undo(ed: &mut Editor, _: &Args) -> R {
     if let Some(sel) = restored {
         ed.selections = sel;
         ed.autoclosed.clear();
+        ed.auto_whitespace_lines.clear();
         ed.sync_changes();
     }
     Ok(())
@@ -50,6 +51,7 @@ pub fn redo(ed: &mut Editor, _: &Args) -> R {
     if let Some(sel) = restored {
         ed.selections = sel;
         ed.autoclosed.clear();
+        ed.auto_whitespace_lines.clear();
         ed.sync_changes();
     }
     Ok(())

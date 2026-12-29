@@ -17,7 +17,9 @@ const COMMENT: &str = "editor.action.commentLine";
 #[test]
 fn insert_line_below_and_above_keep_indentation() {
     assert_eq!(run("  a|b\nc", INSERT_AFTER), "  ab\n  |\nc");
-    assert_eq!(run("a\n  b|c", INSERT_BEFORE), "a\n  |\n  bc");
+    // VS Code `lineInsertBefore` runs Enter at the end of the preceding line (WB 669918).
+    assert_eq!(run("a\n  b|c", INSERT_BEFORE), "a\n|\n  bc");
+    assert_eq!(run("  a\n  b|c", INSERT_BEFORE), "  a\n  |\n  bc");
     assert_eq!(run("a|\nb|", INSERT_AFTER), "a\n|\nb\n|");
     assert_eq!(run("a\r\nb|", INSERT_AFTER), "a\r\nb\r\n|");
 }

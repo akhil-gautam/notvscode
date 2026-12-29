@@ -107,46 +107,20 @@ fn cursor_rows(ed: &Editor) -> (Vec<usize>, usize) {
     (rows, primary)
 }
 
-/// One edit per cursor row; the cursor lands `cursor_at(text)` bytes into its edit's text.
-fn insert_lines(
-    ed: &mut Editor,
-    edit_for: impl Fn(&Editor, usize) -> (usize, String),
-    cursor_at: impl Fn(&str) -> usize,
-) -> R {
-    let (rows, primary) = cursor_rows(ed);
-    let edits: Vec<(Range<usize>, String)> = rows
-        .iter()
-        .map(|&row| {
-            let (at, text) = edit_for(ed, row);
-            (at..at, text)
-        })
-        .collect();
-    let offsets: Vec<usize> = edits.iter().map(|(_, t)| cursor_at(t)).collect();
-    ed.edit_placing(&edits, &offsets, primary, UndoGroup::Break)
-}
-
 pub fn insert_line_after(ed: &mut Editor, _: &Args) -> R {
-    let eol = ed.eol();
-    insert_lines(
-        ed,
-        |ed, row| {
-            let indent = leading_ws(&ed.line_text(row)).to_string();
-            (ed.line_range(row).end, format!("{eol}{indent}"))
-        },
-        str::len,
-    )
+    let (rows, primary) = cursor_rows(ed);
+    let (edits, offsets) = crate::auto_indent::insert_line_after_edits(ed, &rows);
+    ed.edit_placing_auto_whitespace(&edits, &offsets, primary, UndoGroup::Break)
 }
 
 pub fn insert_line_before(ed: &mut Editor, _: &Args) -> R {
-    let eol = ed.eol();
-    insert_lines(
-        ed,
-        |ed, row| {
-            let indent = leading_ws(&ed.line_text(row)).to_string();
-            (ed.line_start(row), format!("{indent}{eol}"))
-        },
-        |t| t.len() - eol.len(),
-    )
+    let (rows, primary) = cursor_rows(ed);
+    let (edits, offsets, any_auto_ws) = crate::auto_indent::insert_line_before_edits(ed, &rows);
+    if any_auto_ws {
+        ed.edit_placing_auto_whitespace(&edits, &offsets, primary, UndoGroup::Break)
+    } else {
+        ed.edit_placing(&edits, &offsets, primary, UndoGroup::Break)
+    }
 }
 
 /// Duplicate each block below (selections move to the copy) or above (they stay on the top

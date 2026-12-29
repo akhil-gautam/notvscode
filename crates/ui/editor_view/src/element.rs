@@ -977,6 +977,11 @@ impl Element for EditorElement {
                 view.content_rows = Some(total);
                 cx.emit(crate::EditorEvent::ContentHeightChanged);
             }
+            // R2: if display_lines / minimap deferred injection layers due to the per-frame
+            // budget, start polling so the next frame finishes them.
+            if view.editor.syntax_parsing() {
+                view.start_syntax_poll(cx);
+            }
             // The focus follows the widget: it goes with the lines, and stays inside them.
             view.sticky.focused = match (&plan.sticky, view.sticky.focused) {
                 (Some(s), Some(i)) => Some(i.min(s.lines.len() - 1)),

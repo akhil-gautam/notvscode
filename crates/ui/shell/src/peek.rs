@@ -350,12 +350,9 @@ impl PeekWidget {
                     Some(s) => (s.rope, s.language),
                     None => (Rope::from_str(""), None),
                 };
-                // The preview follows `editor.largeFileOptimizations` like every editor.
-                let options = EditorOptions {
-                    read_only: true,
-                    large_file_optimizations: v.editor().options.large_file_optimizations,
-                    ..EditorOptions::default()
-                };
+                // The preview follows the editor options configured when peek opened.
+                let mut options = v.editor().options.clone();
+                options.read_only = true;
                 v.set_editor(Editor::new(Buffer::from_rope(rope), language, options), cx);
             }
             let (start, highlights) = {
@@ -843,19 +840,16 @@ impl Workbench {
         let arrow = color(theme, "peekView.border");
         let line_height = view.read(cx).effective_font(cx).1;
         let preview = cx.new(|cx| {
-            EditorView::new(
-                Editor::new(
-                    Buffer::from_rope(Rope::from_str("")),
-                    None,
-                    EditorOptions {
-                        large_file_optimizations: settings.editor.display.large_file_optimizations,
-                        ..EditorOptions::default()
-                    },
-                ),
-                style,
-                window,
-                cx,
-            )
+            let mut preview_editor = Editor::new(
+                Buffer::from_rope(Rope::from_str("")),
+                None,
+                EditorOptions {
+                    large_file_optimizations: settings.editor.display.large_file_optimizations,
+                    ..EditorOptions::default()
+                },
+            );
+            crate::settings::apply_editor_options(&mut preview_editor, &settings);
+            EditorView::new(preview_editor, style, window, cx)
         });
         let folder = self.folder.clone();
         let nearest = {

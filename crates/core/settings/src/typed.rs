@@ -117,6 +117,20 @@ pub struct GuideSettings {
     pub highlight_active_indentation: bool,
 }
 
+/// `editor.comments.*`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentsSettings {
+    pub insert_space: bool,
+    pub ignore_empty_lines: bool,
+}
+
+/// `editor.smartSelect.*`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmartSelectSettings {
+    pub select_leading_and_trailing_whitespace: bool,
+    pub select_subwords: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorSettings {
     pub font_family: String,
@@ -158,11 +172,36 @@ pub struct EditorSettings {
     pub code_lens: CodeLensSettings,
     /// `editor.links`.
     pub links: bool,
-    /// `editor.smartSelect.selectSubwords` and `.selectLeadingAndTrailingWhitespace`.
-    pub smart_select_subwords: bool,
-    pub smart_select_whitespace: bool,
+    /// `editor.comments.*`.
+    pub comments: CommentsSettings,
+    /// `editor.columnSelection`.
+    pub column_selection: bool,
+    /// `editor.dragAndDrop`.
+    pub drag_and_drop: bool,
+    /// `editor.smartSelect.*`.
+    pub smart_select: SmartSelectSettings,
+    /// `editor.multiCursorLimit`.
+    pub multi_cursor_limit: usize,
+    /// `editor.autoIndent`.
+    pub auto_indent: AutoIndentMode,
+    /// `editor.autoIndentOnPaste`.
+    pub auto_indent_on_paste: bool,
+    /// `editor.autoIndentOnPasteWithinString`.
+    pub auto_indent_on_paste_within_string: bool,
+    /// `editor.trimAutoWhitespace`.
+    pub trim_auto_whitespace: bool,
     /// Folding, wrapping, sticky scroll, rulers, cursor and highlight settings.
     pub display: crate::display_settings::DisplaySettings,
+}
+
+/// `editor.autoIndent` (WB 1.143.0 option 16 at 459952).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoIndentMode {
+    None,
+    Keep,
+    Brackets,
+    Advanced,
+    Full,
 }
 
 /// `editor.semanticHighlighting.enabled`: `true`, `false`, or `"configuredByTheme"` (the
@@ -618,6 +657,16 @@ impl Reader<'_> {
     pub(crate) fn num(&mut self, key: &str) -> f64 {
         self.get(key, Value::as_f64)
     }
+    /// VS Code `clampedInt` (`QG`, WB 403766): accepts numbers or numeric strings (`parseInt(v, 10)`),
+    /// truncates floats, and clamps to `min..=max`; other values fall back to default and count a problem.
+    pub(crate) fn clamped_int(&mut self, key: &str, min: i64, max: i64) -> i64 {
+        let v = self.get(key, |v| match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => js_parse_int_10(s),
+            _ => None,
+        });
+        (v.clamp(min as f64, max as f64) as i64).clamp(min, max)
+    }
     pub(crate) fn string(&mut self, key: &str) -> String {
         self.get(key, |v| v.as_str().map(str::to_string))
     }
@@ -690,6 +739,24 @@ impl Reader<'_> {
             )
         })
     }
+}
+
+/// JS `parseInt(s, 10)`: skips leading whitespace, reads optional sign + maximal ASCII digits.
+fn js_parse_int_10(s: &str) -> Option<f64> {
+    let s = s.trim_start();
+    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
+    }
+    let val: f64 = rest[..digits_len].parse().ok()?;
+    Some(if neg { -val } else { val })
 }
 
 /// `editor.quickSuggestions` takes `true`/`false` for all three, or an object whose missing
@@ -1054,9 +1121,31 @@ impl Settings {
                 font_size: r.num("editor.codeLensFontSize").clamp(0.0, 100.0) as u32,
             },
             links: r.bool("editor.links"),
-            smart_select_subwords: r.bool("editor.smartSelect.selectSubwords"),
-            smart_select_whitespace: r
-                .bool("editor.smartSelect.selectLeadingAndTrailingWhitespace"),
+            comments: CommentsSettings {
+                insert_space: r.bool("editor.comments.insertSpace"),
+                ignore_empty_lines: r.bool("editor.comments.ignoreEmptyLines"),
+            },
+            column_selection: r.bool("editor.columnSelection"),
+            drag_and_drop: r.bool("editor.dragAndDrop"),
+            smart_select: SmartSelectSettings {
+                select_leading_and_trailing_whitespace: r
+                    .bool("editor.smartSelect.selectLeadingAndTrailingWhitespace"),
+                select_subwords: r.bool("editor.smartSelect.selectSubwords"),
+            },
+            multi_cursor_limit: r.clamped_int("editor.multiCursorLimit", 1, 100_000) as usize,
+            auto_indent: r.one_of(
+                "editor.autoIndent",
+                &[
+                    ("none", AutoIndentMode::None),
+                    ("keep", AutoIndentMode::Keep),
+                    ("brackets", AutoIndentMode::Brackets),
+                    ("advanced", AutoIndentMode::Advanced),
+                    ("full", AutoIndentMode::Full),
+                ],
+            ),
+            auto_indent_on_paste: r.bool("editor.autoIndentOnPaste"),
+            auto_indent_on_paste_within_string: r.bool("editor.autoIndentOnPasteWithinString"),
+            trim_auto_whitespace: r.bool("editor.trimAutoWhitespace"),
             display: crate::display_settings::read(&mut r),
         };
         let workbench = WorkbenchSettings {
