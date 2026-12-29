@@ -1,27 +1,8 @@
 mod common;
 
+use common::{is_model_boundary as is_boundary, model_clip};
 use nv_text::{Bias, Point, Rope, RopeBuilder};
 use proptest::prelude::*;
-
-fn is_boundary(s: &str, off: usize) -> bool {
-    off <= s.len()
-        && s.is_char_boundary(off)
-        && !(off > 0
-            && off < s.len()
-            && s.as_bytes()[off - 1] == b'\r'
-            && s.as_bytes()[off] == b'\n')
-}
-
-fn model_clip(s: &str, byte: usize, bias: Bias) -> usize {
-    let mut b = byte.min(s.len());
-    while !is_boundary(s, b) {
-        match bias {
-            Bias::Left => b -= 1,
-            Bias::Right => b += 1,
-        }
-    }
-    b
-}
 
 fn line_starts(s: &str) -> Vec<usize> {
     let b = s.as_bytes();
@@ -298,4 +279,270 @@ proptest! {
         prop_assert_eq!(&built, &Rope::from_str(&model));
         prop_assert_eq!(built.len_lines(), line_starts(&model).len());
     }
+}
+
+fn large_span() -> impl Strategy<Value = usize> {
+    prop_oneof![1 => 0usize..48, 3 => 1_200usize..8_000]
+}
+
+#[derive(Debug, Clone)]
+enum LargeOp {
+    InsertClipped(common::OffSpec, bool, String),
+    RemoveClipped(common::OffSpec, usize, bool),
+    InsertRaw(common::OffSpec, String),
+    RemoveRaw(common::OffSpec, usize),
+}
+
+fn large_ops() -> impl Strategy<Value = Vec<LargeOp>> {
+    proptest::collection::vec(
+        prop_oneof![
+            3 => (common::off_spec(), any::<bool>(), common::insert_text()).prop_map(|(o, r, s)| LargeOp::InsertClipped(o, r, s)),
+            3 => (common::off_spec(), large_span(), any::<bool>()).prop_map(|(o, sp, r)| LargeOp::RemoveClipped(o, sp, r)),
+            2 => (common::off_spec(), common::insert_text()).prop_map(|(o, s)| LargeOp::InsertRaw(o, s)),
+            2 => (common::off_spec(), large_span()).prop_map(|(o, sp)| LargeOp::RemoveRaw(o, sp)),
+        ],
+        8..20,
+    )
+}
+
+#[test]
+fn rope_matches_a_string_model_large() {
+    common::run_prop(
+        "rope_matches_a_string_model_large",
+        16,
+        32,
+        (common::large_text(), large_ops()),
+        |(init, steps)| {
+            let mut rope = Rope::from_str(&init);
+            let mut model = init;
+            prop_assert!(
+                common::chunk_bounds(&rope).len() - 1 > 1,
+                "initial rope must have multiple chunks"
+            );
+            for op in steps {
+                let cb = common::chunk_bounds(&rope);
+                let len = model.len();
+                match op {
+                    LargeOp::InsertClipped(spec, right, text) => {
+                        let raw = common::resolve_off(spec, len, &cb);
+                        let bias = if right { Bias::Right } else { Bias::Left };
+                        let at = model_clip(&model, raw, bias);
+                        prop_assert_eq!(rope.clip(raw, bias), at, "clip({}, {:?})", raw, bias);
+                        rope.insert(at, &text).expect("clipped boundary insert");
+                        model.insert_str(at, &text);
+                    }
+                    LargeOp::RemoveClipped(spec, span, right) => {
+                        let raw_a = common::resolve_off(spec, len, &cb);
+                        let raw_b = raw_a.saturating_add(span);
+                        let bias = if right { Bias::Right } else { Bias::Left };
+                        let a = model_clip(&model, raw_a, bias);
+                        let b = model_clip(&model, raw_b, bias);
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        rope.remove(lo..hi).expect("clipped range remove");
+                        model.replace_range(lo..hi, "");
+                    }
+                    LargeOp::InsertRaw(spec, text) => {
+                        let raw = common::resolve_off(spec, len, &cb);
+                        let expected_ok = is_boundary(&model, raw);
+                        prop_assert_eq!(rope.is_boundary(raw), expected_ok, "is_boundary({})", raw);
+                        let res = rope.insert(raw, &text);
+                        prop_assert_eq!(res.is_ok(), expected_ok, "insert at {} result", raw);
+                        if expected_ok {
+                            model.insert_str(raw, &text);
+                        }
+                    }
+                    LargeOp::RemoveRaw(spec, span) => {
+                        let raw_a = common::resolve_off(spec, len, &cb);
+                        let raw_b = raw_a.saturating_add(span);
+                        let expected_ok = raw_a <= raw_b
+                            && is_boundary(&model, raw_a)
+                            && is_boundary(&model, raw_b);
+                        let res = rope.remove(raw_a..raw_b);
+                        prop_assert_eq!(
+                            res.is_ok(),
+                            expected_ok,
+                            "remove {}..{} result",
+                            raw_a,
+                            raw_b
+                        );
+                        if expected_ok {
+                            model.replace_range(raw_a..raw_b, "");
+                        }
+                    }
+                }
+                check_large_step(&rope, &model)?;
+            }
+            check_large_end(&rope, &model)?;
+            if model.len() > 1024 {
+                prop_assert!(
+                    common::chunk_bounds(&rope).len() - 1 > 1,
+                    "final rope must still be multi-chunk"
+                );
+            }
+            Ok(())
+        },
+    );
+}
+
+fn check_large_step(r: &Rope, model: &str) -> Result<(), TestCaseError> {
+    prop_assert_eq!(r.len_bytes(), model.len(), "len_bytes");
+    prop_assert!(r.to_string() == model, "to_string matches model");
+    let starts = line_starts(model);
+    prop_assert_eq!(r.len_lines(), starts.len(), "len_lines");
+    prop_assert_eq!(r.len_utf16(), model.encode_utf16().count(), "len_utf16");
+    let n = starts.len();
+    for row in [0, n / 2, n - 1] {
+        check_row(r, model, &starts, row)?;
+    }
+    for b in [model.len() / 3, model.len() * 2 / 3] {
+        check_boundary(r, model, model_clip(model, b, Bias::Left))?;
+    }
+    common::check_chunk_edges(r, model)
+}
+
+fn check_large_end(r: &Rope, model: &str) -> Result<(), TestCaseError> {
+    prop_assert!(
+        r.slice(0..model.len()).as_ref() == model,
+        "full slice matches model"
+    );
+    let starts = line_starts(model);
+    let rows = starts.len();
+    if rows <= 2_000 {
+        for row in 0..rows {
+            check_row(r, model, &starts, row)?;
+        }
+    } else {
+        for k in 0..2_000 {
+            check_row(r, model, &starts, (k * rows) / 2_000)?;
+        }
+    }
+    let len = model.len();
+    for k in 0..256 {
+        check_boundary(r, model, model_clip(model, (k * len) / 256, Bias::Left))?;
+    }
+    common::check_chunk_edges(r, model)
+}
+
+#[test]
+fn rope_never_panics_on_arbitrary_offsets_large() {
+    common::run_prop(
+        "rope_never_panics_on_arbitrary_offsets_large",
+        16,
+        32,
+        (
+            common::large_text(),
+            proptest::collection::vec(common::off_spec(), 0..24),
+            (0usize..2000, 0usize..64),
+        ),
+        |(init, specs, extra)| {
+            let rope = Rope::from_str(&init);
+            let cb = common::chunk_bounds(&rope);
+            prop_assert!(cb.len() - 1 > 1, "initial rope must have multiple chunks");
+            let len = init.len();
+            let mut offsets: Vec<usize> = specs
+                .into_iter()
+                .map(|s| common::resolve_off(s, len, &cb))
+                .collect();
+            offsets.extend(cb.iter().copied());
+            offsets.extend([extra.0 * 7919, extra.1, usize::MAX, usize::MAX - 1]);
+
+            for off in offsets {
+                prop_assert_eq!(
+                    rope.is_boundary(off),
+                    is_boundary(&init, off),
+                    "is_boundary({})",
+                    off
+                );
+                for bias in [Bias::Left, Bias::Right] {
+                    let c = rope.clip(off, bias);
+                    prop_assert_eq!(c, model_clip(&init, off, bias), "clip({}, {:?})", off, bias);
+                    prop_assert!(c <= len && rope.is_boundary(c));
+                }
+                let sa = model_clip(&init, off.min(len), Bias::Left);
+                let se = model_clip(&init, off.saturating_add(9).min(len).max(sa), Bias::Right);
+                prop_assert!(
+                    rope.slice(off..off.saturating_add(9)).as_ref() == &init[sa..se],
+                    "slice mismatch at {}",
+                    off
+                );
+                let via_chunks: String = rope.chunks_in(off..off.saturating_add(9)).collect();
+                prop_assert!(via_chunks == init[sa..se], "chunks_in mismatch at {}", off);
+
+                let _ = rope.slice(off..off.saturating_add(7)).len();
+                let _ = rope.slice(extra.1..off);
+                for ch in rope.chunks_in(off..off.saturating_add(32)) {
+                    prop_assert!(ch.len() <= rope.len_bytes());
+                }
+                let lb = rope.line_to_byte(off);
+                prop_assert!(lb <= rope.len_bytes());
+                prop_assert!(rope.byte_to_line(off) < rope.len_lines());
+                let range = rope.line_range(off);
+                prop_assert!(range.start <= range.end && range.end <= rope.len_bytes());
+                let _ = rope.line_text(off);
+                let p = rope.offset_to_point(off);
+                prop_assert!(rope.point_to_offset(p) <= rope.len_bytes());
+                let _ = rope.point_to_offset(Point::new(off, extra.1));
+                let u16v = rope.byte_to_utf16(off);
+                prop_assert!(u16v <= rope.len_utf16());
+                prop_assert!(rope.utf16_to_byte(off) <= rope.len_bytes());
+                prop_assert!(rope.byte_to_char(off) <= rope.len_bytes());
+                prop_assert!(rope.bytes_from(off).len() <= rope.len_bytes());
+                let ba = extra.1.min(off);
+                let collected: Vec<u8> = rope.byte_chunks(ba..off).flatten().copied().collect();
+                let bs = ba.min(len);
+                let be = off.min(len).max(bs);
+                prop_assert!(
+                    collected.as_slice() == &init.as_bytes()[bs..be],
+                    "byte_chunks bytes mismatch"
+                );
+            }
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn builder_equals_insert_large() {
+    common::run_prop(
+        "builder_equals_insert_large",
+        16,
+        32,
+        (
+            common::large_text(),
+            proptest::collection::vec(
+                prop_oneof![
+                    3 => common::large_insert(),
+                    2 => common::text(8),
+                    1 => Just("\r".to_string()),
+                    1 => Just("\n".to_string()),
+                ],
+                3..10,
+            ),
+        ),
+        |(init, chunks)| {
+            let mut builder = RopeBuilder::new();
+            let mut inserted = Rope::new();
+            let mut model = String::new();
+            for c in std::iter::once(&init).chain(chunks.iter()) {
+                builder.append(c);
+                inserted.insert(inserted.len_bytes(), c).unwrap();
+                model.push_str(c);
+            }
+            let built = builder.finish();
+            prop_assert!(built.to_string() == model);
+            prop_assert_eq!(&built, &inserted);
+            prop_assert_eq!(&built, &Rope::from_str(&model));
+            prop_assert_eq!(built.len_lines(), line_starts(&model).len());
+            prop_assert_eq!(built.len_utf16(), model.encode_utf16().count());
+            prop_assert!(
+                common::chunk_bounds(&built).len() - 1 > 1,
+                "built rope must be multi-chunk"
+            );
+            prop_assert!(
+                common::chunk_bounds(&inserted).len() - 1 > 1,
+                "inserted rope must be multi-chunk"
+            );
+            common::check_chunk_edges(&built, &model)
+        },
+    );
 }
