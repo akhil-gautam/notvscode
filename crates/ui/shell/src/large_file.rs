@@ -72,6 +72,10 @@ impl Workbench {
 
     /// The warner's notice for the document an editor event came from.
     pub(crate) fn warn_large_file(&mut self, id: DocId, cx: &mut Context<Self>) {
+        // Never mid-load (a streamed file's head is already marked large).
+        if self.doc(id).is_none_or(|d| d.loading) {
+            return;
+        }
         let name = self.doc(id).map(|d| d.file_name());
         if let Some(name) = name {
             self.show_large_file_notice(&name, cx);

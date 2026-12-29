@@ -184,15 +184,19 @@ impl StreamPause {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `true` to continue, `false` to stop (cancelled while paused).
+    /// `true` to continue, `false` to stop (cancelled while paused). Pauses before the first
+    /// batch with index `>=` the armed target (arming after the thread started may already
+    /// have passed batches with smaller indices).
     fn wait_before(&self, batch: usize, cancel: &AtomicBool) -> bool {
         let mut state = self.lock();
-        if state.before_batch != Some(batch) {
+        if state.before_batch.is_none_or(|target| batch < target) {
             return true;
         }
         state.paused = true;
         self.cv.notify_all();
-        while state.before_batch == Some(batch) && !cancel.load(Ordering::SeqCst) {
+        while state.before_batch.is_some_and(|target| batch >= target)
+            && !cancel.load(Ordering::SeqCst)
+        {
             let (next, _) = self
                 .cv
                 .wait_timeout(state, Duration::from_millis(10))
@@ -204,16 +208,16 @@ impl StreamPause {
     }
 }
 
-/// Handle for holding a running stream before a chosen tail batch in tests.
+/// Handle for holding a running stream before a chosen tail batch in tests. Can be
+/// pre-armed and passed to [`load_streaming_with_pause`] so the reader never passes it.
 #[doc(hidden)]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct StreamPauseHandle {
     inner: Arc<StreamPause>,
 }
 
 impl StreamPauseHandle {
-    /// Pause the reader thread before it sends tail batch `index` (0-based). Batches before
-    /// `index` have already been sent to the bounded channel.
+    /// Pause the reader thread before the next batch it sends whose index is `>= index`.
     pub fn pause_before_batch(&self, index: usize) {
         let mut state = self.inner.lock();
         state.before_batch = Some(index);
@@ -381,6 +385,18 @@ pub fn load_streaming(
     options: &ReadOptions,
     first_window: usize,
 ) -> Result<Streamed, FsError> {
+    load_streaming_with_pause(path, options, first_window, StreamPauseHandle::default())
+}
+
+/// [`load_streaming`] using a caller-supplied pause handle (pre-armed before the reader
+/// thread starts, so an early gate cannot be missed). For tests.
+#[doc(hidden)]
+pub fn load_streaming_with_pause(
+    path: &Path,
+    options: &ReadOptions,
+    first_window: usize,
+    pause_handle: StreamPauseHandle,
+) -> Result<Streamed, FsError> {
     let fallback = |path: &Path| -> Result<Streamed, FsError> {
         Ok(Streamed {
             head: load_with(path, options, &mut |_| {})?,
@@ -469,7 +485,7 @@ pub fn load_streaming(
     let (tx, rx) = std::sync::mpsc::sync_channel::<TailPoll>(2);
     let cancel = Arc::new(AtomicBool::new(false));
     let bytes_done = Arc::new(AtomicU64::new(cut as u64));
-    let pause = Arc::new(StreamPause::default());
+    let pause = pause_handle.inner.clone();
 
     let thread_path = path.to_path_buf();
     let thread_cancel = cancel.clone();

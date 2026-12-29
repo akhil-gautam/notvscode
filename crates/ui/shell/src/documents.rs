@@ -3,6 +3,8 @@
 //! dirty prompt on window close and quit, the window title and the status bar items. The
 //! group and tab bookkeeping is `nv_workspace::EditorGroups`; this module owns the documents
 //! (one editor view each) and keeps focus on the active group's editor.
+mod stream_open;
+
 use crate::hot_exit::ShutdownReason;
 use crate::save_actions::SaveOptions;
 use crate::{
@@ -96,8 +98,14 @@ pub struct Document {
     /// Opened from a path that does not exist (`code missing.txt`). VS Code's untitled
     /// editor with an associated path: dirty until the first save creates the file.
     pub new_file: bool,
-    /// The file is still being read; the editor is an empty read-only placeholder.
+    /// The file is still being read; the editor is an empty read-only placeholder (or, for a
+    /// streamed open, the head so far). While `true` no save, backup or LSP open may use it.
     pub loading: bool,
+    /// Bumped whenever a load, stream or reload starts or is cancelled: results carrying an
+    /// older epoch belong to a superseded read and are dropped.
+    pub(crate) load_epoch: u64,
+    /// The running tail stream once the head is shown (`None` before head and after finish).
+    pub(crate) stream: Option<stream_open::StreamSession>,
     /// The first view the document got. Text-level jobs (save, language server sync, agent
     /// and review edits, search and replace, workspace edits) go through it.
     primary: DocView,
@@ -781,7 +789,7 @@ impl Workbench {
         id
     }
 
-    fn spawn_open_load(
+    pub(crate) fn spawn_open_load(
         &mut self,
         id: DocId,
         path: PathBuf,
@@ -789,29 +797,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(doc) = self.doc_mut(id) {
-            doc.loading = true;
-        }
-        let requested_path = path.clone();
         let read_options = self.read_options(&path, None);
-        let task = cx.background_executor().spawn(async move {
-            let loaded = read_options.load(&path);
-            (dedupe_key(&path), loaded)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let (key, result) = task.await;
-            update_workbench(&this, cx, |wb, window, cx| {
-                if wb.finish_open(id, &requested_path, key, result, create_missing, window, cx) {
-                    wb.apply_pending_reverts(id, window, cx);
-                }
-                // A workspace edit may be waiting for this text.
-                if let Some(lsp) = &mut wb.lsp {
-                    lsp.edits.loaded();
-                }
-            })
-            .await;
-        })
-        .detach();
+        self.spawn_load_with(id, path, create_missing, read_options, true, window, cx);
     }
 
     /// A loading document at `path` with no background read started (a test drives the
@@ -920,6 +907,8 @@ impl Workbench {
             untitled,
             new_file: false,
             loading: false,
+            load_epoch: 0,
+            stream: None,
             cursor_group: Cell::new(primary.group),
             primary,
             others: Vec::new(),
@@ -1086,50 +1075,80 @@ impl Workbench {
         }
     }
 
-    /// Put freshly read content into document `ix`: a new editor (language, indentation and
-    /// style from the settings) in its view, clean, with the stamp the file had.
-    fn install_loaded(&mut self, ix: usize, path: &Path, loaded: Loaded, cx: &mut Context<Self>) {
-        let language = if loaded.meta.syntax_disabled {
+    /// Builds the editor for text read from `path` (shared by `install_loaded` and a
+    /// stream's head): language from `meta` or first line, settings style and indentation,
+    /// starting at a version after the placeholder's. With `stream_file_bytes` (a stream's
+    /// file length) `large_file` is decided once from the file size instead of the head's.
+    #[allow(clippy::too_many_arguments)]
+    fn loaded_editor_for(
+        &self,
+        ix: usize,
+        path: &Path,
+        rope: nv_text::Rope,
+        syntax_disabled: bool,
+        read_only: bool,
+        stream_file_bytes: Option<u64>,
+        cx: &App,
+    ) -> (Editor, IndentSettings, std::rc::Rc<nv_settings::Settings>) {
+        let language = if syntax_disabled {
             None
         } else if let Some(id) = self.documents[ix].language_override {
             self.languages.by_id(id)
         } else {
-            let first = loaded.rope.line_text(0);
+            let first = rope.line_text(0);
             self.detect_language(Some(path), &first)
         };
         let settings = self
             .settings
             .for_language(language.as_ref().map_or("plaintext", |l| l.config.id));
         let indentation = IndentSettings::of(&settings);
-        let (tab_size, insert_spaces) = indentation.resolve(&loaded.rope);
+        let (tab_size, insert_spaces) = indentation.resolve(&rope);
         let options = EditorOptions {
-            read_only: loaded.meta.read_only,
+            read_only,
             tab_size,
             insert_spaces,
             large_file_optimizations: settings.editor.display.large_file_optimizations,
             trim_in_regex_and_strings: settings.files.trim_trailing_whitespace_in_regex_and_strings,
             ..EditorOptions::default()
         };
-        // A reload goes on from the old editor's version: see `Buffer::starting_at_version`.
         let version = self.documents[ix]
             .primary_view()
             .read(cx)
             .editor()
             .version();
-        // The document's Alt+Z state survives a reload (VS Code keeps the model, and with it its
-        // transient wrap state, through a revert); siblings copy it from this editor.
         let word_wrap_override = self.documents[ix]
             .primary_view()
             .read(cx)
             .editor()
             .word_wrap_override();
-        let mut editor = Editor::new(
-            Buffer::from_rope(loaded.rope).starting_at_version(version + 1),
-            language,
-            options,
-        );
+        let buffer = Buffer::from_rope(rope).starting_at_version(version + 1);
+        let mut editor = match stream_file_bytes {
+            Some(bytes) => {
+                let optim = settings.editor.display.large_file_optimizations;
+                let large = optim && bytes >= nv_fs::stream::STREAM_THRESHOLD;
+                let heap = optim
+                    && bytes > nv_editor::large_file::LARGE_FILE_HEAP_OPERATION_THRESHOLD as u64;
+                Editor::new_streamed_large(buffer, language, options, large, heap)
+            }
+            None => Editor::new(buffer, language, options),
+        };
         crate::settings::apply_editor_options(&mut editor, &settings);
         editor.set_word_wrap_override(word_wrap_override);
+        (editor, indentation, settings)
+    }
+
+    /// Put freshly read content into document `ix`: a new editor (language, indentation and
+    /// style from the settings) in its view, clean, with the stamp the file had.
+    fn install_loaded(&mut self, ix: usize, path: &Path, loaded: Loaded, cx: &mut Context<Self>) {
+        let (editor, indentation, settings) = self.loaded_editor_for(
+            ix,
+            path,
+            loaded.rope,
+            loaded.meta.syntax_disabled,
+            loaded.meta.read_only,
+            None,
+            cx,
+        );
         let style = self.editor_style_for(&settings, cx);
         let blinks = crate::settings::cursor_blinks(&settings);
         let doc = &mut self.documents[ix];
@@ -1178,30 +1197,7 @@ impl Workbench {
             self.spawn_open_load(id, current, create_missing, window, cx);
             return false;
         }
-        // The same file under another name was already open: keep that tab.
-        if let Some(existing) = self
-            .documents
-            .iter()
-            .find(|d| d.id != id && d.key.as_ref() == Some(&key))
-            .map(|d| d.id)
-        {
-            let was_active = self.groups.active_doc() == Some(id);
-            let preview = self
-                .groups
-                .groups()
-                .iter()
-                .any(|g| g.tabs().iter().any(|t| t.doc == id && t.preview));
-            self.forget_document(id);
-            if was_active {
-                let mode = if preview {
-                    OpenMode::Preview
-                } else {
-                    OpenMode::Pinned
-                };
-                self.show_document(existing, mode, window, cx);
-            } else {
-                self.sync_editor_state(window, cx);
-            }
+        if self.merge_duplicate_open(id, &key, window, cx) {
             return true;
         }
         let keeps_backup = self
@@ -1274,6 +1270,51 @@ impl Workbench {
         self.documents[ix].key = Some(key);
         self.documents[ix].new_file = new_file;
         self.install_loaded(ix, &path, loaded, cx);
+        self.finish_open_followups(id, window, cx);
+        true
+    }
+
+    /// The same file under another name is already open: keep that tab and close `id`.
+    fn merge_duplicate_open(
+        &mut self,
+        id: DocId,
+        key: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(existing) = self
+            .documents
+            .iter()
+            .find(|d| d.id != id && d.key.as_deref() == Some(key))
+            .map(|d| d.id)
+        else {
+            return false;
+        };
+        let was_active = self.groups.active_doc() == Some(id);
+        let preview = self
+            .groups
+            .groups()
+            .iter()
+            .any(|g| g.tabs().iter().any(|t| t.doc == id && t.preview));
+        self.forget_document(id);
+        if was_active {
+            let mode = if preview {
+                OpenMode::Preview
+            } else {
+                OpenMode::Pinned
+            };
+            self.show_document(existing, mode, window, cx);
+        } else {
+            self.sync_editor_state(window, cx);
+        }
+        true
+    }
+
+    /// The follow-ups after a document's text is installed (shared by `finish_open` and a
+    /// stream finishing in place).
+    fn finish_open_followups(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(id) else { return };
+        let path = doc.path.clone().unwrap_or_default();
         self.refresh_name(id, cx);
         self.lsp_open(id, cx);
         self.apply_restored_view_state(id, cx);
@@ -1285,7 +1326,6 @@ impl Workbench {
         self.apply_pending_marker_nav(window, cx);
         self.apply_pending_peek(window, cx);
         self.sync_editor_state(window, cx);
-        true
     }
 
     /// `workbench.action.files.newUntitledFile`: an empty plain-text `Untitled-N` editor,
@@ -1668,6 +1708,9 @@ impl Workbench {
                 .into_iter()
                 .flatten()
                 .any(|p| self.is_moving(p));
+        if doc.loading {
+            return refuse(format!("{name} is still loading"), false);
+        }
         if moving || doc.save_in_flight() || doc.save_queued() {
             return refuse(format!("{name} is being saved or moved; try again"), false);
         }
@@ -1697,6 +1740,9 @@ impl Workbench {
     pub(crate) fn save_agent_edit(&mut self, id: DocId, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else { return };
         let doc = &self.documents[ix];
+        if doc.loading {
+            return;
+        }
         let Some(path) = doc.path.clone() else { return };
         let ed = doc.primary_view().read(cx).editor();
         let (rope, version) = (ed.rope().clone(), ed.alternative_version());
@@ -1758,6 +1804,10 @@ impl Workbench {
         let Some(ix) = self.index_of(id) else {
             return completion;
         };
+        if self.documents[ix].loading {
+            done.send(false);
+            return completion;
+        }
         let doc = &mut self.documents[ix];
         let version = doc.primary_view().read(cx).editor().alternative_version();
         match (&mut doc.saves.running, &mut doc.saves.queued) {
@@ -1800,6 +1850,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.index_of(id) else { return };
+        if self.documents[ix].loading {
+            for w in waiters {
+                w.send(false);
+            }
+            return;
+        }
         let doc = &mut self.documents[ix];
         let meta = doc.meta.clone();
         let expected = (!force && doc.path.as_ref() == Some(&path))
@@ -1941,14 +1997,36 @@ impl Workbench {
         let read = path.clone();
         // What the document had read or written when this reload was planned.
         let planned = self.doc(id).and_then(|d| d.disk);
+        let was_loading = self.doc(id).is_some_and(|d| d.loading);
+        let epoch = {
+            let Some(doc) = self.doc_mut(id) else { return };
+            // Revert or Reopen with Encoding cancels a stream at once; a loading document
+            // stays `loading` until the full read lands so half text is never written.
+            doc.stream = None;
+            doc.load_epoch += 1;
+            doc.load_epoch
+        };
         let options = self.read_options(&path, encoding);
+        let requested_path = path.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { options.load(&read) });
+            .spawn(async move { (dedupe_key(&read), options.load(&read)) });
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let (key, result) = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
-                wb.finish_reload(id, discard, planned, result, window, cx)
+                if was_loading {
+                    if !wb.doc(id).is_some_and(|d| d.load_epoch == epoch) {
+                        return;
+                    }
+                    if wb.finish_open(id, &requested_path, key, result, false, window, cx) {
+                        wb.apply_pending_reverts(id, window, cx);
+                    }
+                    if let Some(lsp) = &mut wb.lsp {
+                        lsp.edits.loaded();
+                    }
+                } else {
+                    wb.finish_reload(id, discard, planned, result, window, cx);
+                }
             })
             .await;
         })

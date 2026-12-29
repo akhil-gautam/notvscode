@@ -68,6 +68,8 @@ pub struct Workbench {
     pub(crate) sidebar_seen: crate::layout::SideBarPosition,
     /// Alt is down (the editor title's split button shows its alternate action).
     pub(crate) alt_held: bool,
+    /// Test gate for the next streamed open: pre-armed pause handle given to its reader.
+    pub(crate) stream_pause_arm: Option<nv_fs::stream::StreamPauseHandle>,
     /// Whether the side bar's and the panel's "..." have no rows, by registry size
     /// (`usize::MAX` before the first scan).
     pub(crate) overflow_cache: std::cell::Cell<(usize, bool, bool)>,
@@ -620,6 +622,7 @@ impl Workbench {
             sidebar_position,
             sidebar_seen: sidebar_position,
             alt_held: false,
+            stream_pause_arm: None,
             overflow_cache: std::cell::Cell::new((usize::MAX, false, false)),
             chrome_bounds: Default::default(),
             panel_view: Default::default(),

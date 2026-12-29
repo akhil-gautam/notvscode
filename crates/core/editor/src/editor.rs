@@ -309,7 +309,25 @@ impl Editor {
         language: Option<Arc<Language>>,
         options: EditorOptions,
     ) -> Self {
-        Self::build(shared, language, options, None)
+        Self::build(shared, language, options, None, None)
+    }
+
+    /// For a streamed open's head: `large_file` and `heap_large` are decided from the
+    /// FILE's size before any syntax tree is built, and stay fixed for the model.
+    pub fn new_streamed_large(
+        buffer: Buffer,
+        language: Option<Arc<Language>>,
+        options: EditorOptions,
+        large_file: bool,
+        heap_large: bool,
+    ) -> Self {
+        Self::build(
+            SharedBuffer::new(buffer),
+            language,
+            options,
+            None,
+            Some((large_file, heap_large)),
+        )
     }
 
     /// `syntax` is the document's state when an editor of it exists: it is shared, not built.
@@ -318,6 +336,7 @@ impl Editor {
         language: Option<Arc<Language>>,
         options: EditorOptions,
         syntax: Option<SyntaxSlot>,
+        large_override: Option<(bool, bool)>,
     ) -> Self {
         let info = language_info(language.as_deref());
         // VS Code's `editor.tabSize` schema: minimum 1, maximum 100.
@@ -325,17 +344,20 @@ impl Editor {
             tab_size: options.tab_size.clamp(1, MAX_TAB_SIZE),
             ..options
         };
-        let (large_file, heap_large) = {
-            let buffer = shared.borrow();
-            (
-                crate::large_file::too_large_for_tokenization(
-                    options.large_file_optimizations,
-                    buffer.rope().len_utf16(),
-                    buffer.rope().len_lines(),
-                ),
-                options.large_file_optimizations
-                    && buffer.rope().len_utf16() > options.heap_operation_threshold,
-            )
+        let (large_file, heap_large) = match large_override {
+            Some(decided) => decided,
+            None => {
+                let buffer = shared.borrow();
+                (
+                    crate::large_file::too_large_for_tokenization(
+                        options.large_file_optimizations,
+                        buffer.rope().len_utf16(),
+                        buffer.rope().len_lines(),
+                    ),
+                    options.large_file_optimizations
+                        && buffer.rope().len_utf16() > options.heap_operation_threshold,
+                )
+            }
         };
         let syntax = syntax.unwrap_or_else(|| {
             let version = shared.borrow().version();
@@ -1387,6 +1409,18 @@ impl Editor {
     /// Pull the changes other editors made to the shared text and map this editor's state
     /// through them. A no-op when nothing changed. Safe to call at any time. Returns whether
     /// anything changed.
+    /// Appends a streamed chunk to the shared buffer even though `read_only` is set (a
+    /// loading streamed document), bypassing undo history. Call `catch_up` on the editors
+    /// showing the buffer afterwards so their view state follows the change log.
+    pub fn append_stream_to_buffer(&mut self, text: &str) -> Result<(), EditorError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.catch_up();
+        self.buf_mut().append_stream(text)?;
+        Ok(())
+    }
+
     pub fn catch_up(&mut self) -> bool {
         let changes = self.buf_mut().read_changes(self.reader);
         if changes.is_empty() {
@@ -1471,6 +1505,7 @@ impl Editor {
             self.grammar.clone(),
             self.options.clone(),
             Some(self.syntax.clone()),
+            None,
         );
         other.wrap_request = self.wrap_request;
         other.set_large_file(self.large_file);

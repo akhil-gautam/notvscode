@@ -124,6 +124,7 @@ mod split_display;
 mod status;
 mod statusbar;
 mod sticky_scroll;
+mod streaming_open;
 mod suggest;
 mod syntax_budget;
 mod tab_decoration_providers;
