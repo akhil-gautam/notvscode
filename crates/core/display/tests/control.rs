@@ -141,3 +141,96 @@ fn visible_controls_exposes_bidi_newlines_and_controls() {
         "{multi:?}"
     );
 }
+
+#[test]
+fn visible_controls_escapes_invisible_format_selectors_and_tags() {
+    let mut chars: Vec<char> = vec![
+        '\u{00ad}', // soft hyphen
+        '\u{180e}', // Mongolian vowel separator
+        '\u{200b}', // zero-width space
+        '\u{200c}', // zero-width non-joiner
+        '\u{200d}', // zero-width joiner
+        '\u{2060}', // word joiner
+        '\u{115f}', // Hangul choseong filler
+        '\u{1160}', // Hangul jungseong filler
+        '\u{3164}', // Hangul filler
+        '\u{ffa0}', // halfwidth Hangul filler
+        '\u{fff9}', // interlinear annotation anchor
+        '\u{fffa}', // interlinear annotation separator
+        '\u{fffb}', // interlinear annotation terminator
+    ];
+    for u in (0x2061..=0x2064)
+        .chain(0x206a..=0x206f)
+        .chain(0xfe00..=0xfe0f)
+        .chain(0xe0000..=0xe007f)
+        .chain([0xe0100, 0xe01ef])
+    {
+        chars.push(char::from_u32(u).unwrap());
+    }
+    let raw: String = chars.iter().collect();
+    let escaped = nv_display::visible_controls(&raw, false);
+    for &c in &chars {
+        assert!(
+            !escaped.contains(c),
+            "{c:?} (U+{:04X}) survived raw in {escaped:?}",
+            c as u32
+        );
+        assert!(
+            escaped.contains(&format!("[U+{:04X}]", c as u32)),
+            "missing [U+{:04X}] form in {escaped}",
+            c as u32
+        );
+    }
+    assert_eq!(
+        nv_display::visible_controls("a\u{200b}b\u{200c}\u{200d}\u{2060}", false),
+        "a[U+200B]b[U+200C][U+200D][U+2060]"
+    );
+}
+
+#[test]
+fn visible_controls_keeps_ordinary_text_and_editor_rendering_unchanged() {
+    assert_eq!(
+        nv_display::visible_controls("ls src/main.rs 😀🦀", false),
+        "ls src/main.rs 😀🦀"
+    );
+    assert_eq!(
+        nv_display::visible_controls("a        b", false),
+        "a        b",
+        "an ordinary 8-space indent is not a suspicious run"
+    );
+    assert_eq!(nv_display::visible_controls("a\n\nb", true), "a\n\nb");
+
+    // The editor's own buffer rendering (`DisplayMap`) keeps its exact behaviour: these
+    // characters are not replaced with `[U+XXXX]` in editor rows.
+    let raw = "a\u{200b}b\u{200c}c\u{200d}d\u{2060}e\u{00ad}f\u{fe0f}g\u{3164}h\u{e0061}";
+    let l = line(raw, true);
+    assert_eq!(l.text, raw, "editor line text must not change");
+    assert_eq!(l.text, line(raw, false).text, "editor on/off unchanged");
+}
+
+#[test]
+fn visible_controls_exposes_long_space_runs_and_blank_lines() {
+    let spaces = format!("echo a{}TAIL_SPACE_END", " ".repeat(200));
+    for multiline in [false, true] {
+        let out = nv_display::visible_controls(&spaces, multiline);
+        assert!(out.starts_with("echo a"), "{out:?}");
+        assert!(out.ends_with("TAIL_SPACE_END"), "{out:?}");
+        assert!(out.contains("[200 spaces]"), "{out:?}");
+        assert!(
+            out.len() < 60,
+            "space run still pushes text away: {}",
+            out.len()
+        );
+        assert!(!out.contains("         "), "9+ raw spaces left in {out:?}");
+    }
+
+    let blank = format!("FIRST_LINE\n{}LAST_LINE", "\n".repeat(60));
+    let out = nv_display::visible_controls(&blank, true);
+    assert!(out.starts_with("FIRST_LINE\n"), "{out:?}");
+    assert!(out.ends_with("\nLAST_LINE"), "{out:?}");
+    assert!(
+        out.contains("61 blank lines") || out.contains("60 blank lines"),
+        "{out:?}"
+    );
+    assert!(out.len() < 80, "blank lines still push text down: {out:?}");
+}
