@@ -693,19 +693,14 @@ pub(crate) fn inherit_indent(
             });
         }
         if cfg.should_indent_next_line(&lu, budget) {
-            let mut chain_start = 0usize;
-            for p in (0..u).rev() {
-                let lp = processed.line(ed, p).to_string();
-                if !cfg.should_indent_next_line(&lp, budget) {
-                    chain_start = p + 1;
-                    break;
-                }
-            }
-            let raw_cs = processed.raw_line(ed, chain_start);
+            // Bundle `hAe` inner loop re-checks `u` (`for(let m=u-1;m>0;m--)
+            // if(!r.shouldIndentNextLine(u))`), which is true here, so it never breaks and
+            // `p` stays 0: line 1 (`p + 1` 1-based, row 0 here) with its indentation (T21-15).
+            let raw_0 = processed.raw_line(ed, 0);
             return Some(InheritIndent {
-                indentation: leading_ws(&raw_cs).to_string(),
+                indentation: leading_ws(&raw_0).to_string(),
                 action: None,
-                line: Some(chain_start),
+                line: Some(0),
             });
         }
         if cfg.should_decrease(&lu, budget) {

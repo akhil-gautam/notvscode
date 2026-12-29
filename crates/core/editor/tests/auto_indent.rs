@@ -341,6 +341,22 @@ fn trim_auto_whitespace_keeps_preexisting_spaces_crlf() {
     assert_eq!(ed.text(), "  \r\n\r\n  b");
 }
 
+/// T21-15 / M-2: in `inherit_indent`'s `!honor_indent_of_previous_line` walk, the bundle's
+/// inner `indentNextLine` loop re-checks `u` (already true) so `p` stays 0 and the result is
+/// row 0's indentation, line 0 (1.139.1 `hAe`, `for(let m=u-1;m>0;m--) if(!r.shouldIndentNextLine(u))`).
+#[test]
+fn typed_closer_inherit_indent_follows_t21_15_inner_loop_quirk() {
+    let mut ed = ts("        const a = 1;\n    if (cond)\nconst filler = 0;\nconst b = 2;\n|");
+    // Typing `}` at column 0 takes indent_for_type's decrease branch ->
+    // inherit_indent(target=4, honor=false): preceding row `a` = 3 (`const b = 2;`),
+    // `c = a - 1` = 2 (plain line, not an indentNextLine chain), `u` loop finds row 1
+    // (`if (cond)`) as indentNextLine. Bundle result: row 0's 8-space indent -> unshift 4.
+    assert_eq!(
+        type_into(&mut ed, "}"),
+        "        const a = 1;\n    if (cond)\nconst filler = 0;\nconst b = 2;\n    }|"
+    );
+}
+
 #[test]
 fn enter_scans_are_bounded() {
     // T21-13: empty-line runs are skipped for free (no regex runs on them), so 50 000 empty
