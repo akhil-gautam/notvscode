@@ -5,6 +5,7 @@
 //! v1 loads synchronously (callers run it on a background executor). `LoadState` and the
 //! progress callback are the shape the streaming large-file UX builds on in a later plan.
 pub mod encoding;
+pub mod stream;
 pub mod watch;
 
 /// `path` without `.` components or doubled and trailing separators, and with each `..` resolved
@@ -144,7 +145,7 @@ impl FsError {
         }
     }
 
-    fn io(path: &Path, source: io::Error) -> Self {
+    pub(crate) fn io(path: &Path, source: io::Error) -> Self {
         FsError::Io {
             path: path.to_path_buf(),
             source,
@@ -215,29 +216,7 @@ pub fn load_with(
 ) -> Result<Loaded, FsError> {
     let before = stamp(path);
     let result = (|| {
-        // VS Code's disk provider (`DiskFileSystemProvider.openFileForRead`) refuses what is
-        // not a regular file, with its own wording (nls `fileIsDirectory`,
-        // `fileNotRegular`):
-        //   if(r.isDirectory())throw qn(f(3238,null),"EntryIsADirectory");
-        //   if(!r.isFile())throw qn(f(3242,null),"Unavailable")
-        // 3238 "File is a directory", 3242 "File is not a regular file". It opens with
-        // O_NONBLOCK first; this checks before opening, since opening a FIFO blocks until
-        // something writes to it and the load would never end.
-        let kind = fs::metadata(path)?.file_type();
-        if kind.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::IsADirectory,
-                "File is a directory",
-            ));
-        }
-        if !kind.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "File is not a regular file",
-            ));
-        }
-        let file = fs::File::open(path)?;
-        let total = file.metadata()?.len();
+        let (file, total) = open_regular_file(path)?;
         let read = decode_reader(file, total, options, progress)?;
         Ok::<_, io::Error>((read, total))
     })();
@@ -267,12 +246,85 @@ pub fn load_with(
     }
 }
 
+/// VS Code's `DiskFileSystemProvider.openFileForRead` refuses anything that is not a regular
+/// file (nls 3238 `fileIsDirectory` "File is a directory", 3242 `fileNotRegular` "File is not
+/// a regular file"), checked before opening so a FIFO never blocks the open.
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<(fs::File, u64)> {
+    let kind = fs::metadata(path)?.file_type();
+    if kind.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "File is a directory",
+        ));
+    }
+    if !kind.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "File is not a regular file",
+        ));
+    }
+    let file = fs::File::open(path)?;
+    let total = file.metadata()?.len();
+    Ok((file, total))
+}
+
+/// [`decode_reader`]'s encoding choice on the bytes read so far: explicit "Reopen with
+/// Encoding" (`utf8` over a UTF-8 BOM is `utf8bom`, its BOM skipped), else
+/// [`encoding::resolve_for_open_in`] (BOM, NUL pattern, guess, `files.encoding`). Returns the
+/// encoding id and the byte length of the BOM to strip.
+pub(crate) fn resolve_head_encoding(
+    head: &[u8],
+    more: bool,
+    options: &ReadOptions,
+) -> (&'static str, usize) {
+    use encoding::{bom_bytes, detect_bom, info, resolve_for_open_in};
+    match options.explicit.and_then(info) {
+        Some(explicit) => {
+            let id = match detect_bom(head) {
+                Some(("utf8bom", _)) if explicit.id == "utf8" => "utf8bom",
+                _ => explicit.id,
+            };
+            let own = bom_bytes(if id == "utf8" { "utf8bom" } else { id });
+            let len = if !own.is_empty() && head.starts_with(own) {
+                own.len()
+            } else {
+                0
+            };
+            (id, len)
+        }
+        None => resolve_for_open_in(
+            head,
+            more,
+            options.configured,
+            options.auto_guess,
+            options.candidates,
+        ),
+    }
+}
+
 /// Line-break counts of a text: `\r\n` pairs, lone `\r`, lone `\n`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EolCounts {
     pub crlf: usize,
     pub cr: usize,
     pub lf: usize,
+}
+
+/// Counts `\r\n`, lone `\r` and lone `\n` in `bytes` on top of `self`; `prev_cr` carries a
+/// trailing `\r` of the previous chunk so a `\r\n` split across chunks is one break.
+pub(crate) fn count_eol_bytes(bytes: &[u8], prev_cr: &mut bool, counts: &mut EolCounts) {
+    for &b in bytes {
+        match b {
+            b'\n' if *prev_cr => {
+                counts.cr -= 1;
+                counts.crlf += 1;
+            }
+            b'\n' => counts.lf += 1,
+            b'\r' => counts.cr += 1,
+            _ => {}
+        }
+        *prev_cr = b == b'\r';
+    }
 }
 
 impl EolCounts {
@@ -355,7 +407,7 @@ pub fn decode_reader<R: Read>(
     options: &ReadOptions,
     progress: &mut dyn FnMut(LoadState),
 ) -> io::Result<ReadOutcome> {
-    use encoding::{StreamDecoder, bom_bytes, detect_bom, info, resolve_for_open_in};
+    use encoding::StreamDecoder;
     let mut builder = RopeBuilder::new();
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut head: Vec<u8> = Vec::with_capacity(CHUNK_SIZE);
@@ -381,31 +433,10 @@ pub fn decode_reader<R: Read>(
                 });
                 continue;
             }
-            let (id, bom_len) = match options.explicit.and_then(info) {
-                Some(explicit) => {
-                    let id = match detect_bom(&head) {
-                        Some(("utf8bom", _)) if explicit.id == "utf8" => "utf8bom",
-                        _ => explicit.id,
-                    };
-                    // A BOM of the chosen encoding is not text.
-                    let own = bom_bytes(if id == "utf8" { "utf8bom" } else { id });
-                    let len = if !own.is_empty() && head.starts_with(own) {
-                        own.len()
-                    } else {
-                        0
-                    };
-                    (id, len)
-                }
-                None => resolve_for_open_in(
-                    &head,
-                    // The file goes on past what was read: a character the window cuts is
-                    // no evidence against UTF-8.
-                    !eof && (total == 0 || total > head.len() as u64),
-                    options.configured,
-                    options.auto_guess,
-                    options.candidates,
-                ),
-            };
+            // The file goes on past what was read: a character the window cuts is
+            // no evidence against UTF-8.
+            let more = !eof && (total == 0 || total > head.len() as u64);
+            let (id, bom_len) = resolve_head_encoding(&head, more, options);
             chosen = id;
             decoder = StreamDecoder::new(id);
             let d = decoder
