@@ -1178,3 +1178,95 @@ fn a_dropped_write_that_reports_after_the_repoint_runs_at_the_new_path(cx: &mut 
     );
     assert!(!h.edited(cx));
 }
+
+/// Rename a still-loading document `a` to `b` the way Explorer's move does.
+fn rename_loading(
+    h: &support::Harness,
+    cx: &mut TestAppContext,
+    a: &std::path::Path,
+    b: &std::path::Path,
+) {
+    let a_key = std::fs::canonicalize(a).unwrap();
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(a, &a_key))
+        .unwrap();
+    std::fs::rename(a, b).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(a, &a_key, b, &before, window, cx)
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_rename_while_loading_drops_old_result_and_loads_the_new_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "content of a\n");
+    let b = h.dir.join("b.txt");
+    let (id, loaded, key_a) = h
+        .window
+        .update(cx, |wb, window, cx| {
+            let id = wb.start_open_without_load_for_test(a.clone(), window, cx);
+            let loaded = nv_fs::load(&a).unwrap();
+            (id, loaded, std::fs::canonicalize(&a).unwrap())
+        })
+        .unwrap();
+    rename_loading(&h, cx, &a, &b);
+    std::fs::write(&b, "content at b after rename\n").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.finish_open_for_test(id, &a, key_a, Ok(loaded), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let d = wb.doc(id).expect("the tab stays open");
+            assert!(!d.loading, "finished loading");
+            assert_eq!(d.path.as_deref(), Some(b.as_path()));
+            assert_eq!(
+                d.primary_view().read(cx).editor().text(),
+                "content at b after rename\n"
+            );
+            assert!(wb.doc_for_any_path(&b) == Some(id), "key is the new path's");
+            assert!(
+                wb.doc_for_any_path(&a).is_none(),
+                "old key does not match this doc"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_rename_while_loading_missing_old_path_keeps_tab_and_loads_new_path(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let a = h.file("a.txt", "content of a\n");
+    let b = h.dir.join("b.txt");
+    let (id, key_a) = h
+        .window
+        .update(cx, |wb, window, cx| {
+            let id = wb.start_open_without_load_for_test(a.clone(), window, cx);
+            (id, std::fs::canonicalize(&a).unwrap())
+        })
+        .unwrap();
+    rename_loading(&h, cx, &a, &b);
+    let failed = nv_fs::load(&a);
+    assert!(failed.is_err(), "old path is gone from disk");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.finish_open_for_test(id, &a, key_a, failed, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let d = wb.doc(id).expect("a rename must not close the tab");
+            assert!(!d.loading, "finished loading the new path");
+            assert_eq!(d.path.as_deref(), Some(b.as_path()));
+            assert_eq!(d.primary_view().read(cx).editor().text(), "content of a\n");
+            assert!(wb.doc_for_any_path(&b) == Some(id));
+            assert!(wb.doc_for_any_path(&a).is_none());
+        })
+        .unwrap();
+}

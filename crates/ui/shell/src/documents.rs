@@ -742,13 +742,26 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocId {
+        let id = self.insert_loading_open(&path, mode, (index, sticky), window, cx);
+        self.spawn_open_load(id, path, create_missing, window, cx);
+        id
+    }
+
+    fn insert_loading_open(
+        &mut self,
+        path: &Path,
+        mode: OpenMode,
+        (index, sticky): (Option<usize>, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
         let options = EditorOptions {
             read_only: true,
             ..EditorOptions::default()
         };
         let editor = Editor::new(Buffer::new(""), None, options);
         let id = self.insert_document(
-            Some(path.clone()),
+            Some(path.to_path_buf()),
             None,
             editor,
             FileMeta::new_utf8(LineEnding::Lf),
@@ -762,9 +775,24 @@ impl Workbench {
         self.drop_unshown(replaced);
         // A file that was closed lately comes back as it was left.
         let group = self.groups.active_group().id;
-        if let Some(state) = self.view_memento.get(&path, group).cloned() {
-            self.queue_view_state(path.clone(), group, state);
+        if let Some(state) = self.view_memento.get(path, group).cloned() {
+            self.queue_view_state(path.to_path_buf(), group, state);
         }
+        id
+    }
+
+    fn spawn_open_load(
+        &mut self,
+        id: DocId,
+        path: PathBuf,
+        create_missing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = self.doc_mut(id) {
+            doc.loading = true;
+        }
+        let requested_path = path.clone();
         let read_options = self.read_options(&path, None);
         let task = cx.background_executor().spawn(async move {
             let loaded = read_options.load(&path);
@@ -773,8 +801,9 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let (key, result) = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
-                wb.finish_open(id, key, result, create_missing, window, cx);
-                wb.apply_pending_reverts(id, window, cx);
+                if wb.finish_open(id, &requested_path, key, result, create_missing, window, cx) {
+                    wb.apply_pending_reverts(id, window, cx);
+                }
                 // A workspace edit may be waiting for this text.
                 if let Some(lsp) = &mut wb.lsp {
                     lsp.edits.loaded();
@@ -783,7 +812,32 @@ impl Workbench {
             .await;
         })
         .detach();
-        id
+    }
+
+    /// A loading document at `path` with no background read started (a test drives the
+    /// result by hand through [`finish_open_for_test`]).
+    #[doc(hidden)]
+    pub fn start_open_without_load_for_test(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        self.insert_loading_open(&path, OpenMode::Pinned, (None, false), window, cx)
+    }
+
+    /// Deliver the load result of a load begun at `requested_path`. For tests.
+    #[doc(hidden)]
+    pub fn finish_open_for_test(
+        &mut self,
+        id: DocId,
+        requested_path: &Path,
+        key: PathBuf,
+        result: Result<Loaded, FsError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_open(id, requested_path, key, result, false, window, cx);
     }
 
     /// The document for `path` however it was opened (by name or by resolved key).
@@ -1090,14 +1144,26 @@ impl Workbench {
     fn finish_open(
         &mut self,
         id: DocId,
+        requested_path: &Path,
         key: PathBuf,
         result: Result<Loaded, FsError>,
         create_missing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         // Closed while loading.
-        let Some(ix) = self.index_of(id) else { return };
+        let Some(ix) = self.index_of(id) else {
+            return false;
+        };
+        // Renamed or moved while its file was being read: this result (or failure to read the
+        // old path) belongs to the path the load began with, not to the document now. Drop it
+        // and load the path the document points to now; never close the tab over the old path.
+        if self.documents[ix].path.as_deref() != Some(requested_path)
+            && let Some(current) = self.documents[ix].path.clone()
+        {
+            self.spawn_open_load(id, current, create_missing, window, cx);
+            return false;
+        }
         // The same file under another name was already open: keep that tab.
         if let Some(existing) = self
             .documents
@@ -1122,7 +1188,7 @@ impl Workbench {
             } else {
                 self.sync_editor_state(window, cx);
             }
-            return;
+            return true;
         }
         let keeps_backup = self
             .doc(id)
@@ -1187,7 +1253,7 @@ impl Workbench {
                 } else {
                     self.sync_editor_state(window, cx);
                 }
-                return;
+                return true;
             }
         };
         let path = self.documents[ix].path.clone().unwrap_or_default();
@@ -1205,6 +1271,7 @@ impl Workbench {
         self.apply_pending_marker_nav(window, cx);
         self.apply_pending_peek(window, cx);
         self.sync_editor_state(window, cx);
+        true
     }
 
     /// `workbench.action.files.newUntitledFile`: an empty plain-text `Untitled-N` editor,
