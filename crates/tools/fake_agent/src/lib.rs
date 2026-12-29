@@ -149,6 +149,8 @@ pub enum Step {
         text: Option<String>,
         #[serde(default)]
         diff: Option<ScriptDiff>,
+        #[serde(default)]
+        raw_input: Option<Value>,
     },
     Plan {
         /// `(content, status)` with status `pending`, `in_progress` or `completed`.
@@ -191,6 +193,12 @@ pub enum Step {
         title: String,
         #[serde(default)]
         options: Vec<(String, String, PermissionOptionKind)>,
+        #[serde(default)]
+        raw_input: Option<Value>,
+        #[serde(default)]
+        diff: Option<ScriptDiff>,
+        #[serde(default)]
+        follow_up_raw_input: Option<Value>,
     },
     /// `terminal/create` → `wait_for_exit` → `output` → `release`, as a tool call `id` with the
     /// terminal embedded; with `echo` the output is also sent as text.
@@ -595,6 +603,7 @@ impl Agent {
                 title,
                 text,
                 diff,
+                raw_input,
             } => {
                 let mut content = Vec::new();
                 if let Some(t) = text {
@@ -610,6 +619,9 @@ impl Agent {
                 let mut fields = ToolCallUpdateFields::new().status(status).title(title);
                 if !content.is_empty() {
                     fields = fields.content(content);
+                }
+                if let Some(raw_input) = raw_input {
+                    fields = fields.raw_input(raw_input);
                 }
                 self.tool_update(session, &id, fields);
             }
@@ -681,6 +693,9 @@ impl Agent {
                 tool,
                 title,
                 options: custom,
+                raw_input,
+                diff,
+                follow_up_raw_input,
             } => {
                 let options: Vec<PermissionOption> = if custom.is_empty() {
                     vec![
@@ -698,11 +713,38 @@ impl Agent {
                         .map(|(id, name, kind)| PermissionOption::new(id.clone(), name, *kind))
                         .collect()
                 };
+                let mut fields = ToolCallUpdateFields::new().title(title);
+                if let Some(raw_input) = raw_input {
+                    fields = fields.raw_input(raw_input);
+                }
+                if let Some(d) = diff {
+                    fields = fields.content(vec![ToolCallContent::Diff(
+                        Diff::new(d.path, d.new_text).old_text(d.old_text),
+                    )]);
+                }
                 let req = RequestPermissionRequest::new(
                     session.to_string(),
-                    ToolCallUpdate::new(tool.clone(), ToolCallUpdateFields::new().title(title)),
+                    ToolCallUpdate::new(tool.clone(), fields),
                     options.clone(),
                 );
+                if let Some(raw_input) = follow_up_raw_input {
+                    let peer = self.peer.clone();
+                    let session = session.to_string();
+                    let tool_id = tool.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        peer.notify(
+                            "session/update",
+                            to_value(&SessionNotification::new(
+                                session,
+                                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                                    tool_id,
+                                    ToolCallUpdateFields::new().raw_input(raw_input),
+                                )),
+                            )),
+                        );
+                    });
+                }
                 let got: Result<RequestPermissionResponse, String> =
                     self.call("session/request_permission", to_value(&req));
                 // Fail closed: only an allow option this agent offered lets the call run.

@@ -343,6 +343,8 @@ pub struct AgentPanel {
     pub(crate) page: Page,
     pub(crate) worktree_page: crate::worktrees_ui::WorktreePage,
     pub(crate) scroll: ScrollHandle,
+    pub(crate) drawn_permission: RefCell<Option<(String, u64)>>,
+    pub(crate) confirmation_scrolls: RefCell<HashMap<(usize, usize), ScrollHandle>>,
     /// Working sections the user folded or unfolded, by (entry, block).
     pub(crate) expanded: HashMap<(usize, usize), bool>,
     pub(crate) markdown_cache: RefCell<MarkdownCache>,
@@ -472,6 +474,8 @@ impl AgentPanel {
             page: Page::Chat,
             worktree_page: Default::default(),
             scroll: ScrollHandle::new(),
+            drawn_permission: RefCell::new(None),
+            confirmation_scrolls: RefCell::new(HashMap::new()),
             expanded: HashMap::new(),
             markdown_cache: RefCell::new(HashMap::new()),
             plan_expanded: false,
@@ -1161,14 +1165,19 @@ impl AgentPanel {
         true
     }
 
-    /// Answer the oldest permission prompt (`workbench.action.chat.acceptTool`, `skipTool`,
-    /// the confirmation's buttons).
+    /// Answer the oldest permission prompt (`workbench.action.chat.acceptTool`, `skipTool`).
+    /// Accept acts only on the prompt and revision last drawn on a card; Skip always acts.
     pub fn answer_permission(&mut self, choice: PermissionChoice, cx: &mut Context<Self>) {
+        let drawn = self.drawn_permission.borrow().clone();
         let Some(s) = self.session_mut() else {
             return;
         };
-        if let Some(id) = s.permissions().first().map(|p| p.tool_call_id.clone()) {
-            s.answer_permission(&id, choice);
+        if choice == PermissionChoice::Reject {
+            if let Some(id) = s.permissions().first().map(|p| p.tool_call_id.clone()) {
+                s.answer_permission(&id, choice);
+            }
+        } else if let Some((id, rev)) = drawn {
+            s.answer_permission_shown(&id, choice, rev);
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
@@ -1183,6 +1192,21 @@ impl AgentPanel {
     ) {
         if let Some(s) = self.session_mut() {
             s.answer_permission(id, choice);
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
+    /// Answer a confirmation button only if the prompt still shows `revision`.
+    pub fn answer_permission_option_shown(
+        &mut self,
+        id: &str,
+        option: &str,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.session_mut() {
+            s.answer_permission_option_shown(id, option, revision);
         }
         cx.emit(AgentPanelEvent::ContextChanged);
         cx.notify();
@@ -1798,5 +1822,205 @@ impl AgentPanel {
 impl Focusable for AgentPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod permission_keyboard_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use nv_agent_host::AgentRef;
+    use nv_fake_agent::{Script, Step, Turn, in_process};
+    use nv_jsonrpc::Peer;
+
+    struct FakeScriptLauncher(Script);
+
+    impl Launcher for FakeScriptLauncher {
+        fn start(
+            &self,
+            agent: &nv_agents::Detected,
+            _: &str,
+            cwd: PathBuf,
+            thread: Thread,
+            store: Option<ThreadStore>,
+        ) -> std::io::Result<(AgentSession, async_channel::Receiver<Input>)> {
+            let (reader, writer) = in_process(self.0.clone());
+            let (peer, peer_rx) = Peer::from_streams(reader, writer);
+            Ok(AgentSession::connect(
+                AgentRef::of(&agent.spec),
+                peer,
+                peer_rx,
+                cwd,
+                thread,
+                store,
+            ))
+        }
+    }
+
+    fn fake_agents() -> Agents {
+        Agents {
+            list: vec![nv_agents::Detected {
+                spec: nv_agents::AgentSpec {
+                    id: "fake".into(),
+                    name: "Fake".into(),
+                    command: "nv-fake".into(),
+                    args: Vec::new(),
+                    env: std::collections::BTreeMap::new(),
+                    protocol: nv_agents::Protocol::Acp,
+                    builtin: true,
+                },
+                binary: Some(PathBuf::from("/usr/bin/true")),
+                version: Some("1.0.0".into()),
+            }],
+            path_var: String::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn pump_until(
+        cx: &mut TestAppContext,
+        panel: &Entity<AgentPanel>,
+        cond: impl Fn(&AgentPanel) -> bool,
+        what: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if panel.read_with(cx, |p, _| cond(p)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_accept_acts_only_on_drawn_prompt_and_revision(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let steps: Vec<Step> = serde_json::from_value(serde_json::json!([
+            {"do": "permission", "tool": "k1", "title": "Run k1"},
+            {"do": "text", "text": "k1-done"}
+        ]))
+        .unwrap();
+        let script = Script {
+            turns: vec![Turn { when: None, steps }],
+            ..Script::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let launcher: Rc<dyn Launcher> = Rc::new(FakeScriptLauncher(script));
+        let colors = ChatColors::from_theme(&nv_theme::Theme::dark_2026());
+        let panel = cx.new(|cx| {
+            AgentPanel::new(
+                colors,
+                dir.path().to_path_buf(),
+                None,
+                launcher,
+                Rc::new(crate::NoEditors),
+                cx,
+            )
+        });
+        panel.update(cx, |p, cx| {
+            p.set_agents(fake_agents(), cx);
+            assert!(p.ensure_session(cx));
+            p.session_mut().unwrap().prompt("go").unwrap();
+        });
+        let has_k1 = |p: &AgentPanel| {
+            p.session()
+                .is_some_and(|s| s.permissions().iter().any(|p| p.tool_call_id == "k1"))
+        };
+        pump_until(cx, &panel, has_k1, "first permission prompt");
+
+        // Drawing the confirmation records the drawn (tool_call_id, revision).
+        panel.update(cx, |p, cx| {
+            let s = p.session().unwrap();
+            let pr = s
+                .permissions()
+                .iter()
+                .find(|p| p.tool_call_id == "k1")
+                .unwrap();
+            p.render_confirmation(0, pr, cx);
+        });
+        let rev1 = panel.read_with(cx, |p, _| {
+            p.session()
+                .unwrap()
+                .permissions()
+                .iter()
+                .find(|p| p.tool_call_id == "k1")
+                .map(|p| p.revision())
+                .unwrap()
+        });
+        let drawn = panel.read_with(cx, |p, _| p.drawn_permission.borrow().clone());
+        assert_eq!(
+            drawn,
+            Some(("k1".to_string(), rev1)),
+            "draw records id+revision"
+        );
+
+        // Stale revision, missing draw and a different drawn tool all refuse Accept.
+        for stale in [
+            Some(("k1".to_string(), rev1.wrapping_add(1))),
+            None,
+            Some(("some-other-tool".to_string(), rev1)),
+        ] {
+            panel.read_with(cx, |p, _| *p.drawn_permission.borrow_mut() = stale);
+            panel.update(cx, |p, cx| {
+                p.answer_permission(PermissionChoice::AllowOnce, cx)
+            });
+            assert!(
+                panel.read_with(cx, |p, _| has_k1(p)),
+                "stale or undrawn Accept must leave k1 pending"
+            );
+        }
+
+        // Freshly drawn prompt and revision is accepted.
+        panel.update(cx, |p, cx| {
+            let s = p.session().unwrap();
+            let pr = s
+                .permissions()
+                .iter()
+                .find(|p| p.tool_call_id == "k1")
+                .unwrap();
+            p.render_confirmation(0, pr, cx);
+            p.answer_permission(PermissionChoice::AllowOnce, cx);
+        });
+        assert!(
+            panel.read_with(cx, |p, _| !has_k1(p)),
+            "Accept for the freshly drawn prompt and revision acts"
+        );
+        pump_until(
+            cx,
+            &panel,
+            |p| !p.is_busy(),
+            "first turn to end after allow",
+        );
+
+        // New turn, new prompt; draw an older revision first, then Skip.
+        panel.update(cx, |p, _| p.session_mut().unwrap().prompt("again").unwrap());
+        pump_until(cx, &panel, has_k1, "second permission prompt");
+        let rev2 = panel.read_with(cx, |p, _| {
+            p.session()
+                .unwrap()
+                .permissions()
+                .iter()
+                .find(|p| p.tool_call_id == "k1")
+                .map(|p| p.revision())
+                .unwrap()
+        });
+        panel.read_with(cx, |p, _| {
+            *p.drawn_permission.borrow_mut() = Some(("k1".to_string(), rev2.wrapping_add(5)));
+        });
+        panel.update(cx, |p, cx| {
+            p.answer_permission(PermissionChoice::Reject, cx)
+        });
+        assert!(
+            panel.read_with(cx, |p, _| !has_k1(p)),
+            "Skip must act despite stale drawn revision"
+        );
+        pump_until(
+            cx,
+            &panel,
+            |p| !p.is_busy(),
+            "second turn to end after skip",
+        );
     }
 }

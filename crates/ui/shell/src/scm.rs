@@ -404,6 +404,12 @@ impl Workbench {
         self.scm.refreshes
     }
 
+    /// Whether a status read is running now. For tests.
+    #[doc(hidden)]
+    pub fn scm_refreshing_for_test(&self) -> bool {
+        self.scm.refreshing
+    }
+
     /// `git.refresh`, and after file changes, window focus and each git operation: read the
     /// open repository's status again. A refresh asked for while one runs runs after it.
     /// Without an open repository, look for one again (it may have been made since).
@@ -420,9 +426,16 @@ impl Workbench {
         self.scm.refreshes += 1;
         if self.scm.refreshing {
             self.scm.refresh_again = true;
+            // Git may have changed again since the running refresh confirmed the open files.
+            self.begin_quick_diff_status_refresh();
             return;
         }
         self.scm.refreshing = true;
+        // From status refresh start until quick diff confirms each file unchanged or re-reads
+        // it, index-based commands and format-on-save must not use the pre-refresh index text:
+        // a git write (e.g. a first stage range) already replaced the index before this status
+        // even started reading. Blame keeps its cached `changes` meanwhile.
+        self.begin_quick_diff_status_refresh();
         let generation = self.scm.generation;
         let scope = self.git_log_scope();
         let task = cx.background_executor().spawn(async move {
@@ -440,6 +453,9 @@ impl Workbench {
             let result = task.await;
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.scm.generation != generation {
+                    // Another discovery / restriction owns the repo state; make sure the
+                    // pending index originals we marked above are resolved or cleared.
+                    wb.refresh_quick_diffs(window, cx);
                     return;
                 }
                 wb.scm.refreshing = false;
@@ -452,9 +468,12 @@ impl Workbench {
                         wb.scm.remotes = remotes;
                     }
                     // The repository may have gone (`.git` deleted, the folder moved), or git
-                    // failed once: look again, keeping it unless it is really gone.
+                    // failed once: look again, keeping it unless it is really gone. Still
+                    // resolve quick diff's pending index originals (from live `ls-files` /
+                    // `git show` or cleared if no repo), in case rediscovery is not started.
                     Err(err) => {
                         tracing::info!(%err, "git status failed; finding the repository again");
+                        wb.refresh_quick_diffs(window, cx);
                         wb.rediscover_repository(window, cx);
                         return;
                     }

@@ -27,6 +27,21 @@ use std::{
 
 /// Output kept when the agent sets no `outputByteLimit`.
 pub const DEFAULT_OUTPUT_LIMIT: usize = 1024 * 1024;
+/// Host ceiling for an agent's `outputByteLimit`, regardless of what the agent asks (4 MiB).
+pub const MAX_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+/// Most unreleased terminals one session may keep at once.
+pub const MAX_LIVE_TERMINALS: usize = 16;
+
+/// Discarded front bytes accumulate before the backing `Vec` is compacted: cursor advances
+/// are O(1) and a `memmove` runs only after at least a full window of progress.
+const TRIM_BATCH_BYTES: usize = 64 * 1024;
+
+fn retention_limit(requested: Option<u64>) -> usize {
+    requested
+        .map(|l| l.min(MAX_OUTPUT_LIMIT as u64) as usize)
+        .unwrap_or(DEFAULT_OUTPUT_LIMIT)
+        .min(MAX_OUTPUT_LIMIT)
+}
 
 /// What a tool call card shows for an embedded terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +54,7 @@ pub struct TerminalSnapshot {
 
 struct Output {
     bytes: Vec<u8>,
+    start: usize,
     limit: usize,
     truncated: bool,
 }
@@ -46,18 +62,24 @@ struct Output {
 impl Output {
     fn push(&mut self, data: &[u8]) {
         self.bytes.extend_from_slice(data);
-        if self.bytes.len() > self.limit {
+        if self.bytes.len() - self.start > self.limit {
             let mut cut = self.bytes.len() - self.limit;
             // Truncate from the beginning at a character boundary (ACP `outputByteLimit`).
             while cut < self.bytes.len() && (self.bytes[cut] & 0xC0) == 0x80 {
                 cut += 1;
             }
-            self.bytes.drain(..cut);
+            // Advance the start cursor (O(1), no per-chunk memmove) and compact only in
+            // batches once at least a full window's worth of bytes has been discarded.
+            self.start = cut;
             self.truncated = true;
+            if self.start >= TRIM_BATCH_BYTES.max(self.limit) {
+                self.bytes.drain(..self.start);
+                self.start = 0;
+            }
         }
     }
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.bytes).into_owned()
+        String::from_utf8_lossy(&self.bytes[self.start..]).into_owned()
     }
 }
 
@@ -204,6 +226,11 @@ impl Terminals {
             Verdict::Unarmed => None,
             Verdict::Confined(env) => Some(env),
         };
+        if self.procs.lock().unwrap_or_else(|p| p.into_inner()).len() >= MAX_LIVE_TERMINALS {
+            return Err(RpcError::internal(format!(
+                "too many live terminals in this session (limit {MAX_LIVE_TERMINALS}); release a terminal first"
+            )));
+        }
         let mut cmd = if req.args.is_empty() {
             let mut c = Command::new("/bin/sh");
             c.arg("-c").arg(&req.command);
@@ -232,10 +259,7 @@ impl Terminals {
             .stderr(Stdio::piped());
         let mut child = nv_process::spawn(&mut cmd)
             .map_err(|e| RpcError::internal(format!("cannot run {}: {e}", req.command)))?;
-        let limit = req
-            .output_byte_limit
-            .map(|l| l.min(usize::MAX as u64) as usize)
-            .unwrap_or(DEFAULT_OUTPUT_LIMIT);
+        let limit = retention_limit(req.output_byte_limit);
         let command = display_command(&req.command, &req.args);
         let readers: Vec<Box<dyn Read + Send>> = [
             child
@@ -252,6 +276,7 @@ impl Terminals {
             command,
             output: Mutex::new(Output {
                 bytes: Vec::new(),
+                start: 0,
                 limit,
                 truncated: false,
             }),
@@ -422,5 +447,56 @@ impl Terminals {
             other => return Some(other),
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_byte_limit_is_clamped_to_the_host_max() {
+        assert_eq!(retention_limit(Some(u64::MAX)), MAX_OUTPUT_LIMIT);
+        assert_eq!(retention_limit(Some(1u64 << 40)), MAX_OUTPUT_LIMIT);
+        assert_eq!(retention_limit(None), DEFAULT_OUTPUT_LIMIT);
+        assert_eq!(retention_limit(Some(64)), 64);
+        const {
+            assert!(MAX_OUTPUT_LIMIT >= DEFAULT_OUTPUT_LIMIT);
+        }
+    }
+
+    #[test]
+    fn output_trims_in_batches_and_keeps_exact_tail() {
+        let limit = 4096;
+        let mut out = Output {
+            bytes: Vec::new(),
+            start: 0,
+            limit,
+            truncated: false,
+        };
+        let mut expected = Vec::new();
+        for i in 0..200u32 {
+            let chunk = format!("chunk-{i:04}-{}", "ab".repeat(1024));
+            expected.extend_from_slice(chunk.as_bytes());
+            out.push(chunk.as_bytes());
+            if i == 2 {
+                assert!(
+                    out.start > 0,
+                    "cursor advances instead of per-chunk memmove"
+                );
+            }
+        }
+        assert!(out.truncated);
+        let text = out.text();
+        assert!(text.len() <= limit, "retained {} <= {limit}", text.len());
+        assert!(
+            expected.ends_with(text.as_bytes()),
+            "tail must be exact suffix"
+        );
+        assert!(
+            out.bytes.len() <= limit + limit.max(TRIM_BATCH_BYTES) + 8192,
+            "buffer memory stays bounded: {}",
+            out.bytes.len()
+        );
     }
 }

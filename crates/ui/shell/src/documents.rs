@@ -1032,7 +1032,17 @@ impl Workbench {
         if promoting {
             self.lsp_changed(doc, cx);
         }
+        let before_views: Vec<gpui::EntityId> = self
+            .doc(doc)
+            .map(|d| d.views().map(|(_, v)| v.entity_id()).collect())
+            .unwrap_or_default();
         let promoted = self.doc_mut(doc).is_some_and(|d| d.prune_views(&shown));
+        for view in before_views {
+            let still_shown = self.doc(doc).and_then(|d| d.view_by_id(view)).is_some();
+            if !still_shown {
+                self.hover.view_pruned(view);
+            }
+        }
         if promoted {
             self.lsp_retrack(doc, cx);
         }
@@ -1144,6 +1154,7 @@ impl Workbench {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_open(
         &mut self,
         id: DocId,
@@ -1354,6 +1365,7 @@ impl Workbench {
         {
             self.lsp_closed(id);
             self.git_blame_closed(id);
+            self.quick_diffs.closed(id);
             self.discard_backup_of_closed(id);
             self.documents.retain(|d| d.id != id);
             self.mru.retain(|&d| d != id);

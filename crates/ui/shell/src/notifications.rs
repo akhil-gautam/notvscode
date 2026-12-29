@@ -377,13 +377,13 @@ impl Workbench {
         &self.notif.model
     }
 
-    /// Whether an error from a failed open is showing.
-    pub(crate) fn has_open_error(&self) -> bool {
+    /// Whether an error with this notification key (one `MessageSource::Open` key) is showing.
+    pub(crate) fn has_open_error_key(&self, key: &str) -> bool {
         self.notif
             .model
             .items()
             .iter()
-            .any(|n| n.key().is_some_and(|k| k.starts_with("open:")))
+            .any(|n| n.key().is_some_and(|k| k == key))
     }
 
     /// Whether the center's list has no pending re-measure. For tests.

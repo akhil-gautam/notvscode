@@ -15,10 +15,38 @@
 use std::{
     ffi::OsStr,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
+
+type RecordedGitCall = (Option<PathBuf>, Vec<String>);
+static RECORDED_GIT_CALLS: OnceLock<Mutex<Option<Vec<RecordedGitCall>>>> = OnceLock::new();
+
+/// Start recording every git command `output` is asked to run (tests).
+#[doc(hidden)]
+pub fn start_git_call_recording() {
+    let slot = RECORDED_GIT_CALLS.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap() = Some(Vec::new());
+}
+
+/// Stop recording git commands.
+#[doc(hidden)]
+pub fn stop_git_call_recording() {
+    if let Some(slot) = RECORDED_GIT_CALLS.get() {
+        *slot.lock().unwrap() = None;
+    }
+}
+
+/// The `(dir, args)` of the git commands recorded since [`start_git_call_recording`].
+#[doc(hidden)]
+pub fn recorded_git_calls() -> Vec<RecordedGitCall> {
+    RECORDED_GIT_CALLS
+        .get()
+        .and_then(|s| s.lock().unwrap().clone())
+        .unwrap_or_default()
+}
 
 /// `git`, in `dir` when given, with the environment described above.
 pub fn command(dir: Option<&Path>) -> Command {
@@ -49,6 +77,16 @@ pub fn output<S: AsRef<OsStr>>(
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> io::Result<Output> {
+    if let Some(slot) = RECORDED_GIT_CALLS.get()
+        && let Some(list) = &mut *slot.lock().unwrap()
+    {
+        list.push((
+            dir.map(Path::to_path_buf),
+            args.iter()
+                .map(|a| a.as_ref().to_string_lossy().into_owned())
+                .collect(),
+        ));
+    }
     let mut cmd = command(dir);
     cmd.args(args);
     for (k, v) in env {

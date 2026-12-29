@@ -612,6 +612,7 @@ impl Workbench {
             let snips = crate::snippets::snippets_for_language_and_path(
                 cx,
                 language,
+                self.folder.as_deref(),
                 path.as_deref(),
                 false,
             );

@@ -231,8 +231,9 @@ pub(crate) fn command_allowed(target: &str, trust: &LinkTrust) -> bool {
         LinkTrust::None => false,
         LinkTrust::All => true,
         LinkTrust::Commands(list) => {
-            let id = rest.split('?').next().unwrap_or(rest);
-            list.iter().any(|a| a == id)
+            let encoded = rest.split('?').next().unwrap_or(rest);
+            let id = nv_lsp::document_link::decode(encoded).unwrap_or_else(|| encoded.to_string());
+            list.contains(&id)
         }
     }
 }

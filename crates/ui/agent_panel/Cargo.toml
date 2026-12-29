@@ -13,6 +13,7 @@ nv_acp.workspace = true
 nv_agent_host.workspace = true
 nv_agents.workspace = true
 nv_chat.workspace = true
+nv_display.workspace = true
 nv_icons.workspace = true
 nv_keymap.workspace = true
 nv_review.workspace = true

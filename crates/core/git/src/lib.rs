@@ -5,7 +5,9 @@ pub mod askpass;
 mod run;
 mod worktree_ops;
 
-pub use run::{command, output};
+pub use run::{
+    command, output, recorded_git_calls, start_git_call_recording, stop_git_call_recording,
+};
 pub use worktree_ops::MergeOutcome;
 
 use std::{

@@ -248,3 +248,114 @@ fn formatting_a_crlf_file_keeps_crlf(cx: &mut TestAppContext) {
         assert!(!h.text(cx).replace("\r\n", "").contains('\n'));
     }
 }
+
+fn cursor_in_group(h: &Harness, cx: &mut TestAppContext, group: usize, offset: usize) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let gid = wb.groups.groups()[group].id;
+            let doc = wb.active_document().unwrap();
+            let view = doc.view_in(gid).unwrap().clone();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(
+                        offset,
+                    )))
+                })
+            });
+        })
+        .unwrap();
+}
+
+fn selection_in_group(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    group: usize,
+    anchor: usize,
+    head: usize,
+) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let gid = wb.groups.groups()[group].id;
+            let doc = wb.active_document().unwrap();
+            let view = doc.view_in(gid).unwrap().clone();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::new(
+                        anchor, head,
+                    )))
+                })
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn format_split_document_from_second_group_uses_its_view(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "a  \nb  \nc  \n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    keys(&h, cx, "cmd-\\");
+    cursor_in_group(&h, cx, 0, 8);
+    cursor_in_group(&h, cx, 1, 1);
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_group(1, window, cx))
+        .unwrap();
+    keys(&h, cx, "shift-alt-f");
+    until(cx, "the formatting from the second split", |cx| {
+        h.text(cx) == "a\nb\nc\n"
+    });
+}
+
+#[gpui::test]
+fn format_split_selection_from_second_group_uses_its_view(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "a  \nb  \nc  \n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    keys(&h, cx, "cmd-\\");
+    selection_in_group(&h, cx, 0, 0, 3);
+    selection_in_group(&h, cx, 1, 4, 7);
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_group(1, window, cx))
+        .unwrap();
+    keys(&h, cx, "cmd-k cmd-f");
+    until(cx, "the selection formatting from the second split", |cx| {
+        h.text(cx) == "a  \nb\nc  \n"
+    });
+    let request = logged(&h, cx, "textDocument/rangeFormatting").unwrap();
+    assert!(
+        request.contains(r#""start":{"line":1,"character":0}"#),
+        "the second split's selection is formatted: {request}"
+    );
+}
+
+#[gpui::test]
+fn format_split_reply_after_asking_view_closed_is_dropped(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--format-delay", "200"]);
+    let p = h.file("a.rs", "a  \nb  \n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    keys(&h, cx, "cmd-\\");
+    cursor_in_group(&h, cx, 0, 0);
+    cursor_in_group(&h, cx, 1, 0);
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_group(1, window, cx))
+        .unwrap();
+    keys(&h, cx, "shift-alt-f");
+    until(cx, "the formatting request", |cx| {
+        logged(&h, cx, "textDocument/formatting").is_some()
+    });
+    h.window
+        .update(cx, |wb, window, cx| wb.close_group(1, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, _| assert_eq!(wb.groups.len(), 1))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "a  \nb  \n", "the closed view gets no reply");
+}

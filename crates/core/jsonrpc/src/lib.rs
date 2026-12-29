@@ -7,6 +7,6 @@ pub mod peer;
 pub use message::{Message, ParseError, RequestId, RpcError};
 pub use peer::{
     CONNECTION_CLOSED, CallError, CloseInfo, EVENTS_CAPACITY, ExitInfo, Incoming, LineRead,
-    MAX_LINE_BYTES, Peer, PendingResponse, Responder, SHUTDOWN_GRACE, STDERR_TAIL_BYTES, Stop,
-    read_line, stop_all,
+    MAX_LINE_BYTES, MAX_OUTBOUND_QUEUE_BYTES, Peer, PendingResponse, Responder, SHUTDOWN_GRACE,
+    STDERR_TAIL_BYTES, Stop, read_line, stop_all,
 };

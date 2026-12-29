@@ -235,3 +235,28 @@ fn a_timed_out_command_is_asked_to_stop_and_removes_its_lock_file() {
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     assert!(!lock.exists(), "the lock file was left behind");
 }
+
+#[test]
+fn public_output_cap_bounds_memory_and_never_truncates_silently() {
+    // The cap is sized so large real git logs and diffs are not broken.
+    const {
+        assert!(nv_process::MAX_OUTPUT_BYTES >= 64 * 1024 * 1024);
+    }
+    // 16 MiB of harmless spaces from printf is well under the cap and arrives whole.
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg("printf '%16777216s'");
+    let out = nv_process::output(cmd, Duration::from_secs(30)).expect("16 MiB is fine");
+    assert!(out.status.success());
+    assert_eq!(out.stdout.len(), 16 * 1024 * 1024);
+
+    // Far past MAX_OUTPUT_BYTES (4 x 100 MB = 400 MB via builtin printf): error, never Ok.
+    let mut script = String::new();
+    for _ in 0..4 {
+        script.push_str("printf '%100000000s'; ");
+    }
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(&script);
+    let err = nv_process::output(cmd, Duration::from_secs(60)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    assert!(err.to_string().contains("capture limit"), "{err}");
+}

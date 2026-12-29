@@ -959,9 +959,9 @@ pub fn tool_title(name: &str, input: &Value) -> String {
         "Read" => with("Read", path_of(input)),
         "Write" => with("Write", path_of(input)),
         "Edit" | "MultiEdit" | "NotebookEdit" => with("Edit", path_of(input)),
-        "Bash" => s("description")
-            .map(str::to_string)
-            .or_else(|| s("command").map(|c| format!("`{c}`")))
+        "Bash" => s("command")
+            .map(|c| format!("`{c}`"))
+            .or_else(|| s("description").map(str::to_string))
             .unwrap_or_else(|| name.to_string()),
         "Grep" => with("grep", s("pattern")),
         "Glob" => with("Find", s("pattern")),

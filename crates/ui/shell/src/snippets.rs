@@ -7,7 +7,7 @@ use crate::{
     suggest_accept::snippet_variables,
     workbench::Workbench,
 };
-use gpui::{App, Context, Global, Window};
+use gpui::{App, Context, Global, Subscription, Window, WindowId};
 use nv_command::{Args, CommandId, CommandMeta, Registry};
 use nv_editor::snippet_files::{
     FileSnippet, MAX_SNIPPET_FOLDER_ENTRIES, SnippetFileKind, SnippetSet, SnippetSource,
@@ -17,6 +17,7 @@ use nv_palette::QuickPickItem;
 use nv_syntax::LanguageRegistry;
 use nv_workspace::quick_pick::{compare_anything, matches_fuzzy};
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -43,13 +44,23 @@ pub fn user_snippets_dir_in(home: &Path) -> PathBuf {
         .join("snippets")
 }
 
-/// Global lazy snippet store (R1) with at most 2 non-recursive directory watches (R2).
+/// One workspace folder's `.vscode` snippets, shared by the windows that have that folder
+/// open and dropped (releasing its watch) when the last of them leaves or closes.
+struct WorkspaceSnippets {
+    dir: PathBuf,
+    set: SnippetSet,
+    watch: Option<SettingsWatch>,
+    windows: HashSet<WindowId>,
+}
+
+/// Global lazy snippet store (R1): built-ins and user snippets are shared process-wide with
+/// one user watch; workspace snippets are kept per workspace folder for its open windows.
 pub struct SnippetStore {
     set: SnippetSet,
     user_dir: Option<PathBuf>,
     user_watch: Option<SettingsWatch>,
-    workspace_dir: Option<PathBuf>,
-    workspace_watch: Option<SettingsWatch>,
+    workspaces: HashMap<PathBuf, WorkspaceSnippets>,
+    window_close_sub: Option<Subscription>,
 }
 
 impl Default for SnippetStore {
@@ -58,8 +69,8 @@ impl Default for SnippetStore {
             set: SnippetSet::builtin(),
             user_dir: None,
             user_watch: None,
-            workspace_dir: None,
-            workspace_watch: None,
+            workspaces: HashMap::new(),
+            window_close_sub: None,
         }
     }
 }
@@ -70,12 +81,23 @@ impl SnippetStore {
     /// Number of snippet files parsed so far (R1 laziness test).
     pub fn parse_count(&self) -> usize {
         self.set.parse_count()
+            + self
+                .workspaces
+                .values()
+                .map(|w| w.set.parse_count())
+                .sum::<usize>()
     }
 
-    /// Number of watched directory slots currently held (R2: at most 2).
+    /// Number of watched directory slots currently held (1 user watch plus at most one per
+    /// open workspace folder).
     pub fn watcher_slots(&self) -> usize {
         self.user_watch.as_ref().map_or(0, |w| w.dirs().len())
-            + self.workspace_watch.as_ref().map_or(0, |w| w.dirs().len())
+            + self
+                .workspaces
+                .values()
+                .filter_map(|w| w.watch.as_ref())
+                .map(|w| w.dirs().len())
+                .sum::<usize>()
     }
 }
 
@@ -144,18 +166,50 @@ fn reload_user_snippets(cx: &mut App) {
 }
 
 fn reload_workspace_snippets(cx: &mut App) {
-    let dir = cx.global::<SnippetStore>().workspace_dir.clone();
-    let store = cx.global_mut::<SnippetStore>();
-    store.set.clear_source(SnippetSource::Workspace);
-    if let Some(dir) = &dir {
-        register_folder_entries(&mut store.set, dir, false);
-    }
-    if let Some(dir) = dir {
-        let mut watch = cx.global_mut::<SnippetStore>().workspace_watch.take();
+    let keys: Vec<PathBuf> = cx
+        .global::<SnippetStore>()
+        .workspaces
+        .keys()
+        .cloned()
+        .collect();
+    for key in keys {
+        let Some(dir) = cx
+            .global::<SnippetStore>()
+            .workspaces
+            .get(&key)
+            .map(|w| w.dir.clone())
+        else {
+            continue;
+        };
+        let mut set = SnippetSet::default();
+        register_folder_entries(&mut set, &dir, false);
+        let mut watch = cx
+            .global_mut::<SnippetStore>()
+            .workspaces
+            .get_mut(&key)
+            .and_then(|w| w.watch.take());
         if let Some(w) = &mut watch {
             w.follow_dir(cx, &dir, reload_workspace_snippets);
         }
-        cx.global_mut::<SnippetStore>().workspace_watch = watch;
+        if let Some(entry) = cx.global_mut::<SnippetStore>().workspaces.get_mut(&key) {
+            entry.set = set;
+            entry.watch = watch;
+        }
+    }
+}
+
+fn detach_snippet_window(store: &mut SnippetStore, window: WindowId) {
+    for entry in store.workspaces.values_mut() {
+        entry.windows.remove(&window);
+    }
+    store
+        .workspaces
+        .retain(|_, entry| !entry.windows.is_empty());
+}
+
+fn remove_snippet_window(cx: &mut App, window: WindowId) {
+    if cx.has_global::<SnippetStore>() {
+        detach_snippet_window(cx.global_mut::<SnippetStore>(), window);
     }
 }
 
@@ -182,48 +236,80 @@ pub fn load_user_snippets(cx: &mut App, dir: Option<PathBuf>) {
     }
 }
 
-/// Set the open workspace folder's `.vscode/*.code-snippets` lazily (R1, R2); `None` clears.
-pub fn set_workspace_snippets(cx: &mut App, folder: Option<&Path>) {
+/// Set the open workspace folder's `.vscode/*.code-snippets` lazily for one window (`None`:
+/// the window leaves its folder's set). A folder shared by several windows has one set and
+/// one watch, kept until its last window leaves or closes.
+pub fn set_workspace_snippets(cx: &mut App, window: WindowId, folder: Option<&Path>) {
     if !cx.has_global::<SnippetStore>() {
         cx.set_global(SnippetStore::default());
     }
-    // Drop old workspace watch first so opening/closing folders never accumulates watches (R2).
-    cx.global_mut::<SnippetStore>().workspace_watch = None;
-    let vsc = folder.map(|f| f.join(".vscode"));
-    let watch = vsc
-        .as_ref()
-        .map(|d| SettingsWatch::new_dir(cx, d, reload_workspace_snippets));
-    let store = cx.global_mut::<SnippetStore>();
-    store.workspace_dir = vsc.clone();
-    store.workspace_watch = watch;
-    store.set.clear_source(SnippetSource::Workspace);
-    if let Some(d) = &vsc {
-        register_folder_entries(&mut store.set, d, false);
+    if cx.global::<SnippetStore>().window_close_sub.is_none() {
+        let sub = cx.on_window_closed(remove_snippet_window);
+        cx.global_mut::<SnippetStore>().window_close_sub = Some(sub);
+    }
+    detach_snippet_window(cx.global_mut::<SnippetStore>(), window);
+    let Some(folder) = folder else {
+        return;
+    };
+    let key = nv_fs::clean_path(folder);
+    let vsc = key.join(".vscode");
+    if !cx.global::<SnippetStore>().workspaces.contains_key(&key) {
+        let watch = SettingsWatch::new_dir(cx, &vsc, reload_workspace_snippets);
+        let mut set = SnippetSet::default();
+        register_folder_entries(&mut set, &vsc, false);
+        cx.global_mut::<SnippetStore>().workspaces.insert(
+            key.clone(),
+            WorkspaceSnippets {
+                dir: vsc,
+                set,
+                watch: Some(watch),
+                windows: HashSet::new(),
+            },
+        );
+    }
+    if let Some(entry) = cx.global_mut::<SnippetStore>().workspaces.get_mut(&key) {
+        entry.windows.insert(window);
     }
 }
 
-/// `getSnippets(language)` shared via `Arc` (R1 / T16-10).
+/// `getSnippets(language)` shared via `Arc` (R1 / T16-10), for `folder`'s workspace.
 pub fn snippets_for_language(
     cx: &App,
     language: &str,
+    folder: Option<&Path>,
     include_no_prefix: bool,
 ) -> Vec<Arc<FileSnippet>> {
-    snippets_for_language_and_path(cx, language, None, include_no_prefix)
+    snippets_for_language_and_path(cx, language, folder, None, include_no_prefix)
 }
 
-/// `getSnippets(language, uri)` with `include`/`exclude` filtering (T15-11), shared via `Arc`.
+/// `getSnippets(language, uri)` with `include`/`exclude` filtering (T15-11) for a window on
+/// `folder`, shared via `Arc`.
 pub fn snippets_for_language_and_path(
     cx: &App,
     language: &str,
+    folder: Option<&Path>,
     path: Option<&Path>,
     include_no_prefix: bool,
 ) -> Vec<Arc<FileSnippet>> {
     if !cx.has_global::<SnippetStore>() {
         return Vec::new();
     }
-    cx.global::<SnippetStore>()
+    let store = cx.global::<SnippetStore>();
+    let mut out = store
         .set
-        .snippets_for_path(language, path, include_no_prefix)
+        .snippets_for_path(language, path, include_no_prefix);
+    if let Some(folder) = folder
+        && let Some(ws) = store.workspaces.get(&nv_fs::clean_path(folder))
+    {
+        out.extend(ws.set.snippets_for_path(language, path, include_no_prefix));
+        out.sort_by(|a, b| {
+            a.source
+                .cmp(&b.source)
+                .then_with(|| a.source_label.cmp(&b.source_label))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+    }
+    out
 }
 
 /// Simulate a folder watch event (re-lists entries lazily without parsing any file, R1).
@@ -416,7 +502,7 @@ impl Workbench {
 
         if let Some(name) = name_arg {
             // T15-11: Insert Snippet by `name` does not pass uri.
-            let snips = snippets_for_language(cx, &lang_id, true);
+            let snips = snippets_for_language(cx, &lang_id, self.folder.as_deref(), true);
             if let Some(found) = snips.into_iter().find(|s| s.name == name) {
                 self.insert_snippet_template(&found.code_snippet, window, cx);
             }
@@ -424,7 +510,13 @@ impl Workbench {
         }
 
         // Open picker (`QMi`).
-        let items = snippets_for_language_and_path(cx, &lang_id, doc_path.as_deref(), true);
+        let items = snippets_for_language_and_path(
+            cx,
+            &lang_id,
+            self.folder.as_deref(),
+            doc_path.as_deref(),
+            true,
+        );
         let kind = QuickKind::Snippet(SnippetPick {
             items,
             rows: Vec::new(),
