@@ -723,6 +723,7 @@ impl Workbench {
                 && !crate::snippets::snippets_for_language_and_path(
                     cx,
                     lang,
+                    self.folder.as_deref(),
                     doc.path.as_deref(),
                     false,
                 )

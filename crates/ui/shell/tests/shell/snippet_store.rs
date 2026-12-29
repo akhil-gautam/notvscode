@@ -7,7 +7,7 @@ use nv_command::Args;
 use nv_editor::snippet_files::SnippetSource;
 use nv_shell::snippets::{
     SnippetStore, load_user_snippets, simulate_snippets_change, snippets_for_language,
-    user_snippets_dir_in,
+    snippets_for_language_and_path, user_snippets_dir_in,
 };
 use serde_json::json;
 use std::path::Path;
@@ -15,7 +15,7 @@ use support::{Harness, git::open_folder, setup};
 
 fn non_builtin_prefixes(cx: &mut TestAppContext, lang: &str) -> Vec<String> {
     cx.read(|cx| {
-        snippets_for_language(cx, lang, false)
+        snippets_for_language(cx, lang, None, false)
             .into_iter()
             .filter(|s| s.source != SnippetSource::Extension)
             .map(|s| s.prefix.clone())
@@ -110,7 +110,7 @@ fn user_files_load_by_name_and_kind(cx: &mut TestAppContext) {
     assert_eq!(non_builtin_prefixes(cx, "python"), vec!["gg", "pyx"]);
     assert_eq!(non_builtin_prefixes(cx, "javascript"), Vec::<String>::new());
     assert_eq!(
-        cx.read(|cx| snippets_for_language(cx, "javascript", false).len()),
+        cx.read(|cx| snippets_for_language(cx, "javascript", None, false).len()),
         28
     );
 }
@@ -167,14 +167,14 @@ fn a_missing_folder_is_an_empty_user_set(cx: &mut TestAppContext) {
     cx.update(|cx| load_user_snippets(cx, Some(h.dir.join("nope"))));
     assert_eq!(non_builtin_prefixes(cx, "rust"), Vec::<String>::new());
     assert_eq!(
-        cx.read(|cx| snippets_for_language(cx, "javascript", false).len()),
+        cx.read(|cx| snippets_for_language(cx, "javascript", None, false).len()),
         28
     );
 
     cx.update(|cx| load_user_snippets(cx, None));
     assert_eq!(non_builtin_prefixes(cx, "rust"), Vec::<String>::new());
     assert_eq!(
-        cx.read(|cx| snippets_for_language(cx, "javascript", false).len()),
+        cx.read(|cx| snippets_for_language(cx, "javascript", None, false).len()),
         28
     );
 }
@@ -200,7 +200,7 @@ fn workspace_snippets_follow_the_folder(cx: &mut TestAppContext) {
     .unwrap();
 
     open_folder(&h, cx, &ws);
-    let rust = cx.read(|cx| snippets_for_language(cx, "rust", false));
+    let rust = cx.read(|cx| snippets_for_language_and_path(cx, "rust", Some(&ws), None, false));
     assert_eq!(
         rust.iter().map(|s| s.prefix.as_str()).collect::<Vec<_>>(),
         vec!["uu", "ww"]
@@ -439,4 +439,195 @@ fn picker_lists_snippets_by_source(cx: &mut TestAppContext) {
     let (_, rows) = picker(&h, cx);
     assert!(rows.is_empty());
     assert_eq!(message(&h, cx).as_deref(), Some("No snippet available"));
+}
+
+fn picker_labels_in(
+    w: gpui::WindowHandle<nv_shell::Workbench>,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    w.update(cx, |wb, window, cx| {
+        wb.run_command_with("editor.action.insertSnippet", &Args(json!({})), window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    w.update(cx, |wb, _, cx| {
+        let q = wb.quick.as_ref().expect("the snippet picker is open");
+        q.picker
+            .read(cx)
+            .items()
+            .iter()
+            .map(|i| i.label.clone())
+            .collect()
+    })
+    .unwrap()
+}
+
+fn open_in_window(
+    w: gpui::WindowHandle<nv_shell::Workbench>,
+    path: &Path,
+    cx: &mut TestAppContext,
+) {
+    let p = path.to_path_buf();
+    w.update(cx, |wb, window, cx| wb.open_path(p, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn two_windows_keep_their_own_folders_workspace_snippets(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let user_dir = h.dir.join("user_snips2");
+    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::write(
+        user_dir.join("u.code-snippets"),
+        r#"{"U": {"prefix": "uu", "body": "u"}}"#,
+    )
+    .unwrap();
+    cx.update(|cx| load_user_snippets(cx, Some(user_dir)));
+
+    let ws_a = h.dir.join("ws-a-snip");
+    let ws_b = h.dir.join("ws-b-snip");
+    for (dir, prefix) in [(&ws_a, "fromA"), (&ws_b, "fromB")] {
+        std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+        std::fs::write(
+            dir.join(".vscode/p.code-snippets"),
+            format!(r#"{{"{prefix}": {{"prefix": "{prefix}", "body": "{prefix}"}}}}"#),
+        )
+        .unwrap();
+        let canonical = dir.canonicalize().unwrap();
+        cx.update(|cx| {
+            nv_shell::folder::update_storage(cx, move |s| {
+                s.workspace_trust.set_paths_trust(&[canonical], true)
+            })
+        });
+    }
+    open_folder(&h, cx, &ws_a);
+    let ws_a_real = ws_a.canonicalize().unwrap();
+    let ws_b_real = ws_b.canonicalize().unwrap();
+    let b_win = cx.add_window(nv_shell::Workbench::new);
+    b_win
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(ws_b_real.clone(), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let b_folder = b_win.update(cx, |wb, _, _| wb.folder.clone()).unwrap();
+    assert_eq!(b_folder.as_deref(), Some(ws_b_real.as_path()));
+
+    let pa = ws_a_real.join("a.rs");
+    std::fs::write(&pa, "").unwrap();
+    open_in_window(h.window, &pa, cx);
+    let pb = ws_b_real.join("b.rs");
+    std::fs::write(&pb, "").unwrap();
+    open_in_window(b_win, &pb, cx);
+
+    assert_eq!(
+        cx.read(|cx| cx.global::<SnippetStore>().watcher_slots()),
+        3,
+        "the user watch and one workspace watch per folder"
+    );
+    let labels_a = picker_labels_in(h.window, cx);
+    assert!(labels_a.iter().any(|l| l == "fromA"), "{labels_a:?}");
+    assert!(!labels_a.iter().any(|l| l == "fromB"), "{labels_a:?}");
+    assert!(
+        labels_a.iter().any(|l| l == "uu"),
+        "user snippet: {labels_a:?}"
+    );
+
+    let labels_b = picker_labels_in(b_win, cx);
+    assert!(labels_b.iter().any(|l| l == "fromB"), "{labels_b:?}");
+    assert!(!labels_b.iter().any(|l| l == "fromA"), "{labels_b:?}");
+    assert!(
+        labels_b.iter().any(|l| l == "uu"),
+        "user snippet: {labels_b:?}"
+    );
+
+    // Window B closes its folder: window A's snippets and its watcher survive.
+    b_win
+        .update(cx, |wb, window, cx| {
+            wb.run_command("workbench.action.closeFolder", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| cx.global::<SnippetStore>().watcher_slots()),
+        2,
+        "only B's workspace watch is released"
+    );
+    let labels_a = picker_labels_in(h.window, cx);
+    assert!(labels_a.iter().any(|l| l == "fromA"), "{labels_a:?}");
+    assert!(!labels_a.iter().any(|l| l == "fromB"), "{labels_a:?}");
+}
+
+#[gpui::test]
+fn two_windows_on_one_folder_share_the_watch_until_both_close(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = h.dir.join("shared-ws-snip");
+    std::fs::create_dir_all(ws.join(".vscode")).unwrap();
+    std::fs::write(
+        ws.join(".vscode/s.code-snippets"),
+        r#"{"S": {"prefix": "sharedSnip", "body": "shared"}}"#,
+    )
+    .unwrap();
+    open_folder(&h, cx, &ws);
+    let ws_real = ws.canonicalize().unwrap();
+    assert_eq!(cx.read(|cx| cx.global::<SnippetStore>().watcher_slots()), 1);
+
+    // Session restore puts a second window on the same folder (bypassing the focus-first guard).
+    let b_win = cx.add_window(nv_shell::Workbench::new);
+    b_win
+        .update(cx, |wb, window, cx| {
+            wb.restore_session(
+                nv_workspace::session::WindowSession {
+                    folder: Some(ws_real.clone()),
+                    ..Default::default()
+                },
+                false,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let b_folder = b_win.update(cx, |wb, _, _| wb.folder.clone()).unwrap();
+    assert_eq!(b_folder.as_deref(), Some(ws_real.as_path()));
+    assert_eq!(
+        cx.read(|cx| cx.global::<SnippetStore>().watcher_slots()),
+        1,
+        "one shared watch for two windows on one folder"
+    );
+
+    let pa = ws_real.join("a.rs");
+    std::fs::write(&pa, "").unwrap();
+    open_in_window(h.window, &pa, cx);
+    assert!(
+        picker_labels_in(h.window, cx)
+            .iter()
+            .any(|l| l == "sharedSnip")
+    );
+
+    b_win
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| cx.global::<SnippetStore>().watcher_slots()),
+        1,
+        "closing one window keeps the folder's watch for the other"
+    );
+    assert!(
+        picker_labels_in(h.window, cx)
+            .iter()
+            .any(|l| l == "sharedSnip")
+    );
+
+    h.window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| cx.global::<SnippetStore>().watcher_slots()),
+        0,
+        "closing the last window on the folder releases its watch"
+    );
 }
