@@ -284,3 +284,48 @@ fn non_string_description_and_both_command_and_cmd_vanish_nothing() {
         "{text}"
     );
 }
+
+#[test]
+fn array_command_parts_are_shell_quoted() {
+    let show = |cmd: serde_json::Value| {
+        let sections = permission_sections(
+            "Bash",
+            ToolKind::Execute,
+            Some(&json!({"command": cmd})),
+            &[],
+            &[],
+        );
+        sections
+            .iter()
+            .find(|s| s.selector == "chat-confirmation-command")
+            .expect("command section")
+            .text
+            .clone()
+    };
+
+    assert_eq!(show(json!(["rm", "a b"])), "rm 'a b'");
+    assert_eq!(show(json!(["rm", "a", "b"])), "rm a b");
+    assert_ne!(show(json!(["rm", "a b"])), show(json!(["rm", "a", "b"])));
+
+    assert_eq!(show(json!(["echo", "it's", ""])), "echo 'it'\\''s' ''");
+    assert_eq!(
+        show(json!(["ls", "-la", "src/main.rs"])),
+        "ls -la src/main.rs",
+        "simple safe parts stay unquoted"
+    );
+    assert_eq!(show(json!(["echo", "a;b"])), "echo 'a;b'");
+
+    let cmd_key = permission_sections(
+        "Shell",
+        ToolKind::Execute,
+        Some(&json!({"cmd": ["printf", "x y"]})),
+        &[],
+        &[],
+    );
+    assert!(
+        cmd_key
+            .iter()
+            .any(|s| s.selector == "chat-confirmation-command" && s.text == "printf 'x y'"),
+        "{cmd_key:?}"
+    );
+}

@@ -68,6 +68,31 @@ pub fn diff_preview(old_text: Option<&str>, new_text: &str) -> String {
     out
 }
 
+/// One argument as a POSIX shell word: left bare when every character is safe, else in
+/// single quotes with `'` escaped as `'\''`, so `["rm", "a b"]` and `["rm", "a", "b"]` differ.
+fn shell_quote_part(part: &str) -> String {
+    if part.is_empty() {
+        return "''".into();
+    }
+    if part.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '_' | '@' | '%' | '+' | '=' | ':' | ',' | '.' | '/' | '-')
+    }) {
+        return part.to_string();
+    }
+    let mut out = String::with_capacity(part.len() + 2);
+    out.push('\'');
+    for ch in part.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
 /// `(command, key_it_came_from)`; `None` key means `raw_input` itself was the string.
 fn shell_command(
     kind: ToolKind,
@@ -80,7 +105,10 @@ fn shell_command(
         }
         v.as_array().and_then(|arr| {
             let parts: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
-            (parts.len() == arr.len() && !parts.is_empty()).then(|| (parts.join(" "), Some(key)))
+            (parts.len() == arr.len() && !parts.is_empty()).then(|| {
+                let quoted: Vec<String> = parts.into_iter().map(shell_quote_part).collect();
+                (quoted.join(" "), Some(key))
+            })
         })
     };
     from_key("command").or_else(|| from_key("cmd")).or_else(|| {
