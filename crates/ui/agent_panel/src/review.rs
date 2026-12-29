@@ -14,6 +14,34 @@ use std::path::{Path, PathBuf};
 /// Lines of a hunk the list shows before eliding.
 const HUNK_LINES: usize = 8;
 
+/// Maximum height of a confirmation section's scroll box, in pixels, and how many of its
+/// 16 px lines fit inside it with padding and borders.
+const SECTION_MAX_H: f32 = 200.;
+const SECTION_MAX_VISIBLE_LINES: usize = 11;
+
+fn estimated_visual_lines(text: &str, handle: &gpui::ScrollHandle, code: bool) -> usize {
+    let mut width = f32::from(handle.bounds().size.width);
+    if width <= 20. {
+        width = 250.;
+    }
+    let char_w = if code { 6.62 } else { 6.4 };
+    let cols = (((width - 14.) / char_w) as usize).max(8);
+    text.split('\n')
+        .map(|line| line.chars().count().max(1).div_ceil(cols).max(1))
+        .sum()
+}
+
+/// The visible line shown under a section whose content overflows its scroll box.
+fn section_overflow_hint(text: &str, code: bool, handle: &gpui::ScrollHandle) -> Option<String> {
+    let visual = estimated_visual_lines(text, handle, code);
+    if handle.max_offset().y > px(0.5) || visual > SECTION_MAX_VISIBLE_LINES {
+        let n = text.split('\n').count().max(visual);
+        Some(format!("Scroll to see all {n} lines"))
+    } else {
+        None
+    }
+}
+
 /// A text button as `.monaco-text-button` draws it (12 px, 4 px radius), primary or secondary.
 pub(crate) fn text_button(
     panel: &AgentPanel,
@@ -119,6 +147,25 @@ impl AgentPanel {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The overflow hint lines currently shown on confirmation sections.
+    pub fn confirmation_overflow_hints(&self) -> Vec<String> {
+        let Some(session) = self.session() else {
+            return Vec::new();
+        };
+        let handles = self.confirmation_scrolls.borrow();
+        let mut out = Vec::new();
+        for (i, p) in session.permissions().iter().enumerate() {
+            for (j, sec) in p.sections().iter().enumerate() {
+                if let Some(handle) = handles.get(&(i, j))
+                    && let Some(h) = section_overflow_hint(&sec.text, sec.code, handle)
+                {
+                    out.push(h);
+                }
+            }
+        }
+        out
     }
 
     /// The header title text of the oldest confirmation card as drawn.
@@ -598,6 +645,9 @@ impl AgentPanel {
     ) -> AnyElement {
         let c = self.colors;
         let revision = prompt.revision();
+        if i == 0 {
+            *self.drawn_permission.borrow_mut() = Some((prompt.tool_call_id.clone(), revision));
+        }
         let buttons = confirmation_buttons(prompt).into_iter().enumerate().map(
             |(n, (selector, label, option, primary))| {
                 let tool = prompt.tool_call_id.clone();
@@ -641,11 +691,17 @@ impl AgentPanel {
             );
         for (j, sec) in prompt.sections().into_iter().enumerate() {
             let selector = sec.selector;
+            let handle = {
+                let mut handles = self.confirmation_scrolls.borrow_mut();
+                handles.entry((i, j)).or_default().clone()
+            };
+            let hint = section_overflow_hint(&sec.text, sec.code, &handle);
             let mut body = div()
                 .id(ElementId::Name(
                     format!("chat-confirmation-sec-{i}-{j}").into(),
                 ))
                 .debug_selector(move || selector.into())
+                .flex_1()
                 .border_1()
                 .border_color(c.input_border)
                 .rounded(px(m::RADIUS_SMALL))
@@ -655,11 +711,12 @@ impl AgentPanel {
                 .text_size(px(m::CODE_FONT_SIZE - 1.))
                 .line_height(px(16.))
                 .text_color(c.foreground)
-                .max_h(px(200.))
+                .max_h(px(SECTION_MAX_H))
                 .min_w_0()
                 .overflow_y_scroll()
+                .track_scroll(&handle)
                 .when(sec.code, |d| d.font_family(m::CODE_FONT))
-                .child(SharedString::from(sec.text));
+                .child(SharedString::from(sec.text.clone()));
             if !sec.code {
                 body = body.text_size(px(m::LABEL_FONT_SIZE));
             }
@@ -672,7 +729,67 @@ impl AgentPanel {
                         .child(SharedString::from(sec.label)),
                 );
             }
-            card = card.child(block.child(body));
+            let mut row = div()
+                .flex()
+                .w_full()
+                .min_w_0()
+                .items_stretch()
+                .gap(px(4.))
+                .child(body);
+            if hint.is_some() {
+                let outer_h = f32::from(handle.bounds().size.height);
+                let track_h = if outer_h > 20. {
+                    outer_h.min(SECTION_MAX_H)
+                } else {
+                    SECTION_MAX_H
+                };
+                let viewport_h = (track_h - 10.).max(16.);
+                let max_off = f32::from(handle.max_offset().y).max(1.);
+                let thumb_h = (viewport_h / (viewport_h + max_off) * track_h).clamp(14., track_h);
+                let progress = (-f32::from(handle.offset().y) / max_off).clamp(0., 1.);
+                let thumb_top = (track_h - thumb_h) * progress;
+                let scroll_for_click = handle.clone();
+                row = row.child(
+                    div()
+                        .w(px(8.))
+                        .flex_none()
+                        .cursor_pointer()
+                        .debug_selector(|| "chat-confirmation-scrollbar".into())
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            move |ev: &gpui::MouseDownEvent, window, _| {
+                                let b = scroll_for_click.bounds();
+                                let th = f32::from(b.size.height).max(1.);
+                                let y =
+                                    (f32::from(ev.position.y) - f32::from(b.top())).clamp(0., th);
+                                let target = -(y / th * f32::from(scroll_for_click.max_offset().y));
+                                scroll_for_click.set_offset(gpui::point(px(0.), px(target)));
+                                window.refresh();
+                            },
+                        )
+                        .child(
+                            div()
+                                .mt(px(thumb_top))
+                                .mx_auto()
+                                .w(px(6.))
+                                .h(px(thumb_h))
+                                .rounded(px(3.))
+                                .bg(c.description)
+                                .debug_selector(|| "chat-confirmation-scrollbar-thumb".into()),
+                        ),
+                );
+            }
+            block = block.child(row);
+            if let Some(hint) = hint {
+                block = block.child(
+                    div()
+                        .debug_selector(|| "chat-confirmation-more".into())
+                        .text_size(px(11.))
+                        .text_color(c.description)
+                        .child(SharedString::from(hint)),
+                );
+            }
+            card = card.child(block);
         }
         card.child(
             div()

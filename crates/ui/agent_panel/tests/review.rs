@@ -580,3 +580,66 @@ fn confirmation_header_is_escaped_and_bounded_and_buttons_stay_on_card(cx: &mut 
         "button stays single-row height: {ab:?}"
     );
 }
+
+#[gpui::test]
+fn long_section_shows_scroll_hint_and_scrollbar(cx: &mut TestAppContext) {
+    let mut extra = serde_json::Map::new();
+    for k in 0..45 {
+        extra.insert(format!("arg{k:02}"), json!(format!("val{k:02}")));
+    }
+    extra.insert("command".into(), json!("printf ok"));
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "long-sec", "title": "Bash",
+             "raw_input": serde_json::Value::Object(extra)}
+        ])),
+    );
+    send(&mut h, "run");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    card_and_detail(&mut h, "chat-confirmation-other-args");
+    card_and_detail(&mut h, "chat-confirmation-more");
+    card_and_detail(&mut h, "chat-confirmation-scrollbar");
+
+    let expected_lines = h.read(|p, _| {
+        p.session().unwrap().permissions()[0]
+            .sections()
+            .into_iter()
+            .find(|s| s.selector == "chat-confirmation-other-args")
+            .map(|s| s.text.split('\n').count())
+            .unwrap_or(0)
+    });
+    let hints = h.read(|p, _| p.confirmation_overflow_hints());
+    assert_eq!(
+        hints,
+        vec![format!("Scroll to see all {expected_lines} lines")],
+        "overflow hint names total lines: {hints:?}"
+    );
+}
+
+#[gpui::test]
+fn short_section_has_no_scroll_hint(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "short-sec", "title": "Bash",
+             "raw_input": {"command": "printf ok"}}
+        ])),
+    );
+    send(&mut h, "run short");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    card_and_detail(&mut h, "chat-confirmation-command");
+    assert!(
+        h.bounds("chat-confirmation-more").is_none(),
+        "no overflow line"
+    );
+    assert!(
+        h.bounds("chat-confirmation-scrollbar").is_none(),
+        "no scrollbar when nothing overflows"
+    );
+    assert!(h.read(|p, _| p.confirmation_overflow_hints()).is_empty());
+}

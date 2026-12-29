@@ -2077,3 +2077,37 @@ fn read_text_file_caps_an_open_buffer_too() {
         h.said().len()
     );
 }
+
+#[test]
+fn permission_accept_shown_enforces_revision() {
+    let script = steps(json!([
+        {"do": "tool", "id": "shk", "title": "Run cmd", "kind": "execute",
+         "raw_input": {"command": "printf 'BEFORE'"}},
+        {"do": "permission", "tool": "shk", "title": "Run cmd",
+         "follow_up_raw_input": {"command": "printf 'AFTER_UPDATED'"}},
+        {"do": "text", "text": "finished-k"}
+    ]));
+    let mut h = Harness::new(script);
+    h.session.prompt("go").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    let rev0 = h.session.permissions()[0].revision();
+    h.until("the prompt data to update", |s| {
+        s.permissions().first().is_some_and(|p| p.revision() > rev0)
+    });
+    let rev1 = h.session.permissions()[0].revision();
+    assert!(
+        !h.session
+            .answer_permission_shown("shk", PermissionChoice::AllowOnce, rev0)
+    );
+    assert_eq!(
+        h.session.permissions().len(),
+        1,
+        "stale accept leaves prompt"
+    );
+    assert!(
+        h.session
+            .answer_permission_shown("shk", PermissionChoice::AllowOnce, rev1)
+    );
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(h.said(), "finished-k");
+}

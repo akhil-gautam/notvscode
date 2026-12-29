@@ -718,11 +718,18 @@ impl AgentSession {
     /// agent offers no allow of that scope (the prompt then stays for the user to pick one
     /// of the agent's own options, [`AgentSession::answer_permission_option`]).
     pub fn answer_permission(&mut self, tool_call_id: &str, choice: PermissionChoice) -> bool {
-        let Some(i) = self
-            .permissions
-            .iter()
-            .position(|p| p.tool_call_id == tool_call_id)
-        else {
+        self.answer_permission_at(tool_call_id, choice, None)
+    }
+
+    fn answer_permission_at(
+        &mut self,
+        tool_call_id: &str,
+        choice: PermissionChoice,
+        revision: Option<u64>,
+    ) -> bool {
+        let Some(i) = self.permissions.iter().position(|p| {
+            p.tool_call_id == tool_call_id && revision.is_none_or(|r| p.revision == r)
+        }) else {
             return false;
         };
         let outcome = match self.permissions[i].option_for(choice) {
@@ -737,6 +744,16 @@ impl AgentSession {
         let p = self.permissions.remove(i);
         p.reply.ok(RequestPermissionResponse::new(outcome));
         true
+    }
+
+    /// Answer `choice` for `tool_call_id` only if the prompt still shows `revision`.
+    pub fn answer_permission_shown(
+        &mut self,
+        tool_call_id: &str,
+        choice: PermissionChoice,
+        revision: u64,
+    ) -> bool {
+        self.answer_permission_at(tool_call_id, choice, Some(revision))
     }
 
     /// Answer the prompt for `tool_call_id` with the agent's own option `option_id` (one of
