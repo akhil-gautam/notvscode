@@ -1278,6 +1278,14 @@ impl AgentPanel {
         self.finished.retain(|f| f.thread_id != thread_id);
     }
 
+    /// Whether `part`'s turns and agent runs are a prefix of `whole`'s.
+    fn thread_is_prefix(part: &Thread, whole: &Thread) -> bool {
+        part.entries.len() <= whole.entries.len()
+            && part.runs.len() <= whole.runs.len()
+            && part.entries == whole.entries[..part.entries.len()]
+            && part.runs == whole.runs[..part.runs.len()]
+    }
+
     /// Start the picked agent on the thread unless one is running. False (with a notice) if
     /// it cannot start.
     fn ensure_session(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1332,7 +1340,7 @@ impl AgentPanel {
             return false;
         }
         let warning = self.worktree_warning.take();
-        let thread = self.thread().clone();
+        let mut thread = self.thread().clone();
         let claim = match &self.store {
             Some(store) => match ThreadClaim::acquire(store.dir(), &thread.id) {
                 Some(claim) => Some(claim),
@@ -1347,6 +1355,55 @@ impl AgentPanel {
             },
             None => None,
         };
+        if let Some(store) = &self.store {
+            match store.load(&thread.id) {
+                Ok(saved) => {
+                    let local_prefix = Self::thread_is_prefix(&thread, &saved);
+                    let disk_prefix = Self::thread_is_prefix(&saved, &thread);
+                    if local_prefix && !disk_prefix {
+                        // The log on disk has turns this in-memory copy lacks (another
+                        // window finished and closed its session): continue from disk.
+                        thread = saved;
+                        if self.current.has_pending_review() {
+                            if thread.in_turn() {
+                                thread.apply(&nv_threads::ThreadEvent::TurnEnded {
+                                    stop: nv_threads::Stop::Cancelled,
+                                    at: now_ms(),
+                                });
+                            }
+                        } else {
+                            self.show_thread(thread, cx);
+                            thread = self.thread().clone();
+                        }
+                    } else if !local_prefix && !disk_prefix {
+                        self.notices.extend(warning);
+                        self.notices.push(PanelNotice {
+                            level: NoticeLevel::Error,
+                            text: "This chat's saved log and this window's copy have different turns. Nothing was overwritten; your message is still in the input."
+                                .to_string(),
+                        });
+                        cx.notify();
+                        return false;
+                    }
+                }
+                Err(nv_threads::StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A chat not yet saved, or its log was deleted meanwhile: continue
+                    // from the copy in memory, which `open_log` writes out again.
+                }
+                Err(e) => {
+                    tracing::warn!("cannot read thread {} log before starting: {e}", thread.id);
+                    self.notices.extend(warning);
+                    self.notices.push(PanelNotice {
+                        level: NoticeLevel::Error,
+                        text: format!(
+                            "Could not read this chat's saved log ({e}); it was not overwritten. Your message is still in the input."
+                        ),
+                    });
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
         match self.launcher.start(
             &agent,
             &path_var,
