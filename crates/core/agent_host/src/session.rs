@@ -79,6 +79,11 @@ pub struct PermissionOptionInfo {
 pub struct PermissionPrompt {
     pub tool_call_id: String,
     pub title: String,
+    pub kind: nv_threads::ToolKind,
+    pub raw_input: Option<serde_json::Value>,
+    pub content: Vec<nv_threads::ToolContent>,
+    pub locations: Vec<nv_threads::Location>,
+    revision: u64,
     pub options: Vec<PermissionOptionInfo>,
     reply: Reply<RequestPermissionResponse>,
 }
@@ -92,6 +97,22 @@ pub enum PermissionChoice {
 }
 
 impl PermissionPrompt {
+    /// Bumped whenever the pending call's shown data changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The blocks a confirmation card draws for this call.
+    pub fn sections(&self) -> Vec<crate::permission::PermissionSection> {
+        crate::permission::permission_sections(
+            &self.title,
+            self.kind,
+            self.raw_input.as_ref(),
+            &self.content,
+            &self.locations,
+        )
+    }
+
     /// The agent's option for `choice`. A fallback is only ever narrower than the choice:
     /// Always Allow may become a one-time allow, but Allow never becomes a standing
     /// permission the user did not grant.
@@ -686,8 +707,29 @@ impl AgentSession {
     /// Answer the prompt for `tool_call_id` with the agent's own option `option_id` (one of
     /// its [`PermissionPrompt::options`]). False if there is no such prompt or option.
     pub fn answer_permission_option(&mut self, tool_call_id: &str, option_id: &str) -> bool {
+        self.answer_permission_option_at(tool_call_id, option_id, None)
+    }
+
+    /// Answer with `option_id` only if the prompt still shows `revision` of the call's data.
+    pub fn answer_permission_option_shown(
+        &mut self,
+        tool_call_id: &str,
+        option_id: &str,
+        revision: u64,
+    ) -> bool {
+        self.answer_permission_option_at(tool_call_id, option_id, Some(revision))
+    }
+
+    fn answer_permission_option_at(
+        &mut self,
+        tool_call_id: &str,
+        option_id: &str,
+        revision: Option<u64>,
+    ) -> bool {
         let Some(i) = self.permissions.iter().position(|p| {
-            p.tool_call_id == tool_call_id && p.options.iter().any(|o| o.id == option_id)
+            p.tool_call_id == tool_call_id
+                && p.options.iter().any(|o| o.id == option_id)
+                && revision.is_none_or(|r| p.revision == r)
         }) else {
             return false;
         };
@@ -1047,9 +1089,15 @@ impl AgentSession {
             .clone()
             .or_else(|| self.thread.tool_call(&id).map(|t| t.title.clone()))
             .unwrap_or_default();
+        let call = self.thread.tool_call(&id);
         self.permissions.push(PermissionPrompt {
             tool_call_id: id.clone(),
             title,
+            kind: call.map(|t| t.kind).unwrap_or(nv_threads::ToolKind::Other),
+            raw_input: call.and_then(|t| t.raw_input.clone()),
+            content: call.map(|t| t.content.clone()).unwrap_or_default(),
+            locations: call.map(|t| t.locations.clone()).unwrap_or_default(),
+            revision: 0,
             options: r
                 .options
                 .iter()
@@ -1341,6 +1389,31 @@ impl AgentSession {
 
     fn record(&mut self, event: ThreadEvent) {
         self.thread.apply(&event);
+        let changed_id = match &event {
+            ThreadEvent::ToolCall(tc) => Some(tc.id.as_str()),
+            ThreadEvent::ToolCallUpdate(patch) => Some(patch.id.as_str()),
+            _ => None,
+        };
+        if let Some(id) = changed_id
+            && self.permissions.iter().any(|p| p.tool_call_id == id)
+            && let Some(call) = self.thread.tool_call(id).cloned()
+        {
+            for p in self.permissions.iter_mut().filter(|p| p.tool_call_id == id) {
+                if p.kind != call.kind
+                    || p.raw_input != call.raw_input
+                    || p.content != call.content
+                    || p.locations != call.locations
+                    || p.title != call.title
+                {
+                    p.kind = call.kind;
+                    p.raw_input = call.raw_input.clone();
+                    p.content = call.content.clone();
+                    p.locations = call.locations.clone();
+                    p.title = call.title.clone();
+                    p.revision = p.revision.wrapping_add(1);
+                }
+            }
+        }
         if let Some(log) = &mut self.log
             && let Err(e) = log.append(&event)
         {

@@ -888,3 +888,15 @@ fn claude_bridge_removes_mcp_config_on_exit_quit_and_sweeps_stale_files() {
         "--mcp-config file must be removed explicitly on quit, not only when Arc<Session> drops"
     );
 }
+
+#[test]
+fn bash_tool_title_shows_the_command_not_just_its_description() {
+    let input = serde_json::json!({
+        "command": "printf 'real shell line'",
+        "description": "Run unit tests"
+    });
+    let title = nv_adapters::claude::tool_title("Bash", &input);
+    assert!(title.contains("printf 'real shell line'"), "{title}");
+    let fields = nv_adapters::claude::tool_title("Bash", &serde_json::json!({}));
+    assert_eq!(fields, "Bash");
+}

@@ -1186,6 +1186,21 @@ impl AgentPanel {
         cx.notify();
     }
 
+    /// Answer a confirmation button only if the prompt still shows `revision`.
+    pub fn answer_permission_option_shown(
+        &mut self,
+        id: &str,
+        option: &str,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.session_mut() {
+            s.answer_permission_option_shown(id, option, revision);
+        }
+        cx.emit(AgentPanelEvent::ContextChanged);
+        cx.notify();
+    }
+
     /// Answer the permission prompt of tool call `id` with the agent's option `option` (a
     /// confirmation button).
     pub fn answer_permission_option(&mut self, id: &str, option: &str, cx: &mut Context<Self>) {

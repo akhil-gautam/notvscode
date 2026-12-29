@@ -86,6 +86,23 @@ fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, &str, &
 }
 
 impl AgentPanel {
+    /// `(label, text)` of every detail section drawn on each open confirmation card.
+    pub fn confirmation_details(&self) -> Vec<Vec<(String, String)>> {
+        self.session()
+            .map(|s| {
+                s.permissions()
+                    .iter()
+                    .map(|p| {
+                        p.sections()
+                            .into_iter()
+                            .map(|sec| (sec.label, sec.text))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The labels on the oldest confirmation's buttons, in order.
     pub fn confirmation_labels(&self) -> Vec<String> {
         self.session()
@@ -555,6 +572,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = self.colors;
+        let revision = prompt.revision();
         let buttons = confirmation_buttons(prompt).into_iter().enumerate().map(
             |(n, (selector, label, option, primary))| {
                 let tool = prompt.tool_call_id.clone();
@@ -567,11 +585,11 @@ impl AgentPanel {
                     primary,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.answer_permission_option(&tool, &option, cx)
+                    this.answer_permission_option_shown(&tool, &option, revision, cx)
                 }))
             },
         );
-        div()
+        let mut card = div()
             .debug_selector(|| "chat-confirmation".into())
             .w_full()
             .mt(px(8.))
@@ -589,16 +607,51 @@ impl AgentPanel {
                     .text_color(c.foreground)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(prompt.title.clone())),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .children(buttons),
-            )
-            .into_any_element()
+            );
+        for (j, sec) in prompt.sections().into_iter().enumerate() {
+            let selector = sec.selector;
+            let mut body = div()
+                .id(ElementId::Name(
+                    format!("chat-confirmation-sec-{i}-{j}").into(),
+                ))
+                .debug_selector(move || selector.into())
+                .border_1()
+                .border_color(c.input_border)
+                .rounded(px(m::RADIUS_SMALL))
+                .bg(c.editor_background)
+                .px(px(6.))
+                .py(px(4.))
+                .text_size(px(m::CODE_FONT_SIZE - 1.))
+                .line_height(px(16.))
+                .text_color(c.foreground)
+                .max_h(px(200.))
+                .min_w_0()
+                .overflow_y_scroll()
+                .when(sec.code, |d| d.font_family(m::CODE_FONT))
+                .child(SharedString::from(sec.text));
+            if !sec.code {
+                body = body.text_size(px(m::LABEL_FONT_SIZE));
+            }
+            let mut block = div().px(px(8.)).pt(px(4.)).flex().flex_col().gap(px(2.));
+            if !sec.label.is_empty() {
+                block = block.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(c.description)
+                        .child(SharedString::from(sec.label)),
+                );
+            }
+            card = card.child(block.child(body));
+        }
+        card.child(
+            div()
+                .px(px(8.))
+                .py(px(4.))
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .children(buttons),
+        )
+        .into_any_element()
     }
 }

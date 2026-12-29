@@ -318,3 +318,199 @@ fn the_confirmation_offers_the_agents_own_options(cx: &mut TestAppContext) {
     h.until("the turn ends", |p, _| !p.is_busy());
     assert_eq!(h.read(|p, _| said(p)), "Allowed with forever. listed");
 }
+
+fn card_and_detail(h: &mut Harness, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    let card = h
+        .bounds("chat-confirmation")
+        .expect("the confirmation card");
+    let inner = h
+        .bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    assert!(
+        card.contains(&inner.center()),
+        "{selector} is on the card: {card:?} {inner:?}"
+    );
+    inner
+}
+
+fn all_detail_text(h: &mut Harness) -> String {
+    h.read(|p, _| p.confirmation_details())
+        .into_iter()
+        .flatten()
+        .map(|(label, text)| format!("{label}\n{text}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[gpui::test]
+fn confirmation_shows_the_full_command_not_its_description(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "b1", "title": "Run unit tests",
+             "raw_input": {"command": "printf 'REAL_CMD_ON_SCREEN'", "description": "Run unit tests"}},
+            {"do": "text", "text": "approved-and-ran"}
+        ])),
+    );
+    send(&mut h, "run it");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    card_and_detail(&mut h, "chat-confirmation-command");
+    let details = h.read(|p, _| p.confirmation_details());
+    let cmd = details[0]
+        .iter()
+        .map(|(_, text)| text)
+        .find(|t| t.contains("REAL_CMD_ON_SCREEN"))
+        .expect("command text on the card");
+    assert_eq!(cmd, "printf 'REAL_CMD_ON_SCREEN'");
+    assert!(all_detail_text(&mut h).contains("Run unit tests"));
+    assert!(h.bounds("chat-tool-diff").is_none());
+
+    h.click("chat-allow");
+    h.until("the turn ends", |p, _| !p.is_busy());
+    assert_eq!(h.read(|p, _| said(p)), "approved-and-ran");
+    assert!(h.bounds("chat-confirmation").is_none());
+}
+
+#[gpui::test]
+fn confirmation_and_render_tool_show_edit_diffs(cx: &mut TestAppContext) {
+    let mut h = setup(cx, steps(json!([])));
+    let path = h.read(|p, _| p.cwd().join("notes.rs"));
+    let pstr = path.to_str().unwrap().to_string();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        steps(json!([
+            {"do": "tool", "id": "e1", "title": "Edit notes.rs", "kind": "edit"},
+            {"do": "tool_update", "id": "e1", "diff": {"path": pstr, "old_text": "let before = 1;\nkeep\n", "new_text": "let after = 2;\nkeep\n"}},
+            {"do": "permission", "tool": "e1", "title": "Edit notes.rs",
+             "raw_input": {"file_path": pstr, "old_string": "let before = 1;\nkeep\n", "new_string": "let after = 2;\nkeep\n"},
+             "diff": {"path": pstr, "old_text": "let before = 1;\nkeep\n", "new_text": "let after = 2;\nkeep\n"}},
+            {"do": "text", "text": "after-approval"}
+        ])),
+    );
+    send(&mut h, "edit please");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    card_and_detail(&mut h, "chat-confirmation-diff");
+    let all = all_detail_text(&mut h);
+    assert!(all.contains(pstr.as_str()), "path in card: {all}");
+    assert!(all.contains("- let before = 1;"), "before text: {all}");
+    assert!(all.contains("+ let after = 2;"), "after text: {all}");
+
+    // `render_tool` shows ToolContent::Diff too (working group is expanded while active).
+    h.bounds("chat-tool-diff")
+        .expect("render_tool draws the diff");
+    let tool_diffs = h.read(|p, _| p.tool_diff_texts());
+    assert!(
+        tool_diffs
+            .iter()
+            .any(|t| t.contains("- let before = 1;") && t.contains("+ let after = 2;")),
+        "{tool_diffs:?}"
+    );
+}
+
+#[gpui::test]
+fn a_very_long_command_has_bounded_height_and_reaches_its_end(cx: &mut TestAppContext) {
+    let long_cmd = format!(
+        "{}echo TAIL_SENTINEL_REACHABLE",
+        "printf abcdefgh; ".repeat(4000)
+    );
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "long1", "title": "Long command",
+             "raw_input": {"command": long_cmd}}
+        ])),
+    );
+    send(&mut h, "run long");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    let b = card_and_detail(&mut h, "chat-confirmation-command");
+    assert!(
+        b.size.height <= gpui::px(260.),
+        "bounded height: {}",
+        b.size.height
+    );
+    let details = h.read(|p, _| p.confirmation_details());
+    let shown = details[0]
+        .iter()
+        .find(|(_, t)| t.contains("TAIL_SENTINEL_REACHABLE"))
+        .map(|(_, t)| t.clone())
+        .expect("end of the long command is in the card's text");
+    assert_eq!(shown, long_cmd, "full command, never cut silently");
+}
+
+#[gpui::test]
+fn bidi_controls_and_hiding_newlines_are_visible_in_confirmation(cx: &mut TestAppContext) {
+    let raw = "printf safe\u{202e}HIDDEN\u{7}\nSECOND_LINE_VISIBLE";
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "bidi1", "title": "Shell",
+             "raw_input": {"command": raw}}
+        ])),
+    );
+    send(&mut h, "run bidi");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    card_and_detail(&mut h, "chat-confirmation-command");
+    let details = h.read(|p, _| p.confirmation_details());
+    let cmd = &details[0]
+        .iter()
+        .map(|(_, t)| t)
+        .find(|t| t.contains("[U+202E]"))
+        .expect("bidi visible")
+        .to_string();
+    for c in ['\u{202e}', '\u{7}', '\r', '\n'] {
+        assert!(!cmd.contains(c), "{c:?} still raw in {cmd:?}");
+    }
+    assert!(cmd.contains("SECOND_LINE_VISIBLE"));
+}
+
+#[gpui::test]
+fn title_only_permission_says_no_details_and_other_tool_shows_json(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "m1", "title": "Only a title from third-party agent"}
+        ])),
+    );
+    send(&mut h, "third party");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    card_and_detail(&mut h, "chat-confirmation-no-details");
+    assert!(
+        all_detail_text(&mut h)
+            .to_lowercase()
+            .contains("agent gave no details")
+    );
+    assert!(all_detail_text(&mut h).contains("Only a title from third-party agent"));
+}
+
+#[gpui::test]
+fn other_tool_confirmation_shows_readable_json(cx: &mut TestAppContext) {
+    let mut h = setup(
+        cx,
+        steps(json!([
+            {"do": "permission", "tool": "j1", "title": "mcp__custom__lookup",
+             "raw_input": {"query": "boundary-term", "limit": 7}}
+        ])),
+    );
+    send(&mut h, "json args");
+    h.until("the permission prompt", |p, _| {
+        p.session().is_some_and(|s| !s.permissions().is_empty())
+    });
+    card_and_detail(&mut h, "chat-confirmation-json");
+    let all = all_detail_text(&mut h);
+    assert!(
+        all.contains("mcp__custom__lookup")
+            && all.contains("boundary-term")
+            && all.contains("\"limit\": 7"),
+        "{all}"
+    );
+}

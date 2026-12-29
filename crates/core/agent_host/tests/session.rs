@@ -1963,3 +1963,58 @@ fn a_bridge_notice_is_recorded_in_the_thread_as_a_warning() {
         "notvscode/notice must be bounded to VS Code's 1000-char MAX_MESSAGE_LENGTH + '...'"
     );
 }
+
+#[test]
+fn permission_prompt_uses_call_data_updates_and_rejects_stale_answers() {
+    let script = steps(json!([
+        {"do": "tool", "id": "sh1", "title": "Run unit tests", "kind": "execute",
+         "raw_input": {"command": "printf 'FROM_TOOL_STEP'", "description": "Run unit tests"}},
+        {"do": "permission", "tool": "sh1", "title": "Run unit tests",
+         "follow_up_raw_input": {"command": "printf 'UPDATED_WHILE_OPEN'"}},
+        {"do": "text", "text": "finished"}
+    ]));
+    let mut h = Harness::new(script);
+    h.session.prompt("go").expect("prompt");
+    h.until("the permission prompt", |s| !s.permissions().is_empty());
+    let first = &h.session.permissions()[0];
+    let rev0 = first.revision();
+    assert!(
+        first
+            .sections()
+            .iter()
+            .any(|s| s.text.contains("printf 'FROM_TOOL_STEP'")),
+        "sections: {:?}",
+        first.sections()
+    );
+
+    h.until("the prompt data to update", |s| {
+        s.permissions().first().is_some_and(|p| p.revision() > rev0)
+    });
+    let current = &h.session.permissions()[0];
+    let rev1 = current.revision();
+    assert!(
+        current
+            .sections()
+            .iter()
+            .any(|s| s.text.contains("printf 'UPDATED_WHILE_OPEN'")),
+        "prompt must show the new data: {:?}",
+        current.sections()
+    );
+    assert!(
+        !h.session
+            .answer_permission_option_shown("sh1", "allow", rev0),
+        "an answer for the old data must not apply"
+    );
+    assert_eq!(
+        h.session.permissions().len(),
+        1,
+        "prompt stays for a fresh answer"
+    );
+    assert!(
+        h.session
+            .answer_permission_option_shown("sh1", "allow", rev1),
+        "an answer for the shown data applies"
+    );
+    h.until("the turn ends", |s| !s.is_busy());
+    assert_eq!(h.said(), "finished");
+}

@@ -114,3 +114,30 @@ fn the_wrap_model_counts_a_control_char_as_two_columns_and_the_row_as_one() {
     assert_eq!(lines[0].text, "aa\u{2401}");
     assert_eq!(lines[1].text, "bb");
 }
+
+#[test]
+fn visible_controls_exposes_bidi_newlines_and_controls() {
+    let s = "echo hi\u{202e}x\u{0007}\r\nsecond\u{2028}end";
+    let single = nv_display::visible_controls(s, false);
+    assert!(!single.contains('\u{202e}') && !single.contains('\u{7}') && !single.contains('\r'));
+    assert!(!single.contains('\n'));
+    assert!(
+        single.contains("[U+202E]") && single.contains('\u{2407}'),
+        "{single:?}"
+    );
+    assert!(
+        single.contains('\u{240d}') && single.contains('\u{240a}'),
+        "{single:?}"
+    );
+    assert!(
+        single.contains("[U+2028]") && single.ends_with("end"),
+        "{single:?}"
+    );
+
+    let multi = nv_display::visible_controls("a\r\nb\u{202e}", true);
+    assert!(multi.contains('\n') && !multi.contains('\r'), "{multi:?}");
+    assert!(
+        multi.contains('\u{240d}') && multi.contains("[U+202E]"),
+        "{multi:?}"
+    );
+}

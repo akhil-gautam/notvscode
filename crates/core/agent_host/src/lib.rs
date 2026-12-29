@@ -8,6 +8,7 @@ pub mod attach;
 pub mod commands;
 mod delegate;
 pub mod mcp;
+mod permission;
 mod review;
 mod session;
 mod worktree;
@@ -17,6 +18,7 @@ pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
 pub use nv_adapters::mcp_args::sweep_stale_configs as sweep_stale_mcp_configs;
 /// Stop every agent process, whoever holds its session ([`nv_jsonrpc::stop_all`]): the quit.
 pub use nv_jsonrpc::stop_all as stop_all_agents;
+pub use permission::{PermissionSection, diff_preview, permission_sections};
 
 /// How long agents get to exit on EOF when the app quits, before their process groups are
 /// killed.

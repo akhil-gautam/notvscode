@@ -229,6 +229,34 @@ fn is_control_char(c: char) -> bool {
     matches!(c as u32, 0..=8 | 10..=31 | 127 | 0x202a..=0x202e | 0x2066..=0x2069 | 0x200e | 0x200f | 0x61c)
 }
 
+/// Control, bidirectional and line-separator characters of untrusted text drawn visibly, for
+/// text outside the editor (confirmation prompts, tool arguments). `\r` and, when `multiline`
+/// is false, `\n` are drawn as their control pictures so text cannot hide on an overwritten
+/// or extra line.
+pub fn visible_controls(text: &str, multiline: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' if multiline => out.push('\n'),
+            '\n' => out.push('\u{240a}'),
+            '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{85}' => {
+                out.push_str(&format!("[U+{:04X}]", c as u32));
+            }
+            _ if is_control_char(c) || matches!(c as u32, 0x80..=0x9f) => match c as u32 {
+                0..=31 => {
+                    if let Some(pic) = char::from_u32(0x2400 + c as u32) {
+                        out.push(pic);
+                    }
+                }
+                127 => out.push('\u{2421}'),
+                _ => out.push_str(&format!("[U+{:04X}]", c as u32)),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// What a non-tab char is painted as when it is not painted as itself, and whether that is
 /// a control form (the `mtkcontrol` class). The always-replaced four come first; with the
 /// option off only NUL is replaced (`&#00;`, shown as U+FFFD).

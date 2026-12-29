@@ -25,7 +25,21 @@ const OUTPUT_LINES: usize = 12;
 
 fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
-    all[all.len().saturating_sub(lines)..].join("\n")
+    let start = all.len().saturating_sub(lines);
+    let kept = all[start..].join("\n");
+    if start > 0 {
+        format!("… (showing last {lines} of {} lines)\n{kept}", all.len())
+    } else {
+        kept
+    }
+}
+
+fn diff_block_text(path: &std::path::Path, old_text: &Option<String>, new_text: &str) -> String {
+    format!(
+        "{}\n{}",
+        nv_display::visible_controls(&path.display().to_string(), false),
+        nv_agent_host::diff_preview(old_text.as_deref(), new_text)
+    )
 }
 
 impl AgentPanel {
@@ -258,9 +272,41 @@ impl AgentPanel {
                         }))
                 }),
         );
-        for content in &call.content {
+        for (ci, content) in call.content.iter().enumerate() {
             let text = match content {
                 ToolContent::Text { text } => Some(tail(text, OUTPUT_LINES)),
+                ToolContent::Diff {
+                    path,
+                    old_text,
+                    new_text,
+                } => {
+                    let text = diff_block_text(path, old_text, new_text);
+                    let selector = "chat-tool-diff";
+                    row = row.child(
+                        div()
+                            .id(ElementId::Name(
+                                format!("tool-diff-{}-{}-{ci}", key.0, key.1).into(),
+                            ))
+                            .debug_selector(move || selector.into())
+                            .mt(px(4.))
+                            .ml(px(18.))
+                            .border_1()
+                            .border_color(c.input_border)
+                            .rounded(px(m::RADIUS_SMALL))
+                            .bg(c.editor_background)
+                            .px(px(8.))
+                            .py(px(6.))
+                            .font_family(m::CODE_FONT)
+                            .text_size(px(m::CODE_FONT_SIZE - 1.))
+                            .line_height(px(m::CODE_LINE_HEIGHT - 2.))
+                            .text_color(c.foreground)
+                            .max_h(px(200.))
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .child(SharedString::from(text)),
+                    );
+                    continue;
+                }
                 ToolContent::Terminal { id } => self.session().and_then(|s| {
                     s.terminals()
                         .snapshot(&TerminalId::new(id.as_str()))
@@ -274,7 +320,6 @@ impl AgentPanel {
                             out
                         })
                 }),
-                ToolContent::Diff { .. } => None,
             };
             if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
                 row = row.child(
@@ -298,5 +343,29 @@ impl AgentPanel {
             }
         }
         row.into_any_element()
+    }
+
+    /// The diff text drawn by `render_tool` for tool calls with diff content.
+    pub fn tool_diff_texts(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for entry in &self.thread().entries {
+            if let nv_threads::Entry::Agent { parts, .. } = entry {
+                for part in parts {
+                    if let nv_threads::Part::Tool(call) = part {
+                        for c in &call.content {
+                            if let ToolContent::Diff {
+                                path,
+                                old_text,
+                                new_text,
+                            } = c
+                            {
+                                out.push(diff_block_text(path, old_text, new_text));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 }
