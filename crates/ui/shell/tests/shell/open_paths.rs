@@ -817,3 +817,175 @@ fn a_file_url_does_not_ask(cx: &mut TestAppContext) {
     assert!(dialog_message(&h, cx).is_none());
     assert_eq!(h.tabs(cx), 1);
 }
+
+fn head_offset(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .map(|v| v.read(cx).editor().selections().primary().head)
+                .unwrap_or(usize::MAX)
+        })
+        .unwrap()
+}
+
+fn open_error_keys(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.notifications()
+                .items()
+                .iter()
+                .filter_map(|n| n.key().map(str::to_string))
+                .filter(|k| k.starts_with("open:"))
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn an_unrelated_open_error_toast_does_not_cancel_a_reveal(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let missing = h.dir.join("missing-unrelated.txt");
+    h.window
+        .update(cx, |wb, window, cx| wb.open_path(missing, window, cx))
+        .unwrap();
+    support::fake::until(cx, "the unrelated open error toast", |cx| {
+        !open_error_keys(&h, cx).is_empty()
+    });
+
+    let target = h.file(
+        "target-goto.txt",
+        &(0..30).map(|i| format!("line {i}\n")).collect::<String>(),
+    );
+    let wb = h.window.update(cx, |_, _, cx| cx.entity()).unwrap();
+    cx.update(|cx| nv_shell::open_paths::reveal_when_loaded(&wb, target.clone(), 20, 1, cx));
+    // Unrelated workbench activity while the target has not even started loading.
+    h.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+
+    h.open(cx, &target);
+    support::fake::until(cx, "the target to finish loading", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.active_document().is_some_and(|d| !d.loading)
+            })
+            .unwrap()
+    });
+    cx.run_until_parked();
+    let want = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.read(cx).editor().rope().line_to_byte(19)
+        })
+        .unwrap();
+    assert_eq!(head_offset(&h, cx), want);
+}
+
+fn untrusted_loose_file(h: &Harness, cx: &mut TestAppContext) -> (tempfile::TempDir, PathBuf) {
+    support::git::open_folder(h, cx, &h.dir);
+    let outside = tempfile::tempdir().unwrap();
+    let loose = outside.path().canonicalize().unwrap().join("loose.txt");
+    std::fs::write(
+        &loose,
+        (0..30)
+            .map(|i| format!("loose line {i}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    (outside, loose)
+}
+
+#[gpui::test]
+fn a_trust_cancel_does_not_leave_a_reveal_waiting(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let (_outside, loose) = untrusted_loose_file(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_target(
+                nv_launch::cli::Target {
+                    path: loose.clone(),
+                    line: Some(20),
+                    column: Some(3),
+                },
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        h.window.update(cx, |wb, _, _| wb.dialog_open()).unwrap(),
+        "the untrusted file prompts"
+    );
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!h.window.update(cx, |wb, _, _| wb.dialog_open()).unwrap());
+
+    // Open the file in this window afterwards: no stale reveal moves its cursor.
+    h.window
+        .update(cx, |wb, window, cx| wb.open_path(loose, window, cx))
+        .unwrap();
+    support::fake::until(cx, "loose.txt to load", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.active_document().is_some_and(|d| !d.loading)
+            })
+            .unwrap()
+    });
+    h.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(head_offset(&h, cx), 0);
+}
+
+#[gpui::test]
+fn a_trust_open_in_new_window_does_not_leave_a_reveal_in_this_window(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let (_outside, loose) = untrusted_loose_file(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_target(
+                nv_launch::cli::Target {
+                    path: loose.clone(),
+                    line: Some(20),
+                    column: Some(3),
+                },
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(h.window.update(cx, |wb, _, _| wb.dialog_open()).unwrap());
+    // Second button ("tab enter") is OpenFilesTrust::NewWindow (trust_open.rs).
+    cx.simulate_keystrokes(h.any, "tab enter");
+    cx.run_until_parked();
+
+    // Open the file here later: this window never scheduled a reveal for it.
+    h.window
+        .update(cx, |wb, window, cx| wb.open_path(loose, window, cx))
+        .unwrap();
+    support::fake::until(cx, "loose.txt to load here", |cx| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.active_document().is_some_and(|d| !d.loading)
+            })
+            .unwrap()
+    });
+    h.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(head_offset(&h, cx), 0);
+}
+
+#[test]
+fn position_offset_counts_utf16_code_units() {
+    let rope = nv_text::Rope::from_str("😀ab\r\nnext\r\n");
+    assert_eq!(position_offset(&rope, 1, 1), 0);
+    assert_eq!(
+        position_offset(&rope, 1, 3),
+        4,
+        "after the emoji's two UTF-16 units"
+    );
+    assert_eq!(position_offset(&rope, 1, 4), 5, "after 'a'");
+    assert_eq!(position_offset(&rope, 1, 5), 6, "at the line's end");
+    assert_eq!(position_offset(&rope, 1, 99), 6, "clamped before CRLF");
+}

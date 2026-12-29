@@ -19,6 +19,9 @@ pub(crate) type Edits = Result<Vec<TextEdit>, RequestError>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FormatOrigin {
     pub(crate) doc: DocId,
+    /// The view that asked; `None` (save, on-type) applies to the primary view. A reply for
+    /// a view that has since closed is dropped.
+    pub(crate) view: Option<gpui::EntityId>,
     /// `None`: the reply applies whatever the text has become (on-type formatting, which
     /// does its own check).
     pub(crate) version: Option<u64>,
@@ -128,7 +131,9 @@ impl Workbench {
             return true;
         };
         let id = doc.id;
-        let editor = doc.cursor_view().read(cx).editor();
+        let view = doc.cursor_view().clone();
+        let view_id = view.entity_id();
+        let editor = view.read(cx).editor();
         let head = editor.selections().primary().head;
         let ranges = selection.then(|| {
             let selections: Vec<_> = editor
@@ -144,6 +149,7 @@ impl Workbench {
         };
         let origin = FormatOrigin {
             doc: id,
+            view: Some(view_id),
             version: Some(version),
             head: Some(head),
         };
@@ -180,7 +186,12 @@ impl Workbench {
         let Some(doc) = self.doc(origin.doc) else {
             return;
         };
-        let view = doc.primary_view().clone();
+        let Some(view) = (match origin.view {
+            Some(view_id) => doc.view_by_id(view_id).cloned(),
+            None => Some(doc.primary_view().clone()),
+        }) else {
+            return;
+        };
         view.update(cx, |v, cx| {
             let editor = v.editor();
             if origin.version.is_some_and(|v| v != editor.version())

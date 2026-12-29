@@ -759,3 +759,86 @@ fn each_provider_key_pairs_with_its_own_capability_and_methods() {
         }
     }
 }
+
+#[gpui::test]
+fn a_folder_switch_stops_tracking_and_reopening_syncs_the_full_text(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let ws_a = h.dir.join("ws-a");
+    let ws_b = h.dir.join("ws-b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let trusted = [ws_a.clone(), ws_b.clone()];
+    cx.update(|cx| {
+        nv_shell::folder::update_storage(cx, move |s| {
+            s.workspace_trust.set_paths_trust(&trusted, true)
+        })
+    });
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(ws_a.clone(), window, cx)
+        })
+        .unwrap();
+    let p = ws_a.join("a.rs");
+    std::fs::write(&p, "one\n").unwrap();
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the initial text on the server", |cx| {
+        server_text(&h, cx, &p).as_deref() == Some("one\n")
+    });
+    let id = active_id(&h, cx);
+
+    // Folder switch: `a.rs` is outside `ws-b`, so its server drops it while its tab stays.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(ws_b.clone(), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (has_server, _) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let doc = wb.doc(id).unwrap();
+            (
+                wb.server_for(id).is_some(),
+                doc.primary_view().read(cx).editor().text(),
+            )
+        })
+        .unwrap();
+    assert!(!has_server, "the dropped document has no server");
+    set_text(&h, cx, "typed while unfollowed\n");
+    let pending = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.doc(id).unwrap().primary_view().update(cx, |v, cx| {
+                v.catch_up(cx);
+                v.update_editor(cx, |ed| ed.take_changes().len())
+            })
+        })
+        .unwrap();
+    assert_eq!(pending, 0, "typing in an unfollowed document is not logged");
+
+    // Followed again (saving sees it is not in `lsp.open` and opens it again): a full sync
+    // carries the current text, and tracking runs from that text on.
+    h.window
+        .update(cx, |wb, window, cx| wb.save_active(window, cx))
+        .unwrap();
+    until(cx, "the full sync after following again", |cx| {
+        server_text(&h, cx, &p).as_deref() == Some("typed while unfollowed\n")
+    });
+    let leftover = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.doc(id).unwrap().primary_view().update(cx, |v, cx| {
+                v.update_editor(cx, |ed| ed.take_changes().len())
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        leftover, 0,
+        "no stale edits are replayed after the full sync"
+    );
+    set_text(&h, cx, "typed after reopen\n");
+    until(cx, "later edits to sync again", |cx| {
+        server_text(&h, cx, &p).as_deref() == Some("typed after reopen\n")
+    });
+}

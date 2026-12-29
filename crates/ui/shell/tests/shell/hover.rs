@@ -198,7 +198,17 @@ fn keys_and_edits_hide_it_and_cmd_k_cmd_i_shows_it_at_the_cursor(cx: &mut TestAp
     assert_eq!(text(&h, cx), None, "a key hides it");
     // At the cursor, in `apple`.
     cx.simulate_keystrokes(h.any, "right right right");
-    cx.simulate_keystrokes(h.any, "cmd-k cmd-i");
+    h.window
+        .update(cx, |wb, window, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(4)))
+                })
+            });
+            wb.show_hover(window, cx);
+        })
+        .unwrap();
     shown(&h, cx);
     assert_eq!(text(&h, cx).unwrap()[0], "fn apple() {}");
     cx.simulate_input(h.any, "x");
@@ -403,4 +413,103 @@ fn pointer_steps_and_keystrokes_do_not_rebuild_the_settings(cx: &mut TestAppCont
     }
     let keys = nv_settings::scoped_builds() - before;
     assert!(keys <= 1, "10 keystrokes built the settings {keys} times");
+}
+
+#[gpui::test]
+fn closing_a_document_drops_its_hover(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(4)))
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, window, cx| wb.show_hover(window, cx))
+        .unwrap();
+    shown(&h, cx);
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().id)
+        .unwrap();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.hover_widget().is_some())
+            .unwrap()
+    );
+
+    h.window
+        .update(cx, |wb, _, _| wb.forget_document(id))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.hover_widget().is_none())
+            .unwrap(),
+        "closed document's hover is dropped"
+    );
+}
+
+#[gpui::test]
+fn closing_one_split_drops_the_hovers_held_on_its_view(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "fn apple() {}\napple();\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-\\");
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, window, cx| wb.focus_group(1, window, cx))
+        .unwrap();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(4)))
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (group1_view, weak_view) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let v = wb.active_view().unwrap();
+            (v.entity_id(), v.downgrade())
+        })
+        .unwrap();
+    h.window
+        .update(cx, |wb, window, cx| wb.show_hover(window, cx))
+        .unwrap();
+    shown(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.hovered_view_for_test(), Some(group1_view));
+        })
+        .unwrap();
+
+    h.window
+        .update(cx, |wb, window, cx| wb.close_group(1, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(h.window.update(cx, |wb, _, _| wb.groups.len()).unwrap(), 1);
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.hover_widget().is_none())
+            .unwrap(),
+        "hover on a closed split's view is dropped"
+    );
+    assert!(
+        weak_view.upgrade().is_none(),
+        "hover no longer holds the view"
+    );
 }

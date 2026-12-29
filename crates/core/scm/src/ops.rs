@@ -391,6 +391,53 @@ impl Repository {
             Err(e) => Err(e),
         }
     }
+
+    /// The index entries (`<mode> <object> <stage>`, one line per unmerged stage) for `paths`
+    /// in as few `git ls-files --stage -z` calls as their path count allows, keyed by the
+    /// input `PathBuf`. A path absent from the index is absent from the map.
+    pub fn index_entries(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<std::collections::HashMap<PathBuf, String>, ScmError> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut rel_to_abs = std::collections::HashMap::new();
+        let mut rels = Vec::new();
+        for p in paths {
+            if let Some(rel) = self.relative(p) {
+                rel_to_abs.insert(rel.clone(), p.clone());
+                rels.push(rel);
+            }
+        }
+        let mut by_rel: std::collections::HashMap<PathBuf, String> = Default::default();
+        for chunk in rels.chunks(PATHS_PER_CALL) {
+            let mut args: Vec<OsString> = vec![
+                "ls-files".into(),
+                "--stage".into(),
+                "-z".into(),
+                "--".into(),
+            ];
+            args.extend(chunk.iter().map(|r| r.clone().into_os_string()));
+            let out = self.git(&args)?;
+            for rec in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+                let Some(tab) = rec.iter().position(|b| *b == b'\t') else {
+                    continue;
+                };
+                let meta = String::from_utf8_lossy(&rec[..tab]);
+                let rel = PathBuf::from(OsStr::from_bytes(&rec[tab + 1..]));
+                by_rel
+                    .entry(rel)
+                    .and_modify(|s| {
+                        s.push('\n');
+                        s.push_str(&meta);
+                    })
+                    .or_insert_with(|| meta.into_owned());
+            }
+        }
+        Ok(rel_to_abs
+            .into_iter()
+            .filter_map(|(rel, abs)| by_rel.remove(&rel).map(|entry| (abs, entry)))
+            .collect())
+    }
 }
 
 /// git's words for "that path is not in that version" (new, untracked, conflicted, or no
