@@ -3968,6 +3968,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_fuzz"
+version = "0.1.0"
+dependencies = [
+ "nv_keymap",
+ "nv_text",
+ "proptest 1.11.0",
+ "serde_json",
+]
+
+[[package]]
 name = "nv_git"
 version = "0.1.0"
 dependencies = [
