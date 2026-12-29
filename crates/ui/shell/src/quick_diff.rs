@@ -136,9 +136,29 @@ impl QuickDiffs {
         self.changes_epoch
     }
 
+    /// Which of `originals`, `epochs`, `changes` still hold an entry for `id`. For tests.
+    #[doc(hidden)]
+    pub fn cached_for_test(&self, id: DocId) -> (bool, bool, bool) {
+        (
+            self.originals.contains_key(&id),
+            self.epochs.contains_key(&id),
+            self.changes.contains_key(&id),
+        )
+    }
+
     /// Whether `id`'s file has staged changes (a HEAD original beside the index one).
     pub(crate) fn has_staged(&self, id: DocId) -> bool {
         self.originals.get(&id).is_some_and(|o| o.head.is_some())
+    }
+
+    /// A tab closed: forget its originals, epoch and changes, and cancel any diff still in
+    /// flight for it (its reply checks the epoch).
+    pub(crate) fn closed(&mut self, id: DocId) {
+        self.originals.remove(&id);
+        self.epochs.remove(&id);
+        if self.changes.remove(&id).is_some() {
+            self.changes_epoch += 1;
+        }
     }
 
     fn bump(&mut self, id: DocId) -> u64 {
@@ -245,6 +265,7 @@ impl Workbench {
         let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
         self.quick_diffs.originals.retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
+        self.quick_diffs.changes.retain(|id, _| ids.contains(id));
         // The index text of a read that is to be repeated may be gone: the commands that pair
         // it with the changes wait for the new read. The changes stay for what only needs the
         // lines (blame): they are still the text's against the original they were made from.

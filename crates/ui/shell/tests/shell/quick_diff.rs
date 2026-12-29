@@ -155,3 +155,76 @@ fn an_unchanged_committed_file_with_a_bom_has_no_change_on_line_1(cx: &mut TestA
     pause(cx);
     assert_eq!(marks(&h, cx), [], "the BOM is not text");
 }
+
+#[gpui::test]
+fn closing_a_tab_releases_its_quick_diff_caches(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "one\nchanged\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    pause(cx);
+    assert!(!marks(&h, cx).is_empty(), "the open tab has marks");
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().id)
+        .unwrap();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.quick_diffs.cached_for_test(id))
+            .unwrap(),
+        (true, true, true)
+    );
+
+    h.window
+        .update(cx, |wb, _, _| wb.forget_document(id))
+        .unwrap();
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, _| assert!(wb.doc(id).is_none()))
+        .unwrap();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.quick_diffs.cached_for_test(id))
+            .unwrap(),
+        (false, false, false),
+        "originals, epochs and changes are released on close"
+    );
+}
+
+#[gpui::test]
+fn a_quick_diff_finishing_after_close_does_not_put_caches_back(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "one\nchanged\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    pause(cx);
+    assert!(!marks(&h, cx).is_empty());
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.active_document().unwrap().id)
+        .unwrap();
+
+    // Start a fresh background read and close the tab in the same turn, before its reply can
+    // come back; the reply must find no epoch and put nothing back.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx);
+            wb.forget_document(id);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.quick_diffs.cached_for_test(id))
+            .unwrap(),
+        (false, false, false)
+    );
+}

@@ -1284,6 +1284,7 @@ impl Workbench {
         {
             self.lsp_closed(id);
             self.git_blame_closed(id);
+            self.quick_diffs.closed(id);
             self.discard_backup_of_closed(id);
             self.documents.retain(|d| d.id != id);
             self.mru.retain(|&d| d != id);
