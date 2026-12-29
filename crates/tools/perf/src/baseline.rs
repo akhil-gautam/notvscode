@@ -61,6 +61,12 @@ pub enum BaselineError {
     BadValue(String),
     #[error("unsupported baseline version {0}")]
     Version(u32),
+    #[error("unit mismatch for metric {name}: baseline unit {baseline}, run unit {current}")]
+    UnitMismatch {
+        name: String,
+        baseline: String,
+        current: String,
+    },
 }
 
 mod run_map {
@@ -366,7 +372,27 @@ pub fn compare(base: &Baselines, run: &Run, check_targets: bool) -> Report {
     }
 }
 
-pub fn update(base: &mut Baselines, run: &Run, only: Option<&[String]>) -> Vec<String> {
+pub fn update(
+    base: &mut Baselines,
+    run: &Run,
+    only: Option<&[String]>,
+) -> Result<Vec<String>, BaselineError> {
+    for (name, (_value, unit)) in &run.metrics {
+        if let Some(only) = only
+            && !only.iter().any(|n| n == name)
+        {
+            continue;
+        }
+        if let Some(m) = base.metrics.get(name)
+            && m.unit != *unit
+        {
+            return Err(BaselineError::UnitMismatch {
+                name: name.clone(),
+                baseline: m.unit.clone(),
+                current: unit.clone(),
+            });
+        }
+    }
     let mut changed = Vec::new();
     for (name, (value, _unit)) in &run.metrics {
         if !valid_value(*value) {
@@ -391,5 +417,5 @@ pub fn update(base: &mut Baselines, run: &Run, only: Option<&[String]>) -> Vec<S
             }
         }
     }
-    changed
+    Ok(changed)
 }

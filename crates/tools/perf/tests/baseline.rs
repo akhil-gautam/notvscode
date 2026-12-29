@@ -297,7 +297,7 @@ fn update_sets_values_and_gates_pending() {
         ("unknown", 1.0, "ms"),
     ]);
     let only = vec!["a".to_string(), "b".to_string()];
-    let mut changed = update(&mut base, &run, Some(&only));
+    let mut changed = update(&mut base, &run, Some(&only)).unwrap();
     changed.sort();
     assert_eq!(changed, vec!["a", "b"]);
     assert_eq!(base.metrics["a"].value, Some(3.2));
@@ -308,16 +308,60 @@ fn update_sets_values_and_gates_pending() {
     assert_eq!(base.metrics["b"].value, Some(12.0));
     assert_eq!(base.metrics["c"].value, Some(7.0));
 
-    let all = update(&mut base, &run, None);
+    let all = update(&mut base, &run, None).unwrap();
     assert!(
         all.is_empty(),
         "c is unchanged and unknown names are ignored: {all:?}"
     );
-    let unchanged = update(&mut base, &run, None);
+    let unchanged = update(&mut base, &run, None).unwrap();
     assert!(
         unchanged.is_empty(),
         "re-applying same run changes nothing: {unchanged:?}"
     );
+}
+
+#[test]
+fn update_rejects_unit_mismatch_and_mutates_nothing() {
+    let mut base = Baselines {
+        version: 1,
+        machine: "mini".into(),
+        metrics: BTreeMap::from([
+            (
+                "a_ms".into(),
+                metric(Better::Lower, Some(10.0), None, 1.0, true),
+            ),
+            ("b_ms".into(), metric(Better::Lower, None, None, 1.0, false)),
+        ]),
+    };
+    let before = base.to_json();
+
+    let run = run_with(&[("a_ms", 12.0, "ms"), ("b_ms", 500.0, "us")]);
+    assert_eq!(
+        update(&mut base, &run, None),
+        Err(BaselineError::UnitMismatch {
+            name: "b_ms".to_string(),
+            baseline: "ms".to_string(),
+            current: "us".to_string(),
+        })
+    );
+    assert_eq!(
+        base.to_json(),
+        before,
+        "in-memory base untouched on mismatch"
+    );
+
+    let mut base2 = base.clone();
+    let run_bad_value_other_unit = run_with(&[("a_ms", -1.0, "us")]);
+    assert!(update(&mut base2, &run_bad_value_other_unit, None).is_err());
+    assert_eq!(base2.to_json(), before);
+
+    let only_a = vec!["a_ms".to_string()];
+    let run_a_fine_b_bad = run_with(&[("a_ms", 11.0, "ms"), ("b_ms", 500.0, "us")]);
+    let changed = update(&mut base2, &run_a_fine_b_bad, Some(&only_a)).unwrap();
+    assert_eq!(changed, vec!["a_ms"]);
+    assert_eq!(base2.metrics["a_ms"].value, Some(11.0));
+    assert_eq!(base2.metrics["b_ms"].value, None);
+    assert_eq!(base2.metrics["b_ms"].unit, "ms");
 }
 
 #[test]

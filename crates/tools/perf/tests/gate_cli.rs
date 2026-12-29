@@ -173,6 +173,59 @@ fn update_rewrites_in_place_and_is_stable() {
 }
 
 #[test]
+fn update_unit_mismatch_exits_2_and_leaves_file_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let base_path = write(dir.path().join("base.json"), &baseline_json());
+    let original_bytes = fs::read(&base_path).unwrap();
+
+    let bad_units = [
+        r#"{"metrics":{"cold_start_ms":{"value":5000.0,"unit":"us"},"pending_ms":{"value":2.5,"unit":"ms"}}}"#,
+        r#"{"metrics":{"cold_start_ms":{"value":101.0,"unit":"ms"},"pending_ms":{"value":2500.0,"unit":"us"}}}"#,
+        r#"{"metrics":{"cold_start_ms":{"value":5000.0,"unit":"s"}}}"#,
+    ];
+    for (i, json) in bad_units.iter().enumerate() {
+        let run_path = write(dir.path().join(format!("run-{i}.json")), json);
+        for extra in [Vec::new(), vec!["--only", "cold_start_ms,pending_ms"]] {
+            let mut args = vec![
+                "update",
+                "--baselines",
+                base_path.to_str().unwrap(),
+                "--run",
+                run_path.to_str().unwrap(),
+            ];
+            args.extend(extra);
+            let out = cli(&args);
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "unit mismatch must exit 2; stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            let (bad_name, wrong_unit) = match i {
+                0 => ("cold_start_ms", "us"),
+                1 => ("pending_ms", "us"),
+                _ => ("cold_start_ms", "s"),
+            };
+            assert!(
+                stderr.contains(bad_name),
+                "metric {bad_name} missing: {stderr}"
+            );
+            assert!(stderr.contains("ms"), "baseline unit ms missing: {stderr}");
+            assert!(
+                stderr.contains(wrong_unit),
+                "run unit {wrong_unit} missing: {stderr}"
+            );
+            assert_eq!(
+                fs::read(&base_path).unwrap(),
+                original_bytes,
+                "baseline file must stay byte-identical after refused update"
+            );
+        }
+    }
+}
+
+#[test]
 fn merge_combines_runs() {
     let dir = tempfile::tempdir().unwrap();
     let r1 = write(

@@ -102,7 +102,13 @@ fn cmd_update(args: &[String]) -> CliResult<u8> {
     let run_path = run.ok_or_else(|| CliError("--run is required".into()))?;
     let mut base = read_baselines(&base_path)?;
     let run = read_run(&run_path)?;
-    let changed = update(&mut base, &run, only.as_deref());
+    let changed = match update(&mut base, &run, only.as_deref()) {
+        Ok(changed) => changed,
+        Err(e) => {
+            eprintln!("perf-gate: {e}");
+            return Ok(2);
+        }
+    };
     write_text_atomic(&base_path, &base.to_json())
         .map_err(|e| CliError(format!("write {}: {e}", base_path.display())))?;
     for name in changed {
