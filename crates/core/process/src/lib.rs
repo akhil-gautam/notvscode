@@ -12,7 +12,10 @@ pub use stream::{CancelToken, StreamEnd, Streamed, output_streaming, output_stre
 use std::{
     io::{self, Read},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -195,11 +198,68 @@ fn reap(pid: u32) {
     }
 }
 
-/// Output read so far from one pipe, and whether it reached end of file.
+/// Maximum bytes of stdout and, separately, of stderr that [`output`] or
+/// [`output_with_input`] collect. Real git logs and diffs (even whole-tree diffs and
+/// multi-year logs) stay well under 256 MiB per stream; past it the call fails with
+/// [`io::ErrorKind::InvalidData`] rather than returning shortened output or unbounded RAM.
+pub const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
+
+/// Output read so far from one pipe, whether it reached end of file, and whether it passed
+/// the byte cap (its buffer stops growing at once).
 #[derive(Default)]
 struct Captured {
     bytes: Vec<u8>,
     done: bool,
+    overflowed: bool,
+}
+
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+fn spawn_reader(
+    pipe: Option<Box<dyn Read + Send>>,
+    captured: Arc<Mutex<Captured>>,
+    stop: Arc<AtomicBool>,
+    overflow: Arc<AtomicBool>,
+    max_bytes: usize,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        if let Some(mut p) = pipe {
+            while !stop.load(Ordering::SeqCst)
+                && let Ok(n @ 1..) = p.read(&mut buf)
+            {
+                let mut c = captured.lock().unwrap_or_else(|e| e.into_inner());
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if c.bytes.len().saturating_add(n) > max_bytes {
+                    c.overflowed = true;
+                    overflow.store(true, Ordering::SeqCst);
+                    break;
+                }
+                c.bytes.extend_from_slice(&buf[..n]);
+            }
+        }
+        captured.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+    })
+}
+
+fn join_finished(handles: Vec<thread::JoinHandle<()>>, wait: Duration) {
+    let deadline = Instant::now() + wait;
+    while handles.iter().any(|h| !h.is_finished()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    for h in handles {
+        if h.is_finished() {
+            let _ = h.join();
+        }
+    }
 }
 
 /// Run `cmd` with stdin closed, collecting its output; kill its group and fail with
@@ -221,9 +281,18 @@ pub const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// [`output`], with `input` written to the command's stdin (which is then closed) from a
 /// thread of its own, so a command that never reads it cannot hold the call past `timeout`.
 pub fn output_with_input(
+    cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<Output> {
+    output_capped(cmd, input, timeout, MAX_OUTPUT_BYTES)
+}
+
+fn output_capped(
     mut cmd: Command,
     input: Option<&[u8]>,
     timeout: Duration,
+    max_bytes: usize,
 ) -> io::Result<Output> {
     cmd.stdin(if input.is_some() {
         Stdio::piped()
@@ -240,36 +309,44 @@ pub fn output_with_input(
             let _ = io::Write::write_all(&mut stdin, &input);
         });
     }
-    let read = |pipe: Option<Box<dyn Read + Send>>| {
+    let stop = Arc::new(AtomicBool::new(false));
+    let overflow = Arc::new(AtomicBool::new(false));
+    let _stop_guard = StopOnDrop(stop.clone());
+    let mut readers = Vec::new();
+    let read = |pipe: Option<Box<dyn Read + Send>>, readers: &mut Vec<thread::JoinHandle<()>>| {
         let captured = Arc::new(Mutex::new(Captured::default()));
-        let sink = captured.clone();
-        thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            if let Some(mut p) = pipe {
-                while let Ok(n @ 1..) = p.read(&mut buf) {
-                    let mut c = sink.lock().unwrap_or_else(|e| e.into_inner());
-                    c.bytes.extend_from_slice(&buf[..n]);
-                }
-            }
-            sink.lock().unwrap_or_else(|e| e.into_inner()).done = true;
-        });
+        readers.push(spawn_reader(
+            pipe,
+            captured.clone(),
+            stop.clone(),
+            overflow.clone(),
+            max_bytes,
+        ));
         captured
     };
     let stdout = read(
         child
             .take_stdout()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        &mut readers,
     );
     let stderr = read(
         child
             .take_stderr()
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        &mut readers,
     );
     let now = Instant::now();
     let deadline = now
         .checked_add(timeout)
         .unwrap_or_else(|| now + Duration::from_secs(100 * 365 * 24 * 3600));
     let status = loop {
+        if overflow.load(Ordering::SeqCst) {
+            stop.store(true, Ordering::SeqCst);
+            child.kill_and_wait();
+            join_finished(readers, Duration::from_millis(500));
+            return Err(cap_error(max_bytes));
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
@@ -287,10 +364,23 @@ pub fn output_with_input(
             }
         }
     };
-    let done = |c: &Arc<Mutex<Captured>>| c.lock().unwrap_or_else(|e| e.into_inner()).done;
+    let done = |c: &Arc<Mutex<Captured>>| {
+        let c = c.lock().unwrap_or_else(|e| e.into_inner());
+        c.done || c.overflowed
+    };
     let drain_until = deadline.min(Instant::now() + EXIT_GRACE);
     while !(done(&stdout) && done(&stderr)) && Instant::now() < drain_until {
+        if overflow.load(Ordering::SeqCst) {
+            break;
+        }
         thread::sleep(Duration::from_millis(5));
+    }
+    let over = overflow.load(Ordering::SeqCst);
+    stop.store(true, Ordering::SeqCst);
+    join_finished(readers, Duration::from_millis(200));
+    if over {
+        child.kill_and_wait();
+        return Err(cap_error(max_bytes));
     }
     let take = |c: &Arc<Mutex<Captured>>| {
         std::mem::take(&mut c.lock().unwrap_or_else(|e| e.into_inner()).bytes)
@@ -302,15 +392,132 @@ pub fn output_with_input(
     })
 }
 
+fn cap_error(max_bytes: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("process output exceeded the {max_bytes}-byte capture limit; killed and discarded"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::sync::mpsc;
 
     thread_local! {
         /// The kills of this thread reach nothing: a child stuck in the kernel, which no
         /// signal ends until it comes back.
         pub(super) static SIGNALS_LOST: Cell<bool> = const { Cell::new(false) };
+    }
+
+    struct ChannelReader {
+        rx: mpsc::Receiver<Vec<u8>>,
+        cur: Vec<u8>,
+        pos: usize,
+    }
+
+    impl Read for ChannelReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            while self.pos >= self.cur.len() {
+                match self.rx.recv() {
+                    Ok(v) => {
+                        self.cur = v;
+                        self.pos = 0;
+                    }
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = (self.cur.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.cur[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_reader_never_appends_after_stop_and_stops_promptly() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let captured = Arc::new(Mutex::new(Captured::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let overflow = Arc::new(AtomicBool::new(false));
+        let h = spawn_reader(
+            Some(Box::new(ChannelReader {
+                rx,
+                cur: Vec::new(),
+                pos: 0,
+            })),
+            captured.clone(),
+            stop.clone(),
+            overflow,
+            1024 * 1024,
+        );
+        tx.send(vec![b'a'; 4096]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while captured.lock().unwrap().bytes.len() < 4096 {
+            assert!(Instant::now() < deadline, "first chunk not read");
+            thread::sleep(Duration::from_millis(2));
+        }
+        // The call returns here: it sets stop and takes the buffer.
+        stop.store(true, Ordering::SeqCst);
+        let taken = std::mem::take(&mut captured.lock().unwrap().bytes);
+        assert_eq!(taken.len(), 4096);
+        // Late data arriving after return must not be buffered again.
+        tx.send(vec![b'b'; 4096]).unwrap();
+        tx.send(vec![b'c'; 4096]).unwrap();
+        drop(tx);
+        let join_deadline = Instant::now() + Duration::from_secs(2);
+        while !h.is_finished() {
+            assert!(Instant::now() < join_deadline, "reader thread did not stop");
+            thread::sleep(Duration::from_millis(5));
+        }
+        h.join().unwrap();
+        assert!(
+            captured.lock().unwrap().bytes.is_empty(),
+            "reader buffered {} bytes after the call returned",
+            captured.lock().unwrap().bytes.len()
+        );
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(script);
+        c
+    }
+
+    #[test]
+    fn capped_output_fails_instead_of_truncating_and_stops_early() {
+        // 2000 * 16 = 32,000 bytes via shell builtin printf; cap is 4 KiB.
+        let script = "i=0; while [ $i -lt 2000 ]; do printf '0123456789abcdef'; i=$((i+1)); done";
+        let started = Instant::now();
+        let err = output_capped(sh(script), None, Duration::from_secs(30), 4096).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("capture limit"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+
+        // Stderr is capped independently too.
+        let err2 = output_capped(
+            sh("i=0; while [ $i -lt 2000 ]; do printf '0123456789abcdef' >&2; i=$((i+1)); done"),
+            None,
+            Duration::from_secs(30),
+            4096,
+        )
+        .unwrap_err();
+        assert_eq!(err2.kind(), io::ErrorKind::InvalidData, "{err2}");
+
+        // At or under the cap the output is returned whole.
+        let ok = output_capped(
+            sh("printf '0123456789abcdef'"),
+            None,
+            Duration::from_secs(5),
+            16,
+        )
+        .expect("exactly at cap succeeds");
+        assert_eq!(ok.stdout, b"0123456789abcdef");
     }
 
     fn running(pid: u32) -> bool {
