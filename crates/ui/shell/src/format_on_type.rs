@@ -127,6 +127,7 @@ impl Workbench {
                 wb.format_on_type.pending = None;
                 let origin = FormatOrigin {
                     doc: id,
+                    view: None,
                     version: None,
                     head: None,
                 };
@@ -183,6 +184,7 @@ impl Workbench {
         };
         let origin = FormatOrigin {
             doc: id,
+            view: None,
             version: Some(version),
             head: None,
         };
