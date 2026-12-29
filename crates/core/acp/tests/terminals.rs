@@ -257,3 +257,64 @@ fn commands_get_the_login_shell_path_and_the_agents_env_wins() {
         "no PATH of its own: the client's"
     );
 }
+
+#[test]
+fn live_terminals_per_session_are_capped_until_released() {
+    use nv_acp::MAX_LIVE_TERMINALS;
+    let dir = tempfile::tempdir().unwrap();
+    let t = Terminals::new();
+    let mut ids = Vec::new();
+    for i in 0..MAX_LIVE_TERMINALS {
+        let id = t
+            .create(
+                &CreateTerminalRequest::new("s", "sleep").args(vec!["2".into()]),
+                dir.path(),
+            )
+            .unwrap_or_else(|e| panic!("terminal {i} should spawn: {e}"));
+        ids.push(id);
+    }
+    let err = t
+        .create(
+            &CreateTerminalRequest::new("s", "echo").args(vec!["overflow".into()]),
+            dir.path(),
+        )
+        .expect_err("one more than the session cap is refused");
+    assert!(
+        err.message.contains("too many live terminals"),
+        "{}",
+        err.message
+    );
+
+    t.release(&ids[0]).unwrap();
+    let extra = t
+        .create(
+            &CreateTerminalRequest::new("s", "echo").args(vec!["after-release".into()]),
+            dir.path(),
+        )
+        .expect("a released slot frees capacity");
+    t.wait(&extra).unwrap();
+    assert_eq!(t.output(&extra).unwrap().output, "after-release\n");
+    let _ = t.release(&extra);
+    for id in &ids {
+        let _ = t.release(id);
+    }
+}
+
+#[test]
+fn a_huge_output_byte_limit_still_returns_output_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Terminals::new();
+    let id = t
+        .create(
+            &CreateTerminalRequest::new("s", "echo")
+                .args(vec!["clamped-ok".into()])
+                .output_byte_limit(u64::MAX),
+            dir.path(),
+        )
+        .unwrap();
+    t.wait(&id).unwrap();
+    let out = t.output(&id).unwrap();
+    assert_eq!(out.output, "clamped-ok\n");
+    assert!(!out.truncated);
+    t.release(&id).unwrap();
+}

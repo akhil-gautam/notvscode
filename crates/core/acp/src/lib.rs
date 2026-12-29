@@ -9,4 +9,6 @@ pub use client::{
     AcpClient, AgentInfo, AgentRequest, AuthMethodInfo, ClientEvent, Reply, classify,
     client_capabilities, decode, initialize_request, method, text_block,
 };
-pub use terminals::{DEFAULT_OUTPUT_LIMIT, TerminalSnapshot, Terminals};
+pub use terminals::{
+    DEFAULT_OUTPUT_LIMIT, MAX_LIVE_TERMINALS, MAX_OUTPUT_LIMIT, TerminalSnapshot, Terminals,
+};
