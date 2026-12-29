@@ -7,9 +7,9 @@ use crate::{
 };
 use gpui::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle,
-    Focusable, HoverListenerMode, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, Render, ScrollWheelEvent, ShapedLine, Subscription, Window, div, point,
-    prelude::*, px,
+    Focusable, HoverListenerMode, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, Render, ScrollWheelEvent, ShapedLine, Subscription, Window, div,
+    point, prelude::*, px,
 };
 use nv_command::Args;
 use nv_display::{DisplayLine, DisplayPoint};
@@ -293,6 +293,7 @@ pub struct EditorView {
     pub(crate) reveal_x: bool,
     autoscroll: Option<Autoscroll>,
     slider_drag: Option<SliderDrag>,
+    pub(crate) dnd: Option<crate::dnd::DndDrag>,
     /// When the scrollbars show and how opaque they are.
     scrollbars: ScrollbarVisibility,
     /// The last frame's scroll position and dimensions.
@@ -426,6 +427,7 @@ impl EditorView {
                 this.cursor_visible = false;
                 this.close_message(cx);
                 this.track_widget_focus(window, cx);
+                this.cancel_dnd(cx);
                 cx.notify();
             }),
         ];
@@ -497,6 +499,7 @@ impl EditorView {
             reveal_x: false,
             autoscroll: None,
             slider_drag: None,
+            dnd: None,
             scrollbars: ScrollbarVisibility::default(),
             scroll_state: None,
             hide_timer: None,
@@ -754,6 +757,7 @@ impl EditorView {
         self.sticky_cache.clear();
         self.minimap_cache.clear();
         self.fold_press = None;
+        self.dnd = None;
         self.sync_folding_options();
         self.sync_display_options();
         // The zones, link and message were the old editor's.
@@ -1286,6 +1290,7 @@ impl EditorView {
         );
         if before != after {
             if before.0 != after.0 {
+                self.dnd = None;
                 self.schedule_fold_refresh(cx);
                 self.schedule_sticky_refresh(cx);
                 self.start_syntax_poll(cx);
@@ -1312,6 +1317,7 @@ impl EditorView {
     pub fn catch_up(&mut self, cx: &mut Context<Self>) {
         let selections = self.editor.selections().clone();
         if self.editor.catch_up() {
+            self.dnd = None;
             // Offsets of an IME composition belong to the text it started in.
             self.marked = None;
             // The folding contribution of every editor of a model re-runs on its content
@@ -1545,8 +1551,11 @@ impl EditorView {
     /// The pointer over a window position: the arrow over a shown scrollbar (VS Code's
     /// scrollbar has no cursor of its own; an invisible one lets the pointer through to the
     /// text) and over the minimap (only the text has `monaco-mouse-cursor-text`), else the
-    /// I-beam.
+    /// I-beam. During a text drag it is the drag's `mouseStyle` (arrow / copy / I-beam).
     pub fn cursor_style_at(&self, position: Point<Pixels>) -> CursorStyle {
+        if let Some(dnd) = &self.dnd {
+            return dnd.cursor;
+        }
         if self.arrow_regions().any(|r| r.contains(&position)) {
             CursorStyle::Arrow
         } else {
@@ -1700,6 +1709,9 @@ impl EditorView {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dnd.is_some() && ev.pressed_button != Some(MouseButton::Left) {
+            self.cancel_dnd(cx);
+        }
         let before = self.slider_states();
         let on_slider = self.pointer_on_minimap_slider();
         self.pointer = Some(ev.position);
@@ -1843,8 +1855,17 @@ impl EditorView {
     /// A left-button move anywhere in the window (the element listens at window level, so a
     /// drag keeps going outside the editor). Past the top or bottom edge, or over the gutter
     /// or the vertical scrollbar, autoscroll takes over the selection until the pointer comes
-    /// back or the button is released.
-    pub(crate) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// back or the button is released. A text drag-and-drop moves its drop indicator instead.
+    pub(crate) fn drag_to(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dnd.is_some() {
+            self.dnd_drag_to(position, modifiers.alt, cx);
+            return;
+        }
         if self.slider_drag.is_some() {
             self.drag_slider(position, cx);
             return;
@@ -1909,7 +1930,15 @@ impl EditorView {
     }
 
     /// The left button went up anywhere in the window.
-    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end_drag(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dnd) = self.dnd.take() {
+            self.finish_dnd(dnd, position, modifiers, cx);
+        }
         if self.minimap_drag.take().is_some() {
             cx.notify();
         }
@@ -2112,7 +2141,7 @@ impl EditorView {
     /// A window position over the minimap (whatever `autohide` says), the vertical scrollbar's
     /// column or the horizontal scrollbar's band, shown or not: VS Code's mouse target type
     /// 11, any child of the scrollable element.
-    fn scrollbar_context_at(&self, position: Point<Pixels>) -> bool {
+    pub(crate) fn scrollbar_context_at(&self, position: Point<Pixels>) -> bool {
         let Some(l) = self.layout.as_ref() else {
             return false;
         };
@@ -2203,6 +2232,12 @@ impl EditorView {
         }
         // So does a folding control.
         if self.fold_mouse_down(ev.position) {
+            return;
+        }
+        self.autoscroll = None;
+        if let Some(offset) = self.try_start_dnd(ev) {
+            self.link_mouse_down(ev.modifiers, offset);
+            cx.notify();
             return;
         }
         // A click commits a composition: gpui_macos hands the mouse-down to the input context
@@ -2407,7 +2442,9 @@ impl Render for EditorView {
         let lenses = self.render_lenses();
         let message = self.render_message(window);
         let content_widgets = self.render_content_widgets(cx);
-        let cursor = if self.link.is_some() {
+        let cursor = if let Some(dnd) = &self.dnd {
+            dnd.cursor
+        } else if self.link.is_some() {
             CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
@@ -2422,7 +2459,12 @@ impl Render for EditorView {
                     .track_focus(&self.focus_handle)
                     .cursor(cursor)
                     .size_full()
+                    // Capture phase: DND cancels on non-modifier keys like VS Code's document monitor.
+                    .capture_key_down(
+                        cx.listener(|this, ev: &KeyDownEvent, _, cx| this.dnd_key_down(ev, cx)),
+                    )
                     .on_key_down(cx.listener(Self::on_key_down))
+                    .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.dnd_key_up(ev, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
@@ -2433,6 +2475,7 @@ impl Render for EditorView {
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_modifiers_changed(cx.listener(
                         |this, ev: &gpui::ModifiersChangedEvent, _, cx| {
+                            this.dnd_modifiers_changed(ev.modifiers, cx);
                             if this.sticky_modifiers_changed(ev.modifiers) {
                                 cx.notify();
                             }

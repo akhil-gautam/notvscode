@@ -4,6 +4,7 @@ mod brackets;
 mod busy_app;
 mod cache;
 mod cursor;
+mod dnd;
 mod find_tier;
 mod fold_ui;
 mod guides;
