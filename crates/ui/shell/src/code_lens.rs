@@ -91,6 +91,8 @@ struct CacheEntry {
 struct DocLenses {
     /// Numbers the reload waits: an older one does nothing.
     epoch: u64,
+    /// The pending reload timer task: replacing it cancels the superseded wait.
+    task: Option<gpui::Task<()>>,
     /// Numbers the resolve waits.
     resolve_epoch: u64,
     /// Numbers the requests: a reply of an older one is dropped.
@@ -122,6 +124,7 @@ impl DocLenses {
     fn new() -> DocLenses {
         DocLenses {
             epoch: 0,
+            task: None,
             resolve_epoch: 0,
             generation: 0,
             list: 0,
@@ -256,17 +259,20 @@ impl Workbench {
 
     /// Ask for document `id`'s lenses after `delay`; a later call replaces this one.
     fn code_lens_schedule(&mut self, id: DocId, delay: Duration, cx: &mut Context<Self>) {
-        let Some(state) = self.code_lens.docs.get_mut(&id) else {
-            return;
+        let epoch = {
+            let Some(state) = self.code_lens.docs.get_mut(&id) else {
+                return;
+            };
+            state.epoch += 1;
+            state.task = None;
+            state.epoch
         };
-        state.epoch += 1;
-        let epoch = state.epoch;
         if delay.is_zero() {
             self.code_lens_request(id, cx);
             return;
         }
         let window = self.window;
-        cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+        let task = cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
             crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb.code_lens.docs.get(&id).is_some_and(|s| s.epoch == epoch) {
@@ -274,8 +280,10 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        });
+        if let Some(state) = self.code_lens.docs.get_mut(&id) {
+            state.task = Some(task);
+        }
     }
 
     /// The text of document `id` changed: the request in flight is for text that is gone,
@@ -324,6 +332,7 @@ impl Workbench {
     pub(crate) fn code_lens_blurred(&mut self, id: DocId) {
         if let Some(state) = self.code_lens.docs.get_mut(&id) {
             state.epoch += 1;
+            state.task = None;
         }
     }
 

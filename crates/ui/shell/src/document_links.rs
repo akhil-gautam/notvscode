@@ -54,6 +54,8 @@ pub(crate) struct DocumentLinksState {
 struct DocLinks {
     /// Numbers the waits: an older one does nothing.
     epoch: u64,
+    /// The pending debounce task: replacing it cancels the superseded timer.
+    task: Option<gpui::Task<()>>,
     /// Numbers the requests: a reply of an older one is dropped.
     generation: u64,
     debounce: Adaptive,
@@ -109,6 +111,7 @@ impl Workbench {
         }
         let state = self.document_links.docs.entry(id).or_insert(DocLinks {
             epoch: 0,
+            task: None,
             generation: 0,
             debounce: Adaptive::links(),
             links: Vec::new(),
@@ -169,17 +172,20 @@ impl Workbench {
     }
 
     fn document_links_schedule(&mut self, id: DocId, delay: Duration, cx: &mut Context<Self>) {
-        let Some(state) = self.document_links.docs.get_mut(&id) else {
-            return;
+        let epoch = {
+            let Some(state) = self.document_links.docs.get_mut(&id) else {
+                return;
+            };
+            state.epoch += 1;
+            state.task = None;
+            state.epoch
         };
-        state.epoch += 1;
-        let epoch = state.epoch;
         if delay.is_zero() {
             self.document_links_request(id, cx);
             return;
         }
         let window = self.window;
-        cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+        let task = cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
             crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
@@ -192,8 +198,10 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        });
+        if let Some(state) = self.document_links.docs.get_mut(&id) {
+            state.task = Some(task);
+        }
     }
 
     fn document_links_request(&mut self, id: DocId, cx: &mut Context<Self>) {

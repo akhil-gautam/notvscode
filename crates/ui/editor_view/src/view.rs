@@ -357,6 +357,10 @@ pub struct EditorView {
     /// stale does nothing.
     pub(crate) fold_reveal_epoch: u64,
     pub(crate) fold_refresh_epoch: u64,
+    /// The pending fold reveal and fold refresh debounce tasks: replacing one drops
+    /// (cancels) the old task, so a superseded wait never wakes.
+    pub(crate) fold_reveal_task: Option<gpui::Task<()>>,
+    pub(crate) fold_refresh_task: Option<gpui::Task<()>>,
     /// A task is polling the editor for a finished background parse.
     syntax_poll_active: bool,
     /// The paints the editor's semantic tokens' style numbers index.
@@ -369,6 +373,7 @@ pub struct EditorView {
     pub(crate) sticky: crate::sticky::StickyViewState,
     /// Bumped by every change the 50 ms sticky refresh waits out.
     pub(crate) sticky_epoch: u64,
+    pub(crate) sticky_task: Option<gpui::Task<()>>,
     /// The overview ruler's marks of the last frame, with what they were made for.
     /// The last frame's render-whitespace marks.
     pub(crate) whitespace_cache: Rc<crate::whitespace::WhitespaceCache>,
@@ -460,9 +465,12 @@ impl EditorView {
             fold_press: None,
             fold_reveal_epoch: 0,
             fold_refresh_epoch: 0,
+            fold_reveal_task: None,
+            fold_refresh_task: None,
             syntax_poll_active: false,
             sticky: Default::default(),
             sticky_epoch: 0,
+            sticky_task: None,
             whitespace_cache: Rc::default(),
             sticky_cache: Default::default(),
             minimap_cache: Rc::default(),

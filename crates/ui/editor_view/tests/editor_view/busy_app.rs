@@ -191,3 +191,47 @@ fn a_large_file_notice_that_finds_the_app_busy_is_still_told(cx: &mut TestAppCon
     assert_eq!(seen.get(), 1, "told once the app was free");
     drop((view, sub));
 }
+
+#[gpui::test]
+fn superseded_view_debounce_timers_do_not_reach_the_app(cx: &mut TestAppContext) {
+    let body: String = (0..40)
+        .map(|i| format!("fn f{i}() {{\n    let value{i} = 1;\n}}\n"))
+        .collect();
+    let text = format!("{body}|");
+    let (view, cx) = open(cx, &text);
+    let repaint = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            let at = ed.rope().line_range(5).end;
+            ed.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(at)));
+        })
+    });
+    repaint(cx);
+    wait(cx, 500);
+    repaint(cx);
+    let builds = view.read_with(cx, |v, _| v.editor().sticky_model_builds());
+    let start = nv_widgets::busy::updates_run();
+    for _ in 0..20 {
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |ed| nv_editor::testing::type_into(ed, "z"))
+        });
+        repaint(cx);
+        wait(cx, 25);
+    }
+    let during = nv_widgets::busy::updates_run() - start;
+    wait(cx, 600);
+    repaint(cx);
+    let total = nv_widgets::busy::updates_run() - start;
+    let after = view.read_with(cx, |v, _| v.editor().sticky_model_builds());
+    assert!(
+        after > builds,
+        "the last edit's sticky refresh still rebuilds after 50 ms ({builds} -> {after})"
+    );
+    assert!(
+        during <= 3 && total <= 10,
+        "superseded debounce timers reached the app: {during} during the burst, {total} including the settle"
+    );
+}

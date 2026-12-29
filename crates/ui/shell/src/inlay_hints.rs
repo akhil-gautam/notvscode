@@ -67,8 +67,10 @@ pub(crate) struct InlayHintsState {
 struct DocHints {
     /// Numbers the waits: an older one does nothing.
     epoch: u64,
+    task: Option<gpui::Task<()>>,
     /// Numbers the waits that an edit forces.
     forced: u64,
+    forced_task: Option<gpui::Task<()>>,
     /// Numbers the requests: a reply of an older one is dropped.
     generation: u64,
     /// Numbers the hint lists: a click on a hint of an older list does nothing.
@@ -105,7 +107,9 @@ impl DocHints {
     fn new() -> DocHints {
         DocHints {
             epoch: 0,
+            task: None,
             forced: 0,
+            forced_task: None,
             generation: 0,
             list: 0,
             debounce: Adaptive::inlay_hints(),
@@ -450,18 +454,21 @@ impl Workbench {
 
     /// Ask for document `id`'s hints after `delay`; a later call replaces this one.
     fn inlay_hints_schedule(&mut self, id: DocId, delay: Duration, cx: &mut Context<Self>) {
-        let Some(state) = self.inlay_hints.docs.get_mut(&id) else {
-            return;
+        let epoch = {
+            let Some(state) = self.inlay_hints.docs.get_mut(&id) else {
+                return;
+            };
+            state.epoch += 1;
+            state.due = !delay.is_zero();
+            state.task = None;
+            state.epoch
         };
-        state.epoch += 1;
-        let epoch = state.epoch;
-        state.due = !delay.is_zero();
         if delay.is_zero() {
             self.inlay_hints_request(id, cx);
             return;
         }
         let window = self.window;
-        cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+        let task = cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(delay).await;
             crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
@@ -477,8 +484,10 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        });
+        if let Some(state) = self.inlay_hints.docs.get_mut(&id) {
+            state.task = Some(task);
+        }
     }
 
     /// Whether no document has a request out or a wait running, for tests that settle before
@@ -545,6 +554,7 @@ impl Workbench {
         // The request in flight is for text that is gone.
         state.generation += 1;
         state.forced += 1;
+        state.forced_task = None;
         let (forced, wait) = (state.forced, state.debounce.delay());
         let until = cx.background_executor().now() + wait.max(EDIT_FORCE);
         let cursor = self.doc(id).map(|d| {
@@ -562,7 +572,7 @@ impl Workbench {
         }
         self.inlay_hints_schedule(id, wait, cx);
         let window = self.window;
-        cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
+        let task = cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(wait.max(EDIT_FORCE)).await;
             crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
@@ -575,8 +585,10 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        });
+        if let Some(state) = self.inlay_hints.docs.get_mut(&id) {
+            state.forced_task = Some(task);
+        }
     }
 
     /// The line ranges (first, last) the views of `id` show; those not laid out yet show the

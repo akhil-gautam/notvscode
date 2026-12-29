@@ -291,7 +291,7 @@ impl EditorView {
         self.sticky.stale = true;
         self.sticky_epoch += 1;
         let (epoch, window) = (self.sticky_epoch, self.window);
-        cx.spawn(async move |this, cx| {
+        self.sticky_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STICKY_DELAY).await;
             nv_widgets::busy::update_when_free(window, &this, cx, |this, cx| {
                 if this.sticky_epoch == epoch {
@@ -300,12 +300,12 @@ impl EditorView {
                 }
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// Drop the delay: the next frame builds the widget from the current text.
     fn sticky_refresh_now(&mut self, cx: &mut Context<Self>) {
+        self.sticky_task = None;
         self.sticky_epoch += 1;
         self.sticky.stale = false;
         cx.notify();

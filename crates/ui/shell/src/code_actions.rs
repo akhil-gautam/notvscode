@@ -368,6 +368,8 @@ pub(crate) struct CodeActionState {
     epoch: u64,
     /// Numbers automatic triggers (their wait and their request).
     auto_epoch: u64,
+    /// The 250 ms wait before an automatic trigger: replacing it cancels the old timer task.
+    auto_wait_task: Option<gpui::Task<()>>,
     /// The requests in flight: dropping one cancels it at the server.
     invoke_task: Option<gpui::Task<()>>,
     auto_task: Option<gpui::Task<()>>,
@@ -665,6 +667,7 @@ impl Workbench {
             state.epoch += 1;
             state.auto_epoch += 1;
             state.invoke_task = None;
+            state.auto_wait_task = None;
             state.auto_task = None;
         }
     }
@@ -855,6 +858,7 @@ impl Workbench {
             self.code_action_hide_bulb(cx);
         }
         self.code_actions.auto_epoch += 1;
+        self.code_actions.auto_wait_task = None;
         self.code_actions.auto_task = None;
     }
 
@@ -862,7 +866,7 @@ impl Workbench {
         self.code_actions.auto_epoch += 1;
         self.code_actions.auto_task = None;
         let epoch = self.code_actions.auto_epoch;
-        cx.spawn_in(window, async move |this, cx| {
+        self.code_actions.auto_wait_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(AUTO_TRIGGER_DELAY).await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 if wb.code_actions.auto_epoch == epoch {
@@ -870,8 +874,7 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// `CodeActionOracle.trigger` with an automatic trigger.

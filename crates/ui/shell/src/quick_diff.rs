@@ -125,6 +125,8 @@ pub struct QuickDiffs {
     /// with this key (the user only edited the buffer, not the index).
     pending_keys: HashMap<DocId, OriginalKey>,
     epochs: HashMap<DocId, u64>,
+    /// The wait after each file's last edit: replacing it cancels the superseded one.
+    timers: HashMap<DocId, gpui::Task<()>>,
     changes: HashMap<DocId, std::sync::Arc<DocChanges>>,
     /// Generation of quick-diff / status refreshes; an older `ls-files` callback finding a
     /// newer one has started returns without touching anything.
@@ -266,6 +268,7 @@ impl QuickDiffs {
         self.pending_keys.remove(&id);
         self.originals.remove(&id);
         self.epochs.remove(&id);
+        self.timers.remove(&id);
         if self.changes.remove(&id).is_some() {
             self.changes_epoch += 1;
         }
@@ -456,6 +459,7 @@ impl Workbench {
             .pending_keys
             .retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
+        self.quick_diffs.timers.retain(|id, _| ids.contains(id));
         self.quick_diffs.changes.retain(|id, _| ids.contains(id));
 
         let (Some(repo), Some(state)) = (self.scm.repository().cloned(), self.scm.state()) else {
@@ -590,7 +594,8 @@ impl Workbench {
             return;
         }
         let epoch = self.quick_diffs.bump(id);
-        cx.spawn_in(window, async move |this, cx| {
+        self.quick_diffs.timers.remove(&id);
+        let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(QUICK_DIFF_DELAY).await;
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.quick_diffs.epochs.get(&id) == Some(&epoch) {
@@ -603,8 +608,8 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        });
+        self.quick_diffs.timers.insert(id, task);
     }
 
     /// Diff `id`'s text with its originals (read first when `reread`), then mark its gutter.

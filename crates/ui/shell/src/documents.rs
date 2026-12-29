@@ -1154,6 +1154,7 @@ impl Workbench {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_open(
         &mut self,
         id: DocId,
