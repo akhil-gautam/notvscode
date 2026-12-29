@@ -4095,6 +4095,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_perf"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nv_syntax",
+ "nv_text",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nv_process"
 version = "0.1.0"
 dependencies = [
