@@ -1040,6 +1040,7 @@ impl AgentPanel {
             chat.outcome = Some(ChatStatus::Completed);
         }
         self.background.push(chat);
+        self.sync_review_guards();
         true
     }
 
@@ -1068,6 +1069,7 @@ impl AgentPanel {
             }
             chat.outcome = Some(status);
             self.background.insert(ix, chat);
+            self.sync_review_guards();
         } else {
             let thread = chat.thread();
             let summary = Finished {
@@ -1222,6 +1224,7 @@ impl AgentPanel {
         } else if self.session().is_some() {
             self.stop_session();
         }
+        self.sync_review_guards();
         self.update_placeholder(cx);
         cx.notify();
     }
@@ -1278,12 +1281,19 @@ impl AgentPanel {
         self.finished.retain(|f| f.thread_id != thread_id);
     }
 
-    /// Whether `part`'s turns and agent runs are a prefix of `whole`'s.
+    /// Refresh the cross-window review guards of the current and background chats.
+    pub(crate) fn sync_review_guards(&mut self) {
+        let store_dir = self.store.as_ref().map(|s| s.dir().to_path_buf());
+        for chat in std::iter::once(&mut self.current).chain(self.background.iter_mut()) {
+            chat.sync_review_guard(store_dir.as_deref());
+        }
+    }
+
+    /// Whether `part`'s user messages all appear, in order, at the start of `whole`'s.
+    /// User turns ignore in-place entry updates (TurnEnded, tool updates, session ids).
     fn thread_is_prefix(part: &Thread, whole: &Thread) -> bool {
-        part.entries.len() <= whole.entries.len()
-            && part.runs.len() <= whole.runs.len()
-            && part.entries == whole.entries[..part.entries.len()]
-            && part.runs == whole.runs[..part.runs.len()]
+        let mut whole_msgs = whole.user_messages();
+        part.user_messages().all(|m| whole_msgs.next() == Some(m))
     }
 
     /// Start the picked agent on the thread unless one is running. False (with a notice) if
@@ -1453,6 +1463,7 @@ impl AgentPanel {
                 self.current.conversation = Conversation::Live(session);
                 self.current.pump = Some(self.pump(self.current.id, rx, cx));
                 self.current.ticker = Some(self.ticker(cx));
+                self.sync_review_guards();
                 true
             }
             Err(e) => {
@@ -1464,6 +1475,7 @@ impl AgentPanel {
                     text: format!("Could not start {}: {e}", agent.spec.name),
                 });
                 self.notices.extend(warning);
+                self.sync_review_guards();
                 cx.notify();
                 false
             }

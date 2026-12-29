@@ -186,6 +186,7 @@ impl AgentPanel {
                 text: e,
             }),
         }
+        self.sync_review_guards();
         cx.emit(crate::panel::AgentPanelEvent::ContextChanged);
         cx.notify();
     }

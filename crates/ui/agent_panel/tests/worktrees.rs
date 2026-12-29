@@ -494,3 +494,300 @@ fn kept_chat_worktree_refuses_merge_and_delete(cx: &mut TestAppContext) {
         assert!(wt.exists());
     }
 }
+
+mod cross_window {
+    use super::*;
+    use gpui::{AppContext, Entity, WindowHandle};
+    use nv_agent_host::{ReviewDecision, ThreadClaim};
+    use nv_agent_panel::AgentPanel;
+    use nv_agent_panel::history::{EDITS_TO_REVIEW, OPEN_IN_OTHER_WINDOW};
+
+    struct TwoRepoPanels {
+        _repo_root: tempfile::TempDir,
+        _store_root: tempfile::TempDir,
+        repo: PathBuf,
+        store: ThreadStore,
+        w1: WindowHandle<Host>,
+        p1: Entity<AgentPanel>,
+        w2: WindowHandle<Host>,
+        p2: Entity<AgentPanel>,
+        l2: Rc<FakeLauncher>,
+    }
+
+    fn until_p(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppContext) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn two_panels(cx: &mut TestAppContext) -> TwoRepoPanels {
+        cx.executor().allow_parking();
+        let repo_root = tempfile::tempdir().unwrap();
+        let repo = repo_root.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git_repo(&repo);
+        let store_root = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(store_root.path());
+        let mk = |cx: &mut TestAppContext| {
+            let launcher = Rc::new(FakeLauncher::default());
+            launcher
+                .scripts
+                .borrow_mut()
+                .insert("fake".into(), steps(json!([{"do": "text", "text": "hi"}])));
+            let cwd = repo.clone();
+            let st = store.clone();
+            let l = launcher.clone();
+            let window = cx.add_window(move |_, cx| {
+                let panel = cx.new(|cx| {
+                    let mut p = AgentPanel::new(
+                        colors(),
+                        cwd,
+                        Some(st),
+                        l,
+                        Rc::new(Recording::default()),
+                        cx,
+                    );
+                    p.set_agents(agents(), cx);
+                    p
+                });
+                Host { panel }
+            });
+            let panel = window.update(cx, |h, _, _| h.panel.clone()).unwrap();
+            (window, panel, launcher)
+        };
+        let (w1, p1, _) = mk(cx);
+        let (w2, p2, l2) = mk(cx);
+        for (w, p) in [(&w1, &p1), (&w2, &p2)] {
+            w.update(cx, |_, window, cx| {
+                let _ = window;
+                p.update(cx, |p, cx| p.detect_worktrees(cx));
+            })
+            .unwrap();
+            until_p(cx, "worktree support detected", |cx| {
+                p.read_with(cx, |p, _| p.worktrees_checked())
+            });
+            w.update(cx, |_, window, cx| {
+                p.update(cx, |p, cx| {
+                    p.pick(&PickerId::Isolation, "worktree", window, cx)
+                })
+            })
+            .unwrap();
+        }
+        TwoRepoPanels {
+            _repo_root: repo_root,
+            _store_root: store_root,
+            repo,
+            store,
+            w1,
+            p1,
+            w2,
+            p2,
+            l2,
+        }
+    }
+
+    fn submit_p(cx: &mut TestAppContext, p: &Entity<AgentPanel>, text: &str) {
+        p.update(cx, |p, cx| {
+            let input = p.input().clone();
+            input.update(cx, |i, cx| i.set_text(text, cx));
+            p.submit(cx);
+        });
+    }
+
+    fn show_p(cx: &mut TestAppContext, p: &Entity<AgentPanel>) {
+        p.update(cx, |p, cx| p.show_worktrees(cx));
+        until_p(cx, "worktrees listed", |cx| {
+            p.read_with(cx, |p, _| p.worktree_rows().is_some())
+        });
+    }
+
+    fn act_p(
+        cx: &mut TestAppContext,
+        w: &WindowHandle<Host>,
+        p: &Entity<AgentPanel>,
+        ix: usize,
+        action: RowAction,
+    ) {
+        w.update(cx, |_, window, cx| {
+            p.update(cx, |p, cx| p.worktree_action(ix, action, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn confirm_p(
+        cx: &mut TestAppContext,
+        w: &WindowHandle<Host>,
+        p: &Entity<AgentPanel>,
+        yes: bool,
+    ) {
+        w.update(cx, |_, window, cx| {
+            p.update(cx, |p, cx| p.confirm_worktree(yes, window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn row_ix(p: &Entity<AgentPanel>, cx: &mut TestAppContext, wt: &Path) -> usize {
+        let wt = wt.to_path_buf();
+        p.read_with(cx, |p, _| {
+            p.worktree_rows().unwrap().iter().position(|w| w.path == wt)
+        })
+        .expect("worktree listed")
+    }
+
+    fn last_notice_p(p: &Entity<AgentPanel>, cx: &mut TestAppContext) -> Option<String> {
+        p.read_with(cx, |p, _| p.notices().last().map(|n| n.text.clone()))
+    }
+
+    #[gpui::test]
+    fn worktree_merge_and_delete_refuse_a_chat_live_in_another_window(cx: &mut TestAppContext) {
+        let t = two_panels(cx);
+        submit_p(cx, &t.p2, "work in worktree");
+        until_p(cx, "worktree turn done and session still live", |cx| {
+            t.p2.read_with(cx, |p, _| {
+                !p.is_busy() && p.session().is_some() && p.thread().worktree.is_some()
+            })
+        });
+        let (id, wt) = t.p2.read_with(cx, |p, _| {
+            (
+                p.thread().id.clone(),
+                p.thread().worktree.clone().unwrap().path,
+            )
+        });
+        assert!(ThreadClaim::is_claimed(t.store.dir(), &id));
+
+        show_p(cx, &t.p1);
+        let ix = row_ix(&t.p1, cx, &wt);
+        for action in [RowAction::MergeBack, RowAction::Delete] {
+            act_p(cx, &t.w1, &t.p1, ix, action);
+            assert_eq!(
+                t.p1.read_with(cx, |p, _| p.worktree_confirmation()),
+                None,
+                "confirmation opened for a chat live in window 2"
+            );
+            assert_eq!(
+                last_notice_p(&t.p1, cx).as_deref(),
+                Some(OPEN_IN_OTHER_WINDOW)
+            );
+            assert!(wt.exists());
+        }
+
+        t.p2.update(cx, |p, cx| p.set_agent("other", cx));
+        cx.run_until_parked();
+        assert!(!ThreadClaim::is_claimed(t.store.dir(), &id));
+        assert!(wt.exists(), "closing session kept the worktree");
+
+        act_p(cx, &t.w1, &t.p1, ix, RowAction::MergeBack);
+        assert!(
+            t.p1.read_with(cx, |p, _| p.worktree_confirmation())
+                .is_some(),
+            "merge allowed once window 2's session closed"
+        );
+        confirm_p(cx, &t.w1, &t.p1, false);
+        assert!(
+            t.p1.read_with(cx, |p, _| p.worktree_confirmation())
+                .is_none()
+        );
+
+        act_p(cx, &t.w1, &t.p1, ix, RowAction::Delete);
+        assert!(
+            t.p1.read_with(cx, |p, _| p.worktree_confirmation())
+                .is_some(),
+            "delete allowed once window 2's session closed"
+        );
+        confirm_p(cx, &t.w1, &t.p1, true);
+        until_p(cx, "worktree deleted", |_| !wt.exists());
+    }
+
+    #[gpui::test]
+    fn worktree_refuses_a_chat_kept_for_review_in_another_window_until_review_settled(
+        cx: &mut TestAppContext,
+    ) {
+        let t = two_panels(cx);
+        let id = t.p2.read_with(cx, |p, _| p.thread().id.clone());
+        let wt = t
+            .repo
+            .parent()
+            .unwrap()
+            .join(".notvscode-worktrees/repo")
+            .join(&id);
+        t.l2.scripts.borrow_mut().insert(
+            "fake".into(),
+            steps(json!([
+                {"do": "write", "path": wt.join("main.rs"), "content": "fn main() { edited }\n"},
+                {"do": "text", "text": "edited"}
+            ])),
+        );
+        submit_p(cx, &t.p2, "edit");
+        until_p(cx, "edit reviewable in worktree", |cx| {
+            t.p2.read_with(cx, |p, _| {
+                !p.is_busy()
+                    && p.thread().worktree.is_some()
+                    && p.session()
+                        .is_some_and(|s| s.review().pending().count() == 1)
+            })
+        });
+        t.w2.update(cx, |_, window, cx| {
+            t.p2.update(cx, |p, cx| p.new_chat(window, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(t.p2.read_with(cx, |p, _| p.live_sessions()), 0);
+        assert!(!ThreadClaim::is_claimed(t.store.dir(), &id));
+        assert_eq!(t.p2.read_with(cx, |p, _| p.background_chats()), 1);
+
+        show_p(cx, &t.p1);
+        let ix = row_ix(&t.p1, cx, &wt);
+        for action in [RowAction::MergeBack, RowAction::Delete] {
+            act_p(cx, &t.w1, &t.p1, ix, action);
+            assert_eq!(t.p1.read_with(cx, |p, _| p.worktree_confirmation()), None);
+            assert_eq!(
+                last_notice_p(&t.p1, cx).as_deref(),
+                Some(EDITS_TO_REVIEW),
+                "worktree kept for review in window 2 must not be merged or deleted here"
+            );
+            assert!(wt.exists());
+        }
+        t.p1.update(cx, |p, cx| p.delete_thread(&id, cx));
+        assert!(
+            t.store.load(&id).is_ok(),
+            "kept chat's log not deleted from another window"
+        );
+        assert_eq!(
+            last_notice_p(&t.p1, cx).as_deref(),
+            Some(OPEN_IN_OTHER_WINDOW)
+        );
+
+        t.p2.update(cx, |p, cx| p.open_thread(&id, cx));
+        cx.run_until_parked();
+        t.p2.update(cx, |p, cx| p.review(ReviewDecision::KeepAll, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            t.p2.read_with(cx, |p, _| p.session().map(|s| s.review().pending().count())),
+            Some(0)
+        );
+
+        act_p(cx, &t.w1, &t.p1, ix, RowAction::MergeBack);
+        assert!(
+            t.p1.read_with(cx, |p, _| p.worktree_confirmation())
+                .is_some(),
+            "merge allowed after window 2 kept the edits"
+        );
+        confirm_p(cx, &t.w1, &t.p1, false);
+        act_p(cx, &t.w1, &t.p1, ix, RowAction::Delete);
+        assert!(
+            t.p1.read_with(cx, |p, _| p.worktree_confirmation())
+                .is_some()
+        );
+    }
+}

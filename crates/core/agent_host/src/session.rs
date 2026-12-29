@@ -17,15 +17,20 @@ use nv_jsonrpc::{CONNECTION_CLOSED, CloseInfo, Incoming, Peer, RequestId, RpcErr
 use nv_review::{ReviewSet, edits_between};
 use nv_threads::{NoticeLevel, Stop, Thread, ThreadEvent, ThreadLog, ThreadStore, now_ms};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, PoisonError},
     thread,
 };
 
-fn thread_claims() -> &'static Mutex<HashSet<(PathBuf, String)>> {
-    static CLAIMS: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
-    CLAIMS.get_or_init(|| Mutex::new(HashSet::new()))
+fn thread_claims() -> &'static Mutex<HashMap<(PathBuf, String), u64>> {
+    static CLAIMS: OnceLock<Mutex<HashMap<(PathBuf, String), u64>>> = OnceLock::new();
+    CLAIMS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn kept_reviews() -> &'static Mutex<HashMap<(PathBuf, String), usize>> {
+    static KEPT: OnceLock<Mutex<HashMap<(PathBuf, String), usize>>> = OnceLock::new();
+    KEPT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn thread_claim_key(dir: &Path, id: &str) -> (PathBuf, String) {
@@ -45,18 +50,22 @@ fn thread_claim_key(dir: &Path, id: &str) -> (PathBuf, String) {
 /// claim, so a window closing or a failed connect never leaves it behind.
 pub struct ThreadClaim {
     key: (PathBuf, String),
+    token: u64,
 }
 
 impl ThreadClaim {
     pub fn acquire(dir: &Path, id: &str) -> Option<ThreadClaim> {
+        static NEXT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let key = thread_claim_key(dir, id);
+        let token = NEXT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut held = thread_claims()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if !held.insert(key.clone()) {
+        if held.contains_key(&key) {
             return None;
         }
-        Some(ThreadClaim { key })
+        held.insert(key.clone(), token);
+        Some(ThreadClaim { key, token })
     }
 
     pub fn is_claimed(dir: &Path, id: &str) -> bool {
@@ -64,16 +73,74 @@ impl ThreadClaim {
         thread_claims()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(&key)
+            .contains_key(&key)
+    }
+
+    /// True when the claim on `dir`/`id` is held by someone other than the callers whose
+    /// claim tokens are in `own_tokens` (a panel's own sessions' claims).
+    pub fn is_claimed_by_other(dir: &Path, id: &str, own_tokens: &[u64]) -> bool {
+        let key = thread_claim_key(dir, id);
+        thread_claims()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .is_some_and(|token| !own_tokens.contains(token))
+    }
+
+    fn token(&self) -> u64 {
+        self.token
     }
 }
 
 impl Drop for ThreadClaim {
     fn drop(&mut self) {
-        thread_claims()
+        let mut held = thread_claims()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held.get(&self.key) == Some(&self.token) {
+            held.remove(&self.key);
+        }
+    }
+}
+
+/// Process-wide guard that a thread with edits still to review is kept open (its session
+/// shut down, so it holds no [`ThreadClaim`]) in a window. Deleting or merging its worktree
+/// elsewhere would pull the tree out from under its Keep / Undo.
+pub struct ReviewGuard {
+    key: (PathBuf, String),
+}
+
+impl ReviewGuard {
+    pub fn acquire(dir: &Path, id: &str) -> ReviewGuard {
+        let key = thread_claim_key(dir, id);
+        *kept_reviews()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
+            .entry(key.clone())
+            .or_insert(0) += 1;
+        ReviewGuard { key }
+    }
+
+    pub fn is_kept(dir: &Path, id: &str) -> bool {
+        kept_reviews()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&thread_claim_key(dir, id))
+            .is_some_and(|n| *n > 0)
+    }
+}
+
+impl Drop for ReviewGuard {
+    fn drop(&mut self) {
+        let mut held = kept_reviews()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = held.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.key);
+            }
+        }
     }
 }
 
@@ -530,6 +597,10 @@ impl AgentSession {
     /// Install the live-thread claim made by the caller before connecting.
     pub fn set_claim(&mut self, claim: Option<ThreadClaim>) {
         self.claim = claim;
+    }
+    /// Token of this session's live-thread claim, if it holds one.
+    pub fn claim_token(&self) -> Option<u64> {
+        self.claim.as_ref().map(ThreadClaim::token)
     }
     /// A turn's changes on disk are still being collected (off the UI thread, after the turn
     /// ended): the working set does not have them yet.

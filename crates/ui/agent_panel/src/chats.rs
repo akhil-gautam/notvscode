@@ -6,6 +6,7 @@ use gpui::Task;
 use nv_agent_host::{AgentSession, Status};
 use nv_chat::attachment::Attachment;
 use nv_threads::Thread;
+use std::path::Path;
 
 /// Live chats in one panel: the current chat plus three parked (ours; VS Code has no cap).
 pub const MAX_LIVE_CHATS: usize = 4;
@@ -119,6 +120,9 @@ pub(crate) struct Chat {
     /// The background turn is over but the chat is kept for its pending Keep / Undo (the agent
     /// is shut down): how it ended.
     pub outcome: Option<ChatStatus>,
+    /// Cross-window protection while this chat's edits wait for review with no live
+    /// session; dropped with the chat.
+    pub review_guard: Option<nv_agent_host::ReviewGuard>,
 }
 
 impl Chat {
@@ -133,6 +137,22 @@ impl Chat {
             unsent: None,
             failed: false,
             outcome: None,
+            review_guard: None,
+        }
+    }
+
+    /// Keep `review_guard` in step with `!is_live() && has_pending_review()` so another
+    /// window cannot merge or delete this chat's worktree while its review is open here.
+    pub fn sync_review_guard(&mut self, store_dir: Option<&Path>) {
+        if !self.is_live() && self.has_pending_review() {
+            if self.review_guard.is_none()
+                && let Some(dir) = store_dir
+            {
+                self.review_guard =
+                    Some(nv_agent_host::ReviewGuard::acquire(dir, &self.thread().id));
+            }
+        } else {
+            self.review_guard = None;
         }
     }
 

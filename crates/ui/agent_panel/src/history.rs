@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, Context, ElementId, FontWeight, IntoElement, ParentElement, SharedString, Styled,
     div, prelude::*, px,
 };
-use nv_agent_host::ThreadClaim;
+use nv_agent_host::{ReviewGuard, ThreadClaim};
 use nv_threads::ThreadSummary;
 
 /// Deleting a chat whose agent runs in the background (ours).
@@ -155,8 +155,10 @@ impl AgentPanel {
         cx.notify();
     }
 
-    /// Refuse an action on `id` if a live chat is using it, showing [`STILL_RUNNING`].
-    /// When `include_current` is true, checks the foreground chat as well as background chats.
+    /// Refuse an action on `id` if a live chat is using it: one of ours shows
+    /// [`STILL_RUNNING`]; one claimed by a session in another window shows
+    /// [`OPEN_IN_OTHER_WINDOW`]. When `include_current` is true, checks the foreground
+    /// chat as well as background chats.
     pub(crate) fn refuse_if_live(
         &mut self,
         id: &str,
@@ -168,21 +170,35 @@ impl AgentPanel {
                 .background
                 .iter()
                 .any(|c| c.is_live() && c.thread().id == id);
-        if !live {
+        if live {
+            self.notices.push(crate::panel::PanelNotice {
+                level: nv_threads::NoticeLevel::Error,
+                text: STILL_RUNNING.to_string(),
+            });
+            cx.notify();
+            return true;
+        }
+        let claimed_elsewhere = self.store().is_some_and(|store| {
+            let own: Vec<u64> = std::iter::once(&self.current)
+                .chain(self.background.iter())
+                .filter_map(|c| c.session().and_then(|s| s.claim_token()))
+                .collect();
+            ThreadClaim::is_claimed_by_other(store.dir(), id, &own)
+        });
+        if !claimed_elsewhere {
             return false;
         }
         self.notices.push(crate::panel::PanelNotice {
             level: nv_threads::NoticeLevel::Error,
-            text: STILL_RUNNING.to_string(),
+            text: OPEN_IN_OTHER_WINDOW.to_string(),
         });
         cx.notify();
         true
     }
 
     /// Refuse merging or deleting `id`'s worktree while a chat uses it: one that runs
-    /// ([`Self::refuse_if_live`]), or one kept with edits to review, whose Keep or Undo would
-    /// then reach a tree that is gone ([`EDITS_TO_REVIEW`]). Deleting the chat itself is
-    /// [`Self::delete_thread`]'s decision, which takes its pending edits with it.
+    /// ([`Self::refuse_if_live`]), or one kept with edits to review here or in another
+    /// window, whose Keep or Undo would then reach a tree that is gone ([`EDITS_TO_REVIEW`]).
     pub(crate) fn refuse_if_worktree_in_use(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         if self.refuse_if_live(id, true, cx) {
             return true;
@@ -190,7 +206,10 @@ impl AgentPanel {
         let kept = std::iter::once(&self.current)
             .chain(&self.background)
             .any(|c| c.thread().id == id && c.has_pending_review());
-        if !kept {
+        let kept_elsewhere = self
+            .store()
+            .is_some_and(|s| ReviewGuard::is_kept(s.dir(), id));
+        if !kept && !kept_elsewhere {
             return false;
         }
         self.notices.push(crate::panel::PanelNotice {
@@ -209,6 +228,17 @@ impl AgentPanel {
             return;
         };
         if self.refuse_if_live(id, false, cx) {
+            return;
+        }
+        let own_kept = std::iter::once(&self.current)
+            .chain(&self.background)
+            .any(|c| c.thread().id == id && c.has_pending_review());
+        if !own_kept && ReviewGuard::is_kept(store.dir(), id) {
+            self.notices.push(crate::panel::PanelNotice {
+                level: nv_threads::NoticeLevel::Error,
+                text: OPEN_IN_OTHER_WINDOW.to_string(),
+            });
+            cx.notify();
             return;
         }
         if let Some(ix) = self.background.iter().position(|c| c.thread().id == id) {

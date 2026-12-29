@@ -973,6 +973,91 @@ mod cross_window {
             ["edit notes", "from window 1", "continue"]
         );
     }
+
+    #[gpui::test]
+    fn deleting_a_chat_live_in_another_window_is_refused_until_its_session_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path());
+        seed_store(&store, dir.path(), "live-elsewhere");
+        let l1 = fake_launcher(turn_script(&[]));
+        let l2 = fake_launcher(turn_script(&[(
+            "run in two",
+            json!([{"do": "text", "text": "done in two"}]),
+        )]));
+        let (_w1, p1) = panel_window(cx, dir.path(), store.clone(), l1);
+        let (_w2, p2) = panel_window(cx, dir.path(), store.clone(), l2);
+
+        open(cx, &p2, "live-elsewhere");
+        submit(cx, &p2, "run in two");
+        until(cx, "window 2 session live after its turn", |cx| {
+            p2.read_with(cx, |p, _| {
+                p.session().is_some() && !p.is_busy() && said(p) == "done in two"
+            })
+        });
+        assert!(nv_agent_host::ThreadClaim::is_claimed(
+            store.dir(),
+            "live-elsewhere"
+        ));
+
+        p1.update(cx, |p, cx| p.delete_thread("live-elsewhere", cx));
+        assert_eq!(
+            p1.read_with(cx, |p, _| p.notices().last().map(|n| n.text.clone())),
+            Some(OTHER_WINDOW_NOTICE.to_string())
+        );
+        assert!(
+            store.load("live-elsewhere").is_ok(),
+            "live chat's log was deleted by window 1"
+        );
+        assert_eq!(
+            p2.read_with(cx, |p, _| p.thread().id.clone()),
+            "live-elsewhere"
+        );
+
+        p2.update(cx, |p, cx| p.set_agent("other", cx));
+        cx.run_until_parked();
+        assert!(!nv_agent_host::ThreadClaim::is_claimed(
+            store.dir(),
+            "live-elsewhere"
+        ));
+        p1.update(cx, |p, cx| p.delete_thread("live-elsewhere", cx));
+        assert!(store.load("live-elsewhere").is_err(), "deleted after close");
+    }
+
+    #[gpui::test]
+    fn the_panels_own_idle_chat_is_still_deletable_with_its_claim(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path());
+        seed_store(&store, dir.path(), "idle-history-chat");
+        let l1 = fake_launcher(turn_script(&[]));
+        let l2 = fake_launcher(turn_script(&[(
+            "my own",
+            json!([{"do": "text", "text": "my answer"}]),
+        )]));
+        let (_w1, _p1) = panel_window(cx, dir.path(), store.clone(), l1);
+        let (_w2, p2) = panel_window(cx, dir.path(), store.clone(), l2);
+
+        submit(cx, &p2, "my own");
+        until(cx, "own session live and idle", |cx| {
+            p2.read_with(cx, |p, _| p.session().is_some() && !p.is_busy())
+        });
+        let own_id = p2.read_with(cx, |p, _| p.thread().id.clone());
+        assert!(nv_agent_host::ThreadClaim::is_claimed(store.dir(), &own_id));
+        p2.update(cx, |p, cx| p.delete_thread(&own_id, cx));
+        assert!(store.load(&own_id).is_err(), "own idle live chat deleted");
+        assert_ne!(p2.read_with(cx, |p, _| p.thread().id.clone()), own_id);
+        assert!(!p2.read_with(cx, |p, _| {
+            p.notices().iter().any(|n| n.text == OTHER_WINDOW_NOTICE)
+        }));
+
+        open(cx, &p2, "idle-history-chat");
+        p2.update(cx, |p, cx| p.delete_thread("idle-history-chat", cx));
+        assert!(
+            store.load("idle-history-chat").is_err(),
+            "own idle session-less chat deleted"
+        );
+    }
 }
 
 #[gpui::test]
