@@ -343,6 +343,23 @@ fn unchanged_status_refresh_runs_no_git_show_and_does_not_rediff(cx: &mut TestAp
         epoch_before,
         "unchanged versions and originals are not rediffed"
     );
+    // The paired index snapshot stays usable (repaired from cache, not re-read or rediffed).
+    for id in [id_a, id_b] {
+        let ready = h
+            .window
+            .update(cx, |wb, _, cx| {
+                let v = wb
+                    .doc(id)
+                    .unwrap()
+                    .primary_view()
+                    .read(cx)
+                    .editor()
+                    .version();
+                wb.quick_diffs.has_index_snapshot_for_test(id, v)
+            })
+            .unwrap();
+        assert!(ready, "index snapshot restored from cache for {id}");
+    }
 }
 
 #[gpui::test]

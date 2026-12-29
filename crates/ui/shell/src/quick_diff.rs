@@ -117,6 +117,9 @@ pub struct QuickDiffs {
     originals: HashMap<DocId, CachedOriginal>,
     epochs: HashMap<DocId, u64>,
     changes: HashMap<DocId, std::sync::Arc<DocChanges>>,
+    /// Docs whose index original is being re-read by a status refresh: `index_snapshot`
+    /// waits for the new pair rather than staging against the old one.
+    index_pending: std::collections::HashSet<DocId>,
     /// Bumped whenever any file's changes were replaced.
     changes_epoch: u64,
 }
@@ -136,6 +139,9 @@ impl QuickDiffs {
         id: DocId,
         version: u64,
     ) -> Option<(std::sync::Arc<str>, Vec<diff::LineChange>)> {
+        if self.index_pending.contains(&id) {
+            return None;
+        }
         let c = self.changes_for(id, version)?;
         Some((c.index_text.clone()?, c.index.as_ref()?.changes().to_vec()))
     }
@@ -174,6 +180,12 @@ impl QuickDiffs {
         )
     }
 
+    /// Whether `index_snapshot` has a pair ready for `(id, version)`. For tests.
+    #[doc(hidden)]
+    pub fn has_index_snapshot_for_test(&self, id: DocId, version: u64) -> bool {
+        self.index_snapshot(id, version).is_some()
+    }
+
     /// Whether `id`'s file has staged changes (a HEAD original beside the index one).
     pub(crate) fn has_staged(&self, id: DocId) -> bool {
         self.originals
@@ -184,6 +196,7 @@ impl QuickDiffs {
     /// A tab closed: forget its originals, epoch and changes, and cancel any diff still in
     /// flight for it (its reply checks the epoch).
     pub(crate) fn closed(&mut self, id: DocId) {
+        self.index_pending.remove(&id);
         self.originals.remove(&id);
         self.epochs.remove(&id);
         if self.changes.remove(&id).is_some() {
@@ -298,8 +311,10 @@ impl Workbench {
         self.quick_diffs.originals.retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
         self.quick_diffs.changes.retain(|id, _| ids.contains(id));
+        self.quick_diffs.index_pending.retain(|id| ids.contains(id));
 
         let (Some(repo), Some(state)) = (self.scm.repository().cloned(), self.scm.state()) else {
+            self.quick_diffs.index_pending.clear();
             for id in ids {
                 self.update_quick_diff(id, false, None, window, cx);
             }
@@ -331,6 +346,10 @@ impl Workbench {
             let staged = index_paths.contains(path.as_path());
             targets.push((*id, path, conflicted, staged));
         }
+        // Unpaired until each file's key is known to be unchanged or its new read lands.
+        for (id, _, _, _) in &targets {
+            self.quick_diffs.index_pending.insert(*id);
+        }
         if targets.is_empty() {
             return;
         }
@@ -356,6 +375,8 @@ impl Workbench {
                         .get(&id)
                         .is_some_and(|c| c.key.as_ref() == Some(&key));
                     if cached_exact {
+                        // Originals (and the cached pair) are still exact: keep them.
+                        wb.quick_diffs.index_pending.remove(&id);
                         wb.update_quick_diff(id, false, None, window, cx);
                     } else {
                         wb.update_quick_diff(id, true, Some(key), window, cx);
@@ -425,6 +446,7 @@ impl Workbench {
                 dec.marks.clear();
                 v.set_decorations(dec, cx);
             });
+            self.quick_diffs.index_pending.remove(&id);
             self.quick_diffs.originals.remove(&id);
             if self.quick_diffs.changes.remove(&id).is_some() {
                 self.quick_diffs.changes_epoch += 1;
@@ -479,6 +501,7 @@ impl Workbench {
                 if wb.doc(id).is_none() {
                     return;
                 }
+                wb.quick_diffs.index_pending.remove(&id);
                 if read_originals {
                     wb.quick_diffs
                         .originals
