@@ -140,14 +140,31 @@ fn high_contrast_themes_use_the_hc_default_columns() {
     );
 }
 
+/// The VS Code release the embedded theme files were copied from.
+const REFERENCE_RELEASE: &str = "1.143.0";
+
 #[test]
 fn the_embedded_files_equal_the_installed_vs_code_files_when_present() {
-    let app = std::path::Path::new(
-        "/Applications/Visual Studio Code.app/Contents/Resources/app/extensions",
-    );
-    if !app.exists() {
+    // `NV_VSCODE_APP` names a copy of the reference release; the installed app updates itself.
+    let named = std::env::var_os("NV_VSCODE_APP");
+    let app = std::path::PathBuf::from(
+        named
+            .clone()
+            .unwrap_or_else(|| "/Applications/Visual Studio Code.app".into()),
+    )
+    .join("Contents/Resources/app");
+    let release = std::fs::read_to_string(app.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| Some(json.get("version")?.as_str()?.to_string()));
+    if release.as_deref() != Some(REFERENCE_RELEASE) {
+        assert!(
+            named.is_none(),
+            "NV_VSCODE_APP is {release:?}, not {REFERENCE_RELEASE}"
+        );
         return;
     }
+    let app = app.join("extensions");
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/themes");
     // The new files are the shipped ones; the first eight come from the release the color
     // registry was extracted from.
