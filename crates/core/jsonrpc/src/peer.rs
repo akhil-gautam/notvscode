@@ -38,6 +38,10 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 /// How many received messages wait for the consumer before the reader stops reading.
 pub const EVENTS_CAPACITY: usize = 1024;
+/// Maximum bytes of outgoing JSON-RPC lines waiting in the writer queue. When a slow or
+/// wedged peer stops reading and the budget fills, the peer closes its outgoing side and
+/// drops the queue rather than blocking callers or growing memory without bound.
+pub const MAX_OUTBOUND_QUEUE_BYTES: usize = 128 * 1024 * 1024;
 
 /// Code of the error a request sent with [`Peer::send_request`] completes with when the
 /// connection closes before its response. Never sent on the wire.
@@ -102,7 +106,7 @@ pub enum CallError {
 #[derive(Debug)]
 pub struct Responder {
     id: RequestId,
-    out: mpsc::Sender<Outgoing>,
+    inner: Weak<Inner>,
     answered: bool,
 }
 
@@ -118,7 +122,9 @@ impl Responder {
             result,
         }
         .to_line();
-        let _ = self.out.send(Outgoing::Line(line));
+        if let Some(inner) = self.inner.upgrade() {
+            enqueue_line(&inner, line);
+        }
     }
 }
 
@@ -130,7 +136,9 @@ impl Drop for Responder {
                 result: Err(RpcError::internal("request dropped by client")),
             }
             .to_line();
-            let _ = self.out.send(Outgoing::Line(line));
+            if let Some(inner) = self.inner.upgrade() {
+                enqueue_line(&inner, line);
+            }
         }
     }
 }
@@ -200,6 +208,9 @@ pub trait Stop: Send + Sync {
 
 struct Inner {
     out: mpsc::Sender<Outgoing>,
+    /// Bytes of `Outgoing::Line` currently queued in `out` (reserved atomically before send).
+    out_bytes: AtomicUsize,
+    out_overflowed: AtomicBool,
     pending: Mutex<HashMap<RequestId, Pending>>,
     next_id: AtomicI64,
     child: Mutex<Option<nv_process::GroupChild>>,
@@ -293,6 +304,8 @@ impl Peer {
         let stderr_done = Arc::new(AtomicBool::new(stderr.is_none()));
         let inner = Arc::new(Inner {
             out: out_tx,
+            out_bytes: AtomicUsize::new(0),
+            out_overflowed: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(0),
             pid: child.as_ref().map(|c| c.id()),
@@ -305,9 +318,10 @@ impl Peer {
             malformed: AtomicUsize::new(0),
             events: events_tx.clone(),
         });
+        let writer_inner = Arc::downgrade(&inner);
         thread::Builder::new()
             .name("jsonrpc-writer".into())
-            .spawn(move || write_loop(writer, out_rx))
+            .spawn(move || write_loop(writer, out_rx, writer_inner))
             .expect("spawn jsonrpc writer thread");
         if let Some(mut stderr) = stderr {
             thread::Builder::new()
@@ -353,7 +367,7 @@ impl Peer {
     }
 
     fn send(&self, message: Message) {
-        let _ = self.inner.out.send(Outgoing::Line(message.to_line()));
+        enqueue_line(&self.inner, message.to_line());
     }
 
     /// Send a request; the returned future completes with its response, or
@@ -641,10 +655,67 @@ pub fn read_line(
     Ok(LineRead::TooLong)
 }
 
-fn write_loop(mut writer: impl Write, rx: mpsc::Receiver<Outgoing>) {
+/// Queue `line` for the writer without ever blocking the caller. Every queued line's bytes
+/// are reserved against `out_bytes`; past [`MAX_OUTBOUND_QUEUE_BYTES`] the peer closes.
+fn enqueue_line(inner: &Arc<Inner>, line: String) -> bool {
+    if inner.out_overflowed.load(Ordering::SeqCst) {
+        return false;
+    }
+    let bytes = line.len() + 1;
+    let reserved = inner
+        .out_bytes
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+            cur.checked_add(bytes)
+                .filter(|next| *next <= MAX_OUTBOUND_QUEUE_BYTES)
+        });
+    if reserved.is_err() {
+        inner.out_overflowed.store(true, Ordering::SeqCst);
+        close_on_overflow(inner);
+        return false;
+    }
+    if inner.out.send(Outgoing::Line(line)).is_err() {
+        inner.out_bytes.fetch_sub(bytes, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Close the peer after an outbound queue overflow, off the calling thread (a slow child or
+/// bridge close can block). The writer sees `out_overflowed` and drops the queued lines as
+/// soon as it wakes.
+fn close_on_overflow(inner: &Arc<Inner>) {
+    let _ = inner.out.send(Outgoing::CloseInput);
+    let inner = inner.clone();
+    let _ = thread::Builder::new()
+        .name("jsonrpc-overflow-close".into())
+        .spawn(move || {
+            if let Some(stop) = &inner.stop {
+                stop.close();
+            }
+            if let Some(child) = inner
+                .child
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_mut()
+            {
+                child.kill();
+            }
+        });
+}
+
+fn write_loop(mut writer: impl Write, rx: mpsc::Receiver<Outgoing>, inner: Weak<Inner>) {
     while let Ok(msg) = rx.recv() {
+        let inner = inner.upgrade();
+        if let Some(inner) = &inner
+            && inner.out_overflowed.load(Ordering::SeqCst)
+        {
+            return;
+        }
         match msg {
             Outgoing::Line(line) => {
+                if let Some(inner) = &inner {
+                    inner.out_bytes.fetch_sub(line.len() + 1, Ordering::SeqCst);
+                }
                 let ok = writer
                     .write_all(line.as_bytes())
                     .and_then(|_| writer.write_all(b"\n"))
@@ -688,7 +759,7 @@ fn read_loop(reader: impl Read, inner: Arc<Inner>, events: async_channel::Sender
             Ok(Message::Request { id, method, params }) => {
                 let responder = Responder {
                     id,
-                    out: inner.out.clone(),
+                    inner: Arc::downgrade(&inner),
                     answered: false,
                 };
                 let _ = events.send_blocking(Incoming::Request {

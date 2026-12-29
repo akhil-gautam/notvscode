@@ -146,6 +146,41 @@ impl Drop for ReviewGuard {
 
 /// ACP's `auth_required` error: the agent's CLI is not signed in.
 const AUTH_REQUIRED: i64 = -32000;
+/// Largest file `fs/read_text_file` reads (10 MiB, well inside the wire's line cap).
+pub const MAX_READ_TEXT_BYTES: u64 = 10 * 1024 * 1024;
+
+fn read_capped_regular(path: &Path, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "{}: file is too large to read ({} bytes; limit {max_bytes} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let open_meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !open_meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    let mut buf = String::new();
+    file.take(max_bytes + 1)
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "{}: file is too large to read (limit {max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
 /// Stderr lines quoted when an agent dies.
 const STDERR_LINES: usize = 5;
 
@@ -200,6 +235,11 @@ pub struct PermissionOptionInfo {
 pub struct PermissionPrompt {
     pub tool_call_id: String,
     pub title: String,
+    pub kind: nv_threads::ToolKind,
+    pub raw_input: Option<serde_json::Value>,
+    pub content: Vec<nv_threads::ToolContent>,
+    pub locations: Vec<nv_threads::Location>,
+    revision: u64,
     pub options: Vec<PermissionOptionInfo>,
     reply: Reply<RequestPermissionResponse>,
 }
@@ -213,6 +253,22 @@ pub enum PermissionChoice {
 }
 
 impl PermissionPrompt {
+    /// Bumped whenever the pending call's shown data changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The blocks a confirmation card draws for this call.
+    pub fn sections(&self) -> Vec<crate::permission::PermissionSection> {
+        crate::permission::permission_sections(
+            &self.title,
+            self.kind,
+            self.raw_input.as_ref(),
+            &self.content,
+            &self.locations,
+        )
+    }
+
     /// The agent's option for `choice`. A fallback is only ever narrower than the choice:
     /// Always Allow may become a one-time allow, but Allow never becomes a standing
     /// permission the user did not grant.
@@ -796,11 +852,18 @@ impl AgentSession {
     /// agent offers no allow of that scope (the prompt then stays for the user to pick one
     /// of the agent's own options, [`AgentSession::answer_permission_option`]).
     pub fn answer_permission(&mut self, tool_call_id: &str, choice: PermissionChoice) -> bool {
-        let Some(i) = self
-            .permissions
-            .iter()
-            .position(|p| p.tool_call_id == tool_call_id)
-        else {
+        self.answer_permission_at(tool_call_id, choice, None)
+    }
+
+    fn answer_permission_at(
+        &mut self,
+        tool_call_id: &str,
+        choice: PermissionChoice,
+        revision: Option<u64>,
+    ) -> bool {
+        let Some(i) = self.permissions.iter().position(|p| {
+            p.tool_call_id == tool_call_id && revision.is_none_or(|r| p.revision == r)
+        }) else {
             return false;
         };
         let outcome = match self.permissions[i].option_for(choice) {
@@ -817,11 +880,42 @@ impl AgentSession {
         true
     }
 
+    /// Answer `choice` for `tool_call_id` only if the prompt still shows `revision`.
+    pub fn answer_permission_shown(
+        &mut self,
+        tool_call_id: &str,
+        choice: PermissionChoice,
+        revision: u64,
+    ) -> bool {
+        self.answer_permission_at(tool_call_id, choice, Some(revision))
+    }
+
     /// Answer the prompt for `tool_call_id` with the agent's own option `option_id` (one of
     /// its [`PermissionPrompt::options`]). False if there is no such prompt or option.
     pub fn answer_permission_option(&mut self, tool_call_id: &str, option_id: &str) -> bool {
+        self.answer_permission_option_at(tool_call_id, option_id, None)
+    }
+
+    /// Answer with `option_id` only if the prompt still shows `revision` of the call's data.
+    pub fn answer_permission_option_shown(
+        &mut self,
+        tool_call_id: &str,
+        option_id: &str,
+        revision: u64,
+    ) -> bool {
+        self.answer_permission_option_at(tool_call_id, option_id, Some(revision))
+    }
+
+    fn answer_permission_option_at(
+        &mut self,
+        tool_call_id: &str,
+        option_id: &str,
+        revision: Option<u64>,
+    ) -> bool {
         let Some(i) = self.permissions.iter().position(|p| {
-            p.tool_call_id == tool_call_id && p.options.iter().any(|o| o.id == option_id)
+            p.tool_call_id == tool_call_id
+                && p.options.iter().any(|o| o.id == option_id)
+                && revision.is_none_or(|r| p.revision == r)
         }) else {
             return false;
         };
@@ -1096,14 +1190,15 @@ impl AgentSession {
                     return;
                 }
                 let text = match docs.open_text(&r.path) {
+                    Some(t) if t.len() as u64 > MAX_READ_TEXT_BYTES => Err(format!(
+                        "{}: file is too large to read ({} bytes; limit {MAX_READ_TEXT_BYTES} bytes)",
+                        r.path.display(),
+                        t.len()
+                    )),
                     Some(t) => Ok(t),
-                    None => std::fs::read_to_string(&r.path).map_err(|e| {
-                        RpcError::new(
-                            RpcError::INTERNAL_ERROR,
-                            format!("{}: {e}", r.path.display()),
-                        )
-                    }),
+                    None => read_capped_regular(&r.path, MAX_READ_TEXT_BYTES),
                 };
+                let text = text.map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e));
                 reply.respond(
                     text.map(|t| ReadTextFileResponse::new(read_lines(&t, r.line, r.limit))),
                 );
@@ -1183,9 +1278,15 @@ impl AgentSession {
             .clone()
             .or_else(|| self.thread.tool_call(&id).map(|t| t.title.clone()))
             .unwrap_or_default();
+        let call = self.thread.tool_call(&id);
         self.permissions.push(PermissionPrompt {
             tool_call_id: id.clone(),
             title,
+            kind: call.map(|t| t.kind).unwrap_or(nv_threads::ToolKind::Other),
+            raw_input: call.and_then(|t| t.raw_input.clone()),
+            content: call.map(|t| t.content.clone()).unwrap_or_default(),
+            locations: call.map(|t| t.locations.clone()).unwrap_or_default(),
+            revision: 0,
             options: r
                 .options
                 .iter()
@@ -1478,6 +1579,31 @@ impl AgentSession {
 
     fn record(&mut self, event: ThreadEvent) {
         self.thread.apply(&event);
+        let changed_id = match &event {
+            ThreadEvent::ToolCall(tc) => Some(tc.id.as_str()),
+            ThreadEvent::ToolCallUpdate(patch) => Some(patch.id.as_str()),
+            _ => None,
+        };
+        if let Some(id) = changed_id
+            && self.permissions.iter().any(|p| p.tool_call_id == id)
+            && let Some(call) = self.thread.tool_call(id).cloned()
+        {
+            for p in self.permissions.iter_mut().filter(|p| p.tool_call_id == id) {
+                if p.kind != call.kind
+                    || p.raw_input != call.raw_input
+                    || p.content != call.content
+                    || p.locations != call.locations
+                    || p.title != call.title
+                {
+                    p.kind = call.kind;
+                    p.raw_input = call.raw_input.clone();
+                    p.content = call.content.clone();
+                    p.locations = call.locations.clone();
+                    p.title = call.title.clone();
+                    p.revision = p.revision.wrapping_add(1);
+                }
+            }
+        }
         if let Some(log) = &mut self.log
             && let Err(e) = log.append(&event)
         {
@@ -1600,4 +1726,33 @@ fn turn_diff(
         }
     }
     Ok((files, skipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn read_capped_regular_refuses_fifos_directories_and_big_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path; creates one FIFO inside the test temp dir.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = read_capped_regular(&fifo, 1024).expect_err("FIFO refused");
+        assert!(err.contains("not a regular file"), "{err}");
+
+        let dir_err = read_capped_regular(dir.path(), 1024).expect_err("dir refused");
+        assert!(dir_err.contains("not a regular file"), "{dir_err}");
+
+        let file = dir.path().join("small.txt");
+        std::fs::write(&file, b"hello world\n").unwrap();
+        assert_eq!(read_capped_regular(&file, 64).unwrap(), "hello world\n");
+        let big_err = read_capped_regular(&file, 5).expect_err("over cap");
+        assert!(
+            big_err.contains("too large") || big_err.contains("limit"),
+            "{big_err}"
+        );
+    }
 }

@@ -14,6 +14,34 @@ use std::path::{Path, PathBuf};
 /// Lines of a hunk the list shows before eliding.
 const HUNK_LINES: usize = 8;
 
+/// Maximum height of a confirmation section's scroll box, in pixels, and how many of its
+/// 16 px lines fit inside it with padding and borders.
+const SECTION_MAX_H: f32 = 200.;
+const SECTION_MAX_VISIBLE_LINES: usize = 11;
+
+fn estimated_visual_lines(text: &str, handle: &gpui::ScrollHandle, code: bool) -> usize {
+    let mut width = f32::from(handle.bounds().size.width);
+    if width <= 20. {
+        width = 250.;
+    }
+    let char_w = if code { 6.62 } else { 6.4 };
+    let cols = (((width - 14.) / char_w) as usize).max(8);
+    text.split('\n')
+        .map(|line| line.chars().count().max(1).div_ceil(cols).max(1))
+        .sum()
+}
+
+/// The visible line shown under a section whose content overflows its scroll box.
+fn section_overflow_hint(text: &str, code: bool, handle: &gpui::ScrollHandle) -> Option<String> {
+    let visual = estimated_visual_lines(text, handle, code);
+    if handle.max_offset().y > px(0.5) || visual > SECTION_MAX_VISIBLE_LINES {
+        let n = text.split('\n').count().max(visual);
+        Some(format!("Scroll to see all {n} lines"))
+    } else {
+        None
+    }
+}
+
 /// A text button as `.monaco-text-button` draws it (12 px, 4 px radius), primary or secondary.
 pub(crate) fn text_button(
     panel: &AgentPanel,
@@ -37,6 +65,7 @@ pub(crate) fn text_button(
         .debug_selector(move || selector.into())
         .flex_none()
         .min_w(px(60.))
+        .max_w_full()
         .h(px(26.))
         .px(px(8.))
         .flex()
@@ -55,12 +84,24 @@ pub(crate) fn text_button(
         .line_height(px(16.))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(label.into())
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.into()),
+        )
 }
 
-/// The confirmation's buttons: the agent's own options, in its order, with its labels. The
-/// first one-time allow (else the first allow) is the primary button.
-fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, &str, &str, bool)> {
+/// The confirmation header's title, with invisible controls made visible and on one line.
+fn header_title_text(title: &str) -> String {
+    nv_display::visible_controls(title, false)
+}
+
+/// The confirmation's buttons: the agent's own options, in its order, with its labels (controls
+/// made visible). The first one-time allow (else the first allow) is the primary button.
+fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, String, &str, bool)> {
     use PermissionOptionKind as K;
     let primary = prompt
         .options
@@ -80,12 +121,60 @@ fn confirmation_buttons(prompt: &PermissionPrompt) -> Vec<(&'static str, &str, &
                 // A kind from a newer protocol: shown, never primary.
                 _ => "chat-permission-option",
             };
-            (selector, o.name.as_str(), o.id.as_str(), primary == Some(i))
+            (
+                selector,
+                nv_display::visible_controls(&o.name, false),
+                o.id.as_str(),
+                primary == Some(i),
+            )
         })
         .collect()
 }
 
 impl AgentPanel {
+    /// `(label, text)` of every detail section drawn on each open confirmation card.
+    pub fn confirmation_details(&self) -> Vec<Vec<(String, String)>> {
+        self.session()
+            .map(|s| {
+                s.permissions()
+                    .iter()
+                    .map(|p| {
+                        p.sections()
+                            .into_iter()
+                            .map(|sec| (sec.label, sec.text))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The overflow hint lines currently shown on confirmation sections.
+    pub fn confirmation_overflow_hints(&self) -> Vec<String> {
+        let Some(session) = self.session() else {
+            return Vec::new();
+        };
+        let handles = self.confirmation_scrolls.borrow();
+        let mut out = Vec::new();
+        for (i, p) in session.permissions().iter().enumerate() {
+            for (j, sec) in p.sections().iter().enumerate() {
+                if let Some(handle) = handles.get(&(i, j))
+                    && let Some(h) = section_overflow_hint(&sec.text, sec.code, handle)
+                {
+                    out.push(h);
+                }
+            }
+        }
+        out
+    }
+
+    /// The header title text of the oldest confirmation card as drawn.
+    pub fn confirmation_header_text(&self) -> Option<String> {
+        self.session()
+            .and_then(|s| s.permissions().first())
+            .map(|p| header_title_text(&p.title))
+    }
+
     /// The labels on the oldest confirmation's buttons, in order.
     pub fn confirmation_labels(&self) -> Vec<String> {
         self.session()
@@ -93,7 +182,7 @@ impl AgentPanel {
             .map(|p| {
                 confirmation_buttons(p)
                     .into_iter()
-                    .map(|(_, name, _, _)| name.to_string())
+                    .map(|(_, name, _, _)| name)
                     .collect()
             })
             .unwrap_or_default()
@@ -556,6 +645,10 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = self.colors;
+        let revision = prompt.revision();
+        if i == 0 {
+            *self.drawn_permission.borrow_mut() = Some((prompt.tool_call_id.clone(), revision));
+        }
         let buttons = confirmation_buttons(prompt).into_iter().enumerate().map(
             |(n, (selector, label, option, primary))| {
                 let tool = prompt.tool_call_id.clone();
@@ -564,15 +657,15 @@ impl AgentPanel {
                     self,
                     ElementId::NamedInteger(format!("chat-permission-{i}").into(), n as u64),
                     selector,
-                    label.to_string(),
+                    label,
                     primary,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.answer_permission_option(&tool, &option, cx)
+                    this.answer_permission_option_shown(&tool, &option, revision, cx)
                 }))
             },
         );
-        div()
+        let mut card = div()
             .debug_selector(|| "chat-confirmation".into())
             .w_full()
             .mt(px(8.))
@@ -583,23 +676,131 @@ impl AgentPanel {
             .flex_col()
             .child(
                 div()
+                    .id("chat-confirmation-header")
+                    .debug_selector(|| "chat-confirmation-header".into())
                     .px(px(8.))
                     .py(px(4.))
                     .border_b_1()
                     .border_color(c.request_border)
                     .text_color(c.foreground)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(prompt.title.clone())),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .children(buttons),
-            )
-            .into_any_element()
+                    .line_height(px(18.))
+                    .max_h(px(64.))
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .child(SharedString::from(header_title_text(&prompt.title))),
+            );
+        for (j, sec) in prompt.sections().into_iter().enumerate() {
+            let selector = sec.selector;
+            let handle = {
+                let mut handles = self.confirmation_scrolls.borrow_mut();
+                handles.entry((i, j)).or_default().clone()
+            };
+            let hint = section_overflow_hint(&sec.text, sec.code, &handle);
+            let mut body = div()
+                .id(ElementId::Name(
+                    format!("chat-confirmation-sec-{i}-{j}").into(),
+                ))
+                .debug_selector(move || selector.into())
+                .flex_1()
+                .border_1()
+                .border_color(c.input_border)
+                .rounded(px(m::RADIUS_SMALL))
+                .bg(c.editor_background)
+                .px(px(6.))
+                .py(px(4.))
+                .text_size(px(m::CODE_FONT_SIZE - 1.))
+                .line_height(px(16.))
+                .text_color(c.foreground)
+                .max_h(px(SECTION_MAX_H))
+                .min_w_0()
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .when(sec.code, |d| d.font_family(m::CODE_FONT))
+                .child(SharedString::from(sec.text.clone()));
+            if !sec.code {
+                body = body.text_size(px(m::LABEL_FONT_SIZE));
+            }
+            let mut block = div().px(px(8.)).pt(px(4.)).flex().flex_col().gap(px(2.));
+            if !sec.label.is_empty() {
+                block = block.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(c.description)
+                        .child(SharedString::from(sec.label)),
+                );
+            }
+            let mut row = div()
+                .flex()
+                .w_full()
+                .min_w_0()
+                .items_stretch()
+                .gap(px(4.))
+                .child(body);
+            if hint.is_some() {
+                let outer_h = f32::from(handle.bounds().size.height);
+                let track_h = if outer_h > 20. {
+                    outer_h.min(SECTION_MAX_H)
+                } else {
+                    SECTION_MAX_H
+                };
+                let viewport_h = (track_h - 10.).max(16.);
+                let max_off = f32::from(handle.max_offset().y).max(1.);
+                let thumb_h = (viewport_h / (viewport_h + max_off) * track_h).clamp(14., track_h);
+                let progress = (-f32::from(handle.offset().y) / max_off).clamp(0., 1.);
+                let thumb_top = (track_h - thumb_h) * progress;
+                let scroll_for_click = handle.clone();
+                row = row.child(
+                    div()
+                        .w(px(8.))
+                        .flex_none()
+                        .cursor_pointer()
+                        .debug_selector(|| "chat-confirmation-scrollbar".into())
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            move |ev: &gpui::MouseDownEvent, window, _| {
+                                let b = scroll_for_click.bounds();
+                                let th = f32::from(b.size.height).max(1.);
+                                let y =
+                                    (f32::from(ev.position.y) - f32::from(b.top())).clamp(0., th);
+                                let target = -(y / th * f32::from(scroll_for_click.max_offset().y));
+                                scroll_for_click.set_offset(gpui::point(px(0.), px(target)));
+                                window.refresh();
+                            },
+                        )
+                        .child(
+                            div()
+                                .mt(px(thumb_top))
+                                .mx_auto()
+                                .w(px(6.))
+                                .h(px(thumb_h))
+                                .rounded(px(3.))
+                                .bg(c.description)
+                                .debug_selector(|| "chat-confirmation-scrollbar-thumb".into()),
+                        ),
+                );
+            }
+            block = block.child(row);
+            if let Some(hint) = hint {
+                block = block.child(
+                    div()
+                        .debug_selector(|| "chat-confirmation-more".into())
+                        .text_size(px(11.))
+                        .text_color(c.description)
+                        .child(SharedString::from(hint)),
+                );
+            }
+            card = card.child(block);
+        }
+        card.child(
+            div()
+                .px(px(8.))
+                .py(px(4.))
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .children(buttons),
+        )
+        .into_any_element()
     }
 }

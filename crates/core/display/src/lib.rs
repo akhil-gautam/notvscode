@@ -229,6 +229,85 @@ fn is_control_char(c: char) -> bool {
     matches!(c as u32, 0..=8 | 10..=31 | 127 | 0x202a..=0x202e | 0x2066..=0x2069 | 0x200e | 0x200f | 0x61c)
 }
 
+/// Format, joiner, separator and selector characters that are invisible in a drawn string.
+/// Kept apart from `is_control_char` so the editor's own line rendering does not change.
+fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00ad
+            | 0x115f
+            | 0x1160
+            | 0x180e
+            | 0x200b..=0x200d
+            | 0x2060..=0x2064
+            | 0x206a..=0x206f
+            | 0x3164
+            | 0xfe00..=0xfe0f
+            | 0xffa0
+            | 0xfff9..=0xfffb
+            | 0xe0000..=0xe007f
+            | 0xe0100..=0xe01ef
+    )
+}
+
+/// Control, bidirectional and line-separator characters of untrusted text drawn visibly, for
+/// text outside the editor (confirmation prompts, tool arguments). `\r` and, when `multiline`
+/// is false, `\n` are drawn as their control pictures so text cannot hide on an overwritten
+/// or extra line. Zero-width/format characters become `[U+XXXX]`; runs of more than 8 spaces
+/// become `[N spaces]`, and with `multiline` runs of 3+ newlines leave one visible
+/// `[N blank lines]` line so the rest cannot be pushed out of sight.
+pub fn visible_controls(text: &str, multiline: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => {
+                let mut n = 1usize;
+                while chars.next_if_eq(&' ').is_some() {
+                    n += 1;
+                }
+                if n > 8 {
+                    let _ = write!(out, "[{n} spaces]");
+                } else {
+                    out.extend(std::iter::repeat_n(' ', n));
+                }
+            }
+            '\n' if multiline => {
+                let mut n = 1usize;
+                while chars.next_if_eq(&'\n').is_some() {
+                    n += 1;
+                }
+                if n >= 3 {
+                    let _ = write!(out, "\n[{} blank lines]\n", n - 1);
+                } else {
+                    out.extend(std::iter::repeat_n('\n', n));
+                }
+            }
+            '\n' => out.push('\u{240a}'),
+            '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{85}' => {
+                let _ = write!(out, "[U+{:04X}]", c as u32);
+            }
+            _ if is_control_char(c) || matches!(c as u32, 0x80..=0x9f) => match c as u32 {
+                0..=31 => {
+                    if let Some(pic) = char::from_u32(0x2400 + c as u32) {
+                        out.push(pic);
+                    }
+                }
+                127 => out.push('\u{2421}'),
+                _ => {
+                    let _ = write!(out, "[U+{:04X}]", c as u32);
+                }
+            },
+            _ if is_invisible_format_char(c) => {
+                let _ = write!(out, "[U+{:04X}]", c as u32);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// What a non-tab char is painted as when it is not painted as itself, and whether that is
 /// a control form (the `mtkcontrol` class). The always-replaced four come first; with the
 /// option off only NUL is replaced (`&#00;`, shown as U+FFFD).

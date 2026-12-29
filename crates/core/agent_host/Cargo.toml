@@ -12,6 +12,7 @@ nv_acp.workspace = true
 nv_adapters.workspace = true
 nv_agents.workspace = true
 nv_chat.workspace = true
+nv_display.workspace = true
 nv_fs.workspace = true
 nv_git.workspace = true
 nv_jsonc.workspace = true

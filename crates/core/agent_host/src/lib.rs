@@ -8,6 +8,7 @@ pub mod attach;
 pub mod commands;
 mod delegate;
 pub mod mcp;
+mod permission;
 mod review;
 mod session;
 mod worktree;
@@ -17,14 +18,16 @@ pub use delegate::{HostDelegate, NoDocuments, match_line_endings, read_lines};
 pub use nv_adapters::mcp_args::sweep_stale_configs as sweep_stale_mcp_configs;
 /// Stop every agent process, whoever holds its session ([`nv_jsonrpc::stop_all`]): the quit.
 pub use nv_jsonrpc::stop_all as stop_all_agents;
+pub use permission::{PermissionSection, diff_preview, permission_sections};
 
 /// How long agents get to exit on EOF when the app quits, before their process groups are
 /// killed.
 pub const QUIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 pub use review::{ReviewDecision, apply_text_edits};
 pub use session::{
-    AgentRef, AgentSession, HostEvent, Input, PermissionChoice, PermissionOptionInfo,
-    PermissionPrompt, PromptError, ReviewGuard, Status, ThreadClaim, Usage, exit_message,
+    AgentRef, AgentSession, HostEvent, Input, MAX_READ_TEXT_BYTES, PermissionChoice,
+    PermissionOptionInfo, PermissionPrompt, PromptError, ReviewGuard, Status, ThreadClaim, Usage,
+    exit_message,
 };
 pub use worktree::{
     DeleteOutcome, MergeBack, SessionWorktree, WorktreeError, branch_name, create_worktree,

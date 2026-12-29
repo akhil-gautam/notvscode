@@ -239,6 +239,14 @@ impl AgentPanel {
 impl Render for AgentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        self.drawn_permission.borrow_mut().take();
+        match self.session().map(|s| s.permissions().len()) {
+            Some(n) => self
+                .confirmation_scrolls
+                .borrow_mut()
+                .retain(|(p, _), _| *p < n),
+            None => self.confirmation_scrolls.borrow_mut().clear(),
+        }
         let (body, input) = match self.page {
             Page::Chat => (
                 self.render_transcript(cx),

@@ -199,7 +199,8 @@ fn number(s: &str) -> Option<(u32, &str)> {
     Some((s[..end].parse().ok().filter(|_| end > 0)?, &s[end..]))
 }
 
-fn decode(s: &str) -> Option<String> {
+/// Percent-decoding of a URI component; `None` if a `%` escape or the UTF-8 is invalid.
+pub fn decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
