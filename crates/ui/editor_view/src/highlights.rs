@@ -24,6 +24,7 @@ pub(crate) struct HighlightFrame {
     /// The wait is over: search at the next frame.
     due: bool,
     epoch: u64,
+    task: Option<gpui::Task<()>>,
 }
 
 fn same_find(a: &FindState, b: &FindState) -> bool {
@@ -86,7 +87,7 @@ impl EditorView {
             h.due = false;
             h.epoch += 1;
             let (epoch, window) = (h.epoch, self.window);
-            cx.spawn(async move |this, cx| {
+            h.task = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(SELECTION_HIGHLIGHT_DELAY_MS))
                     .await;
@@ -97,9 +98,9 @@ impl EditorView {
                     }
                 })
                 .await;
-            })
-            .detach();
+            }));
         } else if other_changed || h.due || !was_started {
+            h.task = None;
             h.waiting = false;
             h.due = false;
             h.epoch += 1;

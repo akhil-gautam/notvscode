@@ -298,7 +298,7 @@ impl EditorView {
         }
         self.fold_reveal_epoch += 1;
         let (epoch, window) = (self.fold_reveal_epoch, self.window);
-        cx.spawn(async move |this, cx| {
+        self.fold_reveal_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FOLD_DELAY).await;
             // A busy app delays the fold by a frame, no more.
             busy::update_when_free(window, &this, cx, |this, cx| {
@@ -307,8 +307,7 @@ impl EditorView {
                 }
             })
             .await;
-        })
-        .detach();
+        }));
     }
 
     /// Run the provider again 200ms after the last text change.
@@ -318,7 +317,7 @@ impl EditorView {
         }
         self.fold_refresh_epoch += 1;
         let (epoch, window) = (self.fold_refresh_epoch, self.window);
-        cx.spawn(async move |this, cx| {
+        self.fold_refresh_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FOLD_DELAY).await;
             // A busy app delays the fold by a frame, no more.
             busy::update_when_free(window, &this, cx, |this, cx| {
@@ -327,8 +326,7 @@ impl EditorView {
                 }
             })
             .await;
-        })
-        .detach();
+        }));
     }
 }
 
