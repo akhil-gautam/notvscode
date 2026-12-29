@@ -6,7 +6,7 @@
 use crate::documents::{DocId, update_workbench};
 use crate::workbench::Workbench;
 use futures::channel::oneshot;
-use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
+use gpui::{App, AsyncWindowContext, Context, WeakEntity, Window};
 use nv_lsp::lsp;
 use nv_lsp::{Change, DocumentEdits, FileOp};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -303,12 +303,98 @@ impl Workbench {
                     if !is(&exists, path) && !ignore_if_not_exists {
                         return Err(format!("{} does not exist", path.display()));
                     }
+                    if is(&exists, path) {
+                        self.check_delete_keeps_unsaved(path, None, cx)?;
+                    }
                     exists.insert(path.clone(), false);
                     texts.remove(path);
                 }
             }
         }
         Ok(())
+    }
+
+    /// A workspace edit's Delete never discards the user's unsaved text, in this window or
+    /// any other: it refuses the file or folder whole before anything is applied. Deliberate
+    /// difference from VS Code, whose bulk edit delete (`DeleteFileEdit` `ADe.perform`, 1.139.1
+    /// `workbench.desktop.main.js` offset 15137962, called from `FileEditGroup` `J9e` and
+    /// `BulkEditService.apply` `bDt` at offsets 15144100 and 15150360) passes deletes straight
+    /// to `WorkingCopyFileService.delete` without refusing dirty open working copies.
+    ///
+    /// `applied` is `None` before any step runs, where every dirty document holds the user's
+    /// own unsaved text; on the re-check right before trashing it is `Some` of the steps
+    /// already run, so unsaved changes those very steps made to the file are allowed.
+    fn check_delete_keeps_unsaved(
+        &self,
+        path: &Path,
+        applied: Option<&[Change]>,
+        cx: &App,
+    ) -> Result<(), String> {
+        let key = crate::documents::entry_key(path);
+        let refusal_in = |wb: &Workbench| -> Option<String> {
+            wb.documents
+                .iter()
+                .filter(|d| {
+                    d.path.as_deref().is_some_and(|p| p.starts_with(path))
+                        || d.key.as_deref().is_some_and(|k| k.starts_with(&key))
+                })
+                .filter(|d| d.is_dirty(cx))
+                .find(|d| !Self::dirtied_only_by_edit(d, applied, cx))
+                .map(|d| {
+                    format!(
+                        "{} has unsaved changes, so it was not deleted.",
+                        d.file_name()
+                    )
+                })
+        };
+        if let Some(reason) = refusal_in(self) {
+            return Err(reason);
+        }
+        let me = self.window.window_id();
+        for w in cx.windows() {
+            if w.window_id() == me {
+                continue;
+            }
+            if let Some(other) = w.downcast::<Workbench>()
+                && let Ok(other) = other.read(cx)
+                && let Some(reason) = refusal_in(other)
+            {
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a dirty document's buffer holds just the text `applied` made of it (from
+    /// what is on disk now, with the edit's text edits to that file replayed), rather than
+    /// unsaved text of the user's own.
+    fn dirtied_only_by_edit(
+        d: &crate::documents::Document,
+        applied: Option<&[Change]>,
+        cx: &App,
+    ) -> bool {
+        let Some(applied) = applied else {
+            return false;
+        };
+        let Some(p) = d.path.as_deref() else {
+            return false;
+        };
+        let Some(mut text) = std::fs::read_to_string(p).ok() else {
+            return false;
+        };
+        for change in applied {
+            if let Change::Edits(file) = change
+                && file.path == p
+            {
+                let Ok(next) =
+                    nv_lsp::apply_text_edits(&nv_text::Rope::from_str(&text), &file.edits)
+                else {
+                    return false;
+                };
+                text = next;
+            }
+        }
+        d.primary_view().read(cx).editor().text() == text
     }
 
     /// The text of the file at `path`: its document's, else what is on disk.
@@ -398,7 +484,7 @@ impl Workbench {
                     // The server hears of the edit before it hears the edit was applied.
                     self.lsp_changed(id, cx);
                 }
-                Change::Op(op) => self.file_op(op, window, cx)?,
+                Change::Op(op) => self.file_op(op, &changes[..at], window, cx)?,
             }
         }
         Ok(Progress::Done)
@@ -409,6 +495,7 @@ impl Workbench {
     fn file_op(
         &mut self,
         op: &FileOp,
+        prior: &[Change],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -499,6 +586,8 @@ impl Workbench {
                 {
                     return Err(format!("{} is not empty", path.display()));
                 }
+                // The user may have typed since `check_edit` (the edit waited for loads).
+                self.check_delete_keeps_unsaved(path, Some(prior), cx)?;
                 let workspace = self
                     .folder
                     .clone()
