@@ -233,9 +233,17 @@ fn part_is_link(hint: &Hint, part: usize) -> bool {
         .is_some_and(|p| p.location.is_some() || p.command.is_some())
 }
 
-/// `command:ID?ARGS`, the arguments as `encodeURIComponent(JSON)`.
+/// `command:ID?ARGS`, `ID` percent-encoded (RFC 3986 unreserved bytes kept), and the
+/// arguments as `encodeURIComponent(JSON)`.
 fn command_uri(c: &lsp::Command) -> String {
-    let mut uri = format!("command:{}", c.command);
+    let mut uri = String::from("command:");
+    for b in c.command.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
     if let Some(args) = c.arguments.as_ref().filter(|a| !a.is_empty()) {
         let json = serde_json::to_string(args).unwrap_or_default();
         uri.push('?');
@@ -276,8 +284,9 @@ fn hover_rows(contents: lsp::HoverContents) -> Vec<Tooltip> {
 /// hint's tooltip, the part's, what a cmd+click does, then the double click.
 ///
 /// What a server sent (the tooltips and the target's hover) is untrusted markdown: its
-/// `command:` links are text (WB 2898761). Only the `Execute Command` row is ours, and the
-/// bundle marks it `isTrusted: true`.
+/// `command:` links are text (WB 2898761). Only our `Execute Command` link is live, trusted
+/// for that one command id alone (`LinkTrust::Commands`); the command's title is a separate
+/// plain-text row so server text never enters a trusted Markdown string.
 fn tooltip_rows(hint: &Hint, part: usize, target: Vec<Tooltip>) -> Vec<HoverRow> {
     let untrusted = |t: Tooltip| HoverRow {
         text: t.text,
@@ -303,16 +312,17 @@ fn tooltip_rows(hint: &Hint, part: usize, target: Vec<Tooltip>) -> Vec<HoverRow>
                 "Go to Definition ({modifier}), right click for more"
             ))),
             (Some(_), None) => rows.push(plain(&format!("Go to Definition ({modifier})"))),
-            // A trusted markdown link that runs the command, showing its title.
-            (None, Some(c)) => rows.push(HoverRow {
-                text: format!(
-                    "[Execute Command]({} \"{}\") ({modifier})",
-                    command_uri(c),
-                    c.title.replace('"', "&quot;")
-                ),
-                markdown: true,
-                trust: LinkTrust::All,
-            }),
+            // Our fixed label links to the hint's own command; its title is plain text.
+            (None, Some(c)) => {
+                rows.push(HoverRow {
+                    text: format!("[Execute Command]({}) ({modifier})", command_uri(c)),
+                    markdown: true,
+                    trust: LinkTrust::commands(&[c.command.as_str()]),
+                });
+                if !c.title.is_empty() {
+                    rows.push(plain(&c.title));
+                }
+            }
             (None, None) => {}
         }
     }
@@ -1345,6 +1355,131 @@ fn decoration(
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+
+    fn hint_with_command(c: lsp::Command) -> Hint {
+        Hint {
+            offset: 0,
+            line: 0,
+            after: false,
+            parts: vec![inlay_hint::Part {
+                label: "x".into(),
+                location: None,
+                command: Some(c),
+                tooltip: None,
+            }],
+            kind: None,
+            padding_left: false,
+            padding_right: false,
+            text_edits: Vec::new(),
+            tooltip: None,
+            raw: lsp::InlayHint {
+                position: lsp::Position::new(0, 0),
+                label: lsp::InlayHintLabel::String("x".into()),
+                kind: None,
+                text_edits: None,
+                tooltip: None,
+                padding_left: None,
+                padding_right: None,
+                data: None,
+            },
+        }
+    }
+
+    fn rendered_links(rows: &[HoverRow]) -> Vec<(String, LinkTrust)> {
+        use crate::markdown_view::{MarkdownStyle, build_trusted, links as node_links};
+        let style = MarkdownStyle {
+            ui_font: "UI".into(),
+            code_font: "Mono".into(),
+            font_size: 12.0,
+            line_height: 18.0,
+            foreground: gpui::Hsla::white(),
+            link: gpui::Hsla::blue(),
+            code_background: gpui::Hsla::black(),
+            tokens: Vec::new(),
+        };
+        let languages = nv_syntax::LanguageRegistry::builtin();
+        rows.iter()
+            .flat_map(|row| {
+                let content = lsp::MarkupContent {
+                    kind: if row.markdown {
+                        lsp::MarkupKind::Markdown
+                    } else {
+                        lsp::MarkupKind::PlainText
+                    },
+                    value: row.text.clone(),
+                };
+                let blocks = nv_lsp::markdown::markup(&content);
+                node_links(&build_trusted(
+                    &blocks,
+                    &style,
+                    &languages,
+                    row.trust.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hostile_command_title_and_id_make_exactly_one_link_for_that_command() {
+        let title = "x) [evil](command:workbench.action.terminal.sendSequence?%5B%7B%22text%22%3A%22printf%20pwn%5Cn%22%7D%5D) \"q\" [a] (b)".to_string();
+        let command_id = "my cmd)?[#%é\"next".to_string();
+        let args = serde_json::json!(["a b", 1]);
+        let c = lsp::Command {
+            title: title.clone(),
+            command: command_id.clone(),
+            arguments: args.as_array().cloned(),
+        };
+        let hint = hint_with_command(c);
+        let rows = tooltip_rows(&hint, 0, Vec::new());
+        assert!(
+            rows.iter().all(|r| r.trust != LinkTrust::All),
+            "no row may carry full command trust"
+        );
+        let links = rendered_links(&rows);
+        assert_eq!(links.len(), 1, "exactly one live link: {links:?}");
+        let (target, trust) = &links[0];
+        assert!(crate::markdown_view::command_allowed(target, trust));
+        let nv_lsp::document_link::LinkAction::Command { id, args: got_args } =
+            nv_lsp::document_link::action_for(target, None)
+        else {
+            panic!("command link: {target}");
+        };
+        assert_eq!(
+            id, command_id,
+            "percent-encoded id decodes to the hint's own"
+        );
+        assert_eq!(got_args, args.as_array().unwrap().clone());
+
+        assert!(
+            rows.iter()
+                .any(|r| !r.markdown && r.trust == LinkTrust::None && r.text == title),
+            "title shown verbatim as plain text"
+        );
+        assert!(
+            !rows
+                .iter()
+                .filter(|r| r.markdown)
+                .any(|r| r.text.contains("sendSequence")),
+            "title never interpolated into markdown"
+        );
+    }
+
+    #[test]
+    fn command_id_with_parens_or_brackets_is_percent_encoded_and_trust_matches() {
+        let c = lsp::Command {
+            title: "Run".into(),
+            command: "a b)c[d]#e%f".into(),
+            arguments: None,
+        };
+        let uri = command_uri(&c);
+        assert_eq!(uri, "command:a%20b%29c%5Bd%5D%23e%25f", "{uri}");
+        let trust = LinkTrust::commands(&[c.command.as_str()]);
+        assert!(crate::markdown_view::command_allowed(&uri, &trust));
+        assert!(!crate::markdown_view::command_allowed(
+            "command:workbench.action.terminal.sendSequence?%5B%5D",
+            &trust
+        ));
+    }
 
     #[test]
     fn a_command_link_encodes_its_arguments_like_encode_uri_component() {
