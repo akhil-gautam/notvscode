@@ -1,8 +1,8 @@
 use nv_syntax::{
     INJECTION_BUDGET, LanguageConfig, LanguageRegistry, MAX_CACHED_INJECTION_BYTES,
-    MAX_CACHED_LAYERS, MAX_INJECTIONS, MAX_PARSE_BYTES, SyntaxState, TREE_BYTES_PER_TEXT_BYTE,
-    advance_visibility_epoch, allocate_frame_clock, fence_language, release_frame_clock,
-    script_language, set_tree_budget, trees_dropped_off_thread,
+    MAX_CACHED_LAYERS, MAX_INJECTIONS, MAX_LAYER_TIMEOUT_ATTEMPTS, MAX_PARSE_BYTES, SyntaxState,
+    TREE_BYTES_PER_TEXT_BYTE, advance_visibility_epoch, allocate_frame_clock, fence_language,
+    release_frame_clock, script_language, set_tree_budget, trees_dropped_off_thread,
 };
 use nv_text::{Bias, Buffer, ChangeSet, Rope, SelRange, Selections, UndoGroup};
 use proptest::prelude::*;
@@ -644,6 +644,193 @@ fn r2_per_frame_budget_bounds_multi_call_paint_and_finishes_in_n_paints() {
         "R2: 120 fences across 3 calls must spill across >1 paint and report layers_pending()"
     );
     assert!(!s.layers_pending());
+}
+
+fn has_kw_at(spans: &[(std::ops::Range<usize>, nv_syntax::HighlightId)], offset: usize) -> bool {
+    spans
+        .iter()
+        .any(|(r, id)| r.start == offset && id.name() == "keyword")
+}
+
+fn slow_first_markdown() -> (String, usize, Vec<usize>) {
+    let slow_inner = format!("fn slow_fn() {{}}\n{}", "fn filler() {}\n".repeat(200));
+    let later1 = "```rust\nfn later_one() {}\n```\n\n";
+    let later2 = "```rust\nfn later_two() {}\n```\n\n";
+    let src = format!("```rust\n{slow_inner}```\n\n{later1}{later2}");
+    let slow_kw = src.find("fn slow_fn").unwrap();
+    let later = vec![
+        src.find("fn later_one").unwrap(),
+        src.find("fn later_two").unwrap(),
+    ];
+    (src, slow_kw, later)
+}
+
+/// Installs a virtual clock where only the region starting at `slow_start` advances time by
+/// 50 ms (> default 8 ms budget) on its first progress tick. Returns the slow-attempt counter.
+fn install_slow_layer_clock(
+    s: &mut SyntaxState,
+    slow_start: usize,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    let base = Instant::now();
+    let nanos = std::sync::Arc::new(AtomicU64::new(0));
+    let slow_ticks = std::sync::Arc::new(AtomicUsize::new(0));
+    let clock_nanos = nanos.clone();
+    let clock: std::sync::Arc<dyn Fn() -> Instant + Send + Sync> = std::sync::Arc::new(move || {
+        base + Duration::from_nanos(clock_nanos.load(Ordering::SeqCst))
+    });
+    let tick_nanos = nanos;
+    let tick_count = slow_ticks.clone();
+    let tick_advance: std::sync::Arc<dyn Fn(usize) + Send + Sync> =
+        std::sync::Arc::new(move |region_start| {
+            if region_start == slow_start {
+                tick_count.fetch_add(1, Ordering::SeqCst);
+                tick_nanos.fetch_add(50_000_000, Ordering::SeqCst);
+            }
+        });
+    s.set_injection_test_clock(clock, tick_advance);
+    slow_ticks
+}
+
+#[test]
+fn i2_slow_first_layer_parks_after_bounded_attempts_and_later_layers_highlight() {
+    use std::sync::atomic::Ordering;
+    let (src, slow_kw, later_kws) = slow_first_markdown();
+    let reg = LanguageRegistry::builtin();
+    let rope = Rope::from_str(&src);
+    let mut s = SyntaxState::new(reg.by_id("markdown").unwrap(), &rope);
+    assert_eq!(slow_kw, 8, "content start of first fence");
+    let slow_ticks = install_slow_layer_clock(&mut s, slow_kw);
+
+    let slot = allocate_frame_clock().unwrap_or(0);
+    let mut finished_in = None;
+    let mut last_spans = Vec::new();
+    for frame in 1..=12usize {
+        advance_visibility_epoch(slot);
+        s.mark_painted(slot);
+        last_spans = s.highlights(0..src.len());
+        if !s.layers_pending() {
+            finished_in = Some(frame);
+            break;
+        }
+    }
+    assert!(
+        !s.layers_pending(),
+        "layers_pending must clear within 12 frames for an always-slow first layer"
+    );
+    let finished_in = finished_in.unwrap_or(12);
+    assert!(
+        finished_in <= MAX_LAYER_TIMEOUT_ATTEMPTS as usize + 2,
+        "slow layer should be parked within MAX_LAYER_TIMEOUT_ATTEMPTS + margin frames, took {finished_in}"
+    );
+    assert_eq!(
+        slow_ticks.load(Ordering::SeqCst) as u32,
+        MAX_LAYER_TIMEOUT_ATTEMPTS,
+        "slow layer attempts at one text version must be bounded by the named constant"
+    );
+    for off in &later_kws {
+        assert!(
+            has_kw_at(&last_spans, *off),
+            "later fence at {off} must be highlighted"
+        );
+    }
+    assert!(
+        !has_kw_at(&last_spans, slow_kw),
+        "parked slow layer must be cached without a tree"
+    );
+
+    // Subsequent paints are quiet: no re-parse of the parked layer, no new pending work.
+    let parses_before = s.injection_parses();
+    for _ in 0..3 {
+        advance_visibility_epoch(slot);
+        s.mark_painted(slot);
+        let spans = s.highlights(0..src.len());
+        assert!(
+            !s.layers_pending(),
+            "parked layer must not keep layers_pending alive"
+        );
+        for off in &later_kws {
+            assert!(has_kw_at(&spans, *off));
+        }
+    }
+    assert_eq!(
+        s.injection_parses(),
+        parses_before,
+        "no further layer parses"
+    );
+    assert_eq!(
+        slow_ticks.load(Ordering::SeqCst) as u32,
+        MAX_LAYER_TIMEOUT_ATTEMPTS
+    );
+    release_frame_clock(slot);
+}
+
+#[test]
+fn i2_edit_inside_slow_layer_lets_it_be_tried_again() {
+    use std::sync::atomic::Ordering;
+    let (src, slow_kw, _) = slow_first_markdown();
+    let reg = LanguageRegistry::builtin();
+    let mut buf = Buffer::new(&src);
+    let mut s = SyntaxState::new(reg.by_id("markdown").unwrap(), buf.rope());
+    let slow_ticks = install_slow_layer_clock(&mut s, slow_kw);
+
+    let slot = allocate_frame_clock().unwrap_or(0);
+    for _ in 0..12 {
+        advance_visibility_epoch(slot);
+        s.mark_painted(slot);
+        let _ = s.highlights(0..buf.rope().len_bytes());
+        if !s.layers_pending() {
+            break;
+        }
+    }
+    assert!(!s.layers_pending(), "slow layer parks initially");
+    let ticks_before = slow_ticks.load(Ordering::SeqCst);
+    assert_eq!(ticks_before as u32, MAX_LAYER_TIMEOUT_ATTEMPTS);
+
+    // Edit inside the slow fence: the cached failure and its attempt count are invalidated.
+    let at = slow_kw + 3;
+    edit(&mut buf, at..at, "X");
+    for c in buf.take_changes() {
+        s.edit(&c.changes, &c.text_after);
+    }
+
+    let len = buf.rope().len_bytes();
+    let new_text = buf.rope().to_string();
+    let later_offsets = [
+        new_text.find("fn later_one").unwrap(),
+        new_text.find("fn later_two").unwrap(),
+    ];
+    let mut parked_again = false;
+    let mut last_spans = Vec::new();
+    for _ in 0..12 {
+        advance_visibility_epoch(slot);
+        s.mark_painted(slot);
+        last_spans = s.highlights(0..len);
+        if !s.layers_pending() {
+            parked_again = true;
+            break;
+        }
+    }
+    release_frame_clock(slot);
+    assert!(
+        parked_again,
+        "edited slow layer parks again within 12 frames"
+    );
+    assert!(
+        slow_ticks.load(Ordering::SeqCst) > ticks_before,
+        "edit inside slow layer must let it be tried again"
+    );
+    assert_eq!(
+        (slow_ticks.load(Ordering::SeqCst) - ticks_before) as u32,
+        MAX_LAYER_TIMEOUT_ATTEMPTS,
+        "attempt budget resets for the new text version"
+    );
+    for off in &later_offsets {
+        assert!(
+            has_kw_at(&last_spans, *off),
+            "later fence still highlighted after edit"
+        );
+    }
 }
 
 /// R3: layer cache is LRU-capped at `MAX_CACHED_LAYERS` (256) and `MAX_CACHED_INJECTION_BYTES`

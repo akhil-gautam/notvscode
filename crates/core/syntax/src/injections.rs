@@ -275,7 +275,8 @@ pub(crate) struct CachedLayer {
     pub included: Vec<tree_sitter::Range>,
     /// Total text bytes across `included`.
     pub included_bytes: usize,
-    /// `Some(tree)` on success, `None` when permanently failed (grammar/range error).
+    /// `Some(tree)` on success, `None` when failed (grammar/range error, or frame-timeout
+    /// retries exhausted up to `MAX_LAYER_TIMEOUT_ATTEMPTS` until the text changes).
     pub tree: Option<Tree>,
     /// Monotonic stamp for R3 LRU eviction.
     pub last_used: u64,
@@ -298,6 +299,9 @@ pub(crate) struct LayerCache {
     /// Sum of `included_bytes` for entries with `tree.is_some()`.
     total_included_bytes: usize,
     access_seq: u64,
+    /// Consecutive frame-slice timeouts per layer key at the current text version; pruned on
+    /// the same key lifecycle as `entries` (`clear`, `invalidate_from`, `prune_stale`).
+    timeout_attempts: HashMap<LayerKey, u32>,
 }
 
 impl LayerCache {
@@ -341,6 +345,7 @@ impl LayerCache {
         }
         self.total_tree_bytes = 0;
         self.total_included_bytes = 0;
+        self.timeout_attempts.clear();
     }
 
     /// Drops every cached layer whose content ends after `floor`.
@@ -356,6 +361,17 @@ impl LayerCache {
                 self.discard_layer(layer);
             }
         }
+        self.timeout_attempts.retain(|k, _| k.end <= floor);
+    }
+
+    pub fn timeout_attempts(&self, key: &LayerKey) -> u32 {
+        self.timeout_attempts.get(key).copied().unwrap_or(0)
+    }
+
+    pub fn record_timeout_attempt(&mut self, key: &LayerKey) -> u32 {
+        let n = self.timeout_attempts.entry(key.clone()).or_insert(0);
+        *n = n.saturating_add(1);
+        *n
     }
 
     /// Drops cached layers at `depth` overlapping `query_range` that the query did not produce (R3).
@@ -381,6 +397,12 @@ impl LayerCache {
                 self.discard_layer(layer);
             }
         }
+        self.timeout_attempts.retain(|k, _| {
+            !(k.depth == depth
+                && k.start < query_range.end
+                && k.end > query_range.start
+                && !live_keys.contains(k))
+        });
     }
 
     pub fn get_mut(&mut self, key: &LayerKey) -> Option<&mut CachedLayer> {

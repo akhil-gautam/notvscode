@@ -25,6 +25,9 @@ pub const ASYNC_PARSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// edit retries it: the next edit after the first timeout, then after 2, 4, … 64 edits while
 /// parses keep timing out, so a file that is simply too slow does not stall every keystroke.
 pub const PARSE_TIMEOUT: Duration = Duration::from_millis(500);
+/// Maximum number of times one injection layer at one text version may exhaust a frame's
+/// time slice before it is cached without a tree until its text changes (I-2).
+pub const MAX_LAYER_TIMEOUT_ATTEMPTS: u32 = 3;
 
 /// Cap on the exponent of the timeout retry back-off (64 edits).
 const MAX_RETRY_SHIFT: u32 = 6;
@@ -86,6 +89,10 @@ pub struct SyntaxState {
     frame_injection_spent: Duration,
     /// Per-frame injection time budget (defaults to [`INJECTION_BUDGET`]).
     injection_budget: Duration,
+    /// Tests: virtual clock for injection parse deadlines (None = wall-clock `Instant::now`).
+    injection_clock: Option<Arc<dyn Fn() -> Instant + Send + Sync>>,
+    /// Tests: run on each layer parser progress tick with the region start byte.
+    layer_tick_advance: Option<Arc<dyn Fn(usize) + Send + Sync>>,
 }
 
 impl Drop for SyntaxState {
@@ -167,6 +174,8 @@ impl SyntaxState {
             frame_injection_parses: 0,
             frame_injection_spent: Duration::ZERO,
             injection_budget: INJECTION_BUDGET,
+            injection_clock: None,
+            layer_tick_advance: None,
         };
         if s.disabled.is_none()
             && let Err(e) = s.language.highlight_query()
@@ -591,6 +600,25 @@ impl SyntaxState {
         self.injection_budget = budget;
     }
 
+    /// Tests: virtual clock for injection parse deadlines plus a callback run on each layer
+    /// parser progress tick with the region's start byte, so timeout tests advance simulated
+    /// time for specific layers without sleeping.
+    #[doc(hidden)]
+    pub fn set_injection_test_clock(
+        &mut self,
+        clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+        tick_advance: Arc<dyn Fn(usize) + Send + Sync>,
+    ) {
+        self.injection_clock = Some(clock);
+        self.layer_tick_advance = Some(tick_advance);
+    }
+
+    fn injection_now(&self) -> Instant {
+        self.injection_clock
+            .as_ref()
+            .map_or_else(Instant::now, |f| f())
+    }
+
     /// Drops the tree if the budget asked for it. A visible document keeps it.
     pub fn apply_pending_eviction(&mut self) -> bool {
         if !self.account.evict.swap(false, Ordering::SeqCst)
@@ -752,6 +780,21 @@ impl SyntaxState {
                         cached.included.clone(),
                     )
                 } else {
+                    if self.layers.timeout_attempts(&region.key) >= MAX_LAYER_TIMEOUT_ATTEMPTS {
+                        // Already at the timeout cap for this text version (e.g. after an
+                        // LRU eviction): re-cache without a tree without spending budget.
+                        self.layers.insert(
+                            region.key.clone(),
+                            CachedLayer {
+                                language: region.language,
+                                included: region.included,
+                                included_bytes: region.included_bytes,
+                                tree: None,
+                                last_used: 0,
+                            },
+                        );
+                        continue;
+                    }
                     if self.frame_injection_parses >= MAX_INJECTIONS
                         || self.frame_injection_spent >= self.injection_budget
                     {
@@ -768,15 +811,22 @@ impl SyntaxState {
                     };
                     let limited_by_frame = limit < hard_cap || hard_cap.is_zero();
 
-                    let t0 = Instant::now();
+                    let t0 = self.injection_now();
                     let mut parser = Parser::new();
                     let setup_ok = parser.set_language(&region.language.ts_language()).is_ok()
                         && parser.set_included_ranges(&region.included).is_ok();
                     let mut timed_out = false;
                     let parsed = if setup_ok {
-                        let deadline = Instant::now().checked_add(limit);
+                        let deadline = t0.checked_add(limit);
+                        let clock = self.injection_clock.clone();
+                        let tick_advance = self.layer_tick_advance.clone();
+                        let region_start = region.key.start;
                         let mut on_progress = |_: &ParseState| {
-                            if deadline.is_some_and(|d| Instant::now() > d) {
+                            if let Some(advance) = &tick_advance {
+                                advance(region_start);
+                            }
+                            let now = clock.as_ref().map_or_else(Instant::now, |f| f());
+                            if deadline.is_some_and(|d| now > d) {
                                 timed_out = true;
                                 ControlFlow::Break(())
                             } else {
@@ -793,16 +843,21 @@ impl SyntaxState {
                     } else {
                         None
                     };
-                    let elapsed = t0.elapsed();
+                    let elapsed = self.injection_now().saturating_duration_since(t0);
                     self.frame_injection_spent += elapsed;
                     self.frame_injection_parses += 1;
                     self.injection_parses += 1;
 
                     if parsed.is_none() && timed_out && limited_by_frame {
-                        // R2: ran out of this frame's slice — retry on the next paint rather
-                        // than caching as permanently failed.
-                        self.layers_pending = true;
-                        continue;
+                        let attempts = self.layers.record_timeout_attempt(&region.key);
+                        if attempts < MAX_LAYER_TIMEOUT_ATTEMPTS {
+                            // R2: ran out of this frame's slice — retry on the next paint up
+                            // to the attempt cap rather than caching as failed right away.
+                            self.layers_pending = true;
+                            continue;
+                        }
+                        // Cap reached: fall through and cache `tree: None` so later layers
+                        // proceed and this region no longer keeps `layers_pending` set.
                     }
 
                     let layer_lang = region.language.clone();

@@ -102,3 +102,83 @@ fn a_tree_installed_by_wait_idle_still_reaches_poll_syntax() {
     assert!(ed.poll_syntax());
     assert!(!ed.document_symbols().is_empty());
 }
+
+/// I-2: a Markdown buffer whose first fence always exceeds the frame slice must reach
+/// `syntax_parsing() == false` under `Editor::poll_syntax` within a bounded number of polls,
+/// without starving later fences.
+#[test]
+fn poll_syntax_finishes_parked_injection_layers_within_bounded_polls() {
+    use nv_syntax::{
+        MAX_LAYER_TIMEOUT_ATTEMPTS, advance_visibility_epoch, allocate_frame_clock,
+        release_frame_clock,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    };
+
+    let slow_inner = format!("fn slow_fn() {{}}\n{}", "fn filler() {}\n".repeat(200));
+    let later = "```rust\nfn later_one() {}\n```\n\n```rust\nfn later_two() {}\n```\n";
+    let src = format!("```rust\n{slow_inner}```\n\n{later}");
+    let slow_kw = src.find("fn slow_fn").unwrap();
+    let mut ed = editor_with(
+        &format!("|{src}"),
+        Some("markdown"),
+        EditorOptions::default(),
+    );
+
+    let base = Instant::now();
+    let nanos = Arc::new(AtomicU64::new(0));
+    let slow_ticks = Arc::new(AtomicUsize::new(0));
+    let clock_nanos = nanos.clone();
+    let clock: Arc<dyn Fn() -> Instant + Send + Sync> =
+        Arc::new(move || base + Duration::from_nanos(clock_nanos.load(Ordering::SeqCst)));
+    let tick_nanos = nanos;
+    let tick_count = slow_ticks.clone();
+    let tick_advance: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(move |region_start| {
+        if region_start == slow_kw {
+            tick_count.fetch_add(1, Ordering::SeqCst);
+            tick_nanos.fetch_add(50_000_000, Ordering::SeqCst);
+        }
+    });
+    ed.syntax()
+        .unwrap()
+        .set_injection_test_clock(clock, tick_advance);
+
+    let slot = allocate_frame_clock().unwrap_or(0);
+    let mut polls = 0usize;
+    let len = ed.rope().len_bytes();
+    let last_spans = loop {
+        advance_visibility_epoch(slot);
+        ed.mark_painted(slot);
+        let spans = ed.highlights(0..len);
+        if !ed.syntax_parsing() {
+            assert!(!ed.poll_syntax(), "final paint needed no poll");
+            break spans;
+        }
+        polls += 1;
+        assert!(polls <= 30, "syntax_parsing did not clear within 30 polls");
+        let _ = ed.poll_syntax();
+    };
+    release_frame_clock(slot);
+
+    assert!(
+        slow_ticks.load(Ordering::SeqCst) <= MAX_LAYER_TIMEOUT_ATTEMPTS as usize,
+        "slow layer tried {} times, cap {MAX_LAYER_TIMEOUT_ATTEMPTS}",
+        slow_ticks.load(Ordering::SeqCst)
+    );
+    let has_kw = |off: usize| {
+        last_spans
+            .iter()
+            .any(|(r, id)| r.start == off && id.name() == "keyword")
+    };
+    assert!(
+        has_kw(src.find("fn later_one").unwrap()),
+        "later fence 1 coloured"
+    );
+    assert!(
+        has_kw(src.find("fn later_two").unwrap()),
+        "later fence 2 coloured"
+    );
+    assert!(!has_kw(slow_kw), "parked slow layer has no injected tree");
+}

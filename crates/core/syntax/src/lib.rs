@@ -34,6 +34,6 @@ pub use outline::{
     symbol_indices_at, symbol_path_at,
 };
 pub use syntax::{
-    ASYNC_PARSE_TIMEOUT, DisabledReason, MAX_HIGHLIGHT_RANGE, MAX_PARSE_BYTES, PARSE_TIMEOUT,
-    SYNC_PARSE_MAX_BYTES, SyntaxState,
+    ASYNC_PARSE_TIMEOUT, DisabledReason, MAX_HIGHLIGHT_RANGE, MAX_LAYER_TIMEOUT_ATTEMPTS,
+    MAX_PARSE_BYTES, PARSE_TIMEOUT, SYNC_PARSE_MAX_BYTES, SyntaxState,
 };
