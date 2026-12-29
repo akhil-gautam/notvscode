@@ -68,15 +68,19 @@ pub fn diff_preview(old_text: Option<&str>, new_text: &str) -> String {
     out
 }
 
-fn shell_command(kind: ToolKind, raw_input: Option<&Value>) -> Option<String> {
-    let from_key = |key: &str| {
+/// `(command, key_it_came_from)`; `None` key means `raw_input` itself was the string.
+fn shell_command(
+    kind: ToolKind,
+    raw_input: Option<&Value>,
+) -> Option<(String, Option<&'static str>)> {
+    let from_key = |key: &'static str| {
         let v = raw_input?.get(key)?;
         if let Some(s) = v.as_str() {
-            return (!s.is_empty()).then(|| s.to_string());
+            return (!s.is_empty()).then(|| (s.to_string(), Some(key)));
         }
         v.as_array().and_then(|arr| {
             let parts: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
-            (parts.len() == arr.len() && !parts.is_empty()).then(|| parts.join(" "))
+            (parts.len() == arr.len() && !parts.is_empty()).then(|| (parts.join(" "), Some(key)))
         })
     };
     from_key("command").or_else(|| from_key("cmd")).or_else(|| {
@@ -84,7 +88,7 @@ fn shell_command(kind: ToolKind, raw_input: Option<&Value>) -> Option<String> {
             .then(|| raw_input.and_then(Value::as_str))
             .flatten()
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            .map(|s| (s.to_string(), None))
     })
 }
 
@@ -99,12 +103,13 @@ pub fn permission_sections(
 ) -> Vec<PermissionSection> {
     let mut sections = Vec::new();
     let command = shell_command(kind, raw_input);
+    let command_key = command.as_ref().and_then(|(_, k)| *k);
     let description = raw_input
         .and_then(|v| v.get("description"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
 
-    if let Some(cmd) = &command {
+    if let Some((cmd, _)) = &command {
         sections.push(PermissionSection {
             label: "Command to run".into(),
             text: visible_controls(cmd, false),
@@ -161,19 +166,41 @@ pub fn permission_sections(
         });
     }
 
-    if command.is_none() {
-        for c in content {
-            if let ToolContent::Text { text } = c
-                && !text.trim().is_empty()
-            {
+    for c in content {
+        if let ToolContent::Text { text } = c
+            && !text.trim().is_empty()
+        {
+            sections.push(PermissionSection {
+                label: "Content".into(),
+                text: visible_controls(text, true),
+                code: true,
+                selector: "chat-confirmation-text",
+            });
+        }
+    }
+
+    if command.is_some() {
+        if let Some(map) = raw_input.and_then(Value::as_object) {
+            let rest: serde_json::Map<String, Value> = map
+                .iter()
+                .filter(|(k, _)| {
+                    !(k.as_str() == "command" && command_key == Some("command"))
+                        && !(k.as_str() == "cmd" && command_key == Some("cmd"))
+                        && !(k.as_str() == "description" && description.is_some())
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if !rest.is_empty() {
+                let pretty = serde_json::to_string_pretty(&Value::Object(rest)).unwrap_or_default();
                 sections.push(PermissionSection {
-                    label: "Content".into(),
-                    text: visible_controls(text, true),
+                    label: "Other arguments".into(),
+                    text: visible_controls(&pretty, true),
                     code: true,
-                    selector: "chat-confirmation-text",
+                    selector: "chat-confirmation-other-args",
                 });
             }
         }
+    } else {
         let args = raw_input.filter(|v| {
             !v.is_null() && (!v.is_object() || v.as_object().is_some_and(|m| !m.is_empty()))
         });
@@ -195,6 +222,16 @@ pub fn permission_sections(
             code: false,
             selector: "chat-confirmation-no-details",
         });
+    } else if kind != ToolKind::Execute {
+        sections.insert(
+            0,
+            PermissionSection {
+                label: "Tool title".into(),
+                text: visible_controls(title, false),
+                code: false,
+                selector: "chat-confirmation-tool-title",
+            },
+        );
     }
     sections
 }
