@@ -2018,3 +2018,62 @@ fn permission_prompt_uses_call_data_updates_and_rejects_stale_answers() {
     h.until("the turn ends", |s| !s.is_busy());
     assert_eq!(h.said(), "finished");
 }
+
+#[test]
+fn read_text_file_caps_size_and_refuses_non_regular_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let big = cwd.join("big.txt");
+    const {
+        assert!(nv_agent_host::MAX_READ_TEXT_BYTES < 12 * 1024 * 1024);
+    }
+    std::fs::write(&big, vec![b'a'; 12 * 1024 * 1024]).unwrap();
+    let sub = cwd.join("subdir");
+    fs::create_dir_all(&sub).unwrap();
+    let small = cwd.join("small.txt");
+    fs::write(&small, b"tiny line\n").unwrap();
+
+    let script = steps(json!([
+        {"do": "read", "path": big, "echo": true},
+        {"do": "read", "path": sub, "echo": true},
+        {"do": "read", "path": small, "echo": true},
+        {"do": "text", "text": "|done"}
+    ]));
+    let mut h = Harness::start(script, dir, None, None);
+    h.turn("read them");
+    let said = h.said();
+    assert!(said.contains("read failed:"), "{said}");
+    assert!(
+        said.contains("too large") || said.contains("limit"),
+        "clear size error: {}",
+        &said[..said.len().min(300)]
+    );
+    assert!(said.contains("not a regular file"), "{said}");
+    assert!(said.contains("tiny line\n|done"), "{said}");
+}
+
+#[test]
+fn read_text_file_caps_an_open_buffer_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let open_path = dir.path().canonicalize().unwrap().join("open-big.txt");
+    const {
+        assert!(nv_agent_host::MAX_READ_TEXT_BYTES < 12 * 1024 * 1024);
+    }
+    let big_text = "b".repeat(12 * 1024 * 1024);
+    let mut h = Harness::start(
+        steps(json!([
+            {"do": "read", "path": open_path, "echo": true},
+            {"do": "text", "text": "|end"}
+        ])),
+        dir,
+        None,
+        None,
+    );
+    h.docs.open.insert(open_path, big_text);
+    h.turn("read open");
+    assert!(
+        h.said().contains("read failed:") && h.said().ends_with("|end"),
+        "open buffer over cap refused: len={}",
+        h.said().len()
+    );
+}

@@ -6,6 +6,7 @@ use std::{
     io::{BufRead, BufReader, PipeReader, PipeWriter, Write, pipe},
     thread,
     time::Duration,
+    time::Instant,
 };
 
 /// The far end of a peer: reads what the peer writes, writes what the peer reads.
@@ -298,5 +299,59 @@ fn a_long_stalled_receiver_still_gets_the_answer_before_closed() {
     assert!(
         drained.elapsed() < Duration::from_secs(1),
         "once drained, the rest comes promptly"
+    );
+}
+
+#[test]
+fn outbound_queue_byte_cap_closes_peer_without_blocking_sender() {
+    use std::io::Read;
+    let (peer_in, remote_out) = pipe().unwrap();
+    let (remote_in, peer_out) = pipe().unwrap();
+    let (peer, _rx) = Peer::from_streams(peer_in, peer_out);
+    // Hold `remote_in` open but never read it during the flood: the OS pipe fills and
+    // the writer thread blocks on write_all. `remote_out` keeps the peer's reader alive.
+    let mut remote_in = remote_in;
+    let _keep_remote_out = remote_out;
+
+    let started = Instant::now();
+    let pad = "x".repeat(2 * 1024 * 1024);
+    for _ in 0..80 {
+        peer.notify("flood", json!({ "pad": pad }));
+    }
+    let send_elapsed = started.elapsed();
+    assert!(
+        send_elapsed < Duration::from_secs(2),
+        "sender blocked for {send_elapsed:?} on a slow peer"
+    );
+
+    // After overflow the peer closes its outgoing stream (dropping queued lines).
+    let drain = thread::spawn(move || {
+        let mut total = 0u64;
+        let mut buf = [0u8; 65536];
+        loop {
+            match remote_in.read(&mut buf) {
+                Ok(0) | Err(_) => return total,
+                Ok(n) => total += n as u64,
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !drain.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "peer did not close its outgoing stream on queue overflow"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let written = drain.join().unwrap();
+    assert!(
+        written < 32 * 1024 * 1024,
+        "expected queued lines dropped on overflow, got {written} bytes written"
+    );
+    let fstart = Instant::now();
+    let flushed = peer.flush(Duration::from_millis(300));
+    assert!(
+        !flushed && fstart.elapsed() < Duration::from_millis(500),
+        "writer exited on overflow"
     );
 }

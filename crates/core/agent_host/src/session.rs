@@ -25,6 +25,41 @@ use std::{
 
 /// ACP's `auth_required` error: the agent's CLI is not signed in.
 const AUTH_REQUIRED: i64 = -32000;
+/// Largest file `fs/read_text_file` reads (10 MiB, well inside the wire's line cap).
+pub const MAX_READ_TEXT_BYTES: u64 = 10 * 1024 * 1024;
+
+fn read_capped_regular(path: &Path, max_bytes: u64) -> Result<String, String> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "{}: file is too large to read ({} bytes; limit {max_bytes} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let open_meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !open_meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    let mut buf = String::new();
+    file.take(max_bytes + 1)
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "{}: file is too large to read (limit {max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
 /// Stderr lines quoted when an agent dies.
 const STDERR_LINES: usize = 5;
 
@@ -1002,14 +1037,15 @@ impl AgentSession {
                     return;
                 }
                 let text = match docs.open_text(&r.path) {
+                    Some(t) if t.len() as u64 > MAX_READ_TEXT_BYTES => Err(format!(
+                        "{}: file is too large to read ({} bytes; limit {MAX_READ_TEXT_BYTES} bytes)",
+                        r.path.display(),
+                        t.len()
+                    )),
                     Some(t) => Ok(t),
-                    None => std::fs::read_to_string(&r.path).map_err(|e| {
-                        RpcError::new(
-                            RpcError::INTERNAL_ERROR,
-                            format!("{}: {e}", r.path.display()),
-                        )
-                    }),
+                    None => read_capped_regular(&r.path, MAX_READ_TEXT_BYTES),
                 };
+                let text = text.map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e));
                 reply.respond(
                     text.map(|t| ReadTextFileResponse::new(read_lines(&t, r.line, r.limit))),
                 );
@@ -1536,4 +1572,33 @@ fn turn_diff(
         }
     }
     Ok((files, skipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn read_capped_regular_refuses_fifos_directories_and_big_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path; creates one FIFO inside the test temp dir.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = read_capped_regular(&fifo, 1024).expect_err("FIFO refused");
+        assert!(err.contains("not a regular file"), "{err}");
+
+        let dir_err = read_capped_regular(dir.path(), 1024).expect_err("dir refused");
+        assert!(dir_err.contains("not a regular file"), "{dir_err}");
+
+        let file = dir.path().join("small.txt");
+        std::fs::write(&file, b"hello world\n").unwrap();
+        assert_eq!(read_capped_regular(&file, 64).unwrap(), "hello world\n");
+        let big_err = read_capped_regular(&file, 5).expect_err("over cap");
+        assert!(
+            big_err.contains("too large") || big_err.contains("limit"),
+            "{big_err}"
+        );
+    }
 }
