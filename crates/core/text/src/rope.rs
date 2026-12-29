@@ -292,17 +292,41 @@ impl<'a> Iterator for ByteChunks<'a> {
     }
 }
 
+/// Holds back a trailing `\r` so ropey's builder never flushes a leaf boundary between
+/// `\r` and `\n` across two `append` calls (ropey 2.0.0-beta.1 miscounts CRLF split across leaves).
 #[derive(Default)]
-pub struct RopeBuilder(ropey::RopeBuilder);
+pub struct RopeBuilder {
+    inner: ropey::RopeBuilder,
+    pending_cr: bool,
+}
 
 impl RopeBuilder {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn append(&mut self, chunk: &str) {
-        self.0.append(chunk);
+        if !self.pending_cr && !chunk.ends_with('\r') {
+            self.inner.append(chunk);
+            return;
+        }
+        let mut s = String::with_capacity(chunk.len() + 1);
+        if self.pending_cr {
+            s.push('\r');
+        }
+        s.push_str(chunk);
+        self.pending_cr = s.ends_with('\r');
+        if self.pending_cr {
+            s.pop();
+        }
+        if !s.is_empty() {
+            self.inner.append(&s);
+        }
     }
     pub fn finish(self) -> Rope {
-        Rope(self.0.finish())
+        let mut inner = self.inner;
+        if self.pending_cr {
+            inner.append("\r");
+        }
+        Rope(inner.finish())
     }
 }
