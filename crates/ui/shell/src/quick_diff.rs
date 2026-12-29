@@ -96,6 +96,7 @@ pub(crate) struct DocChanges {
 pub struct QuickDiffs {
     originals: HashMap<DocId, Originals>,
     epochs: HashMap<DocId, u64>,
+    timers: HashMap<DocId, gpui::Task<()>>,
     changes: HashMap<DocId, std::sync::Arc<DocChanges>>,
     /// Bumped whenever any file's changes were replaced.
     changes_epoch: u64,
@@ -245,6 +246,7 @@ impl Workbench {
         let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
         self.quick_diffs.originals.retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
+        self.quick_diffs.timers.retain(|id, _| ids.contains(id));
         // The index text of a read that is to be repeated may be gone: the commands that pair
         // it with the changes wait for the new read. The changes stay for what only needs the
         // lines (blame): they are still the text's against the original they were made from.
@@ -272,7 +274,8 @@ impl Workbench {
             return;
         }
         let epoch = self.quick_diffs.bump(id);
-        cx.spawn_in(window, async move |this, cx| {
+        self.quick_diffs.timers.remove(&id);
+        let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(QUICK_DIFF_DELAY).await;
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.quick_diffs.epochs.get(&id) == Some(&epoch) {
@@ -281,8 +284,8 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        });
+        self.quick_diffs.timers.insert(id, task);
     }
 
     /// Diff `id`'s text with its originals (read first when `reread`), then mark its gutter.

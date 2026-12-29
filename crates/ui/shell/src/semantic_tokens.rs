@@ -29,6 +29,7 @@ pub(crate) struct SemanticTokensState {
 struct DocTokens {
     /// Numbers the waits after edits: an older one does nothing.
     epoch: u64,
+    task: Option<gpui::Task<()>>,
     requesting: bool,
     /// Asked for while a request was in flight: ask again when it answers.
     again: bool,
@@ -303,13 +304,16 @@ impl Workbench {
 
     /// A document's text changed: ask again once typing pauses.
     pub(crate) fn semantic_tokens_changed(&mut self, id: DocId, cx: &mut Context<Self>) {
-        let Some(state) = self.semantic_tokens.docs.get_mut(&id) else {
-            return;
+        let epoch = {
+            let Some(state) = self.semantic_tokens.docs.get_mut(&id) else {
+                return;
+            };
+            state.epoch += 1;
+            state.task = None;
+            state.epoch
         };
-        state.epoch += 1;
-        let epoch = state.epoch;
         let window = self.window;
-        cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
+        let task = cx.spawn(async move |this: WeakEntity<Workbench>, cx| {
             cx.background_executor().timer(EDIT_DELAY).await;
             crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
                 if wb
@@ -322,8 +326,10 @@ impl Workbench {
                 }
             })
             .await;
-        })
-        .detach();
+        });
+        if let Some(state) = self.semantic_tokens.docs.get_mut(&id) {
+            state.task = Some(task);
+        }
     }
 
     /// The servers changed (one became ready, restarted or stopped), or one asked for a

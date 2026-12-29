@@ -818,3 +818,79 @@ fn typing_inside_a_line_does_not_walk_the_lens_zones(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(zones(&h, cx), 399, "the joined line keeps one lens");
 }
+
+#[gpui::test]
+fn superseded_feature_debounce_timers_do_not_reach_the_app(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--no-diagnostics"]);
+    user_settings(
+        &h,
+        cx,
+        r#"{
+            "editor.codeLens": true,
+            "editor.inlayHints.enabled": "on",
+            "editor.links": true,
+            "editor.foldingStrategy": "auto"
+        }"#,
+    );
+    let body: String = (0..120)
+        .map(|i| format!("fn f{i}(a: u32) -> u32 {{ let v{i} = a; /* link:web */ v{i} }}\n"))
+        .collect();
+    let p = h.file("a.rs", &body);
+    h.open(cx, &p);
+    ready(&h, cx);
+    draw(&h, cx);
+    until_stepping(cx, "the initial feature requests", |cx| {
+        requests(&h, cx) > 0
+            && log_with(&h, cx, "inlayHint ").len() > 0
+            && h.window
+                .update(cx, |wb, _, _| wb.inlay_hints_idle())
+                .unwrap()
+    });
+    wait(cx, 2_500);
+    draw(&h, cx);
+    cx.run_until_parked();
+
+    let before_counts = (
+        requests(&h, cx),
+        log_with(&h, cx, "inlayHint ").len(),
+        log_with(&h, cx, "foldingRange").len(),
+        log_with(&h, cx, "documentLink").len(),
+    );
+    let u0 = nv_widgets::busy::updates_run();
+    for i in 0..20 {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let view = wb.active_view().unwrap();
+                view.update(cx, |v, cx| {
+                    v.update_editor(cx, |ed| {
+                        let at = ed.rope().line_range(5 + i).end;
+                        ed.apply_edits(&[nv_text::TextEdit {
+                            range: at..at,
+                            new_text: " z".into(),
+                        }])
+                        .unwrap();
+                    });
+                });
+            })
+            .unwrap();
+        draw(&h, cx);
+        wait(cx, 10);
+    }
+    cx.run_until_parked();
+    let burst_updates = nv_widgets::busy::updates_run() - u0;
+
+    until_stepping(cx, "debounced requests after typing stops", |cx| {
+        requests(&h, cx) > before_counts.0
+            && log_with(&h, cx, "inlayHint ").len() > before_counts.1
+            && log_with(&h, cx, "foldingRange").len() > before_counts.2
+            && log_with(&h, cx, "documentLink").len() > before_counts.3
+            && h.window
+                .update(cx, |wb, _, _| wb.inlay_hints_idle())
+                .unwrap()
+    });
+
+    assert!(
+        burst_updates <= 2,
+        "superseded feature debounce timers reached the app during 20 rapid edits: {burst_updates} updates"
+    );
+}
