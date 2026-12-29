@@ -56,6 +56,7 @@ pub mod keyboard;
 pub mod keys;
 pub mod labels;
 pub mod large_file;
+pub mod large_file_confirmation;
 pub mod layout;
 pub mod lists;
 pub mod lsp;

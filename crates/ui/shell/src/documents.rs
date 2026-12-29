@@ -106,6 +106,8 @@ pub struct Document {
     pub(crate) load_epoch: u64,
     /// The running tail stream once the head is shown (`None` before head and after finish).
     pub(crate) stream: Option<stream_open::StreamSession>,
+    /// The large-file confirmation placeholder shown instead of this file's editor.
+    pub large_file_prompt: Option<crate::large_file_confirmation::LargeFilePrompt>,
     /// The first view the document got. Text-level jobs (save, language server sync, agent
     /// and review edits, search and replace, workspace edits) go through it.
     primary: DocView,
@@ -736,7 +738,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocId {
-        self.start_open_at(path, mode, create_missing, (None, false), window, cx)
+        self.start_open_at_opts(path, mode, create_missing, (None, false), true, window, cx)
     }
 
     /// [`Workbench::start_open`] with the tab at `index` (`None`: right of the active one),
@@ -750,7 +752,47 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocId {
+        self.start_open_at_opts(
+            path,
+            mode,
+            create_missing,
+            (index, sticky),
+            true,
+            window,
+            cx,
+        )
+    }
+
+    /// [`Workbench::start_open_at`] with `confirm_large` for the
+    /// `workbench.editorLargeFileConfirmation` gate (`false` for background workspace-edit
+    /// opens and hot-exit backup restores). Above the limit the tab opens VS Code's
+    /// confirmation placeholder without reading a byte of the file (`limits` unset, as
+    /// VS Code's `FileEditorInput.ensureLimits`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_open_at_opts(
+        &mut self,
+        path: PathBuf,
+        mode: OpenMode,
+        create_missing: bool,
+        (index, sticky): (Option<usize>, bool),
+        confirm_large: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
         let id = self.insert_loading_open(&path, mode, (index, sticky), window, cx);
+        if confirm_large
+            && let Some(size) =
+                crate::large_file_confirmation::confirmation_for_file(&self.settings, &path)
+        {
+            let focus = cx.focus_handle();
+            if let Some(doc) = self.doc_mut(id) {
+                doc.large_file_prompt =
+                    Some(crate::large_file_confirmation::LargeFilePrompt { size, focus });
+            }
+            self.refresh_name(id, cx);
+            self.sync_editor_state(window, cx);
+            return id;
+        }
         self.spawn_open_load(id, path, create_missing, window, cx);
         id
     }
@@ -856,7 +898,15 @@ impl Workbench {
         }
         let previous = self.groups.active_doc();
         let group = self.groups.active_index();
-        let id = self.start_open(path, OpenMode::Pinned, false, window, cx);
+        let id = self.start_open_at_opts(
+            path,
+            OpenMode::Pinned,
+            false,
+            (None, false),
+            false,
+            window,
+            cx,
+        );
         if let Some(previous) = previous
             && let Some(tab) = self.groups.groups()[group].index_of(previous)
         {
@@ -909,6 +959,7 @@ impl Workbench {
             loading: false,
             load_epoch: 0,
             stream: None,
+            large_file_prompt: None,
             cursor_group: Cell::new(primary.group),
             primary,
             others: Vec::new(),
@@ -1443,10 +1494,12 @@ impl Workbench {
         if std::mem::take(&mut self.preserve_focus) {
             // A single click in the tree: the editor shows, the tree keeps focus.
         } else {
-            let pane = self
-                .active_document()
-                .and_then(|d| d.pane.as_ref())
-                .map(|p| p.focus.clone());
+            let pane = self.active_document().and_then(|d| {
+                d.large_file_prompt
+                    .as_ref()
+                    .map(|p| p.focus.clone())
+                    .or_else(|| d.pane.as_ref().map(|p| p.focus.clone()))
+            });
             match (pane, self.active_view()) {
                 (Some(handle), _) => window.focus(&handle, cx),
                 (None, Some(view)) => window.focus(&view.focus_handle(cx), cx),
@@ -1991,6 +2044,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.doc(id).is_some_and(|d| d.large_file_prompt.is_some()) {
+            return;
+        }
         let Some(path) = self.doc(id).and_then(|d| d.path.clone()) else {
             return;
         };

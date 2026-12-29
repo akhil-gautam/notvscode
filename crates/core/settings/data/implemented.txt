@@ -244,6 +244,7 @@ workbench.editor.enablePreview
 workbench.editor.preventPinnedEditorClose
 workbench.editor.restoreEditors
 workbench.editor.restoreViewState
+workbench.editorLargeFileConfirmation
 workbench.iconTheme
 workbench.sash.hoverDelay
 workbench.settings.editor

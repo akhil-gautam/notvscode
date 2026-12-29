@@ -63,6 +63,7 @@ mod keybindings_editor;
 mod keymap_coverage;
 mod keys;
 mod labels;
+mod large_file_confirmation;
 mod large_file_notice;
 mod layout;
 mod list_views;

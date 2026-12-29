@@ -1032,11 +1032,12 @@ impl Workbench {
     fn open_restored_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.groups.active_index();
         let active = self.groups.active_group().active_doc();
-        let id = self.start_open_at(
+        let id = self.start_open_at_opts(
             path,
             nv_workspace::OpenMode::Pinned,
             true,
             (None, false),
+            false,
             window,
             cx,
         );

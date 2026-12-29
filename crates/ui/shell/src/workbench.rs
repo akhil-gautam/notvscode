@@ -959,15 +959,21 @@ impl Workbench {
         // The active editor's pane id (`activeEditor`) and its resource's scheme, for the commands
         // that act on "the active file". A pane has no file resource.
         if let Some(d) = self.active_document() {
-            let editor = match (&d.pane, &d.diff) {
-                (Some(p), _) => match p.kind {
-                    crate::documents::PaneKind::WorkspaceTrust => "workbench.editor.workspaceTrust",
-                    crate::documents::PaneKind::Settings => "workbench.editor.settings2",
-                    crate::documents::PaneKind::Keybindings => "workbench.editor.keybindings",
-                    crate::documents::PaneKind::Welcome => "gettingStartedPage",
-                },
-                (None, Some(_)) => "workbench.editors.textDiffEditor",
-                (None, None) => "workbench.editors.files.textFileEditor",
+            let editor = if d.large_file_prompt.is_some() {
+                crate::large_file_confirmation::ERROR_EDITOR_PANE_ID
+            } else {
+                match (&d.pane, &d.diff) {
+                    (Some(p), _) => match p.kind {
+                        crate::documents::PaneKind::WorkspaceTrust => {
+                            "workbench.editor.workspaceTrust"
+                        }
+                        crate::documents::PaneKind::Settings => "workbench.editor.settings2",
+                        crate::documents::PaneKind::Keybindings => "workbench.editor.keybindings",
+                        crate::documents::PaneKind::Welcome => "gettingStartedPage",
+                    },
+                    (None, Some(_)) => "workbench.editors.textDiffEditor",
+                    (None, None) => "workbench.editors.files.textFileEditor",
+                }
             };
             view.set("activeEditor", editor);
             if d.pane.is_none() {
