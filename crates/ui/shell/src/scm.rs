@@ -404,6 +404,12 @@ impl Workbench {
         self.scm.refreshes
     }
 
+    /// Whether a status read is running now. For tests.
+    #[doc(hidden)]
+    pub fn scm_refreshing_for_test(&self) -> bool {
+        self.scm.refreshing
+    }
+
     /// `git.refresh`, and after file changes, window focus and each git operation: read the
     /// open repository's status again. A refresh asked for while one runs runs after it.
     /// Without an open repository, look for one again (it may have been made since).

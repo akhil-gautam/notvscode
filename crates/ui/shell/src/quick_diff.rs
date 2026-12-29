@@ -25,6 +25,26 @@ struct Originals {
     head: Option<String>,
 }
 
+/// What a cached [`Originals`] depends on: the HEAD commit, this file's index entry (the
+/// `<mode> <object> <stage>` lines), conflict and staged state, and the path. A status refresh
+/// keeps the cached originals while all of these are unchanged (VS Code's `QuickDiffModel`
+/// keeps its cached original text until the original resource changes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OriginalKey {
+    head_commit: Option<String>,
+    index_entry: Option<String>,
+    conflicted: bool,
+    staged: bool,
+    path: std::path::PathBuf,
+}
+
+/// Cached originals with the [`OriginalKey`] they were read for (`None` when read outside a
+/// status refresh, such as first open; the next status refresh then reads them with a key).
+struct CachedOriginal {
+    key: Option<OriginalKey>,
+    originals: Originals,
+}
+
 /// A file's line changes against one original, with what a row of the changed text was in
 /// the original: found by bisection, so a lookup costs the same for any number of changes.
 #[derive(Clone, Debug, Default)]
@@ -94,7 +114,7 @@ pub(crate) struct DocChanges {
 /// dropped).
 #[derive(Default)]
 pub struct QuickDiffs {
-    originals: HashMap<DocId, Originals>,
+    originals: HashMap<DocId, CachedOriginal>,
     epochs: HashMap<DocId, u64>,
     changes: HashMap<DocId, std::sync::Arc<DocChanges>>,
     /// Bumped whenever any file's changes were replaced.
@@ -105,7 +125,7 @@ impl QuickDiffs {
     /// The index text of `id`'s file (the primary quick diff's original), for
     /// `editor.formatOnSaveMode: modifications`; `None` where the file has none.
     pub(crate) fn index_text(&self, id: DocId) -> Option<String> {
-        self.originals.get(&id)?.index.clone()
+        self.originals.get(&id)?.originals.index.clone()
     }
 
     /// The index text of `id`'s file and its changes against the text of `version`, from one
@@ -132,8 +152,16 @@ impl QuickDiffs {
             .cloned()
     }
 
-    pub(crate) fn changes_epoch(&self) -> u64 {
+    #[doc(hidden)]
+    pub fn changes_epoch(&self) -> u64 {
         self.changes_epoch
+    }
+
+    /// The cached `(index, head)` original texts for `id`, if originals are cached. For tests.
+    #[doc(hidden)]
+    pub fn original_texts_for_test(&self, id: DocId) -> Option<(Option<String>, Option<String>)> {
+        let o = &self.originals.get(&id)?.originals;
+        Some((o.index.clone(), o.head.clone()))
     }
 
     /// Which of `originals`, `epochs`, `changes` still hold an entry for `id`. For tests.
@@ -148,7 +176,9 @@ impl QuickDiffs {
 
     /// Whether `id`'s file has staged changes (a HEAD original beside the index one).
     pub(crate) fn has_staged(&self, id: DocId) -> bool {
-        self.originals.get(&id).is_some_and(|o| o.head.is_some())
+        self.originals
+            .get(&id)
+            .is_some_and(|o| o.originals.head.is_some())
     }
 
     /// A tab closed: forget its originals, epoch and changes, and cancel any diff still in
@@ -259,27 +289,82 @@ impl Workbench {
         self.refresh_quick_diffs(window, cx);
     }
 
-    /// A status refresh, a new repository or none: every open file's originals are read
-    /// again and diffed.
+    /// A status refresh, a new repository or none: read the open files' originals only for
+    /// files whose [`OriginalKey`] changed (HEAD commit, index entry, conflict/staged state,
+    /// path), and diff again only files whose text version moved on. The index entries come
+    /// from one batched `git ls-files` per refresh, never per file.
     pub(crate) fn refresh_quick_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
         self.quick_diffs.originals.retain(|id, _| ids.contains(id));
         self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
         self.quick_diffs.changes.retain(|id, _| ids.contains(id));
-        // The index text of a read that is to be repeated may be gone: the commands that pair
-        // it with the changes wait for the new read. The changes stay for what only needs the
-        // lines (blame): they are still the text's against the original they were made from.
-        for c in self.quick_diffs.changes.values_mut() {
-            if c.index_text.is_some() {
-                *c = std::sync::Arc::new(DocChanges {
-                    index_text: None,
-                    ..(**c).clone()
-                });
+
+        let (Some(repo), Some(state)) = (self.scm.repository().cloned(), self.scm.state()) else {
+            for id in ids {
+                self.update_quick_diff(id, false, None, window, cx);
             }
+            return;
+        };
+        let head_commit = state.head.commit.clone();
+        let merge_paths: std::collections::HashSet<&Path> = state
+            .group(GroupKind::Merge)
+            .iter()
+            .map(|r| r.path.as_path())
+            .collect();
+        let index_paths: std::collections::HashSet<&Path> = state
+            .group(GroupKind::Index)
+            .iter()
+            .map(|r| r.path.as_path())
+            .collect();
+        let mut targets = Vec::new();
+        for id in &ids {
+            let Some(doc) = self.doc(*id) else {
+                continue;
+            };
+            if doc.diff.is_some() || doc.pane.is_some() || doc.loading {
+                continue;
+            }
+            let Some(path) = doc.key.clone().or_else(|| doc.path.clone()) else {
+                continue;
+            };
+            let conflicted = merge_paths.contains(path.as_path());
+            let staged = index_paths.contains(path.as_path());
+            targets.push((*id, path, conflicted, staged));
         }
-        for id in ids {
-            self.update_quick_diff(id, true, window, cx);
+        if targets.is_empty() {
+            return;
         }
+        let paths: Vec<std::path::PathBuf> = targets.iter().map(|(_, p, _, _)| p.clone()).collect();
+        let scope = self.git_log_scope();
+        let task = cx
+            .background_executor()
+            .spawn(async move { scope.run(|| repo.index_entries(&paths)).unwrap_or_default() });
+        cx.spawn_in(window, async move |this, cx| {
+            let entries = task.await;
+            update_workbench(&this, cx, move |wb, window, cx| {
+                for (id, path, conflicted, staged) in targets {
+                    let key = OriginalKey {
+                        head_commit: head_commit.clone(),
+                        index_entry: entries.get(&path).cloned(),
+                        conflicted,
+                        staged,
+                        path,
+                    };
+                    let cached_exact = wb
+                        .quick_diffs
+                        .originals
+                        .get(&id)
+                        .is_some_and(|c| c.key.as_ref() == Some(&key));
+                    if cached_exact {
+                        wb.update_quick_diff(id, false, None, window, cx);
+                    } else {
+                        wb.update_quick_diff(id, true, Some(key), window, cx);
+                    }
+                }
+            })
+            .await;
+        })
+        .detach();
     }
 
     /// An edit (or a file finished loading): diff again once edits pause.
@@ -298,7 +383,7 @@ impl Workbench {
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.quick_diffs.epochs.get(&id) == Some(&epoch) {
                     let reread = !wb.quick_diffs.originals.contains_key(&id);
-                    wb.update_quick_diff(id, reread, window, cx);
+                    wb.update_quick_diff(id, reread, None, window, cx);
                 }
             })
             .await;
@@ -307,11 +392,13 @@ impl Workbench {
     }
 
     /// Diff `id`'s text with its originals (read first when `reread`), then mark its gutter.
-    /// A file outside the repository, still loading or never saved has no marks.
+    /// A file outside the repository, still loading or never saved has no marks. With cached
+    /// originals and a `DocChanges` already for `version`, neither copies nor diffs the text.
     fn update_quick_diff(
         &mut self,
         id: DocId,
         reread: bool,
+        key: Option<OriginalKey>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -346,21 +433,30 @@ impl Workbench {
         };
         let has = |kind| state.group(kind).iter().any(|r| r.path == path);
         let (conflicted, staged) = (has(GroupKind::Merge), has(GroupKind::Index));
-        let (text, version) = {
-            let editor = view.read(cx).editor();
-            (editor.text(), editor.version())
-        };
-        // A re-read forgets the originals, so an edit that drops its result re-reads too
-        // instead of diffing against the ones from before a stage or commit.
+        let version = view.read(cx).editor().version();
+        if !reread
+            && self.quick_diffs.originals.contains_key(&id)
+            && self
+                .quick_diffs
+                .changes
+                .get(&id)
+                .is_some_and(|c| c.version == version)
+        {
+            return;
+        }
+        let text = view.read(cx).editor().text();
         let known = if reread {
-            self.quick_diffs.originals.remove(&id);
             None
         } else {
-            self.quick_diffs.originals.get(&id).cloned()
+            self.quick_diffs
+                .originals
+                .get(&id)
+                .map(|c| c.originals.clone())
         };
-        let epoch = self.quick_diffs.bump(id);
+        let read_originals = known.is_none();
         // Only a read runs git, so only a read needs the log scope (and the settings behind it).
-        let scope = known.is_none().then(|| self.git_log_scope());
+        let scope = read_originals.then(|| self.git_log_scope());
+        let epoch = self.quick_diffs.bump(id);
         let task = cx.background_executor().spawn(async move {
             let opened = opened.unwrap_or_else(|| path.clone());
             let originals = known.unwrap_or_else(|| {
@@ -376,11 +472,18 @@ impl Workbench {
         });
         cx.spawn_in(window, async move |this, cx| {
             let (originals, marks, index, head, index_text) = task.await;
-            update_workbench(&this, cx, |wb, _, cx| {
+            update_workbench(&this, cx, move |wb, _, cx| {
                 if wb.quick_diffs.epochs.get(&id) != Some(&epoch) {
                     return;
                 }
-                wb.quick_diffs.originals.insert(id, originals);
+                if wb.doc(id).is_none() {
+                    return;
+                }
+                if read_originals {
+                    wb.quick_diffs
+                        .originals
+                        .insert(id, CachedOriginal { key, originals });
+                }
                 wb.quick_diffs.changes.insert(
                     id,
                     std::sync::Arc::new(DocChanges {
