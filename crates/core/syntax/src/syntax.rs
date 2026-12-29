@@ -93,6 +93,9 @@ pub struct SyntaxState {
     injection_clock: Option<Arc<dyn Fn() -> Instant + Send + Sync>>,
     /// Tests: run on each layer parser progress tick with the region start byte.
     layer_tick_advance: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    /// True while an unpainted budget window is open (first `highlights` before `mark_painted`
+    /// opened it; closed by `mark_painted` or `take_layers_pending`) (M-1).
+    unpainted_budget_open: bool,
 }
 
 impl Drop for SyntaxState {
@@ -176,6 +179,7 @@ impl SyntaxState {
             injection_budget: INJECTION_BUDGET,
             injection_clock: None,
             layer_tick_advance: None,
+            unpainted_budget_open: false,
         };
         if s.disabled.is_none()
             && let Err(e) = s.language.highlight_query()
@@ -485,6 +489,7 @@ impl SyntaxState {
             self.frame_injection_parses = 0;
             self.frame_injection_spent = Duration::ZERO;
             self.layers_pending = false;
+            self.unpainted_budget_open = false;
         }
         if self.evicted {
             self.evicted = false;
@@ -577,8 +582,10 @@ impl SyntaxState {
         self.layers_pending
     }
 
-    /// Consumes the `layers_pending` flag once (used by editor polling).
+    /// Consumes the `layers_pending` flag once (used by editor polling). Also closes any
+    /// unpainted budget window so the next unpainted `highlights` opens a fresh one (M-1).
     pub fn take_layers_pending(&mut self) -> bool {
+        self.unpainted_budget_open = false;
         std::mem::replace(&mut self.layers_pending, false)
     }
 
@@ -716,10 +723,13 @@ impl SyntaxState {
     /// (tree-sitter-highlight's rule). For languages with injections, overlays injected
     /// layers lazily within the per-frame budget (R2).
     pub fn highlights(&mut self, byte_range: Range<usize>) -> Vec<(Range<usize>, HighlightId)> {
-        if self.frame_stamp == 0 {
+        if self.frame_stamp == 0 && !self.unpainted_budget_open {
+            // M-1: an unpainted caller shares one budget window until `mark_painted` or a
+            // `take_layers_pending` poll; `layers_pending` is left untouched here so an
+            // earlier call's deferred work is not hidden from the poller.
+            self.unpainted_budget_open = true;
             self.frame_injection_parses = 0;
             self.frame_injection_spent = Duration::ZERO;
-            self.layers_pending = false;
         }
         let len = self.rope.len_bytes();
         let start = byte_range.start.min(len);

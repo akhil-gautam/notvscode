@@ -304,8 +304,11 @@ fn layers_are_parsed_lazily_and_in_bounds() {
     // Give generous time budget here so this test specifically pins MAX_INJECTIONS (64);
     // R2's test below pins the default 8 ms INJECTION_BUDGET.
     s.set_injection_budget(Duration::from_secs(5));
+    let slot = allocate_frame_clock().unwrap_or(0);
 
     // T23-10: each block is 23 bytes, block 8 content is 192..202.
+    advance_visibility_epoch(slot);
+    s.mark_painted(slot);
     let _ = s.highlights(0..190);
     assert!(
         s.injection_parses() <= 8,
@@ -314,14 +317,20 @@ fn layers_are_parsed_lazily_and_in_bounds() {
     );
     assert!(s.injection_parses() >= 7);
 
+    // Separate paints (M-1 shares the budget across multiple calls of ONE frame).
+    advance_visibility_epoch(slot);
+    s.mark_painted(slot);
     let before = s.injection_parses();
     let _ = s.highlights(0..src.len());
     assert_eq!(s.injection_parses() - before, MAX_INJECTIONS as u64);
     assert!(s.layers_pending());
 
+    advance_visibility_epoch(slot);
+    s.mark_painted(slot);
     let before2 = s.injection_parses();
     let _ = s.highlights(0..src.len());
     assert_eq!(s.injection_parses() - before2, MAX_INJECTIONS as u64);
+    release_frame_clock(slot);
 }
 
 #[test]
@@ -470,7 +479,8 @@ fn r1_layer_trees_counted_in_tree_budget_and_freed_on_every_path() {
         "R1: eviction must return tree_bytes to 0"
     );
 
-    // Re-populate layers.
+    // Re-populate layers in a fresh unpainted budget window (without marking visible).
+    s.take_layers_pending();
     let _ = s.highlights(0..src.len());
     assert_eq!(s.tree_bytes(), expected_with_layers);
 
@@ -488,6 +498,7 @@ fn r1_layer_trees_counted_in_tree_budget_and_freed_on_every_path() {
         "R1: length-mismatch edit must zero tree_bytes"
     );
     // Re-populate again.
+    s.take_layers_pending();
     let _ = s.highlights(0..src.len());
     assert_eq!(s.tree_bytes(), expected_with_layers);
 
@@ -845,12 +856,17 @@ fn r3_layer_cache_is_lru_capped_and_prunes_stale_keys() {
     let mut s = SyntaxState::new(reg.by_id("markdown").unwrap(), &rope);
     s.set_injection_budget(Duration::from_secs(5));
 
-    // Walk across all 350 blocks in chunks of 40 so every block gets built.
+    // Walk across all 350 blocks in chunks of 40 (one painted frame per chunk) so every
+    // block gets built under its own frame budget.
     let b_len = block.len();
+    let slot = allocate_frame_clock().unwrap_or(0);
     for start_blk in (0..n_blocks).step_by(40) {
+        advance_visibility_epoch(slot);
+        s.mark_painted(slot);
         let end_blk = (start_blk + 40).min(n_blocks);
         let _ = s.highlights((start_blk * b_len)..(end_blk * b_len));
     }
+    release_frame_clock(slot);
     assert!(
         s.cached_layer_count() <= MAX_CACHED_LAYERS,
         "R3: cached {} layers > cap {MAX_CACHED_LAYERS}",
@@ -890,6 +906,52 @@ fn r3_layer_cache_is_lru_capped_and_prunes_stale_keys() {
         1,
         "R3: removed/unknown fence must not stay in cache"
     );
+}
+
+/// M-1: before any `mark_painted`, a `highlights` call must share the budget opened by an
+/// earlier unpainted `highlights` call and must not clear `layers_pending` set by it.
+#[test]
+fn m1_unpainted_highlights_shares_budget_and_preserves_layers_pending() {
+    let block = "```rust\nfn a() {}\n```\n\n";
+    let src = block.repeat(300);
+    let reg = LanguageRegistry::builtin();
+    let rope = Rope::from_str(&src);
+    let mut s = SyntaxState::new(reg.by_id("markdown").unwrap(), &rope);
+    // Default 8 ms budget (also bounded by MAX_INJECTIONS): first unpainted call defers work.
+    let _ = s.highlights(0..src.len());
+    assert!(s.layers_pending(), "first call deferred uncached fences");
+    let parses_after_first = s.injection_parses();
+    assert!(parses_after_first > 0);
+
+    // Querying a small already-cached sub-range must not clear the earlier pending flag.
+    let b_len = block.len();
+    let _ = s.highlights(0..(3 * b_len));
+    assert!(
+        s.layers_pending(),
+        "unpainted highlights on cached sub-range cleared layers_pending"
+    );
+    assert_eq!(s.injection_parses(), parses_after_first);
+
+    // Re-querying the full range in the same unpainted frame must not reset the budget.
+    let _ = s.highlights(0..src.len());
+    assert_eq!(
+        s.injection_parses(),
+        parses_after_first,
+        "budget must be shared across unpainted highlights calls"
+    );
+    assert!(s.layers_pending());
+
+    // mark_painted opens a new frame with a fresh budget and clears layers_pending at its start.
+    let slot = allocate_frame_clock().unwrap_or(0);
+    advance_visibility_epoch(slot);
+    s.mark_painted(slot);
+    assert!(!s.layers_pending(), "mark_painted starts a fresh frame");
+    let _ = s.highlights(0..src.len());
+    assert!(
+        s.injection_parses() > parses_after_first,
+        "fresh painted frame budget lets deferred layers make progress"
+    );
+    release_frame_clock(slot);
 }
 
 proptest! {
