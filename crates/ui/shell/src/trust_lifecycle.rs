@@ -37,6 +37,9 @@ pub fn startup_decision(
 
 /// What opening files outside the trusted set comes to (`requestOpenFilesTrust`'s answers
 /// 1, 2 and 3).
+type AfterOpenFilesTrust =
+    Box<dyn FnOnce(&mut Workbench, OpenFilesTrust, &mut Window, &mut Context<Workbench>)>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenFilesTrust {
     Open,
@@ -233,7 +236,7 @@ impl Workbench {
         create_missing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: Box<dyn FnOnce(&mut Workbench, OpenFilesTrust, &mut Window, &mut Context<Workbench>)>,
+        then: AfterOpenFilesTrust,
     ) {
         match self.open_files_action(&files, cx) {
             UntrustedFilesAction::Open => {
