@@ -841,7 +841,7 @@ fn superseded_feature_debounce_timers_do_not_reach_the_app(cx: &mut TestAppConte
     draw(&h, cx);
     until_stepping(cx, "the initial feature requests", |cx| {
         requests(&h, cx) > 0
-            && log_with(&h, cx, "inlayHint ").len() > 0
+            && !log_with(&h, cx, "inlayHint ").is_empty()
             && h.window
                 .update(cx, |wb, _, _| wb.inlay_hints_idle())
                 .unwrap()
