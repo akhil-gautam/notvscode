@@ -1082,31 +1082,32 @@ impl Editor {
     }
 
     /// Record whitespace-only rows created by empty auto-whitespace edits (VS Code
-    /// `applyEdits` at WB 1528922).
-    fn record_auto_whitespace_lines(&mut self, pre_edits: &[(usize, usize, bool, bool)]) {
+    /// `applyEdits` at WB 1521945). Candidates carry their pre-edit `old_content` (the start
+    /// row's old text for the first row, `""` for inserted rows); a row is skipped when its
+    /// content did not change (`C === w`) or its old content had non-whitespace.
+    fn record_auto_whitespace_lines(&mut self, pre_edits: &[(usize, usize, bool, String)]) {
         if !self.options.trim_auto_whitespace {
             return;
         }
         let mut rows = Vec::new();
         let row_count = self.row_count();
-        for &(new_start, new_end, was_empty, start_had_non_ws) in pre_edits {
+        for (new_start, new_end, was_empty, start_old_line) in pre_edits {
             if !was_empty {
                 continue;
             }
-            let r0 = self.row_of(new_start);
-            let r1 = self.row_of(new_end);
+            let r0 = self.row_of(*new_start);
+            let r1 = self.row_of(*new_end);
             for r in r0..=r1.min(row_count.saturating_sub(1)) {
-                if r == r0 && start_had_non_ws {
+                let old_content = if r == r0 { start_old_line.as_str() } else { "" };
+                if crate::auto_indent::first_non_ws(old_content).is_some() {
                     continue;
                 }
                 let lr = self.line_range(r);
-                if !lr.is_empty()
-                    && self
-                        .rope()
-                        .slice(lr)
-                        .bytes()
-                        .all(|b| b == b' ' || b == b'\t')
-                {
+                if lr.is_empty() {
+                    continue;
+                }
+                let line = self.rope().slice(lr).to_string();
+                if line != old_content && line.bytes().all(|b| b == b' ' || b == b'\t') {
                     rows.push(r);
                 }
             }
@@ -1211,21 +1212,20 @@ impl Editor {
             range: Range<usize>,
             text: String,
             orig_offset: Option<usize>,
-            start_had_non_ws: bool,
+            start_old_line: String,
         }
         let mut entries: Vec<Entry> = Vec::with_capacity(edits.len() + trims.len());
         for ((r, t), &o) in edits.iter().zip(offsets) {
-            let start_had_non_ws = if inserts_auto_whitespace && r.is_empty() {
-                let row = self.row_of(r.start);
-                crate::auto_indent::first_non_ws(&self.line_text(row)).is_some()
+            let start_old_line = if inserts_auto_whitespace && r.is_empty() {
+                self.line_text(self.row_of(r.start))
             } else {
-                false
+                String::new()
             };
             entries.push(Entry {
                 range: r.clone(),
                 text: t.clone(),
                 orig_offset: Some(o),
-                start_had_non_ws,
+                start_old_line,
             });
         }
         for (r, t) in trims {
@@ -1233,7 +1233,7 @@ impl Editor {
                 range: r,
                 text: t,
                 orig_offset: None,
-                start_had_non_ws: false,
+                start_old_line: String::new(),
             });
         }
         entries.sort_by_key(|e| (e.range.start, e.range.end));
@@ -1251,7 +1251,12 @@ impl Editor {
             if let Some(offset) = e.orig_offset {
                 cursors.push(SelRange::cursor(new_start + offset));
                 if inserts_auto_whitespace {
-                    new_spans.push((new_start, new_end, e.range.is_empty(), e.start_had_non_ws));
+                    new_spans.push((
+                        new_start,
+                        new_end,
+                        e.range.is_empty(),
+                        e.start_old_line.clone(),
+                    ));
                 }
             }
             delta += e.text.len() as isize - e.range.len() as isize;

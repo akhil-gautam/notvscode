@@ -294,6 +294,54 @@ fn trim_auto_whitespace_removes_the_blank_indent_line() {
 }
 
 #[test]
+fn trim_auto_whitespace_keeps_preexisting_spaces_on_unchanged_row() {
+    // Enter at the end of an already whitespace-only line leaves row 0 unchanged, so row 0
+    // is not auto-whitespace and a later Enter must not trim its spaces (VS Code `C === w`).
+    let mut ed = editor("  |\n  b");
+    assert_eq!(enter(&mut ed), "  \n  |\n  b");
+    assert_eq!(ed.text(), "  \n  \n  b");
+    enter(&mut ed);
+    assert_eq!(ed.text(), "  \n\n  \n  b");
+
+    // Same, but pressing Backspace on the new line instead of Enter again (Backspace in
+    // leading whitespace deletes back to the previous tab stop, here both spaces).
+    let mut ed = editor("  |\n  b");
+    assert_eq!(enter(&mut ed), "  \n  |\n  b");
+    exec(&mut ed, "deleteLeft");
+    assert_eq!(ed.text(), "  \n\n  b");
+}
+
+#[test]
+fn trim_auto_whitespace_keeps_preexisting_spaces_two_cursors() {
+    let mut ed = editor("  |\n  |\n  b");
+    enter(&mut ed);
+    assert_eq!(ed.text(), "  \n  \n  \n  \n  b");
+    exec(&mut ed, "deleteLeft");
+    assert_eq!(ed.text(), "  \n\n  \n\n  b");
+
+    let mut ed = editor("  |\n  |\n  b");
+    enter(&mut ed);
+    enter(&mut ed);
+    assert_eq!(ed.text(), "  \n\n  \n  \n\n  \n  b");
+}
+
+#[test]
+fn trim_auto_whitespace_keeps_preexisting_spaces_crlf() {
+    let mut ed = Editor::new(Buffer::new("  \r\n  b"), None, EditorOptions::default());
+    ed.set_selections(Selections::single(SelRange::cursor(2)));
+    enter(&mut ed);
+    assert_eq!(ed.text(), "  \r\n  \r\n  b");
+    enter(&mut ed);
+    assert_eq!(ed.text(), "  \r\n\r\n  \r\n  b");
+
+    let mut ed = Editor::new(Buffer::new("  \r\n  b"), None, EditorOptions::default());
+    ed.set_selections(Selections::single(SelRange::cursor(2)));
+    enter(&mut ed);
+    exec(&mut ed, "deleteLeft");
+    assert_eq!(ed.text(), "  \r\n\r\n  b");
+}
+
+#[test]
 fn enter_scans_are_bounded() {
     // T21-13: empty-line runs are skipped for free (no regex runs on them), so 50 000 empty
     // lines after `fn f() {` finishes well under 500 ms AND inherits Indent like VS Code.
