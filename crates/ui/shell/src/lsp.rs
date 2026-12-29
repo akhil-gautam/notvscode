@@ -351,6 +351,7 @@ impl Workbench {
         if self.peek.as_ref().is_some_and(|s| s.doc == id) {
             self.peek = None;
         }
+        self.hover.document_closed(id);
         self.semantic_tokens_closed(id);
         self.inlay_hints_closed(id);
         self.code_lens_closed(id);

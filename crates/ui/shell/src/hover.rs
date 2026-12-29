@@ -239,9 +239,46 @@ struct Shown {
     widget: Entity<HoverWidget>,
 }
 
+impl HoverState {
+    /// The document closed: drop its hover and pending work and cancel its task.
+    pub(crate) fn document_closed(&mut self, doc: DocId) {
+        let shown_here = self.shown.as_ref().is_some_and(|s| s.doc == doc);
+        let pending_here = self.pending.as_ref().is_some_and(|p| p.0 == doc);
+        if shown_here || pending_here {
+            self.shown = None;
+            self.pending = None;
+            self.task = None;
+            self.epoch += 1;
+            self.over = false;
+        }
+    }
+
+    /// One of the document's views was pruned: drop a hover held on that view.
+    pub(crate) fn view_pruned(&mut self, view: gpui::EntityId) {
+        let shown_here = self
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.view.entity_id() == view);
+        let pending_here = self.pending.as_ref().is_some_and(|p| p.1 == view);
+        if shown_here || pending_here {
+            self.shown = None;
+            self.pending = None;
+            self.task = None;
+            self.epoch += 1;
+            self.over = false;
+        }
+    }
+}
+
 impl Workbench {
     pub fn hover_widget(&self) -> Option<Entity<HoverWidget>> {
         self.hover.shown.as_ref().map(|s| s.widget.clone())
+    }
+
+    /// The view the hover is on, if any. For tests.
+    #[doc(hidden)]
+    pub fn hovered_view_for_test(&self) -> Option<gpui::EntityId> {
+        self.hover.shown.as_ref().map(|s| s.view.entity_id())
     }
 
     /// The pointer rests over `offset` of document `id` (`None`: it left the text).

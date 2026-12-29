@@ -975,3 +975,17 @@ fn a_trust_open_in_new_window_does_not_leave_a_reveal_in_this_window(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(head_offset(&h, cx), 0);
 }
+
+#[test]
+fn position_offset_counts_utf16_code_units() {
+    let rope = nv_text::Rope::from_str("😀ab\r\nnext\r\n");
+    assert_eq!(position_offset(&rope, 1, 1), 0);
+    assert_eq!(
+        position_offset(&rope, 1, 3),
+        4,
+        "after the emoji's two UTF-16 units"
+    );
+    assert_eq!(position_offset(&rope, 1, 4), 5, "after 'a'");
+    assert_eq!(position_offset(&rope, 1, 5), 6, "at the line's end");
+    assert_eq!(position_offset(&rope, 1, 99), 6, "clamped before CRLF");
+}

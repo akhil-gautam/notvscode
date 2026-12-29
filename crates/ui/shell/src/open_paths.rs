@@ -546,15 +546,15 @@ pub fn open_protocol_target(target: Target, new_window: bool, cx: &mut App) {
     });
 }
 
-/// The byte offset of `line`:`column` (1-based; 0 counts as 1, and past the end clamps to the
-/// last line or the line's end).
+/// The byte offset of `line`:`column` (1-based; `column` counts UTF-16 code units like
+/// Monaco's `startColumn`; 0 counts as 1, and past the end clamps to the line's end).
 pub fn position_offset(rope: &nv_text::Rope, line: u32, column: u32) -> usize {
     let row = (line.max(1) - 1) as usize;
     let row = row.min(rope.len_lines().saturating_sub(1));
-    let range = rope.line_range(row);
-    let text = rope.line_text(row);
-    let col = (column.max(1) - 1) as usize;
-    range.start + text.char_indices().nth(col).map_or(text.len(), |(i, _)| i)
+    nv_lsp::to_offset(
+        rope,
+        nv_lsp::lsp::Position::new(row as u32, column.max(1) - 1),
+    )
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
