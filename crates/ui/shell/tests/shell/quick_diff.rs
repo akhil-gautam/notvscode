@@ -930,6 +930,67 @@ fn commit_outside_type_during_reread_drops_old_head_original(cx: &mut TestAppCon
     assert_eq!(marks(&h, cx), [(Added, 3..4, false)]);
 }
 
+/// A `git show` still running when a newer refresh starts read the index from before that
+/// refresh's git write: landing, it must not hand its text to the index commands.
+#[gpui::test]
+fn a_read_from_before_a_newer_refresh_never_unlocks_the_index(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    fake_until(cx, "initial originals cached", |cx| {
+        snapshot_ready(&h, cx, id)
+    });
+
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+    );
+    let reads = original_reads(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    step_until(&h, cx, "the first refresh's read started", |h, cx| {
+        original_reads(h, cx) > reads
+    });
+
+    // The next refresh starts (its `git status` runs) while that read is in flight.
+    h.window
+        .update(cx, |wb, _, _| wb.begin_quick_diff_status_refresh_for_test())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        index_pending(&h, cx, id),
+        "the old read cleared the pending flag"
+    );
+    assert_eq!(index_text_of(&h, cx, id), None);
+    assert!(!snapshot_ready(&h, cx, id));
+
+    // Git's second write, and the status landing: only its text is handed out.
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n TWO\n-three\n+THREE\n",
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    fake_until(cx, "the second write's index text", |cx| {
+        snapshot_ready(&h, cx, id)
+    });
+    assert_eq!(
+        index_text_of(&h, cx, id).as_deref(),
+        Some("one\nTWO\nTHREE\n")
+    );
+}
+
 #[gpui::test]
 fn overtaking_refresh_ignores_the_older_ls_files_answer(cx: &mut TestAppContext) {
     let h = setup(cx);

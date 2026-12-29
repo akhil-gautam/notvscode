@@ -426,6 +426,8 @@ impl Workbench {
         self.scm.refreshes += 1;
         if self.scm.refreshing {
             self.scm.refresh_again = true;
+            // Git may have changed again since the running refresh confirmed the open files.
+            self.begin_quick_diff_status_refresh();
             return;
         }
         self.scm.refreshing = true;

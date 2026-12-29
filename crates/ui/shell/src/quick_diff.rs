@@ -129,6 +129,10 @@ pub struct QuickDiffs {
     /// Generation of quick-diff / status refreshes; an older `ls-files` callback finding a
     /// newer one has started returns without touching anything.
     refresh_seq: u64,
+    /// A refresh has started and its `ls-files` has not answered. A read or diff that lands
+    /// meanwhile may predate the git write behind that refresh, so it is dropped for every
+    /// file the refresh covers; the answer then restores or re-reads each of them.
+    confirming: bool,
     /// Docs whose index text / pair is unconfirmed while a refresh or re-read runs:
     /// `index_snapshot`, `index_text` and `has_staged` hand nothing out for them.
     index_pending: std::collections::HashSet<DocId>,
@@ -287,6 +291,7 @@ impl QuickDiffs {
             }
             self.index_pending.insert(*id);
         }
+        self.confirming = !target_ids.is_empty();
         self.refresh_seq
     }
 
@@ -431,6 +436,12 @@ impl Workbench {
         self.quick_diffs.suspend_for_refresh(&ids);
     }
 
+    /// [`begin_quick_diff_status_refresh`](Self::begin_quick_diff_status_refresh), for tests.
+    #[doc(hidden)]
+    pub fn begin_quick_diff_status_refresh_for_test(&mut self) {
+        self.begin_quick_diff_status_refresh();
+    }
+
     /// A status refresh, a new repository or none: read the open files' originals only for
     /// files whose [`OriginalKey`] changed (HEAD commit, index entry, conflict/staged state,
     /// path), and diff again only files whose text version moved on. The index entries come
@@ -449,6 +460,7 @@ impl Workbench {
 
         let (Some(repo), Some(state)) = (self.scm.repository().cloned(), self.scm.state()) else {
             self.quick_diffs.refresh_seq += 1;
+            self.quick_diffs.confirming = false;
             self.quick_diffs.index_pending.clear();
             self.quick_diffs.suspended.clear();
             self.quick_diffs.pending_keys.clear();
@@ -480,6 +492,7 @@ impl Workbench {
                 if wb.quick_diffs.refresh_seq != seq {
                     return;
                 }
+                wb.quick_diffs.confirming = false;
                 let entries = match entries {
                     Ok(entries) => entries,
                     Err(err) => {
@@ -527,6 +540,9 @@ impl Workbench {
                         path,
                     };
                     wb.quick_diffs.pending_keys.insert(id, key.clone());
+                    // Reads started before this answer never land, even when the file turns
+                    // out unchanged and `update_quick_diff` has nothing to do.
+                    wb.quick_diffs.bump(id);
                     let live_exact = wb
                         .quick_diffs
                         .originals
@@ -700,6 +716,10 @@ impl Workbench {
                     // Dropped by a newer edit or read: keep `index_pending` set and leave
                     // `originals` untouched so commands and timers still wait for a fresh
                     // read rather than reusing anything from before the change.
+                    return;
+                }
+                if wb.quick_diffs.confirming && wb.quick_diffs.index_pending.contains(&id) {
+                    // A newer refresh started while this ran: its `ls-files` answer decides.
                     return;
                 }
                 if wb.doc(id).is_none() {
