@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "machine": "",
+  "metrics": {
+    "cold_start_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": 300.0,
+      "noise_floor": 10.0,
+      "gated": false
+    },
+    "find_1m_lines_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 5.0,
+      "gated": false
+    },
+    "highlight_viewport_after_edit_us": {
+      "unit": "us",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 50.0,
+      "gated": false
+    },
+    "highlight_wide_root_array_us": {
+      "unit": "us",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 100.0,
+      "gated": false
+    },
+    "idle_rss_mb": {
+      "unit": "MB",
+      "better": "lower",
+      "value": null,
+      "target": 150.0,
+      "noise_floor": 2.0,
+      "gated": false
+    },
+    "insert_1m_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 5.0,
+      "gated": false
+    },
+    "keystroke_p99_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": 8.0,
+      "noise_floor": 0.3,
+      "gated": false
+    },
+    "open_1gb_first_window_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": 1000.0,
+      "noise_floor": 25.0,
+      "gated": false
+    },
+    "open_1gb_full_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 100.0,
+      "gated": false
+    },
+    "paint_100_rows_p99_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": 4.0,
+      "noise_floor": 0.2,
+      "gated": false
+    },
+    "plan_100_rows_us": {
+      "unit": "us",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 50.0,
+      "gated": false
+    },
+    "scroll_1m_draw_p99_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 0.3,
+      "gated": false
+    },
+    "scroll_1m_dropped_frames": {
+      "unit": "count",
+      "better": "lower",
+      "value": null,
+      "target": 0.0,
+      "noise_floor": 0.0,
+      "gated": false
+    }
+  }
+}

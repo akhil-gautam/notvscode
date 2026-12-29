@@ -3968,6 +3968,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_fuzz"
+version = "0.1.0"
+dependencies = [
+ "nv_keymap",
+ "nv_text",
+ "proptest 1.11.0",
+ "serde_json",
+]
+
+[[package]]
 name = "nv_git"
 version = "0.1.0"
 dependencies = [
@@ -4092,6 +4102,19 @@ dependencies = [
  "nv_shell",
  "png 0.18.1",
  "tempfile",
+]
+
+[[package]]
+name = "nv_perf"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nv_syntax",
+ "nv_text",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

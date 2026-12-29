@@ -262,3 +262,79 @@ fn large_crlf_rope_across_leaf_boundaries() {
     assert_eq!(rope.len_lines(), 3000);
     assert_eq!(rope.line_text(1499), "Xabcdefgh");
 }
+
+fn assert_builder_matches_model(r: &Rope, model: &str) {
+    let expected = Rope::from_str(model);
+    assert_eq!(
+        expected.len_lines(),
+        model_line_count(model),
+        "from_str line count oracle"
+    );
+    assert_eq!(r.to_string(), model);
+    assert_eq!(r.len_lines(), model_line_count(model), "len_lines mismatch");
+    assert_eq!(r.len_lines(), expected.len_lines());
+    for row in 0..expected.len_lines() {
+        let start = expected.line_to_byte(row);
+        assert_eq!(r.line_to_byte(row), start, "line_to_byte({row})");
+        assert_eq!(r.byte_to_line(start), row, "byte_to_line({start})");
+        assert_eq!(
+            r.line_text(row),
+            expected.line_text(row),
+            "line_text({row})"
+        );
+    }
+}
+
+#[test]
+fn builder_keeps_crlf_intact_across_append_boundaries() {
+    for pad in [1016usize, 1019, 1020] {
+        let mut b = RopeBuilder::new();
+        b.append(&("x".repeat(pad) + "\r"));
+        b.append("\n");
+        b.append("tail");
+        let model = format!("{}\r\ntail", "x".repeat(pad));
+        assert_builder_matches_model(&b.finish(), &model);
+    }
+
+    for pieces in [
+        vec!["\r", "\r", "\n"],
+        vec!["\r", "", "\n"],
+        vec!["a\r", "\r\n"],
+        vec!["abc\r", "\n\n"],
+        vec!["trailing\r"],
+        vec!["trailing\r", "\r"],
+    ] {
+        let mut b = RopeBuilder::new();
+        let mut model = String::new();
+        let pad = "p".repeat(1015);
+        b.append(&pad);
+        model.push_str(&pad);
+        for p in pieces {
+            b.append(p);
+            model.push_str(p);
+        }
+        assert_builder_matches_model(&b.finish(), &model);
+    }
+
+    for pad in (990usize..1035).step_by(3) {
+        let mut b = RopeBuilder::new();
+        let mut inserted = Rope::new();
+        let chunks = [
+            format!("{}aé\r\n", "x".repeat(pad)),
+            "\r".to_string(),
+            "\n".to_string(),
+            format!("尾{}", "z\r\n".repeat(900)),
+            "\n".to_string(),
+        ];
+        let mut model = String::new();
+        for c in &chunks {
+            b.append(c);
+            inserted.insert(inserted.len_bytes(), c).unwrap();
+            model.push_str(c);
+        }
+        let built = b.finish();
+        assert_eq!(&built, &inserted);
+        assert_eq!(built, Rope::from_str(&model));
+        assert_builder_matches_model(&built, &model);
+    }
+}
