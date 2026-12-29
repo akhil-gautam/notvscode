@@ -463,3 +463,103 @@ fn a_failed_undo_keeps_the_file_in_the_working_set() {
     assert_eq!(file.baseline.as_deref(), Some(BEFORE));
     assert_eq!(file.current.as_deref(), Some(AFTER));
 }
+
+/// A file the agent deleted while it stayed open, clean, in the editor: the editor still
+/// holds `BEFORE`, but on disk the file is gone and the review entry's `current` is `None`.
+fn deleted_open_clean(h: &mut Harness, name: &str) -> PathBuf {
+    let p = h.path(name);
+    fs::write(&p, BEFORE).unwrap();
+    h.docs.open.insert(p.clone(), BEFORE.to_string());
+    fs::remove_file(&p).unwrap();
+    h.session
+        .review_mut()
+        .record(p.clone(), Some(BEFORE.to_string()), None);
+    p
+}
+
+#[test]
+fn undo_file_restores_a_deleted_file_still_open_clean() {
+    let mut h = Harness::new(&[], |_| json!([]));
+    let a = deleted_open_clean(&mut h, "a.txt");
+    assert!(!a.exists() && h.docs.open.contains_key(&a));
+
+    let changed = h
+        .session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs)
+        .expect("undo restores the deleted file");
+    assert_eq!(changed, std::slice::from_ref(&a));
+    assert_eq!(h.read("a.txt"), BEFORE, "the file is back on disk");
+    assert!(
+        h.session.review().file(&a).is_none(),
+        "the entry is settled"
+    );
+}
+
+#[test]
+fn undo_all_restores_a_deleted_file_still_open_clean() {
+    let mut h = Harness::new(&[("b.txt", BEFORE)], |_| json!([]));
+    let _a = deleted_open_clean(&mut h, "a.txt");
+    let b = h.path("b.txt");
+    fs::write(&b, AFTER).unwrap();
+    h.session
+        .review_mut()
+        .record(b.clone(), Some(BEFORE.to_string()), Some(AFTER.to_string()));
+
+    h.session
+        .review_decision(ReviewDecision::UndoAll, &mut h.docs)
+        .expect("undo all restores");
+    assert_eq!(h.read("a.txt"), BEFORE);
+    assert_eq!(h.read("b.txt"), BEFORE);
+    assert!(h.session.review().is_empty(), "every entry settled");
+}
+
+#[test]
+fn keep_and_hunk_decisions_on_a_deleted_open_clean_file_match_disk() {
+    let mut h = Harness::new(&[], |_| json!([]));
+    let keep = deleted_open_clean(&mut h, "keep.txt");
+    h.session
+        .review_decision(ReviewDecision::KeepFile(keep.clone()), &mut h.docs)
+        .expect("keep file");
+    assert!(!keep.exists(), "keeping a deletion leaves it deleted");
+    assert!(h.session.review().file(&keep).is_none());
+
+    let undo_hunk = deleted_open_clean(&mut h, "hunk.txt");
+    h.session
+        .review_decision(ReviewDecision::UndoHunk(undo_hunk.clone(), 0), &mut h.docs)
+        .expect("undo hunk on a deletion restores it");
+    assert_eq!(h.read("hunk.txt"), BEFORE);
+    assert!(h.session.review().file(&undo_hunk).is_none());
+
+    let keep_hunk = deleted_open_clean(&mut h, "keep_hunk.txt");
+    h.session
+        .review_decision(ReviewDecision::KeepHunk(keep_hunk.clone(), 0), &mut h.docs)
+        .expect("keep hunk on a deletion");
+    assert!(!keep_hunk.exists());
+    assert!(h.session.review().file(&keep_hunk).is_none());
+}
+
+#[test]
+fn a_failed_undo_of_a_deleted_open_clean_file_keeps_its_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Harness::new(&[], |_| json!([]));
+    let a = deleted_open_clean(&mut h, "a.txt");
+    fs::set_permissions(&h.cwd, fs::Permissions::from_mode(0o555)).expect("chmod");
+    let result = h
+        .session
+        .review_decision(ReviewDecision::UndoFile(a.clone()), &mut h.docs);
+    fs::set_permissions(&h.cwd, fs::Permissions::from_mode(0o755)).expect("chmod");
+    result.expect_err("a restore into an unwritable folder fails");
+    let entry = h
+        .session
+        .review()
+        .file(&a)
+        .expect("failed undo leaves the entry in the review set");
+    assert_eq!(entry.baseline.as_deref(), Some(BEFORE));
+    assert_eq!(entry.current.as_deref(), None);
+    assert!(!a.exists());
+
+    h.session
+        .review_decision(ReviewDecision::KeepFile(a.clone()), &mut h.docs)
+        .expect("the user can still keep it");
+    assert!(h.session.review().file(&a).is_none());
+}

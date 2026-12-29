@@ -4,10 +4,12 @@ use crate::support;
 
 use gpui::TestAppContext;
 use nv_lsp::lsp::{
-    CreateFile, DocumentChangeOperation, DocumentChanges, OneOf,
+    CreateFile, DeleteFile, DeleteFileOptions, DocumentChangeOperation, DocumentChanges, OneOf,
     OptionalVersionedTextDocumentIdentifier, Position, Range, RenameFile, ResourceOp,
     TextDocumentEdit, TextEdit, WorkspaceEdit,
 };
+use nv_shell::hot_exit::install_backups;
+use nv_workspace::backup::{BackupKey, BackupStore};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use support::Harness;
@@ -637,4 +639,175 @@ fn an_edit_spelled_with_dot_segments_lands_in_the_open_document(cx: &mut TestApp
     assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
     assert_eq!(text_of(&h, cx, &a).as_deref(), Some("x a\n"));
     assert_eq!(h.tabs(cx), 1, "no second document for the same file");
+}
+
+fn delete_op(path: &Path, recursive: bool) -> DocumentChangeOperation {
+    DocumentChangeOperation::Op(ResourceOp::Delete(DeleteFile {
+        uri: nv_lsp::path_to_uri(path),
+        options: Some(DeleteFileOptions {
+            recursive: recursive.then_some(true),
+            ignore_if_not_exists: None,
+            annotation_id: None,
+        }),
+    }))
+}
+
+#[gpui::test]
+fn delete_of_a_dirty_open_file_is_refused_and_keeps_its_backup(cx: &mut TestAppContext) {
+    let backup_root = tempfile::tempdir().unwrap();
+    let root = backup_root.path().join("Backups");
+    let r = root.clone();
+    let config = support::fake::fake_config(&[]);
+    let h = support::setup_with(cx, move |cx| {
+        install_backups(cx, r, true);
+        cx.set_global(config);
+    });
+    cx.executor().allow_parking();
+    let a = h.file("a.rs", "disk\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cx.simulate_input(h.any, "typed ");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1100));
+    cx.run_until_parked();
+    assert!(dirty(&h, cx, &a));
+    let id = h
+        .window
+        .update(cx, |wb, _, _| wb.backup_id().to_string())
+        .unwrap();
+    let store = BackupStore::new(root);
+    assert!(
+        store.read(&id, &BackupKey::File(a.clone())).is_some(),
+        "the backup was written before the delete"
+    );
+
+    let reason = apply_edit(&h, cx, &operations(vec![delete_op(&a, false)]))
+        .expect_err("a dirty open file is not deleted");
+    assert_eq!(
+        reason, "a.rs has unsaved changes, so it was not deleted.",
+        "the refusal names the dirty file"
+    );
+    assert!(a.exists(), "the file is still on disk");
+    assert_eq!(text_of(&h, cx, &a).as_deref(), Some("typed disk\n"));
+    assert!(has_document(&h, cx, &a), "the tab stays open");
+    assert!(
+        store.read(&id, &BackupKey::File(a.clone())).is_some(),
+        "the hot-exit backup still exists"
+    );
+}
+
+#[gpui::test]
+fn delete_of_a_folder_with_a_dirty_open_file_is_refused(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    std::fs::create_dir_all(h.dir.join("dir/sub")).unwrap();
+    let a = h.file("dir/sub/a.rs", "disk\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cx.simulate_input(h.any, "mine ");
+    assert!(dirty(&h, cx, &a));
+
+    let dir = h.dir.join("dir");
+    let reason = apply_edit(&h, cx, &operations(vec![delete_op(&dir, true)]))
+        .expect_err("a folder with a dirty open file is not deleted");
+    assert_eq!(reason, "a.rs has unsaved changes, so it was not deleted.");
+    assert!(a.exists(), "the file under the folder is still on disk");
+    assert!(has_document(&h, cx, &a), "the tab stays open");
+    assert_eq!(text_of(&h, cx, &a).as_deref(), Some("mine disk\n"));
+}
+
+#[gpui::test]
+fn delete_of_a_file_dirty_in_another_window_is_refused(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "disk\n");
+    let second = cx.add_window(nv_shell::Workbench::new);
+    second
+        .update(cx, |wb, window, cx| wb.open_path(a.clone(), window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    second
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(second.into(), "other ");
+    cx.run_until_parked();
+    let second_dirty = second
+        .update(cx, |wb, _, cx| {
+            let id = wb.doc_for_any_path(&a).unwrap();
+            wb.doc(id).unwrap().is_dirty(cx)
+        })
+        .unwrap();
+    assert!(second_dirty, "dirty in the second window");
+
+    let reason = apply_edit(&h, cx, &operations(vec![delete_op(&a, false)]))
+        .expect_err("dirty in another window refuses the delete");
+    assert_eq!(reason, "a.rs has unsaved changes, so it was not deleted.");
+    assert!(a.exists());
+    let still_there = second
+        .update(cx, |wb, _, _| wb.doc_for_any_path(&a).is_some())
+        .unwrap();
+    assert!(still_there, "the second window's tab stays open");
+}
+
+#[gpui::test]
+fn delete_of_a_clean_open_file_still_deletes_it(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "disk\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+
+    assert_eq!(
+        apply_edit(&h, cx, &operations(vec![delete_op(&a, false)])),
+        Ok(())
+    );
+    assert!(!a.exists());
+    assert!(!has_document(&h, cx, &a), "the deleted file's tab closed");
+}
+
+#[gpui::test]
+fn a_refused_dirty_delete_applies_nothing_earlier_in_the_edit(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "dirty disk\n");
+    let b = h.file("b.rs", "b\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    cx.simulate_input(h.any, "user ");
+    assert!(dirty(&h, cx, &a));
+    h.open(cx, &b);
+    ready(&h, cx);
+    let made = h.dir.join("made.rs");
+    let edit = operations(vec![
+        edit_of(&b, "X"),
+        DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+            uri: nv_lsp::path_to_uri(&made),
+            options: None,
+            annotation_id: None,
+        })),
+        delete_op(&a, false),
+    ]);
+    let reason = apply_edit(&h, cx, &edit).expect_err("a is dirty");
+    assert_eq!(reason, "a.rs has unsaved changes, so it was not deleted.");
+    assert!(a.exists() && b.exists());
+    assert!(!made.exists(), "an earlier Create was not run");
+    assert_eq!(
+        text_of(&h, cx, &b).as_deref(),
+        Some("b\n"),
+        "b's buffer unchanged"
+    );
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "b\n");
+    assert_eq!(text_of(&h, cx, &a).as_deref(), Some("user dirty disk\n"));
+}
+
+#[gpui::test]
+fn unsaved_changes_the_edit_itself_makes_do_not_block_a_delete(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "body\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    let edit = operations(vec![edit_of(&a, "edit "), delete_op(&a, false)]);
+    assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
+    assert!(
+        !a.exists(),
+        "the edit's own dirtying of a did not block its delete"
+    );
+    assert!(!has_document(&h, cx, &a));
 }

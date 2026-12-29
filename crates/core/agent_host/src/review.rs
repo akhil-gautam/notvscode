@@ -46,6 +46,11 @@ pub fn apply_text_edits(text: &str, edits: &[TextEdit]) -> Result<String, String
 /// The text the user sees for `path`: its open editor (clean, so the file's), else the disk
 /// (`None`: no file).
 fn visible_text(path: &Path, docs: &mut dyn HostDelegate) -> Option<String> {
+    // A clean editor of a file gone from disk holds a copy of what is gone, not the file's
+    // current text (dirty editors were skipped by the caller).
+    if !path.exists() {
+        return None;
+    }
     docs.open_text(path)
         .or_else(|| std::fs::read_to_string(path).ok())
 }

@@ -271,3 +271,62 @@ fn tool_ids_are_scoped_to_their_turn() {
     };
     assert!(matches!(&parts[0], Part::Tool(c) if c.status == ToolStatus::Completed));
 }
+
+#[test]
+fn a_failed_rewrite_removes_its_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThreadStore::new(dir.path());
+    let t = Thread::with_id("t1".into(), dir.path().to_path_buf(), 1);
+    drop(store.create(&t).expect("create"));
+    let log_path = dir.path().join("t1.jsonl");
+    fs::remove_file(&log_path).unwrap();
+    // A directory at the target path makes the final rename fail after the temp is written.
+    fs::create_dir(&log_path).unwrap();
+
+    store
+        .rewrite(&t)
+        .expect_err("rename over a directory fails");
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["t1.jsonl"],
+        "no temp file left behind: {names:?}"
+    );
+}
+
+#[test]
+fn two_stores_in_different_directories_with_the_same_id_are_unaffected() {
+    let da = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let sa = ThreadStore::new(da.path());
+    let sb = ThreadStore::new(db.path());
+    let mut ta = Thread::with_id("same-id".into(), da.path().to_path_buf(), 1);
+    let mut tb = Thread::with_id("same-id".into(), db.path().to_path_buf(), 1);
+    let mut la = sa.create(&ta).unwrap();
+    let mut lb = sb.create(&tb).unwrap();
+    ta.apply(&ThreadEvent::UserMessage {
+        text: "from A".into(),
+        at: 2,
+    });
+    la.append(&ThreadEvent::UserMessage {
+        text: "from A".into(),
+        at: 2,
+    })
+    .unwrap();
+    tb.apply(&ThreadEvent::UserMessage {
+        text: "from B".into(),
+        at: 3,
+    });
+    lb.append(&ThreadEvent::UserMessage {
+        text: "from B".into(),
+        at: 3,
+    })
+    .unwrap();
+    sa.rewrite(&ta).unwrap();
+    sb.rewrite(&tb).unwrap();
+    assert_eq!(sa.load("same-id").unwrap().events(), ta.events());
+    assert_eq!(sb.load("same-id").unwrap().events(), tb.events());
+}

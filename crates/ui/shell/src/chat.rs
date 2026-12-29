@@ -300,6 +300,7 @@ fn reload_clean(
         Ok(version) => {
             if let Some(d) = wb.doc_mut(id) {
                 d.agent_version = Some(version);
+                d.deleted = false;
             }
             wb.adopt_disk_text(id, version, loaded.meta, loaded.stamp, cx)
         }
@@ -310,13 +311,12 @@ fn reload_clean(
 impl Documents for WorkbenchDocuments {
     fn open_text(&self, path: &Path, cx: &App) -> Option<String> {
         let (wb, ix) = self.find(path, cx)?;
-        Some(
-            wb.read(cx).documents[ix]
-                .primary_view()
-                .read(cx)
-                .editor()
-                .text(),
-        )
+        let doc = &wb.read(cx).documents[ix];
+        // A clean editor of a file deleted on disk holds the removed text, not the file's.
+        if doc.deleted && !doc.has_unsaved_edits(cx) {
+            return None;
+        }
+        Some(doc.primary_view().read(cx).editor().text())
     }
 
     fn is_dirty(&self, path: &Path, cx: &App) -> bool {

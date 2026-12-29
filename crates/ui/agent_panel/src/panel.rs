@@ -17,7 +17,7 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, px,
 };
 use nv_agent_host::{
-    AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, QUIT_GRACE, Status,
+    AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, QUIT_GRACE, Status, ThreadClaim,
 };
 use nv_chat::{
     attachment::{Attachment, AttachmentSet, TextPos},
@@ -1040,6 +1040,7 @@ impl AgentPanel {
             chat.outcome = Some(ChatStatus::Completed);
         }
         self.background.push(chat);
+        self.sync_review_guards();
         true
     }
 
@@ -1068,6 +1069,7 @@ impl AgentPanel {
             }
             chat.outcome = Some(status);
             self.background.insert(ix, chat);
+            self.sync_review_guards();
         } else {
             let thread = chat.thread();
             let summary = Finished {
@@ -1222,6 +1224,7 @@ impl AgentPanel {
         } else if self.session().is_some() {
             self.stop_session();
         }
+        self.sync_review_guards();
         self.update_placeholder(cx);
         cx.notify();
     }
@@ -1278,6 +1281,21 @@ impl AgentPanel {
         self.finished.retain(|f| f.thread_id != thread_id);
     }
 
+    /// Refresh the cross-window review guards of the current and background chats.
+    pub(crate) fn sync_review_guards(&mut self) {
+        let store_dir = self.store.as_ref().map(|s| s.dir().to_path_buf());
+        for chat in std::iter::once(&mut self.current).chain(self.background.iter_mut()) {
+            chat.sync_review_guard(store_dir.as_deref());
+        }
+    }
+
+    /// Whether `part`'s user messages all appear, in order, at the start of `whole`'s.
+    /// User turns ignore in-place entry updates (TurnEnded, tool updates, session ids).
+    fn thread_is_prefix(part: &Thread, whole: &Thread) -> bool {
+        let mut whole_msgs = whole.user_messages();
+        part.user_messages().all(|m| whole_msgs.next() == Some(m))
+    }
+
     /// Start the picked agent on the thread unless one is running. False (with a notice) if
     /// it cannot start.
     fn ensure_session(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1332,7 +1350,70 @@ impl AgentPanel {
             return false;
         }
         let warning = self.worktree_warning.take();
-        let thread = self.thread().clone();
+        let mut thread = self.thread().clone();
+        let claim = match &self.store {
+            Some(store) => match ThreadClaim::acquire(store.dir(), &thread.id) {
+                Some(claim) => Some(claim),
+                None => {
+                    self.notices.push(PanelNotice {
+                        level: NoticeLevel::Error,
+                        text: crate::history::OPEN_IN_OTHER_WINDOW.to_string(),
+                    });
+                    cx.notify();
+                    return false;
+                }
+            },
+            None => None,
+        };
+        if let Some(store) = &self.store {
+            match store.load(&thread.id) {
+                Ok(saved) => {
+                    let local_prefix = Self::thread_is_prefix(&thread, &saved);
+                    let disk_prefix = Self::thread_is_prefix(&saved, &thread);
+                    if local_prefix && !disk_prefix {
+                        // The log on disk has turns this in-memory copy lacks (another
+                        // window finished and closed its session): continue from disk.
+                        thread = saved;
+                        if self.current.has_pending_review() {
+                            if thread.in_turn() {
+                                thread.apply(&nv_threads::ThreadEvent::TurnEnded {
+                                    stop: nv_threads::Stop::Cancelled,
+                                    at: now_ms(),
+                                });
+                            }
+                        } else {
+                            self.show_thread(thread, cx);
+                            thread = self.thread().clone();
+                        }
+                    } else if !local_prefix && !disk_prefix {
+                        self.notices.extend(warning);
+                        self.notices.push(PanelNotice {
+                            level: NoticeLevel::Error,
+                            text: "This chat's saved log and this window's copy have different turns. Nothing was overwritten; your message is still in the input."
+                                .to_string(),
+                        });
+                        cx.notify();
+                        return false;
+                    }
+                }
+                Err(nv_threads::StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A chat not yet saved, or its log was deleted meanwhile: continue
+                    // from the copy in memory, which `open_log` writes out again.
+                }
+                Err(e) => {
+                    tracing::warn!("cannot read thread {} log before starting: {e}", thread.id);
+                    self.notices.extend(warning);
+                    self.notices.push(PanelNotice {
+                        level: NoticeLevel::Error,
+                        text: format!(
+                            "Could not read this chat's saved log ({e}); it was not overwritten. Your message is still in the input."
+                        ),
+                    });
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
         match self.launcher.start(
             &agent,
             &path_var,
@@ -1341,6 +1422,7 @@ impl AgentPanel {
             self.store.clone(),
         ) {
             Ok((mut session, rx)) => {
+                session.set_claim(claim);
                 // Continuing a kept-for-review chat carries its pending ReviewSet into the
                 // new session (as VS Code's ChatEditingSession persists across follow-ups)
                 // and clears any stale background outcome (P7E-C2-F1 I-1).
@@ -1381,6 +1463,7 @@ impl AgentPanel {
                 self.current.conversation = Conversation::Live(session);
                 self.current.pump = Some(self.pump(self.current.id, rx, cx));
                 self.current.ticker = Some(self.ticker(cx));
+                self.sync_review_guards();
                 true
             }
             Err(e) => {
@@ -1392,6 +1475,7 @@ impl AgentPanel {
                     text: format!("Could not start {}: {e}", agent.spec.name),
                 });
                 self.notices.extend(warning);
+                self.sync_review_guards();
                 cx.notify();
                 false
             }

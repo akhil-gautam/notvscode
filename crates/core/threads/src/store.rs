@@ -121,12 +121,22 @@ impl ThreadStore {
         for event in thread.events() {
             bytes.extend(line(&event)?);
         }
-        let tmp = self.dir.join(format!(".{}.jsonl.tmp", thread.id));
-        let mut file = File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, &path)?;
+        // Its own temp name per rewrite, so two rewrites never write or rename each other's.
+        let tmp = self
+            .dir
+            .join(format!(".{}.jsonl.{}.tmp", thread.id, uuid::Uuid::new_v4()));
+        let write = || -> Result<(), StoreError> {
+            let mut file = File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &path)?;
+            Ok(())
+        };
+        if let Err(e) = write() {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
         // The rename itself is durable once the directory is.
         if let Err(e) = File::open(&self.dir).and_then(|d| d.sync_all()) {
             tracing::debug!("cannot sync {}: {e}", self.dir.display());
