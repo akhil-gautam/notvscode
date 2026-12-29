@@ -24,7 +24,7 @@ pub const QUIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500
 pub use review::{ReviewDecision, apply_text_edits};
 pub use session::{
     AgentRef, AgentSession, HostEvent, Input, PermissionChoice, PermissionOptionInfo,
-    PermissionPrompt, PromptError, Status, Usage, exit_message,
+    PermissionPrompt, PromptError, Status, ThreadClaim, Usage, exit_message,
 };
 pub use worktree::{
     DeleteOutcome, MergeBack, SessionWorktree, WorktreeError, branch_name, create_worktree,

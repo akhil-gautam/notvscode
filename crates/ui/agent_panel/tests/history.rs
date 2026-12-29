@@ -1,10 +1,12 @@
 //! Past chats: listed, reopened with their agent, deleted; new chat; another agent continues.
 mod support;
 
+use gpui::AppContext;
 use gpui::TestAppContext;
 use nv_agent_panel::{AgentPanel, Page};
 use nv_threads::ThreadStore;
 use serde_json::json;
+use std::rc::Rc;
 use support::*;
 
 /// A command that starts a second shell in its process group, which prints `started` once it
@@ -307,4 +309,306 @@ fn closing_the_panel_ends_the_turn_and_stops_what_the_agent_started(cx: &mut Tes
     }
     let saved = store.load(&id).expect("saved");
     assert!(!saved.in_turn(), "the turn was ended and saved");
+}
+
+mod cross_window {
+    use super::*;
+    use gpui::{AppContext, Entity, WindowHandle};
+    use nv_agent_host::{AgentSession, Input};
+    use nv_agent_panel::{Launcher, NoEditors};
+    use std::{
+        io,
+        path::{Path, PathBuf},
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    pub const OTHER_WINDOW_NOTICE: &str = "This chat is open in another window.";
+
+    struct FailingLauncher;
+
+    impl Launcher for FailingLauncher {
+        fn start(
+            &self,
+            _: &nv_agents::Detected,
+            _: &str,
+            _: PathBuf,
+            _: nv_threads::Thread,
+            _: Option<ThreadStore>,
+        ) -> io::Result<(AgentSession, async_channel::Receiver<Input>)> {
+            Err(io::Error::other("fake connect refused"))
+        }
+    }
+
+    fn panel_window(
+        cx: &mut TestAppContext,
+        cwd: &Path,
+        store: ThreadStore,
+        launcher: Rc<dyn Launcher>,
+    ) -> (WindowHandle<Host>, Entity<AgentPanel>) {
+        cx.executor().allow_parking();
+        let cwd = cwd.to_path_buf();
+        let window = cx.add_window(move |_, cx| {
+            let panel = cx.new(|cx| {
+                let mut p =
+                    AgentPanel::new(colors(), cwd, Some(store), launcher, Rc::new(NoEditors), cx);
+                p.set_agents(agents(), cx);
+                p
+            });
+            Host { panel }
+        });
+        let panel = window.update(cx, |h, _, _| h.panel.clone()).unwrap();
+        cx.run_until_parked();
+        (window, panel)
+    }
+
+    fn fake_launcher(script: nv_fake_agent::Script) -> Rc<FakeLauncher> {
+        let l = Rc::new(FakeLauncher::default());
+        l.scripts.borrow_mut().insert("fake".into(), script);
+        l
+    }
+
+    fn submit(cx: &mut TestAppContext, p: &Entity<AgentPanel>, text: &str) {
+        p.update(cx, |p, cx| {
+            let input = p.input().clone();
+            input.update(cx, |i, cx| i.set_text(text, cx));
+            p.submit(cx);
+        });
+    }
+
+    fn until(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppContext) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(cx: &mut TestAppContext, p: &Entity<AgentPanel>, id: &str) {
+        p.update(cx, |p, cx| p.open_thread(id, cx));
+        cx.run_until_parked();
+    }
+
+    fn seed_store(store: &ThreadStore, cwd: &Path, id: &str) {
+        let t = nv_threads::Thread::with_id(id.to_string(), cwd.to_path_buf(), 1);
+        drop(store.create(&t).unwrap());
+    }
+
+    #[gpui::test]
+    fn a_chat_live_in_another_windows_current_chat_does_not_open_here(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path());
+        let l1 = fake_launcher(steps(json!([{"do": "text", "text": "answer"}])));
+        let l2 = fake_launcher(steps(json!([{"do": "text", "text": "second"}])));
+        let (_w1, p1) = panel_window(cx, dir.path(), store.clone(), l1);
+        let (_w2, p2) = panel_window(cx, dir.path(), store.clone(), l2.clone());
+        submit(cx, &p1, "hello");
+        until(cx, "first session live", |cx| {
+            p1.read_with(cx, |p, _| p.session().is_some() && !p.is_busy())
+        });
+        let live_id = p1.read_with(cx, |p, _| p.thread().id.clone());
+        let before_id = p2.read_with(cx, |p, _| p.thread().id.clone());
+        assert_ne!(before_id, live_id);
+
+        open(cx, &p2, &live_id);
+        let (after_id, session_there, notice) = p2.read_with(cx, |p, _| {
+            (
+                p.thread().id.clone(),
+                p.session().is_some(),
+                p.notices().iter().any(|n| n.text == OTHER_WINDOW_NOTICE),
+            )
+        });
+        let started = l2.started.borrow().len();
+        assert_eq!(after_id, before_id, "this panel stays as it was");
+        assert!(
+            !session_there && started == 0,
+            "no second session started here"
+        );
+        assert!(notice, "notice says the chat is open in another window");
+
+        // Its session ended in window 1: now the chat opens here.
+        p1.update(cx, |p, cx| p.set_agent("other", cx));
+        cx.run_until_parked();
+        open(cx, &p2, &live_id);
+        assert_eq!(p2.read_with(cx, |p, _| p.thread().id.clone()), live_id);
+    }
+
+    #[gpui::test]
+    fn a_chat_live_in_another_windows_background_does_not_open_here(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path());
+        let l1 = fake_launcher(steps(json!([
+            {"do": "sleep", "ms": 3000},
+            {"do": "text", "text": "slow"}
+        ])));
+        let l2 = fake_launcher(steps(json!([{"do": "text", "text": "second"}])));
+        let (w1, p1) = panel_window(cx, dir.path(), store.clone(), l1);
+        let (_w2, p2) = panel_window(cx, dir.path(), store.clone(), l2);
+        submit(cx, &p1, "busy");
+        until(cx, "turn busy", |cx| p1.read_with(cx, |p, _| p.is_busy()));
+        let live_id = p1.read_with(cx, |p, _| p.thread().id.clone());
+        w1.update(cx, |_, window, cx| {
+            p1.update(cx, |p, cx| p.new_chat(window, cx))
+        })
+        .unwrap();
+        assert!(
+            p1.read_with(cx, |p, _| p.live_sessions() > 0),
+            "session still live in window 1's background"
+        );
+        let before_id = p2.read_with(cx, |p, _| p.thread().id.clone());
+
+        open(cx, &p2, &live_id);
+        assert_eq!(
+            p2.read_with(cx, |p, _| p.thread().id.clone()),
+            before_id,
+            "background live chat is not pulled over"
+        );
+        assert!(p2.read_with(cx, |p, _| p.session().is_none()));
+        assert!(p2.read_with(cx, |p, _| {
+            p.notices().iter().any(|n| n.text == OTHER_WINDOW_NOTICE)
+        }));
+    }
+
+    #[gpui::test]
+    fn a_closed_windows_session_releases_its_chat(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ThreadStore::new(dir.path());
+        let l1 = fake_launcher(steps(json!([
+            {"do": "sleep", "ms": 1500},
+            {"do": "text", "text": "slow"}
+        ])));
+        let l2 = fake_launcher(steps(json!([{"do": "text", "text": "second"}])));
+        let (w1, p1) = panel_window(cx, dir.path(), store.clone(), l1);
+        let (_w2, p2) = panel_window(cx, dir.path(), store.clone(), l2);
+        submit(cx, &p1, "busy");
+        until(cx, "turn busy", |cx| p1.read_with(cx, |p, _| p.is_busy()));
+        let live_id = p1.read_with(cx, |p, _| p.thread().id.clone());
+
+        w1.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        drop(p1);
+        cx.update(|_| {});
+        cx.run_until_parked();
+
+        open(cx, &p2, &live_id);
+        assert_eq!(
+            p2.read_with(cx, |p, _| p.thread().id.clone()),
+            live_id,
+            "closing the owning window released the chat"
+        );
+        assert!(!p2.read_with(cx, |p, _| {
+            p.notices().iter().any(|n| n.text == OTHER_WINDOW_NOTICE)
+        }));
+    }
+
+    #[gpui::test]
+    fn a_failed_connect_leaves_the_chat_openable_in_another_window(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let store = ThreadStore::new(cwd);
+        seed_store(&store, cwd, "failed-chat");
+        let (_w1, p1) = panel_window(
+            cx,
+            cwd,
+            store.clone(),
+            Rc::new(FailingLauncher) as Rc<dyn Launcher>,
+        );
+        let l2 = fake_launcher(steps(json!([{"do": "text", "text": "ok"}])));
+        let (_w2, p2) = panel_window(cx, cwd, store.clone(), l2);
+
+        open(cx, &p1, "failed-chat");
+        submit(cx, &p1, "try to connect");
+        cx.run_until_parked();
+        assert!(p1.read_with(cx, |p, _| p.session().is_none()));
+
+        open(cx, &p2, "failed-chat");
+        assert_eq!(
+            p2.read_with(cx, |p, _| p.thread().id.clone()),
+            "failed-chat"
+        );
+        assert!(!p2.read_with(cx, |p, _| {
+            p.notices().iter().any(|n| n.text == OTHER_WINDOW_NOTICE)
+        }));
+        submit(cx, &p2, "now it works");
+        assert!(p2.read_with(cx, |p, _| p.session().is_some()));
+    }
+
+    #[gpui::test]
+    fn a_live_claim_on_one_thread_does_not_block_other_threads(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let store = ThreadStore::new(cwd);
+        seed_store(&store, cwd, "other-chat");
+        let l1 = fake_launcher(steps(json!([{"do": "text", "text": "one"}])));
+        let l2 = fake_launcher(steps(json!([{"do": "text", "text": "two"}])));
+        let (_w1, p1) = panel_window(cx, cwd, store.clone(), l1);
+        let (_w2, p2) = panel_window(cx, cwd, store.clone(), l2);
+        submit(cx, &p1, "one");
+        until(cx, "first chat session live", |cx| {
+            p1.read_with(cx, |p, _| p.session().is_some())
+        });
+
+        open(cx, &p2, "other-chat");
+        assert_eq!(p2.read_with(cx, |p, _| p.thread().id.clone()), "other-chat");
+        submit(cx, &p2, "go");
+        assert!(p2.read_with(cx, |p, _| p.session().is_some()));
+    }
+}
+
+#[gpui::test]
+fn the_same_thread_id_in_two_different_stores_is_not_blocked(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let da = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let sa = ThreadStore::new(da.path());
+    let sb = ThreadStore::new(db.path());
+    for (s, d) in [(&sa, da.path()), (&sb, db.path())] {
+        let t = nv_threads::Thread::with_id("dup".to_string(), d.to_path_buf(), 1);
+        drop(s.create(&t).unwrap());
+    }
+    let mk = |cx: &mut TestAppContext, store: ThreadStore| -> gpui::Entity<AgentPanel> {
+        let launcher = Rc::new(FakeLauncher::default());
+        launcher.scripts.borrow_mut().insert(
+            "fake".into(),
+            steps(serde_json::json!([{"do": "text", "text": "ok"}])),
+        );
+        let dir = da.path().to_path_buf();
+        let window = cx.add_window(move |_, cx| {
+            let panel = cx.new(|cx| {
+                let mut p = AgentPanel::new(
+                    colors(),
+                    dir,
+                    Some(store),
+                    launcher,
+                    Rc::new(nv_agent_panel::NoEditors),
+                    cx,
+                );
+                p.set_agents(agents(), cx);
+                p
+            });
+            Host { panel }
+        });
+        window.update(cx, |h, _, _| h.panel.clone()).unwrap()
+    };
+    let pa = mk(cx, sa);
+    let pb = mk(cx, sb);
+    pa.update(cx, |p, cx| p.open_thread("dup", cx));
+    pb.update(cx, |p, cx| p.open_thread("dup", cx));
+    for p in [&pa, &pb] {
+        p.update(cx, |p, cx| {
+            let input = p.input().clone();
+            input.update(cx, |i, cx| i.set_text("hi", cx));
+            p.submit(cx);
+        });
+    }
+    cx.run_until_parked();
+    assert!(pa.read_with(cx, |p, _| p.session().is_some()));
+    assert!(
+        pb.read_with(cx, |p, _| p.session().is_some()),
+        "other store's chat still starts"
+    );
 }

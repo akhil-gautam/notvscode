@@ -5,11 +5,15 @@ use gpui::{
     AnyElement, Context, ElementId, FontWeight, IntoElement, ParentElement, SharedString, Styled,
     div, prelude::*, px,
 };
+use nv_agent_host::ThreadClaim;
 use nv_threads::ThreadSummary;
 
 /// Deleting a chat whose agent runs in the background (ours).
 pub const STILL_RUNNING: &str =
     "This chat is still running in the background. Open it and stop it before deleting it.";
+/// The notice when opening a chat that has a live session in another window (ours: VS Code
+/// has no cross-window session registry; two sessions sharing one log corrupt its events).
+pub const OPEN_IN_OTHER_WINDOW: &str = "This chat is open in another window.";
 /// The notice when a worktree is merged or deleted while its chat has edits to review (ours:
 /// VS Code has no session worktrees).
 pub const EDITS_TO_REVIEW: &str = "This chat has edits to review in its worktree. Keep or undo them before merging or deleting the worktree.";
@@ -122,6 +126,14 @@ impl AgentPanel {
         let Some(store) = self.store().cloned() else {
             return;
         };
+        if ThreadClaim::is_claimed(store.dir(), id) {
+            self.notices.push(crate::panel::PanelNotice {
+                level: nv_threads::NoticeLevel::Error,
+                text: OPEN_IN_OTHER_WINDOW.to_string(),
+            });
+            cx.notify();
+            return;
+        }
         match store.load(id) {
             Ok(thread) => {
                 let agent = thread.current_agent().map(|r| r.agent_id.clone());

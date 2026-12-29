@@ -17,11 +17,65 @@ use nv_jsonrpc::{CONNECTION_CLOSED, CloseInfo, Incoming, Peer, RequestId, RpcErr
 use nv_review::{ReviewSet, edits_between};
 use nv_threads::{NoticeLevel, Stop, Thread, ThreadEvent, ThreadLog, ThreadStore, now_ms};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     thread,
 };
+
+fn thread_claims() -> &'static Mutex<HashSet<(PathBuf, String)>> {
+    static CLAIMS: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
+    CLAIMS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn thread_claim_key(dir: &Path, id: &str) -> (PathBuf, String) {
+    // Same identity whether or not `dir` itself exists yet (first connect creates it).
+    let dir =
+        std::fs::canonicalize(dir).unwrap_or_else(|_| match (dir.parent(), dir.file_name()) {
+            (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+                .unwrap_or_else(|_| parent.to_path_buf())
+                .join(name),
+            _ => dir.to_path_buf(),
+        });
+    (dir, id.to_string())
+}
+
+/// A process-wide claim that one live session owns a thread's log (`<store dir>/<id>.jsonl`).
+/// Dropping the value (or releasing it from the session when the session closes) removes the
+/// claim, so a window closing or a failed connect never leaves it behind.
+pub struct ThreadClaim {
+    key: (PathBuf, String),
+}
+
+impl ThreadClaim {
+    pub fn acquire(dir: &Path, id: &str) -> Option<ThreadClaim> {
+        let key = thread_claim_key(dir, id);
+        let mut held = thread_claims()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !held.insert(key.clone()) {
+            return None;
+        }
+        Some(ThreadClaim { key })
+    }
+
+    pub fn is_claimed(dir: &Path, id: &str) -> bool {
+        let key = thread_claim_key(dir, id);
+        thread_claims()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&key)
+    }
+}
+
+impl Drop for ThreadClaim {
+    fn drop(&mut self) {
+        thread_claims()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
 
 /// ACP's `auth_required` error: the agent's CLI is not signed in.
 const AUTH_REQUIRED: i64 = -32000;
@@ -227,6 +281,7 @@ pub struct AgentSession {
     thread: Thread,
     store: Option<ThreadStore>,
     log: Option<ThreadLog>,
+    claim: Option<ThreadClaim>,
     status: Status,
     info: Option<AgentInfo>,
     session_id: Option<SessionId>,
@@ -363,6 +418,9 @@ impl AgentSession {
             .and_then(|run| run.session_id.clone())
             .map(SessionId::new);
         let repo = Repo::discover(&cwd);
+        let claim = store
+            .as_ref()
+            .and_then(|s| ThreadClaim::acquire(s.dir(), &thread.id));
         let mut session = AgentSession {
             client: AcpClient::new(peer),
             agent,
@@ -375,6 +433,7 @@ impl AgentSession {
             thread,
             store,
             log: None,
+            claim,
             status: Status::Starting,
             info: None,
             session_id: None,
@@ -467,6 +526,10 @@ impl AgentSession {
     }
     pub fn review_mut(&mut self) -> &mut ReviewSet {
         &mut self.review
+    }
+    /// Install the live-thread claim made by the caller before connecting.
+    pub fn set_claim(&mut self, claim: Option<ThreadClaim>) {
+        self.claim = claim;
     }
     /// A turn's changes on disk are still being collected (off the UI thread, after the turn
     /// ended): the working set does not have them yet.
@@ -740,6 +803,7 @@ impl AgentSession {
         }
         // Nothing more is sent, and a late answer to what was is not waited for.
         self.status = Status::Closed;
+        self.claim = None;
         self.pending.clear();
         self.terminals.kill_all();
         self.client.peer().shutdown();
@@ -882,6 +946,7 @@ impl AgentSession {
             ClientEvent::Response { id, result } => self.response(id, result, out),
             ClientEvent::Closed(info) => {
                 self.status = Status::Closed;
+                self.claim = None;
                 self.terminals.kill_all();
                 self.permissions.clear();
                 self.queued = None;
@@ -1232,6 +1297,7 @@ impl AgentSession {
             )
         };
         self.status = Status::Closed;
+        self.claim = None;
         if self.queued.take().is_some() {
             self.end_turn(Stop::Error { message });
         } else {

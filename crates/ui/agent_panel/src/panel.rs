@@ -17,7 +17,7 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, px,
 };
 use nv_agent_host::{
-    AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, QUIT_GRACE, Status,
+    AgentSession, HostDelegate, HostEvent, Input, PermissionChoice, QUIT_GRACE, Status, ThreadClaim,
 };
 use nv_chat::{
     attachment::{Attachment, AttachmentSet, TextPos},
@@ -1333,6 +1333,20 @@ impl AgentPanel {
         }
         let warning = self.worktree_warning.take();
         let thread = self.thread().clone();
+        let claim = match &self.store {
+            Some(store) => match ThreadClaim::acquire(store.dir(), &thread.id) {
+                Some(claim) => Some(claim),
+                None => {
+                    self.notices.push(PanelNotice {
+                        level: NoticeLevel::Error,
+                        text: crate::history::OPEN_IN_OTHER_WINDOW.to_string(),
+                    });
+                    cx.notify();
+                    return false;
+                }
+            },
+            None => None,
+        };
         match self.launcher.start(
             &agent,
             &path_var,
@@ -1341,6 +1355,7 @@ impl AgentPanel {
             self.store.clone(),
         ) {
             Ok((mut session, rx)) => {
+                session.set_claim(claim);
                 // Continuing a kept-for-review chat carries its pending ReviewSet into the
                 // new session (as VS Code's ChatEditingSession persists across follow-ups)
                 // and clears any stale background outcome (P7E-C2-F1 I-1).
