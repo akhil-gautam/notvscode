@@ -601,6 +601,9 @@ fn open_at_row(wb: &Entity<Workbench>, path: &Path, row: usize, window: &mut Win
     // File is loading asynchronously: reveal once loaded.
     let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
     let held = slot.clone();
+    let error_key =
+        crate::workbench::MessageSource::Open(crate::documents::absolute_clean(target.clone()))
+            .key();
     let sub = cx.observe(wb, move |wb, cx| {
         let found = wb
             .read(cx)
@@ -608,7 +611,7 @@ fn open_at_row(wb: &Entity<Workbench>, path: &Path, row: usize, window: &mut Win
             .iter()
             .find(|d| holds(d, &target))
             .map(|d| d.cursor_view().clone());
-        let failed = wb.read(cx).has_open_error();
+        let failed = wb.read(cx).has_open_error_key(&error_key);
         if let Some(view) = &found {
             set_editor_cursor_row(view, row, cx);
         }

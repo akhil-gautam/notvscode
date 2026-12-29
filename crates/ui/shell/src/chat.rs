@@ -482,6 +482,9 @@ impl Documents for WorkbenchDocuments {
         // at the open error).
         let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
         let held = slot.clone();
+        let error_key =
+            crate::workbench::MessageSource::Open(crate::documents::absolute_clean(target.clone()))
+                .key();
         let sub = cx.observe(&wb, move |wb, cx| {
             let found = wb
                 .read(cx)
@@ -489,7 +492,7 @@ impl Documents for WorkbenchDocuments {
                 .iter()
                 .find(|d| holds(d, &target))
                 .map(|d| d.cursor_view().clone());
-            let failed = wb.read(cx).has_open_error();
+            let failed = wb.read(cx).has_open_error_key(&error_key);
             if let Some(view) = &found {
                 reveal_line(view, line, cx);
             }

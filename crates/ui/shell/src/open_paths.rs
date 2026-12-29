@@ -562,7 +562,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// The cursor goes to `line`:`column` of the loaded editor of `path` in `wb`, now or once the
-/// file has loaded (it loads in the background), or never when the open fails.
+/// file has loaded (it loads in the background), or never when the open fails. Only an open
+/// error for `path` itself ends the wait; the path is resolved once here, never per notify.
 pub fn reveal_when_loaded(
     wb: &gpui::Entity<Workbench>,
     path: PathBuf,
@@ -570,10 +571,17 @@ pub fn reveal_when_loaded(
     column: u32,
     cx: &mut App,
 ) {
+    let clean = crate::documents::absolute_clean(path);
+    let canonical = std::fs::canonicalize(&clean).unwrap_or_else(|_| clean.clone());
+    let open_error_key = crate::workbench::MessageSource::Open(clean.clone()).key();
     let find = move |wb: &Workbench| {
         wb.documents
             .iter()
-            .find(|d| !d.loading && d.path.as_deref().is_some_and(|p| same_file(p, &path)))
+            .find(|d| {
+                !d.loading
+                    && (d.key.as_deref() == Some(canonical.as_path())
+                        || d.path.as_deref() == Some(clean.as_path()))
+            })
             .map(|d| d.cursor_view().clone())
     };
     let reveal = move |view: &gpui::Entity<nv_editor_view::EditorView>, cx: &mut App| {
@@ -593,7 +601,7 @@ pub fn reveal_when_loaded(
     let held = slot.clone();
     let sub = cx.observe(wb, move |wb, cx| {
         let found = find(wb.read(cx));
-        let failed = wb.read(cx).has_open_error();
+        let failed = wb.read(cx).has_open_error_key(&open_error_key);
         if let Some(view) = &found {
             reveal(view, cx);
         }
@@ -602,11 +610,25 @@ pub fn reveal_when_loaded(
         }
     });
     *slot.borrow_mut() = Some(sub);
+    // Window close / entity release (and, at worst, a bounded timeout) also ends the wait.
+    let release_slot = slot.clone();
+    cx.observe_release(wb, move |_, _| {
+        release_slot.borrow_mut().take();
+    })
+    .detach();
+    let timer = cx.background_executor().clone();
+    let timeout_slot = slot.clone();
+    cx.spawn(async move |_| {
+        timer.timer(std::time::Duration::from_secs(60)).await;
+        timeout_slot.borrow_mut().take();
+    })
+    .detach();
 }
 
 impl Workbench {
     /// Opens `target` here (a folder as the workspace, a file in the active group) and
-    /// reveals its line and column once it has loaded.
+    /// reveals its line and column once it has loaded. A trust Cancel or an open in another
+    /// window never registers a reveal on this window.
     pub fn open_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         if target.path.is_dir() {
             self.open_paths_or_folder_with(vec![target.path], false, true, window, cx);
@@ -618,11 +640,22 @@ impl Workbench {
             return;
         }
         let path = target.path.clone();
-        self.open_files_with_trust(vec![target.path], false, window, cx);
         if let Some(line) = target.line {
             let wb = cx.entity();
             let column = target.column.unwrap_or(1);
-            cx.defer(move |cx| reveal_when_loaded(&wb, path, line, column, cx));
+            self.open_files_with_trust_and_then(
+                vec![target.path],
+                false,
+                window,
+                cx,
+                Box::new(move |_, outcome, _, cx| {
+                    if outcome == crate::trust::OpenFilesTrust::Open {
+                        cx.defer(move |cx| reveal_when_loaded(&wb, path, line, column, cx));
+                    }
+                }),
+            );
+        } else {
+            self.open_files_with_trust(vec![target.path], false, window, cx);
         }
     }
 }

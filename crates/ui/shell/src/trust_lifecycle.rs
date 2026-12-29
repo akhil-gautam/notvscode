@@ -215,11 +215,35 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_files_with_trust_and_then(
+            files,
+            create_missing,
+            window,
+            cx,
+            Box::new(|_, _, _, _| {}),
+        );
+    }
+
+    /// [`open_files_with_trust`](Self::open_files_with_trust), then `then` once the trust
+    /// outcome is known, with what became of the request: `Open` (opened in this window),
+    /// `NewWindow` (sent to another window) or `Cancel` (nothing opened).
+    pub(crate) fn open_files_with_trust_and_then(
+        &mut self,
+        files: Vec<PathBuf>,
+        create_missing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Box<dyn FnOnce(&mut Workbench, OpenFilesTrust, &mut Window, &mut Context<Workbench>)>,
+    ) {
         match self.open_files_action(&files, cx) {
             UntrustedFilesAction::Open => {
-                self.open_trusted_files(files, create_missing, window, cx)
+                self.open_trusted_files(files, create_missing, window, cx);
+                then(self, OpenFilesTrust::Open, window, cx);
             }
-            UntrustedFilesAction::NewWindow => self.open_files_in_new_window(files, window, cx),
+            UntrustedFilesAction::NewWindow => {
+                self.open_files_in_new_window(files, window, cx);
+                then(self, OpenFilesTrust::NewWindow, window, cx);
+            }
             UntrustedFilesAction::Prompt => {
                 let task = self.request_open_files_trust(files.clone(), window, cx);
                 cx.spawn_in(window, async move |this, cx| {
@@ -234,6 +258,7 @@ impl Workbench {
                             }
                             OpenFilesTrust::Cancel => {}
                         }
+                        then(wb, outcome, window, cx);
                     })
                     .await;
                 })
