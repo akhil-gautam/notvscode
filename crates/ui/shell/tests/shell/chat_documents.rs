@@ -4,6 +4,7 @@
 use crate::support;
 
 use gpui::TestAppContext;
+use nv_agent_host::ReviewDecision;
 use nv_agent_panel::AgentPanel;
 use serde_json::json;
 use std::{fs, path::PathBuf};
@@ -427,4 +428,112 @@ fn an_agent_change_to_a_read_only_document_is_left_to_the_disk_check(cx: &mut Te
         "the editor was not marked as holding the new file"
     );
     assert_ne!(read, nv_fs::stamp(&file));
+}
+
+fn agent_deleted_open_clean(
+    cx: &mut TestAppContext,
+    names: &[&str],
+) -> (support::Harness, Vec<PathBuf>) {
+    let h = support::fake::setup_chat(cx, |dir| {
+        let _ = dir;
+        support::steps(json!([
+            {"do": "text", "text": "DELETING_NOW"},
+            {"do": "sleep", "ms": 1500},
+            {"do": "text", "text": "deleted"}
+        ]))
+    });
+    init_repo(&h.dir);
+    let files: Vec<PathBuf> = names.iter().map(|n| h.file(n, BEFORE)).collect();
+    commit_all(&h.dir, "init");
+    let folder = h.dir.clone();
+    h.window
+        .update(cx, |wb, window, cx| wb.open_folder(folder, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    for f in &files {
+        h.open(cx, f);
+    }
+    ready(&h, cx);
+    send(&h, cx, "go");
+    h.until(cx, "the turn to start and checkpoint", |p, _| {
+        p.session().is_some_and(|s| {
+            s.thread().entries.iter().any(|e| {
+                matches!(e, nv_threads::Entry::Agent { parts, .. } if format!("{parts:?}").contains("DELETING_NOW"))
+            })
+        })
+    });
+    for f in &files {
+        fs::remove_file(f).unwrap();
+    }
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.check_documents_on_disk(None, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.until(cx, "the turn diff of the deletions", |p, _| {
+        !p.is_busy()
+            && !p.session().is_some_and(|s| s.turn_diff_pending())
+            && pending(p) == names.len()
+    });
+    for f in &files {
+        let marked = h
+            .window
+            .update(cx, |wb, _, _| {
+                let id = wb.doc_for_any_path(f).unwrap();
+                wb.doc(id).unwrap().deleted
+            })
+            .unwrap();
+        assert!(marked, "{} is marked deleted", f.display());
+        assert!(
+            !h.window
+                .update(cx, |wb, _, cx| {
+                    let id = wb.doc_for_any_path(f).unwrap();
+                    wb.doc(id).unwrap().is_dirty(cx)
+                })
+                .unwrap()
+        );
+    }
+    (h, files)
+}
+
+#[gpui::test]
+fn undo_file_restores_a_deleted_file_still_open_in_a_clean_tab(cx: &mut TestAppContext) {
+    let (h, files) = agent_deleted_open_clean(cx, &["a.rs"]);
+    let file = files[0].clone();
+    h.panel(cx).update(cx, |p, cx| {
+        p.review(ReviewDecision::UndoFile(file.clone()), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&file).unwrap(), BEFORE, "back on disk");
+    assert_eq!(h.text(cx), BEFORE);
+    h.window
+        .update(cx, |wb, _, cx| {
+            let id = wb.doc_for_any_path(&file).unwrap();
+            let d = wb.doc(id).unwrap();
+            assert!(!d.deleted, "tab is no longer marked deleted");
+            assert!(!d.is_dirty(cx), "tab is clean");
+        })
+        .unwrap();
+    assert_eq!(h.panel(cx).read_with(cx, |p, _| pending(p)), 0);
+}
+
+#[gpui::test]
+fn undo_all_restores_deleted_files_still_open_in_clean_tabs(cx: &mut TestAppContext) {
+    let (h, files) = agent_deleted_open_clean(cx, &["a.rs", "b.rs"]);
+    h.panel(cx)
+        .update(cx, |p, cx| p.review(ReviewDecision::UndoAll, cx));
+    cx.run_until_parked();
+    h.window
+        .update(cx, |wb, _, cx| {
+            for f in &files {
+                assert_eq!(fs::read_to_string(f).unwrap(), BEFORE, "back on disk");
+                let id = wb.doc_for_any_path(f).unwrap();
+                let d = wb.doc(id).unwrap();
+                assert!(!d.deleted, "tab is no longer marked deleted");
+                assert!(!d.is_dirty(cx), "tab is clean");
+            }
+        })
+        .unwrap();
+    assert_eq!(h.panel(cx).read_with(cx, |p, _| pending(p)), 0);
 }
