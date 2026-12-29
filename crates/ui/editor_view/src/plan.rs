@@ -655,6 +655,8 @@ pub struct ViewState {
     /// `editor.cursorStyle` and the advance of a typical half-width character (a block over
     /// a tab or a line end is that wide).
     pub cursor_style: CursorStyle,
+    /// Buffer byte offset of the drag-and-drop indicator (`dnd-target` decoration), if any.
+    pub dnd_target: Option<usize>,
     pub char_width: f32,
     /// `editor.renderLineHighlight` and `renderLineHighlightOnlyWhenFocus`.
     pub line_highlight: RenderLineHighlight,
@@ -925,6 +927,8 @@ pub enum RectKind {
         active: bool,
     },
     Cursor,
+    /// `.dnd-target`: a 2px dotted vertical bar at the drag-and-drop target.
+    DndTarget,
     /// The sticky scroll widget's shadow (`editorStickyScroll.shadow`), over its whole box.
     StickyShadow,
     /// The widget's bottom border (`editorStickyScroll.border`).
@@ -2812,6 +2816,23 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     }
                 }
             }
+        }
+    }
+    if let Some(pos) = state.dnd_target
+        && let Some(li) = line_of(pos)
+    {
+        let l = lines[li];
+        if in_view(l.row) {
+            let left = measure
+                .x_for_index(l, l.text_index(pos - l.buffer_start))
+                .round();
+            rects.push(Rect::new(
+                RectKind::DndTarget,
+                origin_x + left,
+                y_of(l.row),
+                2.0,
+                m.line_height,
+            ));
         }
     }
     // Scrollbar: content is every row plus a viewport below the last (scrollBeyondLastLine).

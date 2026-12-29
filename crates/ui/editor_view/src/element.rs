@@ -907,6 +907,7 @@ impl Element for EditorElement {
                 line_numbers: style.display.line_numbers,
                 render_final_newline: style.display.render_final_newline,
                 cursor_style: style.display.cursor_style,
+                dnd_target: view.dnd.as_ref().and_then(|d| d.target),
                 char_width: char_width.as_f32(),
                 line_highlight: style.display.render_line_highlight,
                 line_highlight_only_when_focus: style.display.render_line_highlight_only_when_focus,
@@ -1373,6 +1374,18 @@ impl Element for EditorElement {
             for r in &plan.rects {
                 match r.kind {
                     RectKind::Cursor => paint(window, r),
+                    // `.dnd-target`: `border-right: 2px dotted` (2px dots, 2px apart).
+                    RectKind::DndTarget => {
+                        let mut y = r.y;
+                        while y + 2.0 <= r.y + r.h {
+                            let dot = Bounds::new(
+                                point(origin.x + px(r.x), origin.y + px(y)),
+                                size(px(r.w), px(2.)),
+                            );
+                            window.paint_quad(fill(dot, style.dnd_target_border));
+                            y += 4.0;
+                        }
+                    }
                     // A transparent box with a 1px border.
                     RectKind::CursorOutline => {
                         let mut q = quad(r);
@@ -1570,7 +1583,7 @@ impl Element for EditorElement {
         let view = self.view.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble && ev.pressed_button == Some(MouseButton::Left) {
-                view.update(cx, |v, cx| v.drag_to(ev.position, cx));
+                view.update(cx, |v, cx| v.drag_to(ev.position, ev.modifiers, cx));
             }
         });
         let view = self.view.clone();
@@ -1579,7 +1592,7 @@ impl Element for EditorElement {
                 return;
             }
             if ev.button == MouseButton::Left {
-                view.update(cx, |v, cx| v.end_drag(cx));
+                view.update(cx, |v, cx| v.end_drag(ev.position, ev.modifiers, cx));
             }
             if matches!(ev.button, MouseButton::Left | MouseButton::Middle) {
                 view.update(cx, |v, cx| {

@@ -3,6 +3,7 @@
 //! draws it.
 pub mod cache;
 mod content_widget;
+mod dnd;
 mod element;
 pub mod find_widget;
 mod fold;

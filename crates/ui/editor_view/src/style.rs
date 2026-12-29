@@ -56,6 +56,9 @@ pub struct EditorStyle {
     /// The grapheme under a block or wide line cursor: `editorCursor.background`, else the
     /// inverse of the cursor colour (`Color.opposite()`).
     pub cursor_text: Hsla,
+    /// `.dnd-target` `border-right` colour and `color` (VS Code 1.143.0 `workbench.desktop.main.css`).
+    pub dnd_target_border: Hsla,
+    pub dnd_target_foreground: Hsla,
     /// `editor.lineHighlightBorder`, when the current line has a frame: the theme has no
     /// (or a transparent) `editor.lineHighlightBackground`, or sets the border itself.
     pub line_highlight_border: Option<Hsla>,
@@ -680,6 +683,25 @@ impl FindStyle {
     }
 }
 
+/// `.dnd-target` colours: vs-dark `border-right: 2px dotted #AEAFAD; color: #51504f`,
+/// vs and hc-light `2px dotted black; color: #fff`, hc-black `2px dotted #fff; color: #000`.
+fn dnd_colours(kind: nv_theme::RegistryType) -> (nv_theme::Rgba, nv_theme::Rgba) {
+    match kind {
+        nv_theme::RegistryType::Dark => (
+            nv_theme::Rgba::rgb(0xAE, 0xAF, 0xAD),
+            nv_theme::Rgba::rgb(0x51, 0x50, 0x4f),
+        ),
+        nv_theme::RegistryType::HcDark => (
+            nv_theme::Rgba::rgb(0xff, 0xff, 0xff),
+            nv_theme::Rgba::rgb(0x00, 0x00, 0x00),
+        ),
+        nv_theme::RegistryType::Light | nv_theme::RegistryType::HcLight => (
+            nv_theme::Rgba::rgb(0x00, 0x00, 0x00),
+            nv_theme::Rgba::rgb(0xff, 0xff, 0xff),
+        ),
+    }
+}
+
 /// `border: 2px solid`, `1px` where `isHighContrast` (`Df(type)`).
 pub fn line_highlight_border_width(kind: nv_theme::RegistryType) -> f32 {
     match kind {
@@ -757,6 +779,8 @@ impl EditorStyle {
                 .flatten()
             },
             line_highlight_border_width: line_highlight_border_width(theme.registry_type()),
+            dnd_target_border: hsla(dnd_colours(theme.registry_type()).0),
+            dnd_target_foreground: hsla(dnd_colours(theme.registry_type()).1),
             scrollbar_thumb: color("scrollbarSlider.background"),
             scrollbar_thumb_hover: color("scrollbarSlider.hoverBackground"),
             scrollbar_thumb_active: color("scrollbarSlider.activeBackground"),
@@ -886,6 +910,7 @@ impl EditorStyle {
             BracketMatch => Some(self.highlights.bracket_background),
             SelectionHighlight => Some(self.highlights.selection_background),
             Cursor | CursorOutline => Some(self.cursor),
+            DndTarget => Some(self.dnd_target_border),
             CurrentLineMargin if focused => self.line_highlight,
             CurrentLineMargin => self.inactive_line_highlight,
             CurrentLineBorder { .. } => self.line_highlight_border,
@@ -979,5 +1004,37 @@ mod minimap_colour_tests {
         assert_eq!(ms.color(Mark(SelectionHighlight), &style), occurrence);
         assert_eq!(ms.color(Mark(WordHighlight), &style), occurrence);
         assert_eq!(ms.color(Mark(Fold), &style), style.fold_background);
+    }
+}
+
+#[cfg(test)]
+mod dnd_colour_tests {
+    use super::*;
+
+    fn rgba(hex: u32) -> Hsla {
+        let c = |shift: u32| ((hex >> shift) & 0xff) as f32 / 255.0;
+        gpui::Rgba {
+            r: c(24),
+            g: c(16),
+            b: c(8),
+            a: c(0),
+        }
+        .into()
+    }
+
+    #[test]
+    fn dnd_target_colours_match_bundle_css_per_theme() {
+        let dark = EditorStyle::from_theme(&Theme::dark_2026());
+        assert_eq!(dark.dnd_target_border, rgba(0xaeafadff));
+        assert_eq!(dark.dnd_target_foreground, rgba(0x51504fff));
+        let light = EditorStyle::from_theme(&Theme::light_2026());
+        assert_eq!(light.dnd_target_border, rgba(0x000000ff));
+        assert_eq!(light.dnd_target_foreground, rgba(0xffffffff));
+        let hc = EditorStyle::from_theme(&Theme::builtin("Default High Contrast").unwrap());
+        assert_eq!(hc.dnd_target_border, rgba(0xffffffff));
+        assert_eq!(hc.dnd_target_foreground, rgba(0x000000ff));
+        let hcl = EditorStyle::from_theme(&Theme::builtin("Default High Contrast Light").unwrap());
+        assert_eq!(hcl.dnd_target_border, rgba(0x000000ff));
+        assert_eq!(hcl.dnd_target_foreground, rgba(0xffffffff));
     }
 }
