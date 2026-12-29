@@ -110,30 +110,56 @@ pub(crate) struct DocChanges {
     pub(crate) head: Option<LineMap>,
 }
 
-/// Each open file's originals, and the last diff started for it (an older one's result is
-/// dropped).
+/// Each open file's confirmed originals, and the last diff started for it (an older one's
+/// result is dropped). Only confirmed originals live in `originals`: unconfirmed ones are
+/// moved aside into `suspended` so no reader of `originals` (marks, diffs, edit timers or
+/// the index commands) can reach them by accident.
 #[derive(Default)]
 pub struct QuickDiffs {
     originals: HashMap<DocId, CachedOriginal>,
+    /// Originals held out of `originals` while a refresh's `ls-files` (and any re-read) is
+    /// still to answer. Used only to restore a confirmed unchanged key; dropped on change.
+    suspended: HashMap<DocId, CachedOriginal>,
+    /// Latest key reported by a refresh's `ls-files` per doc: if the re-read for that key
+    /// is dropped by an edit's newer epoch, the edit timer's replacement read is tagged
+    /// with this key (the user only edited the buffer, not the index).
+    pending_keys: HashMap<DocId, OriginalKey>,
     epochs: HashMap<DocId, u64>,
     changes: HashMap<DocId, std::sync::Arc<DocChanges>>,
-    /// Docs whose index original is being re-read by a status refresh: `index_snapshot`
-    /// waits for the new pair rather than staging against the old one.
+    /// Generation of quick-diff / status refreshes; an older `ls-files` callback finding a
+    /// newer one has started returns without touching anything.
+    refresh_seq: u64,
+    /// Docs whose index text / pair is unconfirmed while a refresh or re-read runs:
+    /// `index_snapshot`, `index_text` and `has_staged` hand nothing out for them.
     index_pending: std::collections::HashSet<DocId>,
     /// Bumped whenever any file's changes were replaced.
     changes_epoch: u64,
+    /// Count of background `Originals::read` runs started, for tests.
+    original_reads: usize,
+    /// Count of background `ls-files` index-listing tasks finished, for tests.
+    ls_files_tasks_done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl QuickDiffs {
     /// The index text of `id`'s file (the primary quick diff's original), for
-    /// `editor.formatOnSaveMode: modifications`; `None` where the file has none.
+    /// `editor.formatOnSaveMode: modifications`; `None` where the file has none or where a
+    /// refresh / re-read has not yet confirmed it: formatting modifications against an
+    /// index that may have been replaced would format the wrong rows (VS Code's `x1o`
+    /// resolves the current original model at save time).
     pub(crate) fn index_text(&self, id: DocId) -> Option<String> {
+        if self.index_pending.contains(&id) {
+            return None;
+        }
         self.originals.get(&id)?.originals.index.clone()
     }
 
     /// The index text of `id`'s file and its changes against the text of `version`, from one
-    /// diff; `None` when the file has no index text (untracked, conflicted, new) or the diff
-    /// is pending, stale or being read again.
+    /// diff; `None` when the file has no index text (untracked, conflicted, new), while a
+    /// refresh / re-read has not confirmed the index text yet, or the diff is pending,
+    /// stale or being read again. The commands that build index text from this pair must
+    /// wait for it: staging range 2 from a pre-stage index text rewrites the blob from
+    /// before range 1 and silently unstages range 1 (VS Code returns silently when there
+    /// is no `diffInformation`: `stageSelectedChanges` / `revertSelectedRanges`).
     pub(crate) fn index_snapshot(
         &self,
         id: DocId,
@@ -186,22 +212,82 @@ impl QuickDiffs {
         self.index_snapshot(id, version).is_some()
     }
 
-    /// Whether `id`'s file has staged changes (a HEAD original beside the index one).
+    /// [`index_text`](Self::index_text), for tests. `pub` for integration tests.
+    #[doc(hidden)]
+    pub fn index_text_for_test(&self, id: DocId) -> Option<String> {
+        self.index_text(id)
+    }
+
+    /// [`has_staged`](Self::has_staged), for tests.
+    #[doc(hidden)]
+    pub fn has_staged_for_test(&self, id: DocId) -> bool {
+        self.has_staged(id)
+    }
+
+    /// Whether `id`'s index text / pair is waiting on a refresh or re-read. For tests.
+    #[doc(hidden)]
+    pub fn index_pending_for_test(&self, id: DocId) -> bool {
+        self.index_pending.contains(&id)
+    }
+
+    /// How many original reads (`git show`) this workbench started. For tests.
+    #[doc(hidden)]
+    pub fn original_reads_for_test(&self) -> usize {
+        self.original_reads
+    }
+
+    /// Shared count of this workbench's finished `ls-files` tasks. For tests.
+    #[doc(hidden)]
+    pub fn ls_files_done_for_test(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        self.ls_files_tasks_done.clone()
+    }
+
+    /// Whether `id`'s file has staged changes (a HEAD original beside the index one),
+    /// from confirmed originals only: while a refresh or re-read has not confirmed the
+    /// original, false rather than the pre-refresh HEAD text's presence.
     pub(crate) fn has_staged(&self, id: DocId) -> bool {
+        if self.index_pending.contains(&id) {
+            return false;
+        }
         self.originals
             .get(&id)
             .is_some_and(|o| o.originals.head.is_some())
     }
 
-    /// A tab closed: forget its originals, epoch and changes, and cancel any diff still in
-    /// flight for it (its reply checks the epoch).
+    /// A tab closed: forget its originals (live and suspended), keys, epoch, pending flag
+    /// and changes, and cancel any diff still in flight for it (its reply checks the epoch).
     pub(crate) fn closed(&mut self, id: DocId) {
         self.index_pending.remove(&id);
+        self.suspended.remove(&id);
+        self.pending_keys.remove(&id);
         self.originals.remove(&id);
         self.epochs.remove(&id);
         if self.changes.remove(&id).is_some() {
             self.changes_epoch += 1;
         }
+    }
+
+    /// Move `target_ids`' live originals out of `originals` and mark their index text/pair
+    /// unconfirmed until this refresh confirms them unchanged or a fresh read lands.
+    /// Moving them out (rather than only flagging) is what guarantees that an edit whose
+    /// timer fires after a dropped re-read finds no originals to diff against and reads
+    /// git again, instead of keeping the pre-stage / pre-commit originals forever.
+    /// `changes` and `changes_epoch` stay untouched so blame can keep using them meanwhile,
+    /// and the `index_pending` check on `index_snapshot` stops commands pairing the old
+    /// `index_text` kept on `DocChanges`. Returns the new refresh generation.
+    fn suspend_for_refresh(&mut self, target_ids: &[DocId]) -> u64 {
+        self.refresh_seq += 1;
+        let targets: std::collections::HashSet<DocId> = target_ids.iter().copied().collect();
+        self.index_pending.retain(|id| targets.contains(id));
+        self.suspended.retain(|id, _| targets.contains(id));
+        self.pending_keys.retain(|id, _| targets.contains(id));
+        for id in target_ids {
+            if let Some(c) = self.originals.remove(id) {
+                self.suspended.insert(*id, c);
+            }
+            self.index_pending.insert(*id);
+        }
+        self.refresh_seq
     }
 
     fn bump(&mut self, id: DocId) -> u64 {
@@ -302,40 +388,24 @@ impl Workbench {
         self.refresh_quick_diffs(window, cx);
     }
 
-    /// A status refresh, a new repository or none: read the open files' originals only for
-    /// files whose [`OriginalKey`] changed (HEAD commit, index entry, conflict/staged state,
-    /// path), and diff again only files whose text version moved on. The index entries come
-    /// from one batched `git ls-files` per refresh, never per file.
-    pub(crate) fn refresh_quick_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
-        self.quick_diffs.originals.retain(|id, _| ids.contains(id));
-        self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
-        self.quick_diffs.changes.retain(|id, _| ids.contains(id));
-        self.quick_diffs.index_pending.retain(|id| ids.contains(id));
-
-        let (Some(repo), Some(state)) = (self.scm.repository().cloned(), self.scm.state()) else {
-            self.quick_diffs.index_pending.clear();
-            for id in ids {
-                self.update_quick_diff(id, false, None, window, cx);
-            }
-            return;
-        };
-        let head_commit = state.head.commit.clone();
+    /// The open documents a quick diff covers: `(DocId, path, conflicted, staged)` for
+    /// regular non-loading files, `path` being the canonical key where present.
+    fn quick_diff_targets(&self) -> Vec<(DocId, std::path::PathBuf, bool, bool)> {
+        let state = self.scm.state();
         let merge_paths: std::collections::HashSet<&Path> = state
-            .group(GroupKind::Merge)
-            .iter()
+            .map(|s| s.group(GroupKind::Merge))
+            .into_iter()
+            .flatten()
             .map(|r| r.path.as_path())
             .collect();
         let index_paths: std::collections::HashSet<&Path> = state
-            .group(GroupKind::Index)
-            .iter()
+            .map(|s| s.group(GroupKind::Index))
+            .into_iter()
+            .flatten()
             .map(|r| r.path.as_path())
             .collect();
         let mut targets = Vec::new();
-        for id in &ids {
-            let Some(doc) = self.doc(*id) else {
-                continue;
-            };
+        for doc in &self.documents {
             if doc.diff.is_some() || doc.pane.is_some() || doc.loading {
                 continue;
             }
@@ -344,24 +414,111 @@ impl Workbench {
             };
             let conflicted = merge_paths.contains(path.as_path());
             let staged = index_paths.contains(path.as_path());
-            targets.push((*id, path, conflicted, staged));
+            targets.push((doc.id, path, conflicted, staged));
         }
+        targets
+    }
+
+    /// A status refresh (`refresh_scm`) started: its `git status` is still running and its
+    /// quick-diff `ls-files` and `git show` have not even started yet. From this moment no
+    /// file's old index text or pair may be handed out until `refresh_quick_diffs` (started
+    /// when the status lands) confirms each file unchanged or re-reads it — a git write
+    /// that caused the refresh may already have replaced the index. Also invalidates the
+    /// `ls-files` callbacks of any earlier in-flight refresh (`refresh_seq`).
+    pub(crate) fn begin_quick_diff_status_refresh(&mut self) {
+        let targets = self.quick_diff_targets();
+        let ids: Vec<DocId> = targets.iter().map(|t| t.0).collect();
+        self.quick_diffs.suspend_for_refresh(&ids);
+    }
+
+    /// A status refresh, a new repository or none: read the open files' originals only for
+    /// files whose [`OriginalKey`] changed (HEAD commit, index entry, conflict/staged state,
+    /// path), and diff again only files whose text version moved on. The index entries come
+    /// from one batched `git ls-files` per refresh, never per file. Until each file is
+    /// confirmed unchanged or its fresh read lands, `index_snapshot`, `index_text` and
+    /// `has_staged` return nothing from before the refresh; blame keeps using `changes`.
+    pub(crate) fn refresh_quick_diffs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<DocId> = self.documents.iter().map(|d| d.id).collect();
+        self.quick_diffs.originals.retain(|id, _| ids.contains(id));
+        self.quick_diffs.suspended.retain(|id, _| ids.contains(id));
+        self.quick_diffs
+            .pending_keys
+            .retain(|id, _| ids.contains(id));
+        self.quick_diffs.epochs.retain(|id, _| ids.contains(id));
+        self.quick_diffs.changes.retain(|id, _| ids.contains(id));
+
+        let (Some(repo), Some(state)) = (self.scm.repository().cloned(), self.scm.state()) else {
+            self.quick_diffs.refresh_seq += 1;
+            self.quick_diffs.index_pending.clear();
+            self.quick_diffs.suspended.clear();
+            self.quick_diffs.pending_keys.clear();
+            for id in ids {
+                self.update_quick_diff(id, false, None, window, cx);
+            }
+            return;
+        };
+        let head_commit = state.head.commit.clone();
+        let targets = self.quick_diff_targets();
+        let target_ids: Vec<DocId> = targets.iter().map(|t| t.0).collect();
         // Unpaired until each file's key is known to be unchanged or its new read lands.
-        for (id, _, _, _) in &targets {
-            self.quick_diffs.index_pending.insert(*id);
-        }
+        let seq = self.quick_diffs.suspend_for_refresh(&target_ids);
         if targets.is_empty() {
             return;
         }
         let paths: Vec<std::path::PathBuf> = targets.iter().map(|(_, p, _, _)| p.clone()).collect();
         let scope = self.git_log_scope();
-        let task = cx
-            .background_executor()
-            .spawn(async move { scope.run(|| repo.index_entries(&paths)).unwrap_or_default() });
+        let ls_done = self.quick_diffs.ls_files_tasks_done.clone();
+        let task = cx.background_executor().spawn(async move {
+            let r = scope.run(|| repo.index_entries(&paths));
+            ls_done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            r
+        });
         cx.spawn_in(window, async move |this, cx| {
             let entries = task.await;
             update_workbench(&this, cx, move |wb, window, cx| {
+                // A newer refresh (or status refresh) owns the pending state now.
+                if wb.quick_diffs.refresh_seq != seq {
+                    return;
+                }
+                let entries = match entries {
+                    Ok(entries) => entries,
+                    Err(err) => {
+                        // We could not confirm any key from the index: never restore the
+                        // old originals. Re-read each file's originals directly (`git show`,
+                        // independent of `ls-files`) and keep commands waiting until then.
+                        tracing::debug!(%err, "quick diff index listing failed; re-reading");
+                        for (id, _, _, _) in &targets {
+                            wb.quick_diffs.suspended.remove(id);
+                            wb.quick_diffs.originals.remove(id);
+                            wb.quick_diffs.pending_keys.remove(id);
+                            if wb.doc(*id).is_some() {
+                                wb.quick_diffs.index_pending.insert(*id);
+                                wb.update_quick_diff(*id, true, None, window, cx);
+                            } else {
+                                wb.quick_diffs.index_pending.remove(id);
+                            }
+                        }
+                        return;
+                    }
+                };
                 for (id, path, conflicted, staged) in targets {
+                    let current_path = wb
+                        .doc(id)
+                        .filter(|d| d.diff.is_none() && d.pane.is_none() && !d.loading)
+                        .and_then(|d| d.key.clone().or_else(|| d.path.clone()));
+                    if current_path.as_ref() != Some(&path) {
+                        // Closed, loading or renamed while `ls-files` ran: this listing is
+                        // for the old path. Never pair it with the new path's buffer.
+                        wb.quick_diffs.suspended.remove(&id);
+                        wb.quick_diffs.pending_keys.remove(&id);
+                        if current_path.is_some() {
+                            wb.quick_diffs.index_pending.insert(id);
+                            wb.update_quick_diff(id, true, None, window, cx);
+                        } else {
+                            wb.quick_diffs.index_pending.remove(&id);
+                        }
+                        continue;
+                    }
                     let key = OriginalKey {
                         head_commit: head_commit.clone(),
                         index_entry: entries.get(&path).cloned(),
@@ -369,16 +526,34 @@ impl Workbench {
                         staged,
                         path,
                     };
-                    let cached_exact = wb
+                    wb.quick_diffs.pending_keys.insert(id, key.clone());
+                    let live_exact = wb
                         .quick_diffs
                         .originals
                         .get(&id)
                         .is_some_and(|c| c.key.as_ref() == Some(&key));
-                    if cached_exact {
-                        // Originals (and the cached pair) are still exact: keep them.
+                    if live_exact {
+                        // A fresh read for this exact key already landed during ls-files.
+                        wb.quick_diffs.suspended.remove(&id);
+                        wb.quick_diffs.index_pending.remove(&id);
+                        wb.update_quick_diff(id, false, None, window, cx);
+                    } else if let Some(c) = wb
+                        .quick_diffs
+                        .suspended
+                        .remove(&id)
+                        .filter(|c| c.key.as_ref() == Some(&key))
+                    {
+                        // Key unchanged: return the suspended originals to `originals`
+                        // and the cached pair to commands, with no `git show` and no diff
+                        // (`update_quick_diff` fast path when the version is unchanged).
+                        wb.quick_diffs.originals.insert(id, c);
                         wb.quick_diffs.index_pending.remove(&id);
                         wb.update_quick_diff(id, false, None, window, cx);
                     } else {
+                        // Key changed (or no cached key): the old originals are dropped
+                        // for good — never used again for marks or for commands.
+                        wb.quick_diffs.suspended.remove(&id);
+                        wb.quick_diffs.originals.remove(&id);
                         wb.update_quick_diff(id, true, Some(key), window, cx);
                     }
                 }
@@ -403,7 +578,11 @@ impl Workbench {
             cx.background_executor().timer(QUICK_DIFF_DELAY).await;
             update_workbench(&this, cx, |wb, window, cx| {
                 if wb.quick_diffs.epochs.get(&id) == Some(&epoch) {
-                    let reread = !wb.quick_diffs.originals.contains_key(&id);
+                    // Originals only stay in `originals` while confirmed: if a re-read
+                    // dropped them (refresh pending or key changed), this timer's diff
+                    // must read git again rather than use pre-stage/pre-commit text.
+                    let reread = !wb.quick_diffs.originals.contains_key(&id)
+                        || wb.quick_diffs.index_pending.contains(&id);
                     wb.update_quick_diff(id, reread, None, window, cx);
                 }
             })
@@ -414,7 +593,8 @@ impl Workbench {
 
     /// Diff `id`'s text with its originals (read first when `reread`), then mark its gutter.
     /// A file outside the repository, still loading or never saved has no marks. With cached
-    /// originals and a `DocChanges` already for `version`, neither copies nor diffs the text.
+    /// originals and a `DocChanges` already for `version` (and nothing pending), neither
+    /// copies nor diffs the text.
     fn update_quick_diff(
         &mut self,
         id: DocId,
@@ -428,6 +608,9 @@ impl Workbench {
             .doc(id)
             .filter(|d| d.diff.is_none() && d.pane.is_none())
         else {
+            self.quick_diffs.index_pending.remove(&id);
+            self.quick_diffs.suspended.remove(&id);
+            self.quick_diffs.pending_keys.remove(&id);
             return;
         };
         let view = doc.primary_view().clone();
@@ -447,6 +630,8 @@ impl Workbench {
                 v.set_decorations(dec, cx);
             });
             self.quick_diffs.index_pending.remove(&id);
+            self.quick_diffs.suspended.remove(&id);
+            self.quick_diffs.pending_keys.remove(&id);
             self.quick_diffs.originals.remove(&id);
             if self.quick_diffs.changes.remove(&id).is_some() {
                 self.quick_diffs.changes_epoch += 1;
@@ -457,6 +642,7 @@ impl Workbench {
         let (conflicted, staged) = (has(GroupKind::Merge), has(GroupKind::Index));
         let version = view.read(cx).editor().version();
         if !reread
+            && !self.quick_diffs.index_pending.contains(&id)
             && self.quick_diffs.originals.contains_key(&id)
             && self
                 .quick_diffs
@@ -476,13 +662,28 @@ impl Workbench {
                 .map(|c| c.originals.clone())
         };
         let read_originals = known.is_none();
+        if read_originals {
+            // A re-read forgets the live originals up front: while it runs, and if an
+            // edit drops its result, nothing can diff against or hand out the originals
+            // from before a stage or commit. An edit's timer therefore re-reads too.
+            self.quick_diffs.originals.remove(&id);
+            self.quick_diffs.original_reads += 1;
+        }
+        let key = key.or_else(|| {
+            self.quick_diffs
+                .pending_keys
+                .get(&id)
+                .filter(|k| k.path == path)
+                .cloned()
+        });
         // Only a read runs git, so only a read needs the log scope (and the settings behind it).
         let scope = read_originals.then(|| self.git_log_scope());
         let epoch = self.quick_diffs.bump(id);
+        let task_path = path.clone();
         let task = cx.background_executor().spawn(async move {
-            let opened = opened.unwrap_or_else(|| path.clone());
+            let opened = opened.unwrap_or_else(|| task_path.clone());
             let originals = known.unwrap_or_else(|| {
-                let read = || Originals::read(&repo, &path, &opened, conflicted, staged);
+                let read = || Originals::read(&repo, &task_path, &opened, conflicted, staged);
                 match &scope {
                     Some(scope) => scope.run(read),
                     None => read(),
@@ -494,14 +695,32 @@ impl Workbench {
         });
         cx.spawn_in(window, async move |this, cx| {
             let (originals, marks, index, head, index_text) = task.await;
-            update_workbench(&this, cx, move |wb, _, cx| {
+            update_workbench(&this, cx, move |wb, window, cx| {
                 if wb.quick_diffs.epochs.get(&id) != Some(&epoch) {
+                    // Dropped by a newer edit or read: keep `index_pending` set and leave
+                    // `originals` untouched so commands and timers still wait for a fresh
+                    // read rather than reusing anything from before the change.
                     return;
                 }
                 if wb.doc(id).is_none() {
                     return;
                 }
+                let current_path = wb
+                    .doc(id)
+                    .and_then(|d| d.key.clone().or_else(|| d.path.clone()));
+                if current_path.as_ref() != Some(&path) {
+                    // Renamed while the read ran: these originals and changes belong to
+                    // the old path. Never install or pair them with the new path's text;
+                    // read the new path's originals instead.
+                    wb.quick_diffs.originals.remove(&id);
+                    wb.quick_diffs.suspended.remove(&id);
+                    wb.quick_diffs.pending_keys.remove(&id);
+                    wb.quick_diffs.index_pending.insert(id);
+                    wb.update_quick_diff(id, true, None, window, cx);
+                    return;
+                }
                 wb.quick_diffs.index_pending.remove(&id);
+                wb.quick_diffs.suspended.remove(&id);
                 if read_originals {
                     wb.quick_diffs
                         .originals

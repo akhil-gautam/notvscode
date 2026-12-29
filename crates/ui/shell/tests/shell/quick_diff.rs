@@ -554,3 +554,725 @@ fn quick_diff_rename_reads_the_new_paths_original(cx: &mut TestAppContext) {
         originals(&h, cx, id).and_then(|o| o.0).as_deref() == Some(expected_index.as_str())
     });
 }
+
+use nv_shell::documents::DocId;
+use std::time::{Duration, Instant};
+use support::fake::{self, until as fake_until};
+
+fn original_reads(h: &Harness, cx: &mut TestAppContext) -> usize {
+    h.window
+        .update(cx, |wb, _, _| wb.quick_diffs.original_reads_for_test())
+        .unwrap()
+}
+
+/// Run one scheduler task at a time until `done` holds: intermediate windows between a
+/// background task finishing and its reply landing are observed rather than parked past.
+fn step_until(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&Harness, &mut TestAppContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if done(h, cx) {
+            return;
+        }
+        if !cx.executor().tick() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+    }
+}
+
+fn index_text_of(h: &Harness, cx: &mut TestAppContext, id: DocId) -> Option<String> {
+    h.window
+        .update(cx, |wb, _, _| wb.quick_diffs.index_text_for_test(id))
+        .unwrap()
+}
+
+fn has_staged(h: &Harness, cx: &mut TestAppContext, id: DocId) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.quick_diffs.has_staged_for_test(id))
+        .unwrap()
+}
+
+fn index_pending(h: &Harness, cx: &mut TestAppContext, id: DocId) -> bool {
+    h.window
+        .update(cx, |wb, _, _| wb.quick_diffs.index_pending_for_test(id))
+        .unwrap()
+}
+
+fn snapshot_ready(h: &Harness, cx: &mut TestAppContext, id: DocId) -> bool {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb
+                .doc(id)
+                .unwrap()
+                .primary_view()
+                .read(cx)
+                .editor()
+                .version();
+            wb.quick_diffs.has_index_snapshot_for_test(id, v)
+        })
+        .unwrap()
+}
+
+fn stage_line_at_once(h: &Harness, cx: &mut TestAppContext, at: usize) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            if !wb.git_operation_in_progress() {
+                let view = wb.active_document().unwrap().cursor_view().clone();
+                view.update(cx, |v, cx| {
+                    v.update_editor(cx, |e| {
+                        e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(at)))
+                    });
+                });
+                wb.run_command("git.stageSelectedRanges", window, cx);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn type_at_end(h: &Harness, cx: &mut TestAppContext, s: &str) {
+    let len = h.text(cx).len();
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_document().unwrap().cursor_view().clone();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(len)))
+                });
+            });
+        })
+        .unwrap();
+    cx.simulate_input(h.any, s);
+}
+
+fn apply_index_patch(h: &Harness, patch: &str) {
+    let out = git_allow_fail(&h.dir, &["apply", "--cached"], Some(patch.as_bytes()));
+    assert!(
+        out.status.success(),
+        "git apply --cached failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[gpui::test]
+fn stage_range_1_then_at_once_range_2_index_holds_both(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\nfour\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "ONE\ntwo\nTHREE\nfour\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    step_until(&h, cx, "initial quick diff snapshot", |h, cx| {
+        snapshot_ready(h, cx, id)
+    });
+
+    h.window
+        .update(cx, |wb, window, cx| {
+            let view = wb.active_document().unwrap().cursor_view().clone();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.set_selections(nv_text::Selections::single(nv_text::SelRange::cursor(1)))
+                });
+            });
+            wb.run_command("git.stageSelectedRanges", window, cx);
+        })
+        .unwrap();
+    // Step one task at a time and stop on the very first moment the first stage is no
+    // longer running: its status refresh has just been kicked off and is still reading.
+    step_until(&h, cx, "first stage write to finish", |h, cx| {
+        h.window
+            .update(cx, |wb, _, _| !wb.git_operation_in_progress())
+            .unwrap()
+    });
+    // Try range 2 at once, retrying while commands wait for the refresh: a stale pair
+    // rebuilds the index from before range 1 and drops range 1's staged line.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        stage_line_at_once(&h, cx, 9);
+        if git(&h.dir, &["show", ":a.txt"]) == "ONE\ntwo\nTHREE\nfour\n" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "index lost range 1 or never got range 2; index is {:?}",
+            git(&h.dir, &["show", ":a.txt"])
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        cx.run_until_parked();
+    }
+    assert_eq!(h.text(cx), "ONE\ntwo\nTHREE\nfour\n");
+}
+
+#[gpui::test]
+fn unchanged_refresh_gates_index_text_snapshot_and_has_staged(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "ONE\ntwo\n");
+    git(&h.dir, &["add", "a.txt"]);
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    status_refresh(&h, cx);
+    fake_until(
+        cx,
+        "initial staged quick diff cached with a refresh key",
+        |cx| {
+            snapshot_ready(&h, cx, id)
+                && index_text_of(&h, cx, id).as_deref() == Some("ONE\ntwo\n")
+                && has_staged(&h, cx, id)
+        },
+    );
+    let epoch_before = changes_epoch(&h, cx);
+    let reads_before = original_reads(&h, cx);
+
+    let during_scm_refresh = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_scm(window, cx);
+            let v = wb
+                .doc(id)
+                .unwrap()
+                .primary_view()
+                .read(cx)
+                .editor()
+                .version();
+            (
+                wb.quick_diffs.has_index_snapshot_for_test(id, v),
+                wb.quick_diffs.index_text_for_test(id),
+                wb.quick_diffs.has_staged_for_test(id),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        during_scm_refresh,
+        (false, None, false),
+        "from status refresh start no stale index text/pair/staged flag may be served"
+    );
+
+    let during_qd_refresh = h
+        .window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx);
+            let v = wb
+                .doc(id)
+                .unwrap()
+                .primary_view()
+                .read(cx)
+                .editor()
+                .version();
+            (
+                wb.quick_diffs.has_index_snapshot_for_test(id, v),
+                wb.quick_diffs.index_text_for_test(id),
+                wb.quick_diffs.has_staged_for_test(id),
+            )
+        })
+        .unwrap();
+    assert_eq!(during_qd_refresh, (false, None, false));
+
+    // Throughout the unresolved window the trio stays unavailable; once confirmed it is
+    // back from cache with no `git show` and no rediff.
+    for _ in 0..20 {
+        if snapshot_ready(&h, cx, id) {
+            break;
+        }
+        assert_eq!(index_text_of(&h, cx, id), None);
+        assert!(!has_staged(&h, cx, id));
+        if !cx.executor().tick() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    step_until(&h, cx, "unchanged file confirmed from cache", |h, cx| {
+        snapshot_ready(h, cx, id)
+    });
+    assert_eq!(index_text_of(&h, cx, id).as_deref(), Some("ONE\ntwo\n"));
+    assert!(has_staged(&h, cx, id));
+    assert_eq!(
+        changes_epoch(&h, cx),
+        epoch_before,
+        "unchanged refresh must not rediff"
+    );
+    assert_eq!(
+        original_reads(&h, cx),
+        reads_before,
+        "unchanged refresh must not re-read originals (no git show)"
+    );
+}
+
+#[gpui::test]
+fn stage_type_during_reread_then_stage_again_keeps_staged_work(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\nfour\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    fake_until(cx, "initial clean quick diff cached", |cx| {
+        snapshot_ready(&h, cx, id)
+            && index_text_of(&h, cx, id).as_deref() == Some("one\ntwo\nthree\nfour\n")
+    });
+
+    let reads_before = original_reads(&h, cx);
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n one\n-two\n+TWO\n three\n four\n",
+    );
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_scm(window, cx))
+        .unwrap();
+    // Stop as soon as the refresh started its re-read, before the re-read lands.
+    step_until(&h, cx, "the refresh's re-read to start", |h, cx| {
+        original_reads(h, cx) > reads_before
+    });
+    assert_eq!(
+        index_text_of(&h, cx, id),
+        None,
+        "key changed: old originals must not be served once ls-files answered"
+    );
+
+    // Type while the re-read is unresolved, dropping its result via the epoch.
+    type_at_end(&h, cx, "TYPED\n");
+    assert_eq!(h.text(cx), "one\ntwo\nthree\nfour\nTYPED\n");
+    assert_eq!(
+        index_text_of(&h, cx, id),
+        None,
+        "dropped re-read must not leave old originals in use"
+    );
+    assert!(!snapshot_ready(&h, cx, id));
+
+    let reads_at_typing = original_reads(&h, cx);
+    cx.executor().advance_clock(QUICK_DIFF_DELAY);
+    cx.run_until_parked();
+
+    assert!(
+        original_reads(&h, cx) > reads_at_typing,
+        "after the dropped re-read, the edit timer must re-read git instead of diffing old originals"
+    );
+    assert_eq!(
+        index_text_of(&h, cx, id).as_deref(),
+        Some("one\nTWO\nthree\nfour\n")
+    );
+    step_until(
+        &h,
+        cx,
+        "snapshot for the typed text against the new index",
+        |h, cx| snapshot_ready(h, cx, id) && !index_pending(h, cx, id),
+    );
+    assert!(has_staged(&h, cx, id));
+
+    // Stage the typed line: paired with old originals it would be applied to the pre-stage
+    // index text and wipe the staged line 2 (`TWO`).
+    let at = h.text(cx).find("TYPED").unwrap() + 1;
+    stage_line_at_once(&h, cx, at);
+    fake_until(
+        cx,
+        "index to hold both the earlier stage and the new stage",
+        |_cx| git(&h.dir, &["show", ":a.txt"]) == "one\nTWO\nthree\nfour\nTYPED\n",
+    );
+    assert_eq!(h.text(cx), "one\ntwo\nthree\nfour\nTYPED\n");
+}
+
+#[gpui::test]
+fn commit_outside_type_during_reread_drops_old_head_original(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "one\nTWO\nthree\n");
+    git(&h.dir, &["add", "a.txt"]);
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    fake_until(cx, "staged originals cached", |cx| {
+        originals(&h, cx, id)
+            == Some((
+                Some("one\nTWO\nthree\n".to_string()),
+                Some("one\ntwo\nthree\n".to_string()),
+            ))
+            && has_staged(&h, cx, id)
+    });
+
+    let reads_before = original_reads(&h, cx);
+    git(&h.dir, &["commit", "-q", "-m", "second"]);
+    h.window
+        .update(cx, |wb, window, cx| wb.refresh_scm(window, cx))
+        .unwrap();
+    step_until(&h, cx, "post-commit re-read to start", |h, cx| {
+        original_reads(h, cx) > reads_before
+    });
+    assert!(
+        !has_staged(&h, cx, id),
+        "old HEAD original must not be used once key changed"
+    );
+
+    type_at_end(&h, cx, "more\n");
+    assert!(!has_staged(&h, cx, id));
+    cx.executor().advance_clock(QUICK_DIFF_DELAY);
+    step_until(&h, cx, "post-commit originals cached", |h, cx| {
+        originals(h, cx, id) == Some((Some("one\nTWO\nthree\n".to_string()), None))
+            && snapshot_ready(h, cx, id)
+            && !index_pending(h, cx, id)
+    });
+    assert!(!has_staged(&h, cx, id));
+    assert_eq!(marks(&h, cx), [(Added, 3..4, false)]);
+}
+
+#[gpui::test]
+fn overtaking_refresh_ignores_the_older_ls_files_answer(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    fake_until(cx, "initial originals cached", |cx| {
+        snapshot_ready(&h, cx, id)
+            && index_text_of(&h, cx, id).as_deref() == Some("one\ntwo\nthree\n")
+    });
+
+    let ls_done = h
+        .window
+        .update(cx, |wb, _, _| wb.quick_diffs.ls_files_done_for_test())
+        .unwrap();
+    let ls_before = ls_done.load(std::sync::atomic::Ordering::SeqCst);
+    // R1 starts while git still has K1; stop when its ls-files task has finished on the
+    // background side, before its callback ran on the UI side.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    step_until(&h, cx, "R1 ls-files background task done", |_h, _cx| {
+        ls_done.load(std::sync::atomic::Ordering::SeqCst) > ls_before
+    });
+
+    // Git moves to K2 and R2 starts before R1's callback can run.
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+
+    // R1's callback (holding K1) runs while R2 is unresolved: it must not clear pending or
+    // hand out O1's index text. Step task by task to catch any early resolution.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let ready = snapshot_ready(&h, cx, id)
+            && index_text_of(&h, cx, id).as_deref() == Some("one\nTWO\nthree\n")
+            && !index_pending(&h, cx, id);
+        if ready {
+            break;
+        }
+        assert!(
+            index_pending(&h, cx, id),
+            "overtaken refresh cleared pending early"
+        );
+        assert_eq!(index_text_of(&h, cx, id), None);
+        assert!(!snapshot_ready(&h, cx, id));
+        if !cx.executor().tick() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for R2");
+    }
+    assert_eq!(
+        index_text_of(&h, cx, id).as_deref(),
+        Some("one\nTWO\nthree\n")
+    );
+}
+
+#[gpui::test]
+fn failed_ls_files_serves_no_old_index_text_and_recovers(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "ONE\ntwo\n");
+    git(&h.dir, &["add", "a.txt"]);
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    fake_until(cx, "initial staged originals cached", |cx| {
+        snapshot_ready(&h, cx, id)
+            && index_text_of(&h, cx, id).as_deref() == Some("ONE\ntwo\n")
+            && has_staged(&h, cx, id)
+    });
+
+    std::fs::write(h.dir.join(".git").join("index"), b"not an index").unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    assert_eq!(index_text_of(&h, cx, id), None);
+    assert!(!has_staged(&h, cx, id));
+    assert!(!snapshot_ready(&h, cx, id));
+
+    step_until(
+        &h,
+        cx,
+        "failed ls-files handled without wedging",
+        |h, cx| !index_pending(h, cx, id),
+    );
+    assert_eq!(index_text_of(&h, cx, id), None);
+    assert!(!snapshot_ready(&h, cx, id));
+
+    git(&h.dir, &["read-tree", "HEAD"]);
+    git(&h.dir, &["add", "a.txt"]);
+    status_refresh(&h, cx);
+    fake_until(cx, "index text recovered after a later refresh", |cx| {
+        index_text_of(&h, cx, id).as_deref() == Some("ONE\ntwo\n") && snapshot_ready(&h, cx, id)
+    });
+}
+
+#[gpui::test]
+fn a_document_opened_during_refresh_gets_its_own_snapshot(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "a1\n");
+    h.file("b.txt", "b1\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "a2\n");
+    h.file("b.txt", "B1\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id_a = doc_id(&h, cx);
+    pause(cx);
+    step_until(&h, cx, "a.txt initial snapshot", |h, cx| {
+        snapshot_ready(h, cx, id_a)
+    });
+
+    let reads_before = original_reads(&h, cx);
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a1\n+A1\n",
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    step_until(&h, cx, "a.txt re-read spawned", |h, cx| {
+        original_reads(h, cx) > reads_before
+    });
+
+    // b.txt is opened while a.txt's re-read is still in flight.
+    h.open(cx, &h.dir.join("b.txt"));
+    let id_b = doc_id(&h, cx);
+    assert_ne!(id_a, id_b);
+    pause(cx);
+    step_until(
+        &h,
+        cx,
+        "b.txt's own snapshot during a.txt's refresh",
+        |h, cx| {
+            index_text_of(h, cx, id_b).as_deref() == Some("b1\n") && snapshot_ready(h, cx, id_b)
+        },
+    );
+    step_until(&h, cx, "a.txt fresh original after the re-read", |h, cx| {
+        index_text_of(h, cx, id_a).as_deref() == Some("A1\n") && snapshot_ready(h, cx, id_a)
+    });
+    assert_eq!(
+        index_text_of(&h, cx, id_b).as_deref(),
+        Some("b1\n"),
+        "the older refresh must not disturb a file opened during it"
+    );
+}
+
+#[gpui::test]
+fn closing_a_document_during_a_reread_keeps_caches_released(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "one\nchanged\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    step_until(&h, cx, "initial snapshot ready", |h, cx| {
+        snapshot_ready(h, cx, id)
+    });
+
+    let reads_before = original_reads(&h, cx);
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n",
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    step_until(&h, cx, "re-read spawned", |h, cx| {
+        original_reads(h, cx) > reads_before
+    });
+    h.window
+        .update(cx, |wb, _, _| wb.forget_document(id))
+        .unwrap();
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.doc(id).is_none())
+            .unwrap()
+    );
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.quick_diffs.cached_for_test(id))
+            .unwrap(),
+        (false, false, false)
+    );
+    assert!(!index_pending(&h, cx, id));
+}
+
+#[gpui::test]
+fn renaming_a_document_during_refresh_reads_the_new_paths_original(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\n");
+    commit_all(&h.dir, "first");
+    h.file("a.txt", "one\nA\n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    fake_until(cx, "initial index original cached", |cx| {
+        index_text_of(&h, cx, id).as_deref() == Some("one\ntwo\n") && snapshot_ready(&h, cx, id)
+    });
+
+    let reads_before = original_reads(&h, cx);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    step_until(&h, cx, "re-read for a.txt spawned", |h, cx| {
+        original_reads(h, cx) > reads_before
+    });
+
+    // Rename while the a.txt re-read is queued and before it runs.
+    let from = h.dir.join("a.txt");
+    let to = h.dir.join("c.txt");
+    let before = h
+        .window
+        .update(cx, |wb, _, _| wb.begin_move_for_test(&from, &from))
+        .unwrap();
+    git(&h.dir, &["mv", "a.txt", "c.txt"]);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.repoint_documents_for_test(&from, &from, &to, &before, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        index_text_of(&h, cx, id).as_deref(),
+        Some("one\ntwo\n"),
+        "renamed file must get c.txt's index original, not the stale a.txt read"
+    );
+    step_until(&h, cx, "snapshot for the renamed path", |h, cx| {
+        snapshot_ready(h, cx, id) && !index_pending(h, cx, id)
+    });
+    assert_eq!(marks(&h, cx), [(Modified, 1..2, false)]);
+}
+
+#[gpui::test]
+fn format_on_save_modifications_waits_for_index_text_during_refresh(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &[]);
+    init_repo(&h.dir);
+    h.file("a.rs", "one  \ntwo  \nthree  \n");
+    commit_all(&h.dir, "first");
+    let p = h.file("a.rs", "one  \nTWO  \nthree  \n");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &p);
+    fake::ready(&h, cx);
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .set_user(Some(
+                    r#"{ "editor.formatOnSave": true, "editor.formatOnSaveMode": "modifications" }"#,
+                ))
+                .unwrap()
+        })
+        .unwrap();
+    pause(cx);
+    let id = doc_id(&h, cx);
+    fake_until(cx, "initial index text cached", |cx| {
+        index_text_of(&h, cx, id).as_deref() == Some("one  \ntwo  \nthree  \n")
+            && snapshot_ready(&h, cx, id)
+    });
+
+    let reads_before = original_reads(&h, cx);
+    apply_index_patch(
+        &h,
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n one  \n-two  \n+TWO  \n three  \n",
+    );
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_quick_diffs_for_test(window, cx)
+        })
+        .unwrap();
+    step_until(&h, cx, "index re-read spawned", |h, cx| {
+        original_reads(h, cx) > reads_before
+    });
+    assert_eq!(index_text_of(&h, cx, id), None);
+
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    fake_until(cx, "save during the refresh", |_cx| {
+        std::fs::read_to_string(&p).unwrap() == "one  \nTWO  \nthree  \n"
+    });
+    let during_log: Vec<_> = fake::server_log(&h, cx)
+        .into_iter()
+        .filter(|l| {
+            l.starts_with("textDocument/rangeFormatting")
+                || l.starts_with("textDocument/formatting")
+        })
+        .collect();
+    assert!(
+        during_log.is_empty(),
+        "modifications format-on-save must not format from a stale index text: {during_log:?}"
+    );
+
+    step_until(&h, cx, "fresh index text after the refresh", |h, cx| {
+        !index_pending(h, cx, id)
+            && index_text_of(h, cx, id).as_deref() == Some("one  \nTWO  \nthree  \n")
+    });
+    // Line 3 becomes modified relative to the new index (lines 1 and 2 now match the new
+    // index): modifications mode formats only line 3.
+    fake::set_text(&h, cx, "one  \nTWO  \nTHREE  \n");
+    pause(cx);
+    step_until(&h, cx, "snapshot after editing line 3", |h, cx| {
+        snapshot_ready(h, cx, id)
+    });
+    cx.simulate_keystrokes(h.any, "cmd-s");
+    fake_until(cx, "second save with fresh index text", |_cx| {
+        std::fs::read_to_string(&p).unwrap() == "one  \nTWO  \nTHREE\n"
+    });
+    let ranges: Vec<_> = fake::server_log(&h, cx)
+        .into_iter()
+        .filter(|l| l.starts_with("textDocument/rangeFormatting"))
+        .collect();
+    assert_eq!(ranges.len(), 1, "{ranges:?}");
+    assert!(ranges[0].contains(r#""line":2"#), "{ranges:?}");
+}
