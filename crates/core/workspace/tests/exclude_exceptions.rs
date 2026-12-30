@@ -3,8 +3,7 @@
 //! extracted `dq`/`Pat` functions in Node (provenance in the parity report).
 use nv_settings::{ExcludeValue, SettingsStore};
 use nv_workspace::{
-    ExcludeSet, FileIndex, FileTree, GitIgnore, exception_rg_globs, fs_ignore_case,
-    read_dir_entries,
+    ExcludeSet, FileIndex, FileTree, GitIgnore, read_dir_entries,
     search::{PathFilter, TextQuery},
 };
 use serde_json::Value;
@@ -189,7 +188,7 @@ fn union_and_search_options_merge_files_and_search_exclude_by_key() {
         ("**/foo".to_string(), ExcludeValue::Enabled(false)),
         ("!**/keep".to_string(), ExcludeValue::Enabled(false)),
     ];
-    let merged = ExcludeSet::union_with_case(&[&files, &search], false);
+    let merged = ExcludeSet::union(&[&files, &search]);
     assert!(
         !merged.matches_exclude("foo", &|_| false),
         "search.exclude false cancels files.exclude true on the same key"
@@ -203,123 +202,6 @@ fn union_and_search_options_merge_files_and_search_exclude_by_key() {
     let ex = ExcludeSet::new_with_case(&opts.settings_excludes, false);
     assert!(!ex.matches_exclude("foo", &|_| false));
     assert!(!ex.is_excepted("keep"));
-}
-
-#[test]
-fn exception_ripgrep_pass2_globs_match_bundle_b2() {
-    let cases: Vec<(Vec<&str>, Vec<&str>)> = vec![
-        (
-            vec!["node_modules/@types"],
-            vec![
-                "!*",
-                "/node_modules/",
-                "/node_modules/@types",
-                "/node_modules/@types/**",
-                "!**/.git",
-                "!**/.svn",
-                "!**/.hg",
-                "!**/.jj",
-            ],
-        ),
-        (
-            vec!["**/node_modules/@types"],
-            vec![
-                "**/node_modules/@types",
-                "**/node_modules/@types/**",
-                "!**/.git",
-                "!**/.svn",
-                "!**/.hg",
-                "!**/.jj",
-            ],
-        ),
-        (
-            vec!["src/keep.txt", "**/other", "**/.git/keep"],
-            vec![
-                "/src/keep.txt",
-                "/src/keep.txt/**",
-                "**/other",
-                "**/other/**",
-                "**/.git/keep",
-                "**/.git/keep/**",
-                "!**/.svn",
-                "!**/.hg",
-                "!**/.jj",
-            ],
-        ),
-        (
-            vec!["**/dist/{a,b}.js"],
-            vec![
-                "**/dist/a.js",
-                "**/dist/a.js/**",
-                "**/dist/b.js",
-                "**/dist/b.js/**",
-                "!**/.git",
-                "!**/.svn",
-                "!**/.hg",
-                "!**/.jj",
-            ],
-        ),
-    ];
-    for (input, expected) in cases {
-        let input: Vec<String> = input.into_iter().map(str::to_string).collect();
-        let expected: Vec<String> = expected.into_iter().map(str::to_string).collect();
-        assert_eq!(exception_rg_globs(&input, true), expected, "{input:?}");
-    }
-}
-
-fn inode_probe_ignore_case(root: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    for ancestor in root.ancestors() {
-        let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.bytes().any(|b| b.is_ascii_alphabetic()) {
-            continue;
-        }
-        let toggled: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_lowercase() {
-                    c.to_ascii_uppercase()
-                } else if c.is_ascii_uppercase() {
-                    c.to_ascii_lowercase()
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let Some(parent) = ancestor.parent() else {
-            continue;
-        };
-        let orig = std::fs::metadata(ancestor).unwrap();
-        let other = std::fs::metadata(parent.join(&toggled));
-        return match other {
-            Ok(m) => m.dev() == orig.dev() && m.ino() == orig.ino(),
-            Err(_) => false,
-        };
-    }
-    false
-}
-
-#[test]
-fn fs_case_sensitivity_probe_and_seam_match_volume() {
-    let dir = tempfile::tempdir().unwrap();
-    let expected = inode_probe_ignore_case(dir.path());
-    assert_eq!(fs_ignore_case(dir.path()), expected);
-    let patterns = vec![
-        ("**/CaseProbe".to_string(), ExcludeValue::Enabled(true)),
-        (
-            "!**/CaseProbe/Keep.rs".to_string(),
-            ExcludeValue::Enabled(true),
-        ),
-    ];
-    let ex = ExcludeSet::for_root(&patterns, dir.path());
-    assert_eq!(ex.ignore_case(), expected);
-    assert_eq!(
-        ex.is_excepted("caseprobe/keep.rs"),
-        expected,
-        "per-workspace-folder ignoreCase from filesystem capability"
-    );
 }
 
 #[test]
@@ -387,12 +269,7 @@ fn end_to_end_explorer_tree_shows_excepted_files_and_hides_rest() {
         r#"{"files.exclude":{"!node_modules/@types":true,"!**/keep.log":true}}"#,
     ))
     .unwrap();
-    let ex = ExcludeSet::for_root(&s.settings().files.exclude, root);
-    assert_eq!(
-        ex.ignore_case(),
-        fs_ignore_case(root),
-        "per-folder FS case sensitivity"
-    );
+    let ex = ExcludeSet::new(&s.settings().files.exclude);
     let mut tree = FileTree::new(root, ex.clone(), GitIgnore::new(root, false), false);
     tree.set_children(root, read_dir_entries(root).unwrap());
     for rel in [
@@ -435,7 +312,7 @@ fn end_to_end_quick_open_index_and_watcher_apply_exceptions() {
         .unwrap();
     let st = &s.settings().search;
     let fset = &s.settings().files;
-    let ex = ExcludeSet::union_for_root(&[&fset.exclude, &st.exclude], root);
+    let ex = ExcludeSet::union(&[&fset.exclude, &st.exclude]);
     let never = AtomicBool::new(false);
     let mut index = FileIndex::build(root, ex, false, &never);
     let indexed: BTreeSet<String> = index.files().map(str::to_string).collect();
@@ -476,8 +353,7 @@ fn end_to_end_text_search_and_open_file_filter_agree_on_exceptions() {
         "!node_modules/keep_me.rs".to_string(),
         ExcludeValue::Enabled(true),
     )];
-    let mut options = nv_workspace::search::SearchOptions::new(&files_ex, &search_ex, false);
-    options.exclude_ignore_case = Some(false);
+    let options = nv_workspace::search::SearchOptions::new(&files_ex, &search_ex, false);
     let q = TextQuery {
         pattern: "needle_151".into(),
         is_regex: false,
@@ -511,25 +387,85 @@ fn end_to_end_text_search_and_open_file_filter_agree_on_exceptions() {
 }
 
 #[test]
-fn search_case_sensitivity_override_seam() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write(root, "sub/keep.rs");
-    let files_ex = vec![("**/sub".to_string(), ExcludeValue::Enabled(true))];
-    let search_ex = vec![("!**/sub/Keep.rs".to_string(), ExcludeValue::Enabled(true))];
-    let mut sensitive = nv_workspace::search::SearchOptions::new(&files_ex, &search_ex, false);
-    sensitive.exclude_ignore_case = Some(false);
-    let filter_s = PathFilter::new(&sensitive);
-    assert!(
-        !filter_s.includes(Some(root), &root.join("sub/keep.rs")),
-        "ignoreCase false: neither Sub pattern nor Keep exception matches lowercase"
-    );
+fn exclude_globs_ignore_case_except_on_linux() {
+    let ex = ExcludeSet::new(&[
+        ("**/Build".to_string(), ExcludeValue::Enabled(true)),
+        ("!**/Build/Keep.rs".to_string(), ExcludeValue::Enabled(true)),
+    ]);
+    let ignores = !cfg!(target_os = "linux");
+    assert_eq!(ex.is_path_excluded("a/build", &|_| false), ignores);
+    assert_eq!(ex.is_excepted("a/build/keep.rs"), ignores);
+}
 
-    let mut insensitive = nv_workspace::search::SearchOptions::new(&files_ex, &search_ex, false);
-    insensitive.exclude_ignore_case = Some(true);
-    let filter_i = PathFilter::new(&insensitive);
-    assert!(
-        filter_i.includes(Some(root), &root.join("sub/keep.rs")),
-        "ignoreCase true: exception matches despite case difference"
-    );
+/// VS Code runs its search a second time without ignore files for what the exceptions name
+/// (`folderTraversal`, `provideTextSearchResultsWithRgOptions`: `--no-ignore`).
+#[test]
+fn an_exception_brings_back_a_file_that_gitignore_hides() {
+    for exception in ["!node_modules/kept", "!**/kept"] {
+        for excluded in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::write(root.join(".gitignore"), "node_modules\n*.out\n").unwrap();
+            write(root, "node_modules/kept/index.js");
+            write(root, "node_modules/other/index.js");
+            write(root, "src/main.rs");
+            write(root, "src/made.out");
+            let patterns = [
+                ("node_modules".to_string(), ExcludeValue::Enabled(excluded)),
+                (exception.to_string(), ExcludeValue::Enabled(true)),
+            ];
+            let want = BTreeSet::from([
+                "node_modules/kept/index.js".to_string(),
+                "src/main.rs".to_string(),
+            ]);
+
+            let never = AtomicBool::new(false);
+            let mut index = FileIndex::build(root, ExcludeSet::new(&patterns), true, &never);
+            let files = |index: &FileIndex| -> BTreeSet<String> {
+                index
+                    .files()
+                    .filter(|f| *f != ".gitignore")
+                    .map(str::to_string)
+                    .collect()
+            };
+            assert_eq!(files(&index), want, "index: {exception}, {excluded}");
+
+            // The watcher follows the same rules, for a file and for a new folder.
+            let changed = [
+                write(root, "node_modules/kept/deep/new.js"),
+                write(root, "node_modules/other/new.js"),
+                write(root, "src/new.out"),
+            ];
+            index.apply_changes(&changed);
+            index.apply_changes(&[root.join("node_modules")]);
+            let mut after = want.clone();
+            after.insert("node_modules/kept/deep/new.js".into());
+            assert_eq!(files(&index), after, "watcher: {exception}, {excluded}");
+
+            let options = nv_workspace::search::SearchOptions::new(&patterns, &[], true);
+            let q = TextQuery {
+                pattern: "needle_151".into(),
+                is_regex: false,
+                match_case: true,
+                whole_word: false,
+            };
+            let found = std::sync::Mutex::new(Vec::new());
+            nv_workspace::search::search(root, &q, &options, &never, &|f| {
+                let rel = f.path.strip_prefix(root).unwrap();
+                found
+                    .lock()
+                    .unwrap()
+                    .push(rel.to_string_lossy().into_owned());
+            })
+            .unwrap();
+            let mut found = found.into_inner().unwrap();
+            found.sort();
+            // Each file once.
+            assert_eq!(
+                found,
+                Vec::from_iter(after),
+                "search: {exception}, {excluded}"
+            );
+        }
+    }
 }

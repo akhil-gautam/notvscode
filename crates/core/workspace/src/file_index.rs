@@ -254,42 +254,36 @@ impl FileIndex {
             .as_ref()
             .map(|r| r.exclude.clone())
             .unwrap_or_default();
-        let filter_root = root.to_path_buf();
-        let walker = ignore::WalkBuilder::new(root)
-            .hidden(false)
-            .parents(false)
-            .require_git(false)
-            .follow_links(true)
-            .git_ignore(use_ignore_files)
-            .git_exclude(use_ignore_files)
-            .git_global(use_ignore_files)
-            .ignore(use_ignore_files)
-            .filter_entry(move |e| {
-                let Some(rel) = rel_of(e.path(), &filter_root) else {
-                    return true;
-                };
-                if rel.is_empty() {
-                    return true;
-                }
-                let dir = e.path().parent().map(Path::to_path_buf);
-                let has_sib = |name: &str| dir.as_ref().is_some_and(|d| d.join(name).exists());
-                if e.file_type().is_some_and(|t| t.is_dir()) {
-                    exclude.is_dir_visited(&rel, &has_sib)
-                } else {
-                    !exclude.is_path_excluded(&rel, &has_sib)
-                }
-            })
-            .build();
-        for entry in walker {
-            if cancel.load(Ordering::Relaxed) || index.files.len() >= MAX_INDEXED_FILES {
+        // Again without ignore files for what an exception names in an ignored folder.
+        let again = use_ignore_files && exclude.has_exceptions();
+        for excepted_only in [false, true] {
+            if excepted_only && !again {
                 break;
             }
-            let Ok(entry) = entry else { continue };
-            if !entry.file_type().is_some_and(|t| t.is_file()) {
-                continue;
-            }
-            if let Some(rel) = rel_of(entry.path(), root) {
-                index.files.insert(rel);
+            let ignore_files = use_ignore_files && !excepted_only;
+            let (exclude, filter_root) = (exclude.clone(), root.to_path_buf());
+            let walker = ignore::WalkBuilder::new(root)
+                .hidden(false)
+                .parents(false)
+                .require_git(false)
+                .follow_links(true)
+                .git_ignore(ignore_files)
+                .git_exclude(ignore_files)
+                .git_global(ignore_files)
+                .ignore(ignore_files)
+                .filter_entry(move |e| exclude.walks(&filter_root, e, excepted_only))
+                .build();
+            for entry in walker {
+                if cancel.load(Ordering::Relaxed) || index.files.len() >= MAX_INDEXED_FILES {
+                    break;
+                }
+                let Ok(entry) = entry else { continue };
+                if !entry.file_type().is_some_and(|t| t.is_file()) {
+                    continue;
+                }
+                if let Some(rel) = rel_of(entry.path(), root) {
+                    index.files.insert(rel);
+                }
             }
         }
         index
@@ -569,7 +563,7 @@ impl IndexRules {
     /// Whether the exclude globs drop `rel` or a folder above it. Reads the disk only for a
     /// glob with a sibling clause.
     fn excluded(&self, path: &Path, rel: &str) -> bool {
-        if self.exclude.is_empty() && !self.exclude.has_exceptions() {
+        if self.exclude.is_empty() {
             return false;
         }
         let dir = path.parent().map(Path::to_path_buf);
@@ -583,6 +577,8 @@ impl IndexRules {
             return false;
         }
         match &mut self.gitignore {
+            // An exception wins over the ignore files too.
+            Some(_) if self.exclude.is_excepted(rel) => true,
             Some(gi) => !gi.is_ignored(path, is_dir),
             None => true,
         }
@@ -606,8 +602,8 @@ impl IndexRules {
                 gi.invalidate(dir);
                 plan.rebuild = true;
             }
-            let excluded = self.excluded(path, &rel);
-            if excluded && !self.exclude.could_exception_match_beneath(&rel) {
+            let leads_to_exception = self.exclude.could_exception_match_beneath(&rel);
+            if !leads_to_exception && self.excluded(path, &rel) {
                 continue;
             }
             match stat(path) {
@@ -619,7 +615,7 @@ impl IndexRules {
                     }
                 }
                 Ok(m) if m.is_dir() => {
-                    if !excluded && !self.admits(path, &rel, true) {
+                    if !leads_to_exception && !self.admits(path, &rel, true) {
                         continue;
                     }
                     let mut found = Vec::new();
@@ -646,22 +642,7 @@ fn walk_files(dir: &Path, exclude: &ExcludeSet, root: &Path) -> Vec<PathBuf> {
     ignore::WalkBuilder::new(dir)
         .standard_filters(false)
         .follow_links(true)
-        .filter_entry(move |e| {
-            let Ok(rel) = e.path().strip_prefix(&root) else {
-                return true;
-            };
-            let rel = rel.to_string_lossy().replace('\\', "/");
-            if rel.is_empty() {
-                return true;
-            }
-            let parent = e.path().parent().map(Path::to_path_buf);
-            let has_sib = |name: &str| parent.as_ref().is_some_and(|d| d.join(name).exists());
-            if e.file_type().is_some_and(|t| t.is_dir()) {
-                exclude.is_dir_visited(&rel, &has_sib)
-            } else {
-                !exclude.is_path_excluded(&rel, &has_sib)
-            }
-        })
+        .filter_entry(move |e| exclude.walks(&root, e, false))
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))

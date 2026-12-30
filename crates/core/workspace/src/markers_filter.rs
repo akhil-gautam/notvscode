@@ -248,10 +248,7 @@ impl MarkersFilter {
             exclude_sources,
             text,
             negate,
-            excludes_in_root: match root {
-                Some(r) => ExcludeSet::for_root(&in_root, r),
-                None => ExcludeSet::new(&in_root),
-            },
+            excludes_in_root: ExcludeSet::new(&in_root),
             excludes_anywhere: ExcludeSet::positive_only(&active(&exclude_globs)),
             includes: ExcludeSet::positive_only(&active(&include_globs)),
             include_globs,

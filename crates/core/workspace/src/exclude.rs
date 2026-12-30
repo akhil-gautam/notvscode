@@ -7,9 +7,12 @@ use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use nv_settings::ExcludeValue;
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    path::Path,
 };
+
+/// VS Code's disk provider lacks `PathCaseSensitive` (`pathCaseSensitive: isLinux`) on macOS,
+/// whatever the volume: exclude globs ignore case there.
+const IGNORE_CASE: bool = !cfg!(target_os = "linux");
 
 const VCS_DIRS: [&str; 4] = [".git", ".svn", ".hg", ".jj"];
 
@@ -34,7 +37,6 @@ pub struct ExcludeSet {
     skipped: usize,
     exception_patterns: Vec<String>,
     exception_globs: GlobSet,
-    fallback_prefix: Vec<GlobMatcher>,
     exception_segments: Vec<Vec<SegMatcher>>,
     protected_vcs: HashSet<String>,
     ignore_case: bool,
@@ -255,16 +257,13 @@ fn protected_vcs_names(exception_patterns: &[String], ignore_case: bool) -> Hash
 }
 
 impl ExcludeSet {
-    /// Build from `files.exclude` (or `search.exclude`) rules with case-sensitive
-    /// matching. See [`Self::new_with_case`] for the workspace folder's case setting.
+    /// Build from `files.exclude` (or `search.exclude`) rules.
     pub fn new(patterns: &[(String, ExcludeValue)]) -> Self {
-        Self::new_with_case(patterns, false)
+        Self::new_with_case(patterns, IGNORE_CASE)
     }
 
     /// `dq` (byte 3839928): positive patterns exclude all `!` keys; only boolean `true`
-    /// relative non-empty `!` patterns become exceptions. `ignoreCase` is the workspace
-    /// folder's file-system case setting (`!hasCapability(root, 1024)`), and is also the
-    /// explicit seam tests set per folder.
+    /// relative non-empty `!` patterns become exceptions.
     pub fn new_with_case(patterns: &[(String, ExcludeValue)], ignore_case: bool) -> Self {
         Self::build(patterns, ignore_case, true)
     }
@@ -305,7 +304,6 @@ impl ExcludeSet {
 
         let mut ex_builder = GlobSetBuilder::new();
         let mut exception_patterns = Vec::new();
-        let mut fallback_prefix = Vec::new();
         let mut exception_segments = Vec::new();
         if exceptions_enabled {
             for pat in extract_exception_patterns(patterns) {
@@ -314,21 +312,15 @@ impl ExcludeSet {
                     skipped += 1;
                     continue;
                 }
-                let Ok(exact) = glob_case(&pat, ignore_case) else {
+                let (Ok(exact), Ok(beneath)) = (
+                    glob_case(&pat, ignore_case),
+                    glob_case(&format!("{pat}/**"), ignore_case),
+                ) else {
                     skipped += 1;
                     continue;
                 };
                 ex_builder.add(exact);
-                match glob_case(&format!("{pat}/**"), ignore_case) {
-                    Ok(sub) => {
-                        ex_builder.add(sub);
-                    }
-                    Err(_) => {
-                        if let Ok(g) = glob_case(&pat, ignore_case) {
-                            fallback_prefix.push(g.compile_matcher());
-                        }
-                    }
-                }
+                ex_builder.add(beneath);
                 exception_segments.push(segment_matchers(&pat, ignore_case));
                 exception_patterns.push(pat);
             }
@@ -341,7 +333,6 @@ impl ExcludeSet {
             skipped,
             exception_patterns,
             exception_globs,
-            fallback_prefix,
             exception_segments,
             protected_vcs,
             ignore_case,
@@ -351,19 +342,6 @@ impl ExcludeSet {
     /// Several settings' patterns merged by key (`files.exclude` then `search.exclude`).
     pub fn union(lists: &[&[(String, ExcludeValue)]]) -> Self {
         Self::new(&merge_excludes(lists))
-    }
-
-    pub fn union_with_case(lists: &[&[(String, ExcludeValue)]], ignore_case: bool) -> Self {
-        Self::new_with_case(&merge_excludes(lists), ignore_case)
-    }
-
-    /// `ignoreCase` from the workspace folder's file system (`for_root` seam).
-    pub fn for_root(patterns: &[(String, ExcludeValue)], root: &Path) -> Self {
-        Self::new_with_case(patterns, fs_ignore_case(root))
-    }
-
-    pub fn union_for_root(lists: &[&[(String, ExcludeValue)]], root: &Path) -> Self {
-        Self::union_with_case(lists, fs_ignore_case(root))
     }
 
     pub fn len(&self) -> usize {
@@ -423,20 +401,7 @@ impl ExcludeSet {
         if self.has_protected_vcs(&segs) {
             return false;
         }
-        if self.exception_globs.is_match(rel) {
-            return true;
-        }
-        if !self.fallback_prefix.is_empty() {
-            for (i, ch) in rel.char_indices() {
-                if i > 0
-                    && (ch == '/' || ch == '\\')
-                    && self.fallback_prefix.iter().any(|m| m.is_match(&rel[..i]))
-                {
-                    return true;
-                }
-            }
-        }
-        false
+        self.exception_globs.is_match(rel)
     }
 
     pub fn could_exception_match_beneath(&self, rel: &str) -> bool {
@@ -476,9 +441,31 @@ impl ExcludeSet {
             && !self.is_excepted(rel)
     }
 
-    /// Whether a walker enters `rel` as a directory (`Pat.isVisited` for dirs).
-    pub fn is_dir_visited(&self, rel: &str, has_sibling: &dyn Fn(&str) -> bool) -> bool {
-        !self.is_path_excluded(rel, has_sibling) || self.could_exception_match_beneath(rel)
+    /// Whether a walk of `root` goes on at `entry` (shows the file, enters the folder).
+    ///
+    /// A walk that follows ignore files misses what an exception names inside an ignored
+    /// folder. `excepted_only` is VS Code's second run for it, without ignore files.
+    pub(crate) fn walks(&self, root: &Path, entry: &ignore::DirEntry, excepted_only: bool) -> bool {
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            return true;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if rel.is_empty() {
+            return true;
+        }
+        let dir = entry.path().parent();
+        let has_sibling = |name: &str| dir.is_some_and(|d| d.join(name).exists());
+        if !self.has_exceptions() {
+            // The walk already left out what is in an excluded folder.
+            return !excepted_only && !self.matches_exclude(&rel, &has_sibling);
+        }
+        let shown = if excepted_only {
+            self.is_excepted(&rel)
+        } else {
+            !self.is_path_excluded(&rel, &has_sibling)
+        };
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        shown || (is_dir && self.could_exception_match_beneath(&rel))
     }
 
     /// `Pat` (byte 3841037): `(isParentExcluded || matchesExclude || isHidden) &&
@@ -507,109 +494,4 @@ impl ExcludeSet {
     pub fn is_excluded(&self, rel: &str, has_sibling: &dyn Fn(&str) -> bool) -> bool {
         self.matches_exclude(rel, has_sibling) && !self.is_excepted(rel)
     }
-}
-
-/// File-system case-insensitivity for `root` (VS Code `!hasCapability(root, 1024)`):
-/// probes an existing path component with its ASCII case toggled and compares
-/// `(dev, ino)` — read-only, never creates files. Cached per root path.
-pub fn fs_ignore_case(root: &Path) -> bool {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(map) = cache.lock()
-        && let Some(&v) = map.get(root)
-    {
-        return v;
-    }
-    let value = probe_fs_ignore_case(root);
-    if let Ok(mut map) = cache.lock() {
-        if map.len() >= 256 {
-            map.clear();
-        }
-        map.insert(root.to_path_buf(), value);
-    }
-    value
-}
-
-#[cfg(unix)]
-fn probe_fs_ignore_case(root: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    for ancestor in root.ancestors() {
-        let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.bytes().any(|b| b.is_ascii_alphabetic()) {
-            continue;
-        }
-        let toggled: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_lowercase() {
-                    c.to_ascii_uppercase()
-                } else if c.is_ascii_uppercase() {
-                    c.to_ascii_lowercase()
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let Some(parent) = ancestor.parent() else {
-            continue;
-        };
-        let Ok(orig) = std::fs::metadata(ancestor) else {
-            continue;
-        };
-        return match std::fs::metadata(parent.join(&toggled)) {
-            Ok(m) => m.dev() == orig.dev() && m.ino() == orig.ino(),
-            Err(_) => false,
-        };
-    }
-    cfg!(not(target_os = "linux"))
-}
-
-#[cfg(not(unix))]
-fn probe_fs_ignore_case(_root: &Path) -> bool {
-    !cfg!(target_os = "linux")
-}
-
-/// Ripgrep pass-2 `-g` glob values for exceptions (`b2` in extensionHostProcess.js byte
-/// 1611283, plus positive `S/**` globs and protected VCS `!**/<name>` excludes). Passed
-/// as `-g <value>` in order by callers spawning `rg`.
-pub fn exception_rg_globs(patterns: &[String], ignore_case: bool) -> Vec<String> {
-    fn push_unique(out: &mut Vec<String>, seen: &mut HashSet<String>, v: String) {
-        if seen.insert(v.clone()) {
-            out.push(v);
-        }
-    }
-    fn ed(s: &str) -> String {
-        if s.starts_with("**") || s.starts_with('/') {
-            s.to_string()
-        } else {
-            format!("/{s}")
-        }
-    }
-
-    let expanded: Vec<String> = patterns.iter().flat_map(|p| brace_expand(p)).collect();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    if !expanded.iter().any(|o| o.starts_with("**")) {
-        push_unique(&mut out, &mut seen, "!*".to_string());
-        for o in &expanded {
-            let parts = split_glob(o, '/');
-            for s in 1..parts.len() {
-                let dir = ed(&parts[..s].join("/"));
-                push_unique(&mut out, &mut seen, format!("{dir}/"));
-            }
-        }
-    }
-    for o in &expanded {
-        push_unique(&mut out, &mut seen, ed(o));
-        push_unique(&mut out, &mut seen, ed(&format!("{o}/**")));
-    }
-    let protected = protected_vcs_names(patterns, ignore_case);
-    for name in VCS_DIRS {
-        if protected.contains(name) {
-            push_unique(&mut out, &mut seen, format!("!**/{name}"));
-        }
-    }
-    out
 }

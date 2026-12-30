@@ -15,7 +15,10 @@ use std::{
     io::Read,
     ops::Range,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -356,8 +359,6 @@ pub struct SearchOptions {
     /// Files the caller searches itself (open editors, from their buffers): the walk
     /// leaves them out, so nothing about them is counted twice.
     pub open_files: HashSet<PathBuf>,
-    /// `ignoreCase` override for `settings_excludes` (`None`: each search root's file-system case setting).
-    pub exclude_ignore_case: Option<bool>,
 }
 
 impl SearchOptions {
@@ -375,7 +376,6 @@ impl SearchOptions {
             max_results: MAX_RESULTS,
             max_file_size: MAX_SEARCH_FILE_BYTES,
             open_files: HashSet::new(),
-            exclude_ignore_case: None,
         }
     }
 }
@@ -663,10 +663,7 @@ impl PathFilter {
             has_includes: !options.includes.is_empty(),
             excludes: globset(&options.excludes),
             settings_excludes: if options.use_exclude_settings_and_ignore_files {
-                ExcludeSet::new_with_case(
-                    &options.settings_excludes,
-                    options.exclude_ignore_case.unwrap_or(false),
-                )
+                ExcludeSet::new(&options.settings_excludes)
             } else {
                 ExcludeSet::default()
             },
@@ -752,10 +749,7 @@ pub fn search(
     let use_rules = options.use_exclude_settings_and_ignore_files;
     let ignore_files = use_rules && options.use_ignore_files;
     let settings_excludes = if use_rules {
-        let ignore_case = options
-            .exclude_ignore_case
-            .unwrap_or_else(|| crate::fs_ignore_case(root));
-        ExcludeSet::new_with_case(&options.settings_excludes, ignore_case)
+        ExcludeSet::new(&options.settings_excludes)
     } else {
         ExcludeSet::default()
     };
@@ -775,114 +769,120 @@ pub fn search(
                 .replace('\\', "/"),
         )
     };
-    let prune_root = root.to_path_buf();
-    let prune_settings = settings_excludes.clone();
-    let prune_user = excludes.clone();
-    let walker = ignore::WalkBuilder::new(root)
-        .hidden(false)
-        .parents(false)
-        .require_git(false)
-        .follow_links(true)
-        .git_ignore(ignore_files)
-        .git_exclude(ignore_files)
-        .git_global(ignore_files)
-        .ignore(ignore_files)
-        .filter_entry(move |e| {
-            let Ok(r) = e.path().strip_prefix(&prune_root) else {
-                return true;
-            };
-            let r = r.to_string_lossy().replace('\\', "/");
-            if r.is_empty() {
-                return true;
-            }
-            if prune_user.is_match(&r) {
-                return false;
-            }
-            let dir = e.path().parent().map(Path::to_path_buf);
-            let has_sib = |name: &str| dir.as_ref().is_some_and(|d| d.join(name).exists());
-            if e.file_type().is_some_and(|t| t.is_dir()) {
-                prune_settings.is_dir_visited(&r, &has_sib)
-            } else {
-                !prune_settings.is_path_excluded(&r, &has_sib)
-            }
-        })
-        .build_parallel();
-    walker.run(|| {
-        Box::new(|entry| {
-            use ignore::WalkState;
-            if cancel.load(Ordering::Relaxed) || limit_hit.load(Ordering::Relaxed) {
-                return WalkState::Quit;
-            }
-            let Ok(entry) = entry else {
-                return WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|t| t.is_file()) {
-                return WalkState::Continue;
-            }
-            let path = entry.path();
-            let Some(r) = rel(path) else {
-                return WalkState::Continue;
-            };
-            if (has_includes && !includes.is_match(&r)) || options.open_files.contains(path) {
-                return WalkState::Continue;
-            }
-            let Some(text) = read_text(path, options.max_file_size) else {
-                return WalkState::Continue;
-            };
-            let left = options
-                .max_results
-                .saturating_sub(matches.load(Ordering::Relaxed));
-            // One past what is left, so a file holding more than that hits the limit.
-            let found = match search_text_until(&text, &re, left.saturating_add(1), cancel) {
-                Ok(found) => {
-                    long_lines.fetch_add(found.long_lines_skipped, Ordering::Relaxed);
-                    found.matches
+    // Again without ignore files for what an exception names in an ignored folder; `seen` is
+    // the excepted files the first walk reached.
+    let again = ignore_files && settings_excludes.has_exceptions();
+    let seen = Mutex::new(HashSet::new());
+    for excepted_only in [false, true] {
+        if excepted_only
+            && (!again || cancel.load(Ordering::Relaxed) || limit_hit.load(Ordering::Relaxed))
+        {
+            break;
+        }
+        let ignore_files = ignore_files && !excepted_only;
+        let prune_root = root.to_path_buf();
+        let prune_settings = settings_excludes.clone();
+        let prune_user = excludes.clone();
+        let walker = ignore::WalkBuilder::new(root)
+            .hidden(false)
+            .parents(false)
+            .require_git(false)
+            .follow_links(true)
+            .git_ignore(ignore_files)
+            .git_exclude(ignore_files)
+            .git_global(ignore_files)
+            .ignore(ignore_files)
+            .filter_entry(move |e| {
+                let user = e
+                    .path()
+                    .strip_prefix(&prune_root)
+                    .is_ok_and(|r| prune_user.is_match(r));
+                !user && prune_settings.walks(&prune_root, e, excepted_only)
+            })
+            .build_parallel();
+        walker.run(|| {
+            Box::new(|entry| {
+                use ignore::WalkState;
+                if cancel.load(Ordering::Relaxed) || limit_hit.load(Ordering::Relaxed) {
+                    return WalkState::Quit;
                 }
-                Err(_) => {
-                    too_expensive.fetch_add(1, Ordering::Relaxed);
+                let Ok(entry) = entry else {
+                    return WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|t| t.is_file()) {
                     return WalkState::Continue;
                 }
-            };
-            if cancel.load(Ordering::Relaxed) {
-                return WalkState::Quit;
-            }
-            if found.is_empty() {
-                return WalkState::Continue;
-            }
-            if left == 0 {
-                // The limit is hit only by a match past it, not by any further file.
-                limit_hit.store(true, Ordering::Relaxed);
-                return WalkState::Quit;
-            }
-            let n: usize = found.iter().map(|m| m.ranges.len()).sum();
-            let before = matches.fetch_add(n, Ordering::Relaxed);
-            if before >= options.max_results {
-                matches.fetch_sub(n, Ordering::Relaxed);
-                limit_hit.store(true, Ordering::Relaxed);
-                return WalkState::Quit;
-            }
-            let keep = options.max_results - before;
-            let found = if n > keep {
-                matches.fetch_sub(n - keep, Ordering::Relaxed);
-                limit_hit.store(true, Ordering::Relaxed);
-                truncate_matches(found, keep)
-            } else {
-                found
-            };
-            if cancel.load(Ordering::Relaxed) {
-                return WalkState::Quit;
-            }
-            files.fetch_add(1, Ordering::Relaxed);
-            on_file(FileResult {
-                path: path.to_path_buf(),
-                matches: found,
-            });
-            if limit_hit.load(Ordering::Relaxed) {
-                return WalkState::Quit;
-            }
-            WalkState::Continue
-        })
-    });
+                let path = entry.path();
+                let Some(r) = rel(path) else {
+                    return WalkState::Continue;
+                };
+                if (has_includes && !includes.is_match(&r)) || options.open_files.contains(path) {
+                    return WalkState::Continue;
+                }
+                if again && settings_excludes.is_excepted(&r) {
+                    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+                    if !seen.insert(r) {
+                        return WalkState::Continue;
+                    }
+                }
+                let Some(text) = read_text(path, options.max_file_size) else {
+                    return WalkState::Continue;
+                };
+                let left = options
+                    .max_results
+                    .saturating_sub(matches.load(Ordering::Relaxed));
+                // One past what is left, so a file holding more than that hits the limit.
+                let found = match search_text_until(&text, &re, left.saturating_add(1), cancel) {
+                    Ok(found) => {
+                        long_lines.fetch_add(found.long_lines_skipped, Ordering::Relaxed);
+                        found.matches
+                    }
+                    Err(_) => {
+                        too_expensive.fetch_add(1, Ordering::Relaxed);
+                        return WalkState::Continue;
+                    }
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    return WalkState::Quit;
+                }
+                if found.is_empty() {
+                    return WalkState::Continue;
+                }
+                if left == 0 {
+                    // The limit is hit only by a match past it, not by any further file.
+                    limit_hit.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+                let n: usize = found.iter().map(|m| m.ranges.len()).sum();
+                let before = matches.fetch_add(n, Ordering::Relaxed);
+                if before >= options.max_results {
+                    matches.fetch_sub(n, Ordering::Relaxed);
+                    limit_hit.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+                let keep = options.max_results - before;
+                let found = if n > keep {
+                    matches.fetch_sub(n - keep, Ordering::Relaxed);
+                    limit_hit.store(true, Ordering::Relaxed);
+                    truncate_matches(found, keep)
+                } else {
+                    found
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    return WalkState::Quit;
+                }
+                files.fetch_add(1, Ordering::Relaxed);
+                on_file(FileResult {
+                    path: path.to_path_buf(),
+                    matches: found,
+                });
+                if limit_hit.load(Ordering::Relaxed) {
+                    return WalkState::Quit;
+                }
+                WalkState::Continue
+            })
+        });
+    }
     Ok(SearchSummary {
         files: files.load(Ordering::Relaxed),
         matches: matches.load(Ordering::Relaxed),
