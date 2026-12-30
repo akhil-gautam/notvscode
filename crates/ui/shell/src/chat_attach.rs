@@ -329,14 +329,14 @@ impl Workbench {
         }
     }
 
-    /// Drop chat attachment pills whose file or folder was deleted on disk (m-8 / m-2; VS Code
-    /// `ChatAttachmentModel._watchAttachment`, 1.143.0 `workbench.desktop.main.js` offset
-    /// 10356272).
     #[doc(hidden)]
     pub fn attachment_watcher_count_for_test(&self) -> usize {
         self.attachment_watchers.watchers.len()
     }
 
+    /// Drop chat attachment pills whose file or folder was deleted on disk (m-8 / m-2; VS Code
+    /// `ChatAttachmentModel._watchAttachment`, 1.143.0 `workbench.desktop.main.js` offset
+    /// 10356272).
     pub(crate) fn chat_files_changed(
         &mut self,
         paths: &[PathBuf],

@@ -118,7 +118,9 @@ mkdir -p "$SPEC_DIR" "$BUNDLE_OUT/tmp"
 SPEC="$SPEC_DIR/spec.json"
 printf '%s' '{"command":"/usr/bin/printenv","args":["BUNDLE_SHIM"],"env":{"BUNDLE_SHIM":"bundled-shim-payload"}}' > "$SPEC"
 set +e
-env -i PATH=/usr/bin:/bin HOME="$VHOME" TMPDIR="$BUNDLE_OUT/tmp" 	"$C/MacOS/notvscode" --exec-mcp-server "$SPEC" 	>"$BUNDLE_OUT/shim.out" 2>"$BUNDLE_OUT/shim.err" < /dev/null &
+env -i PATH=/usr/bin:/bin HOME="$VHOME" TMPDIR="$BUNDLE_OUT/tmp" \
+	"$C/MacOS/notvscode" --exec-mcp-server "$SPEC" \
+	>"$BUNDLE_OUT/shim.out" 2>"$BUNDLE_OUT/shim.err" < /dev/null &
 SHIM_PID=$!
 ( sleep 10; kill -KILL "$SHIM_PID" 2>/dev/null || true ) &
 WATCHDOG_PID=$!
