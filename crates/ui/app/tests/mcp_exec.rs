@@ -461,10 +461,12 @@ fn shim_runs_before_cli_parse_instance_claim_and_log_setup() {
 
     // Case 2: a running test instance holds HOME's user data folder — if claim_instance ran
     // first, the shim would forward its args to that instance instead of execing printenv.
+    // Give the child this test process's own `TMPDIR`: a long HOME puts the socket in
+    // `temp_dir()`, and sharing `TMPDIR` keeps the test's socket and the child's dial target
+    // the same path (the listener's `serve` sends on `tx` before `reply.done()`, so the child
+    // can only exit after the request has been queued).
     let home_live = dir.path().join("home-live");
-    let tmp_live = dir.path().join("tmp-live");
     std::fs::create_dir_all(&home_live).unwrap();
-    std::fs::create_dir_all(&tmp_live).unwrap();
     let user_data = home_live.join("Library/Application Support/notvscode");
     let mut first = match claim(&user_data, env!("CARGO_PKG_VERSION"), &Request::default()) {
         Ok(Claim::Primary(instance)) => instance,
@@ -477,15 +479,21 @@ fn shim_runs_before_cli_parse_instance_claim_and_log_setup() {
         reply.done();
     });
 
+    let sock = nv_workspace::instance::socket_path(&user_data, env!("CARGO_PKG_VERSION"));
+    assert!(sock.exists(), "listener socket must exist at {sock:?}");
+    assert!(
+        sock.starts_with(&user_data) || sock.parent() == Some(std::env::temp_dir().as_path()),
+        "unexpected socket location {sock:?}"
+    );
     let mut cmd = Command::new(&command);
     cmd.args(&argv);
-    configure_isolated_shim(&mut cmd, &home_live, &tmp_live, false);
+    configure_isolated_shim(&mut cmd, &home_live, &std::env::temp_dir(), false);
     let out = run_with_deadline(&mut cmd);
-    assert_exact(&out, "exact-mcp-payload\n");
     assert!(
         requests.try_recv().is_err(),
         "shim must never forward --exec-mcp-server to a running instance"
     );
+    assert_exact(&out, "exact-mcp-payload\n");
     assert!(
         !home_live.join("Library/Logs").exists(),
         "shim must not create Library/Logs under HOME"

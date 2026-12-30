@@ -111,6 +111,28 @@ expect executable_runs_version "$VERSION" \
 	"$(HOME="$VHOME" "$C/MacOS/notvscode" --version < /dev/null | head -1)"
 expect version_writes_nothing "" "$(cd "$VHOME" && find . -mindepth 1)"
 
+# The bundled exec shim runs its spec's command with exact output and no CLI warning, under
+# the isolated HOME and TMPDIR, bounded by a watchdog that kills only that child pid (m-c).
+SPEC_DIR="$BUNDLE_OUT/mcp-specs"
+mkdir -p "$SPEC_DIR" "$BUNDLE_OUT/tmp"
+SPEC="$SPEC_DIR/spec.json"
+printf '%s' '{"command":"/usr/bin/printenv","args":["BUNDLE_SHIM"],"env":{"BUNDLE_SHIM":"bundled-shim-payload"}}' > "$SPEC"
+set +e
+env -i PATH=/usr/bin:/bin HOME="$VHOME" TMPDIR="$BUNDLE_OUT/tmp" 	"$C/MacOS/notvscode" --exec-mcp-server "$SPEC" 	>"$BUNDLE_OUT/shim.out" 2>"$BUNDLE_OUT/shim.err" < /dev/null &
+SHIM_PID=$!
+( sleep 10; kill -KILL "$SHIM_PID" 2>/dev/null || true ) &
+WATCHDOG_PID=$!
+wait "$SHIM_PID"
+SHIM_CODE=$?
+kill "$WATCHDOG_PID" 2>/dev/null || true
+wait "$WATCHDOG_PID" 2>/dev/null || true
+set -e
+expect bundled_shim_exits_0 "0" "$SHIM_CODE"
+printf 'bundled-shim-payload\n' > "$BUNDLE_OUT/shim.want"
+expect bundled_shim_printenv "0" "$(cmp -s "$BUNDLE_OUT/shim.want" "$BUNDLE_OUT/shim.out"; echo $?)"
+expect bundled_shim_stderr_empty "" "$(cat "$BUNDLE_OUT/shim.err")"
+expect bundled_shim_home_untouched "" "$(cd "$VHOME" && find . -mindepth 1)"
+
 # The bundled launcher finds its app.
 expect bundled_launcher_finds_the_app "spawn $(cd -P "$C/MacOS" && pwd)/notvscode a.rs" \
 	"$(NOTVSCODE_LAUNCHER_DRY_RUN=1 "$C/Resources/bin/notvscode" a.rs < /dev/null)"
