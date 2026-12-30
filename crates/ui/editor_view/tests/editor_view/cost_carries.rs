@@ -1,5 +1,6 @@
 //! Carry cost bounds (7E c3d): per-row and per-frame work stays proportional to what is
 //! visible, and drawn results are the same. No timing asserts.
+#![allow(clippy::single_range_in_vec_init)]
 use gpui::{Entity, Focusable, SharedString, TestAppContext, TextRun, VisualTestContext, px};
 use nv_editor::{Diagnostic, Editor, EditorOptions, Severity};
 use nv_editor_view::EditorStyle;
@@ -520,4 +521,138 @@ fn insert_at(at: usize, s: &str) -> nv_editor::TextEdit {
         range: at..at,
         new_text: s.to_string(),
     }
+}
+
+#[gpui::test]
+fn c05_minimap_scroll_burst_spawns_one_hide_task_and_still_hides(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point};
+    use nv_editor_view::minimap::MinimapAutohide;
+    use std::time::Duration;
+
+    let text = "line\n".repeat(300);
+    let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+    style.minimap.as_mut().unwrap().autohide = MinimapAutohide::Scroll;
+    let (view, cx) = cx
+        .add_window_view(move |window, cx| EditorView::new(plain_editor(&text), style, window, cx));
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(px(-20.), px(-20.)), None, Modifiers::default());
+    cx.run_until_parked();
+
+    let before = view.read_with(cx, |v, _| v.minimap_hide_tasks_spawned());
+    for i in 0..20 {
+        view.update(cx, |v, cx| v.set_scroll_position((1.0 + i as f32, 0.0), cx));
+        draw_frame(cx);
+        if i < 19 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    }
+    let spawned = view.read_with(cx, |v, _| v.minimap_hide_tasks_spawned()) - before;
+    assert_eq!(spawned, 1, "20 scrolls spawn one hide task, got {spawned}");
+    assert!(
+        view.read_with(cx, |v, _| v.minimap_visible()),
+        "shown after scroll"
+    );
+    cx.executor().advance_clock(Duration::from_millis(499));
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |v, _| v.minimap_visible()),
+        "still shown 499 ms after the last scroll"
+    );
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(
+        !view.read_with(cx, |v, _| v.minimap_visible()),
+        "hidden 500 ms after the last scroll"
+    );
+
+    // A later burst after hiding spawns one fresh task and hides again.
+    let b2 = view.read_with(cx, |v, _| v.minimap_hide_tasks_spawned());
+    view.update(cx, |v, cx| v.set_scroll_position((50.0, 0.0), cx));
+    draw_frame(cx);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.minimap_hide_tasks_spawned()) - b2,
+        1
+    );
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.minimap_visible()));
+}
+
+#[test]
+fn c08_minimap_cache_uses_generations_not_allocation_pointers() {
+    use nv_editor_view::minimap::MinimapOptions;
+    use nv_editor_view::plan::{MinimapCache, WordHighlight};
+    use std::sync::Arc;
+
+    let text: String = (0..500).map(|i| format!("line {i} body words\n")).collect();
+    let mut ed = plain_editor(&text);
+    let lines = ed.display_lines(0..60);
+    let m = Metrics {
+        height: 400.0,
+        minimap_width: 80.0,
+        ..M
+    };
+    let cache = Rc::new(MinimapCache::default());
+    let words: Rc<[(Range<usize>, WordHighlight)]> = Rc::from(vec![(50..55, WordHighlight::Read)]);
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        // Fresh allocations each frame with identical contents and generations.
+        let sel: Rc<[Range<usize>]> = Rc::from(vec![40..46]);
+        let find: Arc<[Range<usize>]> = Arc::from(vec![20..24]);
+        held.push((sel.clone(), find.clone()));
+        let state = ViewState {
+            minimap: Some(MinimapOptions::default()),
+            minimap_cache: Some(cache.clone()),
+            selection_highlights: sel,
+            find_matches: find,
+            word_highlights: words.clone(),
+            selection_highlights_epoch: 1,
+            find_matches_epoch: 1,
+            ..ViewState::default()
+        };
+        build_plan(&ed, &lines, &m, &MonoMeasure(7.2), &state);
+    }
+    assert_eq!(
+        cache.builds(),
+        1,
+        "same generations reuse cached minimap overlays despite new allocations"
+    );
+
+    // New generations rebuild and the drawn overlays equal an uncached build.
+    let sel: Rc<[Range<usize>]> = Rc::from(vec![60..68]);
+    let find: Arc<[Range<usize>]> = Arc::from(vec![80..86]);
+    let state = ViewState {
+        minimap: Some(MinimapOptions::default()),
+        minimap_cache: Some(cache.clone()),
+        selection_highlights: sel,
+        find_matches: find,
+        word_highlights: words,
+        selection_highlights_epoch: 2,
+        find_matches_epoch: 2,
+        ..ViewState::default()
+    };
+    let cached = build_plan(&ed, &lines, &m, &MonoMeasure(7.2), &state);
+    let uncached = build_plan(
+        &ed,
+        &lines,
+        &m,
+        &MonoMeasure(7.2),
+        &ViewState {
+            minimap_cache: None,
+            ..state.clone()
+        },
+    );
+    assert_eq!(cache.builds(), 2, "changed generation rebuilds once");
+    assert!(!cached.minimap_marks.is_empty(), "minimap tints drawn");
+    assert_eq!(cached.minimap_marks, uncached.minimap_marks);
+    assert_eq!(
+        format!("{:?}", cached.minimap_decos),
+        format!("{:?}", uncached.minimap_decos)
+    );
 }

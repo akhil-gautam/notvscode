@@ -611,6 +611,9 @@ pub struct ViewState {
     pub word_highlights: Rc<[(Range<usize>, WordHighlight)]>,
     /// Bumped whenever `word_highlights` changes (the overview ruler's cache key).
     pub words_epoch: u64,
+    /// Generation of `selection_highlights` and of `find_matches` for the minimap key.
+    pub selection_highlights_epoch: u64,
+    pub find_matches_epoch: u64,
     /// The brackets to colour (`Editor::bracket_marks` over the rows), sorted, buffer bytes.
     pub brackets: Rc<[BracketMark]>,
     /// Indent guides. Off by default: the view turns them on from the settings.
@@ -759,6 +762,8 @@ pub fn ruler_marks(rulers: &[nv_settings::Ruler]) -> Vec<RulerMark> {
 pub struct HighlightState {
     pub brackets: Rc<[BracketHighlight]>,
     pub selection: Rc<[Range<usize>]>,
+    /// Bumped whenever `selection` is recomputed (minimap cache key).
+    pub selection_epoch: u64,
 }
 
 /// The brackets to box, from the editor's cache: `widget_focused` is
@@ -806,6 +811,7 @@ pub fn refresh_highlights(
     HighlightState {
         brackets: refresh_brackets(editor, display, widget_focused),
         selection: refresh_selection_highlights(editor, display, text_focused, cached_selection),
+        selection_epoch: 0,
     }
 }
 
@@ -1300,10 +1306,9 @@ pub struct MinimapKey {
     /// The metrics' height and row height as bits, the row count and the tab size.
     sizes: [u32; 4],
     flags: [bool; 3],
-    /// The highlight sources' places and lengths: they are replaced, not edited.
-    sources: [(usize, usize); 2],
-    /// The word highlights and the selections, hashed.
-    hashes: [u64; 2],
+    /// Generation counters of the selection highlights, find matches, word highlights
+    /// and selections: O(1) to compare, and never aliased by a reused allocation.
+    epochs: [u64; 4],
 }
 
 impl MinimapKey {
@@ -1312,15 +1317,8 @@ impl MinimapKey {
         mm: &MinimapLayout,
         m: &Metrics,
         total: u32,
-        sels: &[nv_text::SelRange],
         state: &ViewState,
     ) -> Self {
-        use std::hash::{Hash, Hasher};
-        let hash = |f: &mut dyn FnMut(&mut std::collections::hash_map::DefaultHasher)| {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            f(&mut h);
-            h.finish()
-        };
         Self {
             editor: [editor.version(), editor.display_generation()],
             layout: *mm,
@@ -1335,27 +1333,11 @@ impl MinimapKey {
                 editor.folding_enabled(),
                 state.document_highlights_active,
             ],
-            sources: [
-                (
-                    state.selection_highlights.as_ptr() as usize,
-                    state.selection_highlights.len(),
-                ),
-                (
-                    state.find_matches.as_ptr() as usize,
-                    state.find_matches.len(),
-                ),
-            ],
-            hashes: [
-                hash(&mut |h| {
-                    for (r, w) in state.word_highlights.iter() {
-                        (r.start, r.end, *w as u8).hash(h);
-                    }
-                }),
-                hash(&mut |h| {
-                    for r in sels {
-                        (r.anchor, r.head).hash(h);
-                    }
-                }),
+            epochs: [
+                state.selection_highlights_epoch,
+                state.find_matches_epoch,
+                state.words_epoch,
+                editor.selections().rev(),
             ],
         }
     }
@@ -2927,7 +2909,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                 let build = || minimap_overlays(editor, mm, m, total, sels, regions, state);
                 match &state.minimap_cache {
                     Some(cache) => {
-                        let key = MinimapKey::new(editor, mm, m, total, sels, state);
+                        let key = MinimapKey::new(editor, mm, m, total, state);
                         cache.get(key, build)
                     }
                     None => {

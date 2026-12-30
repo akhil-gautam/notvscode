@@ -19,6 +19,7 @@ pub(crate) struct HighlightFrame {
     options: Option<(bool, u32, bool, nv_settings::SelectedTextMatchMode)>,
     text_focused: bool,
     list: Rc<[Range<usize>]>,
+    list_epoch: u64,
     /// A content change is waiting out its 300 ms.
     waiting: bool,
     /// The wait is over: search at the next frame.
@@ -83,6 +84,7 @@ impl EditorView {
         if content_changed {
             // A new search 300 ms after the last edit; nothing is painted until then.
             h.list = Rc::from([]);
+            h.list_epoch += 1;
             h.waiting = true;
             h.due = false;
             h.epoch += 1;
@@ -104,16 +106,21 @@ impl EditorView {
             h.waiting = false;
             h.due = false;
             h.epoch += 1;
-            h.list = crate::plan::refresh_selection_highlights(
+            let next = crate::plan::refresh_selection_highlights(
                 &mut self.editor,
                 &self.style.display,
                 self.focused,
                 &h.list,
             );
+            if !Rc::ptr_eq(&h.list, &next) {
+                h.list_epoch += 1;
+            }
+            h.list = next;
         }
         HighlightState {
             brackets,
             selection: h.list.clone(),
+            selection_epoch: h.list_epoch,
         }
     }
 }

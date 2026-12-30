@@ -104,6 +104,7 @@ pub(crate) struct FindModel {
     pub focus_request: Option<FindFocus>,
     key: Option<CacheKey>,
     matches: Arc<[Range<usize>]>,
+    matches_gen: u64,
     error: Option<String>,
     long_lines: usize,
 }
@@ -668,11 +669,17 @@ impl Editor {
                 Err(e) => ((Vec::new(), 0), Some(e)),
             };
             self.find.matches = matches.into();
+            self.find.matches_gen += 1;
             self.find.error = error;
             self.find.long_lines = long_lines;
             self.find.key = Some(key);
         }
         &self.find.matches
+    }
+
+    /// Bumped whenever the computed find matches list is replaced (cache keys).
+    pub fn find_matches_generation(&self) -> u64 {
+        self.find.matches_gen
     }
 
     /// [`Self::find_matches`] as a shared list: a frame takes it by reference count.

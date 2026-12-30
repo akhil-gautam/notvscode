@@ -317,7 +317,9 @@ pub struct EditorView {
     /// minimap's `active` class).
     pub(crate) minimap_active: bool,
     /// Counts the scrolls: a hide timer only acts when no scroll came after it started.
-    pub(crate) minimap_hide_epoch: u64,
+    pub(crate) minimap_hide_deadline: std::time::Instant,
+    pub(crate) minimap_hide_running: bool,
+    pub(crate) minimap_hide_tasks_spawned: usize,
     pub(crate) decorations: Rc<Decorations>,
     /// The views shown in the editor's view zones.
     pub(crate) zone_views: Vec<(nv_editor::ZoneId, gpui::AnyView)>,
@@ -446,7 +448,9 @@ impl EditorView {
             minimap_hover: false,
             minimap_drag: None,
             minimap_active: false,
-            minimap_hide_epoch: 0,
+            minimap_hide_deadline: std::time::Instant::now(),
+            minimap_hide_running: false,
+            minimap_hide_tasks_spawned: 0,
             decorations: Rc::default(),
             zone_views: Vec::new(),
             zone_arrows: Vec::new(),
@@ -1239,30 +1243,51 @@ impl EditorView {
             return;
         }
         self.minimap_active = true;
-        self.minimap_hide_epoch += 1;
-        self.start_minimap_hide_timer(cx);
+        self.minimap_hide_deadline =
+            cx.background_executor().now() + crate::style::MINIMAP_HIDE_DELAY;
+        self.ensure_minimap_hide_task(cx);
         cx.notify();
     }
 
-    fn start_minimap_hide_timer(&mut self, cx: &mut Context<Self>) {
-        let (epoch, window) = (self.minimap_hide_epoch, self.window);
+    /// Hide tasks spawned since the view was created (tests count them).
+    pub fn minimap_hide_tasks_spawned(&self) -> usize {
+        self.minimap_hide_tasks_spawned
+    }
+
+    /// One hide task per minimap activation: later scrolls only push its deadline out,
+    /// and the task re-sleeps until that deadline.
+    fn ensure_minimap_hide_task(&mut self, cx: &mut Context<Self>) {
+        if self.minimap_hide_running {
+            return;
+        }
+        self.minimap_hide_running = true;
+        self.minimap_hide_tasks_spawned += 1;
+        let window = self.window;
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::style::MINIMAP_HIDE_DELAY)
-                .await;
-            // A busy app hides the minimap a frame later.
-            busy::update_when_free(window, &this, cx, |this, cx| {
-                if this.minimap_hide_epoch != epoch || !this.minimap_active {
-                    return;
-                }
-                if this.minimap_hover {
-                    this.start_minimap_hide_timer(cx);
-                } else {
+            loop {
+                let delay = busy::update_when_free(window, &this, cx, |this, cx| {
+                    let now = cx.background_executor().now();
+                    if !this.minimap_active {
+                        this.minimap_hide_running = false;
+                        return None;
+                    }
+                    if now < this.minimap_hide_deadline {
+                        return Some(this.minimap_hide_deadline - now);
+                    }
+                    if this.minimap_hover {
+                        this.minimap_hide_deadline = now + crate::style::MINIMAP_HIDE_DELAY;
+                        return Some(crate::style::MINIMAP_HIDE_DELAY);
+                    }
+                    // A busy app hides the minimap a frame later.
                     this.minimap_active = false;
+                    this.minimap_hide_running = false;
                     cx.notify();
-                }
-            })
-            .await;
+                    None
+                })
+                .await;
+                let Some(delay) = delay.flatten() else { return };
+                cx.background_executor().timer(delay).await;
+            }
         })
         .detach();
     }

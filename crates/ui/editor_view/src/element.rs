@@ -903,15 +903,18 @@ impl Element for EditorElement {
                 .trunc()
                 .clamp(0.0, view.max_scroll_x_in(&metrics));
 
-            let (find_matches, current_match, find_scope) = if view.editor.find_state().revealed {
-                (
-                    view.editor.find_matches_shared(),
-                    view.editor.current_find_match(),
-                    view.editor.find_scope().unwrap_or_default(),
-                )
-            } else {
-                Default::default()
-            };
+            let (find_matches, current_match, find_scope, find_matches_epoch) =
+                if view.editor.find_state().revealed {
+                    let epoch = view.editor.find_matches_generation();
+                    (
+                        view.editor.find_matches_shared(),
+                        view.editor.current_find_match(),
+                        view.editor.find_scope().unwrap_or_default(),
+                        epoch,
+                    )
+                } else {
+                    Default::default()
+                };
             let state = ViewState {
                 // Not `focus_handle.is_focused`: that stays true in an inactive window.
                 focused: view.focused,
@@ -930,6 +933,8 @@ impl Element for EditorElement {
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
                 words_epoch: view.words_epoch,
+                selection_highlights_epoch: highlights.selection_epoch,
+                find_matches_epoch,
                 brackets: brackets.clone(),
                 bracket_match: highlights.brackets,
                 selection_highlights: highlights.selection,
