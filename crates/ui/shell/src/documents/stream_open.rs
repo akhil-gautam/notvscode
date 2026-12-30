@@ -27,7 +27,6 @@ pub(crate) struct StreamSession {
     requested_path: PathBuf,
     read_options: OwnedRead,
     create_missing: bool,
-    key: PathBuf,
     head_eol: LineEnding,
     large_file: bool,
     batches_applied: u64,
@@ -219,6 +218,8 @@ impl Workbench {
         doc.indentation = Some(indentation);
         doc.conflict = false;
         doc.changed_on_disk = false;
+        // Known from here on, so the same file under another name joins this tab.
+        doc.key = Some(key);
         // `doc.loading` stays true until the last batch has landed.
 
         let pause = tail.pause_handle();
@@ -227,7 +228,6 @@ impl Workbench {
             requested_path: requested_path.to_path_buf(),
             read_options,
             create_missing,
-            key,
             head_eol,
             large_file,
             batches_applied: 0,
@@ -387,7 +387,6 @@ impl Workbench {
             doc.conflict = false;
             doc.changed_on_disk = false;
             doc.new_file = false;
-            doc.key = Some(session.key.clone());
         }
         self.documents[ix].for_each_editor(cx, |ed| ed.options.read_only = read_only);
         self.schedule_quick_diff(id, window, cx);

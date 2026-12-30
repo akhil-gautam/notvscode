@@ -100,9 +100,17 @@ impl StreamTail {
             Err(TryRecvError::Empty) => TailPoll::Pending,
             Err(TryRecvError::Disconnected) => {
                 self.terminal_seen = true;
-                TailPoll::Pending
+                self.reader_died()
             }
         }
+    }
+
+    /// The reader ended without `Done` or `Failed` (it panicked).
+    fn reader_died(&self) -> TailPoll {
+        TailPoll::Failed(FsError::io(
+            &self.path,
+            io::Error::other("stream channel closed before its end"),
+        ))
     }
 
     /// Waits for and returns the next non-`Pending` poll. Returns promptly when cancelled.
@@ -120,10 +128,7 @@ impl StreamTail {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     self.terminal_seen = true;
-                    return TailPoll::Failed(FsError::io(
-                        &self.path,
-                        io::Error::other("stream channel closed before its end"),
-                    ));
+                    return self.reader_died();
                 }
             }
         }
@@ -135,12 +140,8 @@ impl StreamTail {
         (self.bytes_done.load(Ordering::SeqCst), self.total)
     }
 
-    /// Stops the reader thread and waits for it to join. Also what `Drop` does.
+    /// Stops the reader thread and waits for it to end.
     pub fn cancel(mut self) {
-        self.stop();
-    }
-
-    fn stop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -162,8 +163,10 @@ impl StreamTail {
 }
 
 impl Drop for StreamTail {
+    /// Tells the reader to stop without waiting for it: a closed tab drops its stream on the
+    /// UI thread, and a read on a stuck network drive may never return.
     fn drop(&mut self) {
-        self.stop();
+        self.cancel.store(true, Ordering::SeqCst);
     }
 }
 
@@ -290,6 +293,9 @@ struct StreamCtx<'a> {
     bytes_done: &'a AtomicU64,
     head_eol: LineEnding,
     batch_index: usize,
+    /// How much of the line buffer's start is known to hold no `\n`, so that a very long
+    /// line is searched once and not again with every chunk read.
+    searched: usize,
 }
 
 impl StreamCtx<'_> {
@@ -310,19 +316,22 @@ impl StreamCtx<'_> {
     /// Cuts every complete line break bounded batch from `line_buf` and sends them.
     fn emit_batches(&mut self, line_buf: &mut String) -> bool {
         loop {
-            let search_len = BATCH.min(line_buf.len());
             let bytes = line_buf.as_bytes();
-            let cut = match bytes[..search_len].iter().rposition(|&b| b == b'\n') {
-                Some(p) => p + 1,
-                None if line_buf.len() > BATCH => {
-                    match bytes[BATCH..].iter().position(|&b| b == b'\n') {
-                        Some(p) => BATCH + p + 1,
-                        None => break,
+            let near = self.searched.min(BATCH)..BATCH.min(bytes.len());
+            let far = self.searched.max(BATCH).min(bytes.len());
+            let cut = match bytes[near.clone()].iter().rposition(|&b| b == b'\n') {
+                Some(p) => near.start + p + 1,
+                None => match bytes[far..].iter().position(|&b| b == b'\n') {
+                    Some(p) => far + p + 1,
+                    None => {
+                        self.searched = bytes.len();
+                        break;
                     }
-                }
-                None => break,
+                },
             };
-            let piece: String = line_buf.drain(..cut).collect();
+            self.searched = 0;
+            let rest = line_buf.split_off(cut);
+            let piece = std::mem::replace(line_buf, rest);
             if !self.send_batch(&piece) {
                 return false;
             }
@@ -456,7 +465,8 @@ pub fn load_streaming_with_pause(
         return fallback(path);
     }
 
-    let resolve_len = head_buf.len().min(crate::encoding::GUESS_BYTES.max(cut));
+    // The same bytes `decode_reader` decides from, so that both name the same encoding.
+    let resolve_len = head_buf.len().min(crate::encoding::GUESS_BYTES);
     let more = !reached_eof && (total == 0 || total > resolve_len as u64);
     let (encoding_id, bom_len) = resolve_head_encoding(&head_buf[..resolve_len], more, options);
     if encoding_id != "utf8" && encoding_id != "utf8bom" {
@@ -508,6 +518,7 @@ pub fn load_streaming_with_pause(
                 bytes_done: &thread_done,
                 head_eol,
                 batch_index: 0,
+                searched: 0,
             };
             if decode_into_lines(&mut ctx, &mut raw, &mut raw_offset, &mut line_buf, false)
                 .is_none()
@@ -618,4 +629,49 @@ pub fn load_streaming_with_pause(
             terminal_seen: false,
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn tail_over(rx: Receiver<TailPoll>, handle: Option<JoinHandle<()>>) -> StreamTail {
+        StreamTail {
+            path: PathBuf::from("dead.txt"),
+            rx,
+            cancel: Arc::default(),
+            bytes_done: Arc::default(),
+            total: 1,
+            handle,
+            pause: Arc::default(),
+            terminal_seen: false,
+        }
+    }
+
+    #[test]
+    fn a_reader_that_dies_is_a_failure_not_an_endless_wait() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let mut tail = tail_over(rx, None);
+        assert!(matches!(tail.try_next(), TailPoll::Pending));
+        drop(tx);
+        assert!(matches!(tail.try_next(), TailPoll::Failed(_)));
+        assert!(matches!(tail.try_next(), TailPoll::Pending));
+    }
+
+    #[test]
+    fn dropping_a_tail_does_not_wait_for_a_stuck_read() {
+        let (_tx, rx) = std::sync::mpsc::sync_channel(2);
+        let (release, stuck) = std::sync::mpsc::channel::<()>();
+        let handle = thread::spawn(move || {
+            let _ = stuck.recv_timeout(Duration::from_secs(5));
+        });
+        let tail = tail_over(rx, Some(handle));
+        let cancel = tail.cancel.clone();
+        let start = Instant::now();
+        drop(tail);
+        assert!(start.elapsed() < Duration::from_secs(1), "drop waited");
+        assert!(cancel.load(Ordering::SeqCst), "the reader is told to stop");
+        let _ = release.send(());
+    }
 }

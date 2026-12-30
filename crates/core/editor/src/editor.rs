@@ -1406,9 +1406,6 @@ impl Editor {
         self.syntax_followed();
     }
 
-    /// Pull the changes other editors made to the shared text and map this editor's state
-    /// through them. A no-op when nothing changed. Safe to call at any time. Returns whether
-    /// anything changed.
     /// Appends a streamed chunk to the shared buffer even though `read_only` is set (a
     /// loading streamed document), bypassing undo history. Call `catch_up` on the editors
     /// showing the buffer afterwards so their view state follows the change log.
@@ -1421,6 +1418,9 @@ impl Editor {
         Ok(())
     }
 
+    /// Pull the changes other editors made to the shared text and map this editor's state
+    /// through them. A no-op when nothing changed. Safe to call at any time. Returns whether
+    /// anything changed.
     pub fn catch_up(&mut self) -> bool {
         let changes = self.buf_mut().read_changes(self.reader);
         if changes.is_empty() {

@@ -338,6 +338,49 @@ fn auto_guess_encoding_is_honoured() {
     assert_eq!(s.head.meta, full.meta);
 }
 
+/// `load` guesses from the first 64 KiB only: bytes past them must not change the answer.
+#[test]
+fn the_encoding_is_guessed_from_the_same_bytes_as_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = line_filler("plain ascii line\n", 100 * 1024).into_bytes();
+    for _ in 0..200_000 {
+        // Shift_JIS for "日本語のテキスト".
+        bytes.extend_from_slice(
+            b"\x93\xfa\x96\x7b\x8c\xea\x82\xcc\x83\x65\x83\x4c\x83\x58\x83\x67\n",
+        );
+    }
+    let path = write_file(dir.path(), "late_guess.txt", &bytes);
+    let opts = ReadOptions {
+        explicit: None,
+        configured: "utf8",
+        auto_guess: true,
+        candidates: &[],
+    };
+    let full = load_with(&path, &opts, &mut |_| {}).unwrap();
+    let s = load_streaming(&path, &opts, FIRST_WINDOW).unwrap();
+    assert!(s.tail.is_none());
+    assert_eq!(s.head.meta, full.meta);
+    assert_eq!(text_of(&s.head), text_of(&full));
+}
+
+#[test]
+fn a_tail_line_longer_than_a_batch_arrives_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut body = line_filler("short line\r\n", 200 * 1024);
+    body.push_str(&"x".repeat(2 * BATCH + 12_345));
+    body.push_str("\r\n");
+    body.push_str(&line_filler("after the long one\r\n", BATCH + 777));
+    body.push_str(&"y".repeat(BATCH + 5));
+    let path = write_file(dir.path(), "long_tail_line.txt", body.as_bytes());
+    let full = load(&path).unwrap();
+    let s = load_streaming(&path, &ReadOptions::default(), 64 * 1024).unwrap();
+    let mut text = text_of(&s.head);
+    let (rest, end) = drain_ok(&mut s.tail.expect("tail"));
+    text.push_str(&rest);
+    assert!(text == text_of(&full), "streamed text differs from load");
+    assert_eq!(end.meta, full.meta);
+}
+
 #[test]
 fn invalid_utf8_late_fails_the_stream_with_an_offset() {
     let dir = tempfile::tempdir().unwrap();
@@ -469,7 +512,7 @@ fn cancel_stops_the_thread() {
         "cancel took too long"
     );
 
-    // Plain drop (e.g. a closed tab) also stops and joins promptly.
+    // Plain drop (e.g. a closed tab) tells the thread to stop and returns at once.
     let s2 = load_streaming(&path, &ReadOptions::default(), 128 * 1024).unwrap();
     let tail2 = s2.tail.expect("tail");
     let start = Instant::now();

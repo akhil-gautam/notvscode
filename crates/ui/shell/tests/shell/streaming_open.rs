@@ -752,6 +752,42 @@ fn external_change_and_truncation_during_stream_reload_from_disk(cx: &mut TestAp
     assert!(expected.len() < 20_000);
 }
 
+/// Two names of one file, the second opened while the first still streams: one tab, as when
+/// the first has finished loading.
+#[gpui::test]
+fn the_same_file_under_another_name_joins_the_streaming_tab(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let body = filler("one file with two names\n", 24 * 1024 * 1024);
+    let path = write_big(&h, "real.txt", body.as_bytes());
+    let alias = h.dir.join("alias.txt");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.arm_stream_pause_for_test(0);
+            wb.open_path_with(path, OpenMode::Pinned, window, cx);
+        })
+        .unwrap();
+    let id = doc_id(&h, cx);
+    wait_held(&h, cx, id);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_path_with(alias, OpenMode::Pinned, window, cx);
+        })
+        .unwrap();
+    let second = doc_id(&h, cx);
+    if second != id {
+        until(cx, "the second name to join the first tab", |cx| {
+            h.window
+                .update(cx, |wb, _, _| wb.doc(second).is_none())
+                .unwrap()
+        });
+    }
+    assert_eq!(doc_id(&h, cx), id);
+    resume(&h, cx, id);
+    wait_loaded(&h, cx, id);
+    assert!(text_of(&h, cx, id) == body);
+}
+
 #[gpui::test]
 fn closing_tab_mid_stream_cancels_promptly_and_cleanly(cx: &mut TestAppContext) {
     let h = support::setup(cx);
