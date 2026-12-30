@@ -356,6 +356,8 @@ pub struct SearchOptions {
     /// Files the caller searches itself (open editors, from their buffers): the walk
     /// leaves them out, so nothing about them is counted twice.
     pub open_files: HashSet<PathBuf>,
+    /// `ignoreCase` override for `settings_excludes` (`None`: each search root's file-system case setting).
+    pub exclude_ignore_case: Option<bool>,
 }
 
 impl SearchOptions {
@@ -368,15 +370,12 @@ impl SearchOptions {
             includes: Vec::new(),
             excludes: Vec::new(),
             use_exclude_settings_and_ignore_files: true,
-            settings_excludes: files_exclude
-                .iter()
-                .chain(search_exclude)
-                .cloned()
-                .collect(),
+            settings_excludes: crate::merge_excludes(&[files_exclude, search_exclude]),
             use_ignore_files,
             max_results: MAX_RESULTS,
             max_file_size: MAX_SEARCH_FILE_BYTES,
             open_files: HashSet::new(),
+            exclude_ignore_case: None,
         }
     }
 }
@@ -664,7 +663,10 @@ impl PathFilter {
             has_includes: !options.includes.is_empty(),
             excludes: globset(&options.excludes),
             settings_excludes: if options.use_exclude_settings_and_ignore_files {
-                ExcludeSet::new(&options.settings_excludes)
+                ExcludeSet::new_with_case(
+                    &options.settings_excludes,
+                    options.exclude_ignore_case.unwrap_or(false),
+                )
             } else {
                 ExcludeSet::default()
             },
@@ -690,6 +692,12 @@ impl PathFilter {
                 _ => Path::new("/").join(parent),
             }
         };
+        if self
+            .settings_excludes
+            .is_path_excluded(rel, &|name| dir(rel).join(name).exists())
+        {
+            return false;
+        }
         // Every folder on the way, then the file, as the walk prunes them.
         let ends = rel
             .match_indices('/')
@@ -697,11 +705,7 @@ impl PathFilter {
             .chain(std::iter::once(rel.len()));
         !ends.into_iter().any(|end| {
             let prefix = &rel[..end];
-            let parent = dir(prefix);
             self.excludes.is_match(prefix)
-                || self
-                    .settings_excludes
-                    .is_excluded(prefix, &|name| parent.join(name).exists())
         })
     }
 }
@@ -748,7 +752,10 @@ pub fn search(
     let use_rules = options.use_exclude_settings_and_ignore_files;
     let ignore_files = use_rules && options.use_ignore_files;
     let settings_excludes = if use_rules {
-        ExcludeSet::new(&options.settings_excludes)
+        let ignore_case = options
+            .exclude_ignore_case
+            .unwrap_or_else(|| crate::fs_ignore_case(root));
+        ExcludeSet::new_with_case(&options.settings_excludes, ignore_case)
     } else {
         ExcludeSet::default()
     };
@@ -788,11 +795,16 @@ pub fn search(
             if r.is_empty() {
                 return true;
             }
+            if prune_user.is_match(&r) {
+                return false;
+            }
             let dir = e.path().parent().map(Path::to_path_buf);
-            !(prune_user.is_match(&r)
-                || prune_settings.is_excluded(&r, &|name| {
-                    dir.as_ref().is_some_and(|d| d.join(name).exists())
-                }))
+            let has_sib = |name: &str| dir.as_ref().is_some_and(|d| d.join(name).exists());
+            if e.file_type().is_some_and(|t| t.is_dir()) {
+                prune_settings.is_dir_visited(&r, &has_sib)
+            } else {
+                !prune_settings.is_path_excluded(&r, &has_sib)
+            }
         })
         .build_parallel();
     walker.run(|| {

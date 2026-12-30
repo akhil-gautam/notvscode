@@ -268,10 +268,16 @@ impl FileIndex {
                 let Some(rel) = rel_of(e.path(), &filter_root) else {
                     return true;
                 };
+                if rel.is_empty() {
+                    return true;
+                }
                 let dir = e.path().parent().map(Path::to_path_buf);
-                !exclude.is_excluded(&rel, &|name| {
-                    dir.as_ref().is_some_and(|d| d.join(name).exists())
-                })
+                let has_sib = |name: &str| dir.as_ref().is_some_and(|d| d.join(name).exists());
+                if e.file_type().is_some_and(|t| t.is_dir()) {
+                    exclude.is_dir_visited(&rel, &has_sib)
+                } else {
+                    !exclude.is_path_excluded(&rel, &has_sib)
+                }
             })
             .build();
         for entry in walker {
@@ -563,23 +569,13 @@ impl IndexRules {
     /// Whether the exclude globs drop `rel` or a folder above it. Reads the disk only for a
     /// glob with a sibling clause.
     fn excluded(&self, path: &Path, rel: &str) -> bool {
-        if self.exclude.is_empty() {
+        if self.exclude.is_empty() && !self.exclude.has_exceptions() {
             return false;
         }
         let dir = path.parent().map(Path::to_path_buf);
-        rel.split('/')
-            .scan(String::new(), |acc, part| {
-                if !acc.is_empty() {
-                    acc.push('/');
-                }
-                acc.push_str(part);
-                Some(acc.clone())
-            })
-            .any(|prefix| {
-                self.exclude.is_excluded(&prefix, &|name| {
-                    dir.as_ref().is_some_and(|d| d.join(name).exists())
-                })
-            })
+        self.exclude.is_path_excluded(rel, &|name| {
+            dir.as_ref().is_some_and(|d| d.join(name).exists())
+        })
     }
 
     fn admits(&mut self, path: &Path, rel: &str, is_dir: bool) -> bool {
@@ -610,7 +606,8 @@ impl IndexRules {
                 gi.invalidate(dir);
                 plan.rebuild = true;
             }
-            if self.excluded(path, &rel) {
+            let excluded = self.excluded(path, &rel);
+            if excluded && !self.exclude.could_exception_match_beneath(&rel) {
                 continue;
             }
             match stat(path) {
@@ -622,7 +619,7 @@ impl IndexRules {
                     }
                 }
                 Ok(m) if m.is_dir() => {
-                    if !self.admits(path, &rel, true) {
+                    if !excluded && !self.admits(path, &rel, true) {
                         continue;
                     }
                     let mut found = Vec::new();
@@ -654,10 +651,16 @@ fn walk_files(dir: &Path, exclude: &ExcludeSet, root: &Path) -> Vec<PathBuf> {
                 return true;
             };
             let rel = rel.to_string_lossy().replace('\\', "/");
+            if rel.is_empty() {
+                return true;
+            }
             let parent = e.path().parent().map(Path::to_path_buf);
-            !exclude.is_excluded(&rel, &|name| {
-                parent.as_ref().is_some_and(|d| d.join(name).exists())
-            })
+            let has_sib = |name: &str| parent.as_ref().is_some_and(|d| d.join(name).exists());
+            if e.file_type().is_some_and(|t| t.is_dir()) {
+                exclude.is_dir_visited(&rel, &has_sib)
+            } else {
+                !exclude.is_path_excluded(&rel, &has_sib)
+            }
         })
         .build()
         .filter_map(Result::ok)

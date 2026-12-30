@@ -221,7 +221,7 @@ impl MarkersFilter {
         // The folder's own patterns also exclude what is inside a matching folder.
         let mut in_root: Vec<(String, ExcludeValue)> = files_exclude.to_vec();
         for (pattern, value) in files_exclude {
-            if !pattern.ends_with("/**") {
+            if !pattern.ends_with("/**") && !crate::is_exception_key(pattern) {
                 in_root.push((
                     format!("{}/**", pattern.trim_end_matches('/')),
                     value.clone(),
@@ -248,9 +248,12 @@ impl MarkersFilter {
             exclude_sources,
             text,
             negate,
-            excludes_in_root: ExcludeSet::new(&in_root),
-            excludes_anywhere: ExcludeSet::new(&active(&exclude_globs)),
-            includes: ExcludeSet::new(&active(&include_globs)),
+            excludes_in_root: match root {
+                Some(r) => ExcludeSet::for_root(&in_root, r),
+                None => ExcludeSet::new(&in_root),
+            },
+            excludes_anywhere: ExcludeSet::positive_only(&active(&exclude_globs)),
+            includes: ExcludeSet::positive_only(&active(&include_globs)),
             include_globs,
             exclude_globs,
             root: root.map(Path::to_path_buf),

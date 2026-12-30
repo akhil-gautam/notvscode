@@ -25,7 +25,10 @@ mod tree;
 pub mod trust;
 pub mod view_memento;
 
-pub use exclude::{ExcludeSet, glob};
+pub(crate) use exclude::is_exception_key;
+pub use exclude::{
+    ExcludeDecision, ExcludeSet, exception_rg_globs, fs_ignore_case, glob, merge_excludes,
+};
 pub use file_index::{
     ChangePlan, FileIndex, FileMatch, IndexRules, MAX_FILE_RESULTS, MAX_INDEXED_FILES,
     QuickOpenQuery, QuickOpenResults, parse_quick_open_query, sync_stat_count,

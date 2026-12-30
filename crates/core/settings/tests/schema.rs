@@ -149,3 +149,36 @@ fn the_schema_is_sorted_and_keys_are_unique() {
         last_key = spec.key.as_str();
     }
 }
+
+#[test]
+fn exclude_settings_have_151_1_descriptions_and_pattern_properties() {
+    let files = schema::get("files.exclude").unwrap();
+    assert_eq!(
+        files.description,
+        r#"Configure [glob patterns](https://aka.ms/vscode-glob-patterns) for excluding files and folders. The File Explorer hides matching paths using the case sensitivity of the workspace folder's file system. Prefix a pattern with `!` to show matching files and folders even if another pattern excludes them, for example `"!node_modules/@types": true`. Refer to the `#search.exclude#` setting to define search-specific excludes. Refer to the `#explorer.excludeGitIgnore#` setting for ignoring files based on your `.gitignore`."#
+    );
+    let pp = files
+        .pattern_properties
+        .get("^\\s*!")
+        .expect("files.exclude ! patternProperties");
+    assert_eq!(pp["type"], serde_json::Value::String("boolean".into()));
+    assert_eq!(
+        pp["description"].as_str().unwrap(),
+        r#"An exception: files and folders that match the glob pattern after the `!`, and everything inside them, are not excluded even if another pattern excludes them. Version control folders such as `.git` stay excluded unless the pattern names them. Set to true or false to enable or disable the exception."#
+    );
+
+    let search = schema::get("search.exclude").unwrap();
+    assert_eq!(
+        search.description,
+        r#"Configure [glob patterns](https://code.visualstudio.com/docs/editor/codebasics#_advanced-search-options) for excluding files and folders in fulltext searches and file search in quick open. To exclude files from the recently opened list in quick open, patterns must be absolute (for example `**/node_modules/**`). Inherits all glob patterns from the `#files.exclude#` setting. Prefix a pattern with `!` to search matching files and folders even if another pattern, including one from `#files.exclude#`, excludes them."#
+    );
+    let spp = search
+        .pattern_properties
+        .get("^\\s*!")
+        .expect("search.exclude ! patternProperties");
+    assert_eq!(spp["type"], serde_json::Value::String("boolean".into()));
+    assert_eq!(
+        spp["description"].as_str().unwrap(),
+        r#"An exception: files and folders that match the glob pattern after the `!`, and everything inside them, are searched even if another pattern excludes them. Version control folders such as `.git` stay excluded unless the pattern names them. Set to true or false to enable or disable the exception."#
+    );
+}

@@ -128,7 +128,7 @@ impl Workbench {
         let filter = (s.files.exclude.clone(), s.explorer.exclude_git_ignore);
         let tree = FileTree::new(
             &root,
-            ExcludeSet::new(&filter.0),
+            ExcludeSet::for_root(&filter.0, &root),
             GitIgnore::new(&root, false),
             filter.1,
         );
@@ -228,7 +228,7 @@ impl Workbench {
         {
             let root = e.tree.root().to_path_buf();
             e.tree.set_filter(
-                ExcludeSet::new(&filter.0),
+                ExcludeSet::for_root(&filter.0, &root),
                 GitIgnore::new(&root, false),
                 filter.1,
             );
@@ -251,7 +251,8 @@ impl Workbench {
         let watched: Vec<PathBuf>;
         let paths = match self.folder.as_deref() {
             Some(root) if !paths.is_empty() => {
-                let exclude = ExcludeSet::new(&self.settings.settings().files.watcher_exclude);
+                let exclude =
+                    ExcludeSet::positive_only(&self.settings.settings().files.watcher_exclude);
                 watched = paths
                     .iter()
                     .filter(|p| {

@@ -551,6 +551,7 @@ impl Workbench {
         options.includes = expand_glob_list(s.include.read(cx).text());
         options.excludes = expand_glob_list(s.exclude.read(cx).text());
         options.use_exclude_settings_and_ignore_files = s.use_excludes;
+        options.exclude_ignore_case = folder.as_deref().map(nv_workspace::fs_ignore_case);
         options.open_files = docs.iter().map(|(path, ..)| path.clone()).collect();
         let (epoch, cancel) = (s.epoch, s.cancel.clone());
         let searched = query.clone();

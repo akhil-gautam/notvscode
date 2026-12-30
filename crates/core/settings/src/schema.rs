@@ -37,6 +37,8 @@ pub struct SettingSpec {
     pub maximum: Option<f64>,
     pub order: Option<i64>,
     pub category: String,
+    /// `patternProperties` (e.g. `!` exception keys on `files.exclude`).
+    pub pattern_properties: std::collections::BTreeMap<String, Value>,
     /// notvscode reads this setting (it is in `implemented.txt`).
     pub implemented: bool,
 }
@@ -129,6 +131,11 @@ fn parse() -> Schema {
                 .as_u64()
                 .and_then(|i| categories.get(i as usize))
                 .cloned()
+                .unwrap_or_default(),
+            pattern_properties: row
+                .get(14)
+                .and_then(Value::as_object)
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default(),
             implemented: implemented.contains(key),
         });

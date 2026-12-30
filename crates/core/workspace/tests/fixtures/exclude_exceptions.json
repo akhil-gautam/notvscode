@@ -1,0 +1,1968 @@
+{
+  "cases": [
+    {
+      "name": "basic star exception",
+      "patterns": {
+        "**/*.log": true,
+        "!**/keep.log": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "**/keep.log"
+      ],
+      "queries": [
+        {
+          "path": "a.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "sub/a.log",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "keep.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "sub/keep.log",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "sub/deep/keep.log",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "keep.log.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        }
+      ],
+      "explorer": {
+        "items": [
+          [
+            "a.log",
+            false
+          ],
+          [
+            "keep.log",
+            false
+          ],
+          [
+            "sub",
+            true
+          ],
+          [
+            "sub/a.log",
+            false
+          ],
+          [
+            "sub/keep.log",
+            false
+          ]
+        ],
+        "shown": [
+          "keep.log",
+          "sub",
+          "sub/keep.log"
+        ],
+        "hidden": [
+          "a.log",
+          "sub/a.log"
+        ]
+      }
+    },
+    {
+      "name": "folder exception relative",
+      "patterns": {
+        "node_modules": true,
+        "!node_modules/@types": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "node_modules/@types"
+      ],
+      "queries": [
+        {
+          "path": "node_modules",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types",
+          "isDir": true,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types/pkg",
+          "isDir": true,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/@types/pkg/i.d.ts",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/lodash",
+          "isDir": true,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/lodash/a.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "sub/node_modules",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        }
+      ],
+      "explorer": {
+        "items": [
+          [
+            "node_modules",
+            true
+          ],
+          [
+            "node_modules/@types",
+            true
+          ],
+          [
+            "node_modules/@types/pkg",
+            true
+          ],
+          [
+            "node_modules/@types/pkg/i.d.ts",
+            false
+          ],
+          [
+            "node_modules/lodash",
+            true
+          ],
+          [
+            "node_modules/lodash/a.js",
+            false
+          ]
+        ],
+        "shown": [
+          "node_modules",
+          "node_modules/@types",
+          "node_modules/@types/pkg",
+          "node_modules/@types/pkg/i.d.ts"
+        ],
+        "hidden": [
+          "node_modules/lodash",
+          "node_modules/lodash/a.js"
+        ]
+      }
+    },
+    {
+      "name": "folder exception globstar",
+      "patterns": {
+        "**/node_modules": true,
+        "!**/node_modules/@types": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "**/node_modules/@types"
+      ],
+      "queries": [
+        {
+          "path": "node_modules",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types",
+          "isDir": true,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "sub/node_modules/@types",
+          "isDir": true,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "sub/node_modules/lodash/a.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        }
+      ],
+      "explorer": {
+        "items": [
+          [
+            "sub",
+            true
+          ],
+          [
+            "sub/node_modules",
+            true
+          ],
+          [
+            "sub/node_modules/@types",
+            true
+          ],
+          [
+            "sub/node_modules/@types/x.d.ts",
+            false
+          ],
+          [
+            "sub/node_modules/lodash",
+            true
+          ],
+          [
+            "sub/node_modules/lodash/a.js",
+            false
+          ],
+          [
+            "node_modules",
+            true
+          ],
+          [
+            "node_modules/lodash",
+            true
+          ]
+        ],
+        "shown": [
+          "sub",
+          "sub/node_modules",
+          "sub/node_modules/@types",
+          "sub/node_modules/@types/x.d.ts",
+          "sub/node_modules/lodash",
+          "node_modules",
+          "node_modules/lodash"
+        ],
+        "hidden": [
+          "sub/node_modules/lodash/a.js"
+        ]
+      }
+    },
+    {
+      "name": "false disables exception and is stripped from positives",
+      "patterns": {
+        "!foo": false,
+        "foo": true,
+        "!foo/bar": false
+      },
+      "ignoreCase": false,
+      "exceptions": [],
+      "queries": [
+        {
+          "path": "foo",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "foo/bar",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "!foo",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "false exception alone",
+      "patterns": {
+        "!foo": false
+      },
+      "ignoreCase": false,
+      "exceptions": [],
+      "queries": [
+        {
+          "path": "foo",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "exception does not require positive match",
+      "patterns": {
+        "!foo": true,
+        "bar": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "foo"
+      ],
+      "queries": [
+        {
+          "path": "foo",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "foo/inner.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "bar",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "whitespace before and after bang and trailing slashes",
+      "patterns": {
+        "  !  **/keep.txt///  ": true,
+        "**/keep.txt": true,
+        "  **/drop.txt": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "**/keep.txt"
+      ],
+      "queries": [
+        {
+          "path": "keep.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "a/keep.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "a/drop.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "  **/drop.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "empty and absolute exception patterns ignored",
+      "patterns": {
+        "!": true,
+        "!   ": true,
+        "!/abs/foo": true,
+        "!/abs/folder/": true,
+        "!relative": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "relative"
+      ],
+      "queries": [
+        {
+          "path": "abs/foo",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "relative",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "foo",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "multiple exceptions combine with OR",
+      "patterns": {
+        "!**/a.txt": true,
+        "!**/b.txt": true,
+        "**/*.txt": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "**/a.txt",
+        "**/b.txt"
+      ],
+      "queries": [
+        {
+          "path": "a.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "b.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "c.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "vcs folders protected unless named in exception",
+      "patterns": {
+        "**/.git": true,
+        "!**/secret.txt": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "**/secret.txt"
+      ],
+      "queries": [
+        {
+          "path": ".git",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": ".git/secret.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "sub/.git/secret.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": "secret.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": ".git/HEAD",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        }
+      ],
+      "explorer": {
+        "items": [
+          [
+            ".git",
+            true
+          ],
+          [
+            ".git/secret.txt",
+            false
+          ],
+          [
+            ".git/HEAD",
+            false
+          ],
+          [
+            "secret.txt",
+            false
+          ]
+        ],
+        "shown": [
+          "secret.txt"
+        ],
+        "hidden": [
+          ".git",
+          ".git/secret.txt",
+          ".git/HEAD"
+        ]
+      }
+    },
+    {
+      "name": "vcs folder named in exception is entered",
+      "patterns": {
+        "**/.git": true,
+        "!**/.git/keep.txt": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "**/.git/keep.txt"
+      ],
+      "queries": [
+        {
+          "path": ".git",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": ".git/keep.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": ".git/HEAD",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": ".git/sub/keep.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        }
+      ],
+      "explorer": {
+        "items": [
+          [
+            ".git",
+            true
+          ],
+          [
+            ".git/keep.txt",
+            false
+          ],
+          [
+            ".git/HEAD",
+            false
+          ]
+        ],
+        "shown": [
+          ".git",
+          ".git/keep.txt"
+        ],
+        "hidden": [
+          ".git/HEAD"
+        ]
+      }
+    },
+    {
+      "name": "vcs folder named in brace alternative unprotected",
+      "patterns": {
+        "**/.git": true,
+        "!**/{.git,src}/keep.txt": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "**/{.git,src}/keep.txt"
+      ],
+      "queries": [
+        {
+          "path": ".git/keep.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": ".git/HEAD",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "src/keep.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "vcs protection respects ignoreCase",
+      "patterns": {
+        "**/.git": true,
+        "!**/.git/keep.txt": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "**/.git/keep.txt"
+      ],
+      "queries": [
+        {
+          "path": ".git/keep.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": ".GIT/keep.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "vcs protection ignoreCase true lowercases both",
+      "patterns": {
+        "**/.git": true,
+        "!**/Secret.txt": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "**/Secret.txt"
+      ],
+      "queries": [
+        {
+          "path": ".GIT/SECRET.TXT",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        },
+        {
+          "path": ".git/secret.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "brace and wildcard exception segments",
+      "patterns": {
+        "**/dist": true,
+        "!**/dist/{a,b}.js": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "**/dist/{a,b}.js"
+      ],
+      "queries": [
+        {
+          "path": "dist/a.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "dist/b.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "dist/c.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "dist/sub/a.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "dist",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        }
+      ],
+      "explorer": {
+        "items": [
+          [
+            "dist",
+            true
+          ],
+          [
+            "dist/a.js",
+            false
+          ],
+          [
+            "dist/b.js",
+            false
+          ],
+          [
+            "dist/c.js",
+            false
+          ]
+        ],
+        "shown": [
+          "dist",
+          "dist/a.js",
+          "dist/b.js"
+        ],
+        "hidden": [
+          "dist/c.js"
+        ]
+      }
+    },
+    {
+      "name": "case sensitivity ignoreCase true",
+      "patterns": {
+        "**/Build": true,
+        "!**/Build/Keep.Js": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "**/Build/Keep.Js"
+      ],
+      "queries": [
+        {
+          "path": "build",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "build/keep.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "BUILD/KEEP.JS",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "Build/keep.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "case sensitivity ignoreCase false",
+      "patterns": {
+        "**/Build": true,
+        "!**/Build/Keep.Js": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "**/Build/Keep.Js"
+      ],
+      "queries": [
+        {
+          "path": "build",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "build/keep.js",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "BUILD/KEEP.JS",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "Build/Keep.Js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "Build/keep.js",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "when sibling clause and exception override",
+      "patterns": {
+        "**/*.log": {
+          "when": "$(basename).lock"
+        },
+        "!**/special.log": true
+      },
+      "ignoreCase": false,
+      "exceptions": [
+        "**/special.log"
+      ],
+      "queries": [
+        {
+          "path": "sub/Foo.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [
+            "Foo.lock"
+          ],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "sub/Foo.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "bar.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [
+            "bar.lock"
+          ],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "special.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "when clause without sibling callback",
+      "patterns": {
+        "**/*.log": {
+          "when": "$(basename).lock"
+        }
+      },
+      "ignoreCase": false,
+      "exceptions": [],
+      "queries": [
+        {
+          "path": "sub/Foo.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "invalid glob exceptions skipped without disabling others",
+      "patterns": {
+        "![": true,
+        "!{unclosed": true,
+        "**/*.log": true,
+        "!**/keep.log": true,
+        "!valid-dir": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "[",
+        "{unclosed",
+        "**/keep.log",
+        "valid-dir"
+      ],
+      "queries": [
+        {
+          "path": "a.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "keep.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "valid-dir",
+          "isDir": true,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "valid-dir/x.txt",
+          "isDir": false,
+          "isParentExcluded": true,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "other.txt",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": false,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": false,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "exception overrides hidden flag too",
+      "patterns": {
+        "**/*.log": true,
+        "!**/keep.log": true
+      },
+      "ignoreCase": true,
+      "exceptions": [
+        "**/keep.log"
+      ],
+      "queries": [
+        {
+          "path": "keep.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": true,
+          "siblings": [],
+          "isExcepted": true,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": false,
+            "isVisited": true
+          },
+          "couldBeneath": true
+        },
+        {
+          "path": "drop.log",
+          "isDir": false,
+          "isParentExcluded": false,
+          "isHidden": true,
+          "siblings": [],
+          "isExcepted": false,
+          "matchesExclude": true,
+          "pat": {
+            "isExcluded": true,
+            "isVisited": false
+          },
+          "couldBeneath": true
+        }
+      ]
+    }
+  ],
+  "beneathTables": [
+    {
+      "name": "relative path exception ignoreCase=true",
+      "patterns": {
+        "!node_modules/@types": true
+      },
+      "ignoreCase": true,
+      "rows": [
+        {
+          "path": "",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types",
+          "isExcepted": true,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types/pkg",
+          "isExcepted": true,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/lodash",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "other",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src/a",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src/a/b",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "foobar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar/deep",
+          "isExcepted": false,
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "relative path exception ignoreCase=false",
+      "patterns": {
+        "!node_modules/@types": true
+      },
+      "ignoreCase": false,
+      "rows": [
+        {
+          "path": "",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types",
+          "isExcepted": true,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types/pkg",
+          "isExcepted": true,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/lodash",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "other",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src/a",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src/a/b",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "foobar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar/deep",
+          "isExcepted": false,
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "mid wildcard exception ignoreCase=true",
+      "patterns": {
+        "!src/*/keep.txt": true
+      },
+      "ignoreCase": true,
+      "rows": [
+        {
+          "path": "",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/@types",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/@types/pkg",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/lodash",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "other",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a/b",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "foobar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar/deep",
+          "isExcepted": false,
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "mid wildcard exception ignoreCase=false",
+      "patterns": {
+        "!src/*/keep.txt": true
+      },
+      "ignoreCase": false,
+      "rows": [
+        {
+          "path": "",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/@types",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/@types/pkg",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "node_modules/lodash",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "other",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "src",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a/b",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "foobar",
+          "isExcepted": false,
+          "couldBeneath": false
+        },
+        {
+          "path": "FooBar/deep",
+          "isExcepted": false,
+          "couldBeneath": false
+        }
+      ]
+    },
+    {
+      "name": "globstar exception ignoreCase=true",
+      "patterns": {
+        "!**/FooBar/Deep": true
+      },
+      "ignoreCase": true,
+      "rows": [
+        {
+          "path": "",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types/pkg",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/lodash",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "other",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a/b",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "FooBar",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "foobar",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "FooBar/deep",
+          "isExcepted": true,
+          "couldBeneath": true
+        }
+      ]
+    },
+    {
+      "name": "globstar exception ignoreCase=false",
+      "patterns": {
+        "!**/FooBar/Deep": true
+      },
+      "ignoreCase": false,
+      "rows": [
+        {
+          "path": "",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/@types/pkg",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "node_modules/lodash",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "other",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "src/a/b",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "FooBar",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "foobar",
+          "isExcepted": false,
+          "couldBeneath": true
+        },
+        {
+          "path": "FooBar/deep",
+          "isExcepted": false,
+          "couldBeneath": true
+        }
+      ]
+    }
+  ]
+}

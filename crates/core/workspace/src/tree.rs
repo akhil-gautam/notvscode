@@ -86,6 +86,9 @@ struct Node {
     expanded: bool,
     /// Hidden by `files.exclude` (or by .gitignore with `explorer.excludeGitIgnore`).
     excluded: bool,
+    /// Shown despite matching excludes because an exception could match beneath it
+    /// (VS Code's `foldersLeadingToExceptions`); its children get `isParentExcluded`.
+    leading_to_exceptions: bool,
     /// Matched by .gitignore (drawn dimmed).
     ignored: bool,
     mtime: Option<i64>,
@@ -193,6 +196,7 @@ impl FileTree {
                 load_failed: false,
                 expanded: true,
                 excluded: false,
+                leading_to_exceptions: false,
                 ignored: false,
                 mtime: None,
             },
@@ -241,6 +245,33 @@ impl FileTree {
             .unwrap_or_default()
     }
 
+    fn filter_flags(
+        &self,
+        rel: &str,
+        is_dir: bool,
+        hide: bool,
+        parent_excluded: bool,
+        has_sibling: &dyn Fn(&str) -> bool,
+    ) -> (bool, bool) {
+        if self.exclude.has_exceptions() {
+            let d = self
+                .exclude
+                .pat(rel, is_dir, parent_excluded, hide, has_sibling);
+            if !d.is_excluded {
+                (false, false)
+            } else if d.is_visited {
+                (false, true)
+            } else {
+                (true, false)
+            }
+        } else {
+            (
+                self.exclude.matches_exclude(rel, has_sibling) || hide,
+                false,
+            )
+        }
+    }
+
     /// Replace the listing of `dir` (ignored when `dir` is not a folder in the tree).
     /// Surviving entries keep their loaded children and expansion; vanished ones are
     /// dropped with their subtrees (a vanished selection moves to `dir`, or is cleared when
@@ -251,6 +282,10 @@ impl FileTree {
             return;
         }
         let names = ProbeSet::new(entries.iter().map(|e| e.name.clone()));
+        let parent_excluded = self
+            .nodes
+            .get(dir)
+            .is_some_and(|p| p.excluded || p.leading_to_exceptions);
         let mut kids = Vec::with_capacity(entries.len());
         for e in entries {
             let path = dir.join(&e.name);
@@ -261,11 +296,17 @@ impl FileTree {
             };
             let rel = self.rel(&path);
             let ignored = self.gitignore.is_ignored(&path, e.is_dir);
-            let excluded = self.exclude.is_excluded(&rel, &|n| names.contains(n))
-                || (self.hide_ignored && ignored);
+            let (excluded, leading_to_exceptions) = self.filter_flags(
+                &rel,
+                e.is_dir,
+                self.hide_ignored && ignored,
+                parent_excluded,
+                &|n| names.contains(n),
+            );
             match self.nodes.get_mut(&path) {
                 Some(n) if n.kind == kind => {
                     n.excluded = excluded;
+                    n.leading_to_exceptions = leading_to_exceptions;
                     n.ignored = ignored;
                     n.is_symlink = e.is_symlink;
                     n.mtime = e.mtime;
@@ -282,6 +323,7 @@ impl FileTree {
                             load_failed: false,
                             expanded: false,
                             excluded,
+                            leading_to_exceptions,
                             ignored,
                             mtime: e.mtime,
                         },
@@ -396,15 +438,25 @@ impl FileTree {
         for dir in dirs {
             let kids = self.nodes[&dir].children.clone().unwrap_or_default();
             let names: HashSet<String> = kids.iter().map(|k| self.nodes[k].name.clone()).collect();
+            let parent_excluded = self
+                .nodes
+                .get(&dir)
+                .is_some_and(|p| p.excluded || p.leading_to_exceptions);
             for kid in kids {
                 let is_dir = self.nodes[&kid].kind == EntryKind::Dir;
                 let rel = self.rel(&kid);
                 let ignored = self.gitignore.is_ignored(&kid, is_dir);
-                let excluded = self.exclude.is_excluded(&rel, &|n| names.contains(n))
-                    || (self.hide_ignored && ignored);
+                let (excluded, leading_to_exceptions) = self.filter_flags(
+                    &rel,
+                    is_dir,
+                    self.hide_ignored && ignored,
+                    parent_excluded,
+                    &|n| names.contains(n),
+                );
                 if let Some(n) = self.nodes.get_mut(&kid) {
                     n.ignored = ignored;
                     n.excluded = excluded;
+                    n.leading_to_exceptions = leading_to_exceptions;
                 }
             }
         }

@@ -875,7 +875,7 @@ impl Workbench {
                 let root = self.folder.clone().unwrap_or_else(|| dir.clone());
                 let mut tree = FileTree::new(
                     &dir,
-                    ExcludeSet::new(&s.files.exclude),
+                    ExcludeSet::for_root(&s.files.exclude, &root),
                     GitIgnore::new(&root, false),
                     s.explorer.exclude_git_ignore,
                 );
