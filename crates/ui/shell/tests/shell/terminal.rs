@@ -1104,8 +1104,10 @@ fn a_shell_environment_failure_found_while_the_app_is_busy_is_still_reported(
     );
 }
 
+type CapturedLinkLogs = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
+
 struct LinkLogCapture {
-    events: std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
+    events: CapturedLinkLogs,
 }
 
 struct LinkFieldVisitor(Vec<(String, String)>);
