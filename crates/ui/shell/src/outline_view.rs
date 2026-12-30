@@ -148,6 +148,7 @@ struct Collapse {
 struct Model {
     doc: DocId,
     source: Source,
+    /// The server symbols' text version, or the build of the syntax outline.
     version: u64,
     /// Bumped when the symbols were replaced (a version of the same source can be rebuilt).
     generation: u64,
@@ -470,7 +471,7 @@ impl Workbench {
                 if fresh || rebuild {
                     e.document_symbols();
                 }
-                let built = e.last_document_symbols_version();
+                let built = e.last_document_symbols_build();
                 // Copied only when the outline was rebuilt: not on every cursor move.
                 let symbols = built.map(|b| {
                     if held_syntax == Some(b) {

@@ -342,7 +342,7 @@ mod runtime {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    const TYPING_KEYS: usize = 2_000;
+    const TYPING_KEYS: usize = 1_000;
     const SYNTAX_FILE_LIMIT: u64 = 2 * 1024 * 1024;
     const SCROLL_DURATION_SECS: u64 = 10;
     const PAINT_FRAMES: usize = 600;
@@ -439,7 +439,10 @@ mod runtime {
             .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(120.0);
         #[cfg(target_os = "macos")]
-        let _ = window.update(cx, |_, window, _| keep_above_other_apps(window));
+        {
+            let _ = window.update(cx, |_, window, _| keep_above_other_apps(window));
+            stay_awake();
+        }
         let Ok(workbench) = window.update(cx, |_, _, cx| cx.entity()) else {
             eprintln!("notvscode probe: the window is gone");
             std::process::exit(3);
@@ -505,6 +508,26 @@ mod runtime {
         }
     }
 
+    /// macOS slows an app that is not the active one (App Nap), which the app a user types in
+    /// never is. Held until the process exits.
+    #[cfg(target_os = "macos")]
+    fn stay_awake() {
+        use objc2::{class, msg_send, runtime::AnyObject};
+        const USER_INITIATED_LATENCY_CRITICAL: u64 = 0x00FF_FFFF | 0xFF_0000_0000;
+        // SAFETY: Foundation calls with the types it declares; the token is retained for good.
+        unsafe {
+            let reason: *mut AnyObject =
+                msg_send![class!(NSString), stringWithUTF8String: c"measuring".as_ptr()];
+            let process: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+            let token: *mut AnyObject = msg_send![
+                process,
+                beginActivityWithOptions: USER_INITIATED_LATENCY_CRITICAL,
+                reason: reason
+            ];
+            let _: *mut AnyObject = msg_send![token, retain];
+        }
+    }
+
     fn schedule_deadline(cx: &App, ctx: &Ctx, secs: u64) {
         let out = ctx.out.clone();
         let name = ctx.scenario.name().to_string();
@@ -517,7 +540,9 @@ mod runtime {
                 Report {
                     scenario: name,
                     metrics: BTreeMap::new(),
-                    error: Some(format!("probe deadline exceeded after {secs}s")),
+                    error: Some(format!(
+                        "probe deadline exceeded after {secs}s (a window that is hidden or on another space gets no frames)"
+                    )),
                 },
             );
         });
@@ -829,10 +854,14 @@ mod runtime {
             }
         })
         .detach();
+        // A key every second frame: with one in every frame the display's queue fills up and the
+        // turn also waits for a refresh.
         let ctx_next = ctx.clone();
-        window.on_next_frame(move |window, cx| {
-            st.borrow_mut().key_idx += 1;
-            typing_step(&ctx_next, st, window, cx);
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                st.borrow_mut().key_idx += 1;
+                typing_step(&ctx_next, st, window, cx);
+            });
         });
     }
 

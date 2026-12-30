@@ -336,6 +336,48 @@ fn a_right_click_on_the_scrollbar_or_the_minimap_asks_for_the_scrollbar_menu(
 }
 
 #[gpui::test]
+fn the_minimap_takes_new_colours_once_the_text_rests(cx: &mut TestAppContext) {
+    let body = "fn a() { let b = 1; }\n".repeat(40);
+    let ed = nv_editor::testing::editor_with(
+        &format!("|{body}"),
+        Some("rust"),
+        nv_editor::EditorOptions::default(),
+    );
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        EditorView::new(ed, style(MinimapAutohide::None), window, cx)
+    });
+    cx.run_until_parked();
+    frame(cx);
+    // The rows below the first, which the edit does not touch.
+    let below = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            let runs = v.minimap_runs();
+            let top = runs.iter().map(|r| r.y).fold(f32::MAX, f32::min);
+            runs.into_iter().filter(|r| r.y > top).collect::<Vec<_>>()
+        })
+    };
+    let code = below(cx);
+    assert!(!code.is_empty());
+    // Everything after it is a comment now; its text is the same.
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            let edit = nv_editor::TextEdit {
+                range: 0..0,
+                new_text: "/*".into(),
+            };
+            ed.apply_edits(&[edit]).unwrap();
+        });
+    });
+    frame(cx);
+    assert_eq!(below(cx), code, "the old colours while typing");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(60));
+    cx.run_until_parked();
+    frame(cx);
+    assert_ne!(below(cx), code, "the comment's colour after the pause");
+}
+
+#[gpui::test]
 fn a_fold_without_an_edit_refreshes_the_minimap_rows(cx: &mut TestAppContext) {
     // Plenty of rows, so the minimap shows the same row range before and after the fold: only
     // what is on those rows changes.

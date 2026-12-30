@@ -118,6 +118,8 @@ pub enum EditorEvent {
     /// `editor.action.replaceAll` was refused because the model is too large for heap
     /// operations (`isTooLargeForHeapOperation`): the host warns with nls 1150.
     ReplaceAllTooLarge,
+    /// A background parse finished: the outline of the same text may be another one.
+    SyntaxParsed,
     /// The number of rows the content takes changed (an edit, or a new wrapping width), as
     /// [`EditorView::content_rows`] tells: a host sizing the view to its content lays it
     /// out again (VS Code `onDidContentSizeChange` with `contentHeightChanged`).
@@ -1324,12 +1326,7 @@ impl EditorView {
                 // A busy app (a reparse runs while typing, when the window may be activating
                 // or animating) delays this tick by a frame.
                 let more = busy::update_when_free(window, &this, cx, |this, cx| {
-                    if this.editor.poll_syntax() {
-                        // The shaped rows carry the old tree's highlights.
-                        this.forget_rows();
-                        this.cache.clear();
-                        cx.notify();
-                    }
+                    this.poll_syntax_now(cx);
                     let more = this.editor.syntax_parsing();
                     this.syntax_poll_active = more;
                     more
@@ -1350,11 +1347,29 @@ impl EditorView {
     fn stamp_syntax_painted(&mut self, slot: u8, cx: &mut Context<Self>) {
         if self.editor.mark_painted(slot) {
             // The tree was dropped while no view showed the document: parse it again.
-            self.editor.poll_syntax();
+            if self.editor.poll_syntax() {
+                self.schedule_sticky_refresh(cx);
+            }
             self.forget_rows();
             self.cache.clear();
         }
         self.start_syntax_poll(cx);
+    }
+
+    /// Takes in a finished background parse, as the poll timer does.
+    #[doc(hidden)]
+    pub fn poll_syntax_now(&mut self, cx: &mut Context<Self>) {
+        if self.editor.poll_syntax() {
+            // The shaped rows carry the old tree's highlights. So does the minimap, which
+            // follows with the sticky lines, once the text rests.
+            if let Some(l) = &mut self.layout {
+                l.rows_key = None;
+            }
+            self.cache.clear();
+            self.schedule_sticky_refresh(cx);
+            cx.emit(EditorEvent::SyntaxParsed);
+            cx.notify();
+        }
     }
 
     /// A task is polling for a finished background parse (tests).
@@ -1366,6 +1381,13 @@ impl EditorView {
     fn forget_rows(&mut self) {
         if let Some(l) = &mut self.layout {
             l.rows_key = None;
+        }
+        self.forget_minimap_rows();
+    }
+
+    /// The next frame builds the minimap's rows again, in the current colours.
+    pub(crate) fn forget_minimap_rows(&mut self) {
+        if let Some(l) = &mut self.layout {
             l.minimap.0 = None;
         }
         self.minimap_rows.clear();

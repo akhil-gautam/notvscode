@@ -106,3 +106,106 @@ fn minimap_rows_are_kept_across_scrolls_and_dropped_far_away() {
     let got = rows.rows(MinimapRowsKey { version: 3, ..key }, 0..3, |_| Vec::new());
     assert!(got.iter().all(|r| r.is_empty()));
 }
+
+/// Rows of a text, coloured by `colour` of a line, counting the rows built.
+struct Lines {
+    lines: Vec<&'static str>,
+    colour: fn(usize) -> u32,
+    built: Vec<u32>,
+}
+
+impl nv_editor_view::cache::MinimapSource for Lines {
+    fn runs(&mut self, rows: std::ops::Range<u32>) -> Vec<nv_display::ColumnRuns> {
+        rows.filter(|r| (*r as usize) < self.lines.len())
+            .map(|r| {
+                self.built.push(r);
+                nv_display::ColumnRuns::from_slice(&[nv_display::ColumnRun {
+                    start: (self.colour)(r as usize),
+                    len: self.lines[r as usize].len() as u32,
+                    highlight: None,
+                }])
+            })
+            .collect()
+    }
+
+    fn texts(&mut self, rows: std::ops::Range<u32>) -> Vec<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        rows.filter_map(|r| self.lines.get(r as usize))
+            .map(|l| {
+                let mut h = DefaultHasher::new();
+                l.hash(&mut h);
+                h.finish()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn an_edit_builds_only_the_minimap_rows_whose_text_changed() {
+    use nv_editor_view::cache::{MinimapRows, MinimapRowsKey};
+    let key = |version, display| MinimapRowsKey {
+        version,
+        tab_size: 4,
+        columns: 112,
+        display,
+    };
+    let mut rows = MinimapRows::new();
+    let mut src = Lines {
+        lines: vec!["a", "bb", "ccc", "dddd"],
+        colour: |_| 0,
+        built: Vec::new(),
+    };
+    let shown: Vec<u32> = (0..4).collect();
+    rows.rows_after_edits(key(1, 0), &shown, &mut src);
+    assert_eq!(std::mem::take(&mut src.built), [0, 1, 2, 3]);
+    // One line typed into, then a line added above the rest, which move down.
+    src.lines[1] = "bbx";
+    let got = rows.rows_after_edits(key(2, 0), &shown, &mut src);
+    assert_eq!(std::mem::take(&mut src.built), [1]);
+    assert_eq!(
+        got.iter().map(|r| r[0].len).collect::<Vec<_>>(),
+        [1, 3, 3, 4]
+    );
+    src.lines.insert(1, "newline");
+    let got = rows.rows_after_edits(key(3, 0), &shown, &mut src);
+    assert_eq!(std::mem::take(&mut src.built), [1]);
+    assert_eq!(
+        got.iter().map(|r| r[0].len).collect::<Vec<_>>(),
+        [1, 7, 3, 3]
+    );
+    // The row that left the window is built when it comes back.
+    rows.rows_after_edits(key(3, 0), &[1, 2, 3, 4], &mut src);
+    assert_eq!(std::mem::take(&mut src.built), [4]);
+    // Another key than the version, or a clear, keeps nothing.
+    rows.rows_after_edits(key(4, 1), &shown, &mut src);
+    assert_eq!(std::mem::take(&mut src.built), [0, 1, 2, 3]);
+    rows.clear();
+    rows.rows_after_edits(key(5, 1), &shown, &mut src);
+    assert_eq!(std::mem::take(&mut src.built), [0, 1, 2, 3]);
+}
+
+#[test]
+fn minimap_rows_of_one_text_in_different_colours_are_built_not_guessed() {
+    use nv_editor_view::cache::{MinimapRows, MinimapRowsKey};
+    let key = |version| MinimapRowsKey {
+        version,
+        tab_size: 4,
+        columns: 112,
+        display: 0,
+    };
+    let mut rows = MinimapRows::new();
+    // "same" is a comment on row 0 and code on row 2.
+    let mut src = Lines {
+        lines: vec!["same", "other", "same"],
+        colour: |r| r as u32,
+        built: Vec::new(),
+    };
+    rows.rows_after_edits(key(1), &[0, 1, 2], &mut src);
+    src.built.clear();
+    let got = rows.rows_after_edits(key(2), &[0, 1, 2], &mut src);
+    assert_eq!(src.built, [0, 2]);
+    assert_eq!(
+        got.iter().map(|r| r[0].start).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+}

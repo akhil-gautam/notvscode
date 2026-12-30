@@ -617,6 +617,11 @@ fn window_matches_the_whole_text(
     colorized: bool,
     window: Range<usize>,
 ) -> Vec<(usize, Option<usize>)> {
+    // A text this big is parsed in the background.
+    if let Some(mut s) = ed.syntax() {
+        assert!(s.wait_idle(std::time::Duration::from_secs(60)));
+    }
+    ed.poll_syntax();
     let mut got = model(ed, window.clone(), false);
     got.sort();
     let mut want: Vec<_> = oracle_marks(text, colorized, false)

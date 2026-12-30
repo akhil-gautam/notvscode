@@ -283,9 +283,10 @@ impl EditorView {
     }
 
     /// Rebuild the scope tree 50 ms after the last change; until then the widget keeps the
-    /// old one.
+    /// old one, and the minimap the old colours of the rows whose text did not change.
     pub(crate) fn schedule_sticky_refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.style.display.sticky_scroll.enabled {
+        let recolours = self.minimap_visible() && self.editor.syntax().is_some();
+        if !self.style.display.sticky_scroll.enabled && !recolours {
             return;
         }
         self.sticky.stale = true;
@@ -295,8 +296,7 @@ impl EditorView {
             cx.background_executor().timer(STICKY_DELAY).await;
             nv_widgets::busy::update_when_free(window, &this, cx, |this, cx| {
                 if this.sticky_epoch == epoch {
-                    this.sticky.stale = false;
-                    cx.notify();
+                    this.sticky_refresh_now(cx);
                 }
             })
             .await;
@@ -308,6 +308,9 @@ impl EditorView {
         self.sticky_task = None;
         self.sticky_epoch += 1;
         self.sticky.stale = false;
+        if self.editor.syntax().is_some() {
+            self.forget_minimap_rows();
+        }
         cx.notify();
     }
 

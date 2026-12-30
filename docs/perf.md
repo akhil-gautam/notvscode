@@ -9,7 +9,7 @@ limit so a streamed document is large from its first frame):
 | Threshold | Value | Units | Where | Effect |
 |---|---|---|---|---|
 | `nv_fs::encoding::GUESS_BYTES` | 64 KiB | bytes | `crates/core/fs/src/encoding.rs` | Window used to detect/guess encoding and BOM |
-| `nv_syntax` `SYNC_PARSE_MAX_BYTES` | 1 MiB | bytes | `crates/core/syntax/src/syntax.rs` | Above this, parsing runs on a background job |
+| `nv_syntax` `SYNC_PARSE_MAX_BYTES` | 256 KiB | bytes | `crates/core/syntax/src/syntax.rs` | Above this, parsing runs on a background job |
 | `nv_fs::stream::FIRST_WINDOW` | 1 MiB | bytes | `crates/core/fs/src/stream.rs` | Head of a streamed document shown at once |
 | `nv_syntax` `MAX_PARSE_BYTES` | 2 MiB | bytes | `crates/core/syntax/src/syntax.rs` | Files above this get no syntax tree |
 | `nv_fs::stream::BATCH` | 4 MiB | bytes | `crates/core/fs/src/stream.rs` | Target tail batch size (cut after `\n`) |
@@ -40,7 +40,7 @@ limit so a streamed document is large from its first frame):
 
 Benches live in `crates/tools/perf/benches/` and measure real work: syntax fixtures are under
 `MAX_PARSE_BYTES` (2 MiB), with `highlight_viewport_after_edit` under `SYNC_PARSE_MAX_BYTES`
-(1 MiB, in-place parse) and `highlight_viewport_after_edit_bg` above 1 MiB (background parse,
+(256 KiB, in-place parse) and `highlight_viewport_after_edit_bg` above it (background parse,
 with `wait_idle` inside the timed region). Every syntax setup asserts `disabled().is_none()`
 and non-empty highlights; plan setups assert 100 rows are planned; find setups and iterations
 assert `MATCHES_LIMIT` (19,999) matches. Fixture text never goes through the test DSL.
@@ -95,8 +95,8 @@ error for `scroll`). `idle` writes the ready marker and the external `idle-rss.s
 
 Metrics and what they measure:
 - `cold_start_ms` (ms): `now_unix_ms - process_start_unix_ms` (`proc_pidinfo` `PROC_PIDTBSDINFO`
-  `pbi_start_tvsec`/`pbi_start_tvusec`) once two `on_next_frame` callbacks and a `defer` have
-  run, only after a keystroke dispatch changed the editor buffer (otherwise `error: "not editable"`).
+  `pbi_start_tvsec`/`pbi_start_tvusec`) when a key first lands in a new file opened in the
+  first frame (the app opens on Welcome, which takes no text). A key is pressed on every frame until one does.
 - `keystroke_p99_ms` (ms): **gated** typing on a Rust file **under 2 MiB with syntax enabled**.
   gpui's `Window::dispatch_keystroke` runs `end_input` for the KeyDown dispatch *before*
   `dispatch_input` inserts text (`window.rs` `dispatch_keystroke`), so the profiler's
@@ -104,18 +104,20 @@ Metrics and what they measure:
   `Instant` taken immediately before `dispatch_keystroke` until a task that runs right after the
   same turn's draw and present. That is keystroke to submitted frame, without the wait for the
   next display refresh (a frame-to-frame clock could never read below 8.3 ms at 120 Hz). A turn
-  that drew nothing is no sample. Text insertion (`len_bytes` growth) is asserted,
+  that drew nothing is no sample. 1,000 keys, one every second frame: with one in every frame the
+  display's queue fills up and the turn also waits for a refresh. Text insertion (`len_bytes` growth) is asserted,
   and fewer than 90% recorded samples yields `error: "latency not recorded"` (exit 3).
 - `typing_mid_draw_dropped` (count, pending): profiler `mid_draw_events_dropped` delta in that run.
 - `keystroke_100k_p99_ms` (ms, pending, informational): same measurement on the 100,000-line
   file (over the 2 MiB parse cap, so syntax is off).
 - `scroll_1m_dropped_frames` (count) and `scroll_1m_draw_p99_ms` (ms): 10 s of scrolling 3
-  rows/frame on the 1,000,000-line fixture. `detect_hz` of frame intervals is cross-checked
+  rows/frame on the 1,000,000-line fixture. The probe times each present itself (gpui records
+  intervals for the active window only); the draws of the file opening are left out. `detect_hz` of frame intervals is cross-checked
   against `NOTVSCODE_PROBE_HZ`: below `0.8 * hz` the report is an error with no metrics.
 - `paint_100_rows_p99_ms` (ms): 600 forced redraws on the 100,000-line file (`Window::draw`
   p99, an upper bound on `EditorElement` prepaint + paint). Counts rows laid out
   (`visible_ranges()`); below 100 rows is an `error` (a 2000 pt window is constrained by AppKit).
-  The run uses 8 px rows (`editor.fontSize` 6, `editor.lineHeight` 8, no minimap) so that 100
+  The run uses 8 px rows (`editor.fontSize` 6, `editor.lineHeight` 8, no minimap, breadcrumbs or status bar) so that 100
   rows fit on a laptop's display.
 - `open_1gb_first_window_ms` and `open_1gb_full_ms` (ms): `open_path` then Open Anyway
   (`Workbench::open_large_file_anyway`, since the fixture exceeds the 1024 MB confirmation
@@ -127,7 +129,9 @@ Metrics and what they measure:
   2026-12-30).
 
 A locked screen draws no window, so every scenario but `idle` reports `the screen is locked`
-at once. A window fully covered by others is not drawn either, and runs into its deadline.
+at once. The window opens above other apps, without taking their keyboard; while it is hidden, or
+another space is shown, it is not drawn, and the scenario runs into its deadline. Measure on a
+Mac nobody is using: other load doubles the typing numbers.
 
 ## Perf scripts, isolation and watchdogs (Task 24, audit G-01–G-05)
 

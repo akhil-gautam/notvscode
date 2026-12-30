@@ -543,3 +543,27 @@ fn a_single_click_whose_reveal_finds_the_app_busy_still_moves_the_cursor(cx: &mu
     crate::busy_app::next_frame(cx);
     assert_eq!(selection(&h, cx), start..start);
 }
+
+#[gpui::test]
+fn the_outline_of_a_big_file_shows_once_its_first_parse_is_done(cx: &mut TestAppContext) {
+    // Over the size that parses in place: it opens without a tree, and no edit follows.
+    let h = fake::setup(cx, &["--no-document-symbol-provider"]);
+    let body = "    let x = [1, 2, 3 + 4 * (5 - 6)];\n".repeat(50_000);
+    let text = format!("fn big() {{\n{body}}}\n");
+    assert!((nv_syntax::SYNC_PARSE_MAX_BYTES..nv_syntax::MAX_PARSE_BYTES).contains(&text.len()));
+    let small = h.file("small.rs", "");
+    h.open(cx, &small);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    let a = h.file("a.rs", &text);
+    h.open(cx, &a);
+    frame(&h, cx);
+    fake::until(cx, "the outline of the parsed file", |cx| {
+        cx.executor()
+            .advance_clock(nv_editor_view::SYNTAX_POLL_INTERVAL);
+        cx.run_until_parked();
+        !h.window
+            .update(cx, |wb, _, _| wb.outline_rows().is_empty())
+            .unwrap()
+    });
+}

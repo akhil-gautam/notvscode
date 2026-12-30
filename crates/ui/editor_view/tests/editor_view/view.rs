@@ -522,7 +522,7 @@ fn a_scroll_step_builds_only_the_minimap_rows_it_brings_in(cx: &mut TestAppConte
         "row {start}"
     );
     cx.simulate_input("x");
-    assert_eq!(frame(cx) - built, first, "an edit builds them all again");
+    assert!(frame(cx) - built <= 1, "an edit builds the row it changed");
 }
 
 #[gpui::test]
