@@ -656,3 +656,46 @@ fn c08_minimap_cache_uses_generations_not_allocation_pointers() {
         format!("{:?}", uncached.minimap_decos)
     );
 }
+
+/// Match Case only sets the option; the search runs while drawing (today in the find
+/// widget's render). The minimap of that frame shows the new matches, not the last frame's.
+#[gpui::test]
+fn c08_the_minimap_follows_match_case_in_the_same_frame(cx: &mut TestAppContext) {
+    let text = "Word\nword\nother\n".repeat(20);
+    let style = EditorStyle::from_theme(&Theme::dark_2026());
+    let (view, cx) = cx
+        .add_window_view(move |window, cx| EditorView::new(plain_editor(&text), style, window, cx));
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+        view.update(cx, |v, cx| {
+            v.run_command("actions.find", &nv_command::Args::none(), cx);
+            v.update_editor(cx, |ed| ed.set_find_search("word"));
+        });
+    });
+    draw_frame(cx);
+    draw_frame(cx);
+    let marks = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            let plan = v.last_plan().unwrap();
+            format!("{:?} {:?}", plan.minimap_marks, plan.minimap_decos)
+        })
+    };
+    let any_case = marks(cx);
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| ed.set_find_options(false, false, true));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let first = marks(cx);
+    // Whatever the first frame kept, a rebuild shows the truth.
+    view.update(cx, |v, cx| {
+        v.set_highlights(Vec::new(), cx);
+        v.update_editor(cx, |ed| ed.set_scroll_row(0.0));
+    });
+    draw_frame(cx);
+    let settled = marks(cx);
+    assert_ne!(any_case, settled, "Match Case drops half the matches");
+    assert_eq!(first, settled, "the first frame shows them already");
+}

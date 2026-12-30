@@ -905,12 +905,12 @@ impl Element for EditorElement {
 
             let (find_matches, current_match, find_scope, find_matches_epoch) =
                 if view.editor.find_state().revealed {
-                    let epoch = view.editor.find_matches_generation();
                     (
                         view.editor.find_matches_shared(),
                         view.editor.current_find_match(),
                         view.editor.find_scope().unwrap_or_default(),
-                        epoch,
+                        // Read last: the calls above may run the search.
+                        view.editor.find_matches_generation(),
                     )
                 } else {
                     Default::default()

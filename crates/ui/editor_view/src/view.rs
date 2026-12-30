@@ -316,7 +316,7 @@ pub struct EditorView {
     /// `autohide: scroll`: the document scrolled less than [`MINIMAP_HIDE_DELAY`] ago (the
     /// minimap's `active` class).
     pub(crate) minimap_active: bool,
-    /// Counts the scrolls: a hide timer only acts when no scroll came after it started.
+    /// When a scroll-shown minimap hides; every scroll moves it. One task waits for it.
     pub(crate) minimap_hide_deadline: std::time::Instant,
     pub(crate) minimap_hide_running: bool,
     pub(crate) minimap_hide_tasks_spawned: usize,
