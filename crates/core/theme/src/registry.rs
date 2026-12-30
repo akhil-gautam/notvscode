@@ -73,7 +73,8 @@ pub struct ColorRegistry {
 const EMBEDDED: &str = include_str!("../../../../assets/themes/color-registry.json");
 
 impl ColorRegistry {
-    /// VS Code 1.139.1's registry, parsed once.
+    /// VS Code's registry (1.139.1 base plus the 1.151.1 entries in `assets/themes/NOTICE.md`),
+    /// parsed once.
     pub fn builtin() -> &'static ColorRegistry {
         static REGISTRY: OnceLock<ColorRegistry> = OnceLock::new();
         REGISTRY.get_or_init(|| {

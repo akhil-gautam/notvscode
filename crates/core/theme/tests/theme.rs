@@ -263,6 +263,75 @@ fn light_2026_loads() {
 }
 
 #[test]
+fn themes_2026_carry_the_vs_code_1_151_1_colors() {
+    let hex = |t: &Theme, k: &str| t.color(k).map(|c| c.to_hex());
+    let dark = Theme::dark_2026();
+    for (k, want) in [
+        ("surface.border", "#242526"),
+        ("editorGroupHeader.tabsBorder", "#242526"),
+        ("agentsPanel.border", "#242526"),
+        ("editor.findMatchBorder", "#3994bc"),
+        ("editor.placeholder.foreground", "#8c8c8c"),
+        ("statusBarItem.errorHoverBackground", "#9f250c"),
+        ("statusBarItem.remoteBackground", "#307e9f"),
+        ("statusBarItem.remoteHoverBackground", "#2b718f"),
+        ("confetti.color1", "#f28b82"),
+        ("confetti.color2", "#f2b071"),
+        ("confetti.color3", "#e8d17a"),
+        ("confetti.color4", "#8fd19e"),
+        ("confetti.color5", "#7db7f0"),
+        ("confetti.color6", "#bf9ae8"),
+        // Cascade from surface.border through registry references.
+        ("modernPanel.border", "#242526"),
+        ("tab.divider", "#2a2b2c"),
+    ] {
+        assert_eq!(hex(&dark, k).as_deref(), Some(want), "dark {k}");
+    }
+
+    let light = Theme::light_2026();
+    for (k, want) in [
+        ("editorGroupHeader.connectedTabsBackground", "#f0f0f3"),
+        ("tab.divider", "#cecece"),
+        ("editor.placeholder.foreground", "#707070"),
+        ("textCodeBlock.background", "#ececec"),
+        // Removed from 2026-light.json: now the include chain's values.
+        ("editorRuler.foreground", "#d3d3d3"),
+        ("textPreformat.background", "#0000001f"),
+        ("textPreformat.foreground", "#3b3b3b"),
+        ("statusBarItem.remoteBackground", "#0069cc"),
+        ("statusBarItem.remoteHoverBackground", "#0063c1"),
+        ("statusBarItem.remoteHoverForeground", "#ffffff"),
+        ("activityBarTop.inactiveForeground", "#606060"),
+        ("confetti.color1", "#c85b52"),
+        ("confetti.color2", "#bb762b"),
+        ("confetti.color3", "#a8861a"),
+        ("confetti.color4", "#428a5a"),
+        ("confetti.color5", "#3a7dc4"),
+        ("confetti.color6", "#8a5ebc"),
+    ] {
+        assert_eq!(hex(&light, k).as_deref(), Some(want), "light {k}");
+    }
+    let file: serde_json::Value = serde_json::from_str(&nv_jsonc::strip_comments(include_str!(
+        "../../../../assets/themes/2026-light.json"
+    )))
+    .unwrap();
+    let own = file["colors"].as_object().unwrap();
+    for k in [
+        "editorRuler.foreground",
+        "textPreformat.background",
+        "textPreformat.foreground",
+    ] {
+        assert!(!own.contains_key(k), "{k} removed from 2026-light.json");
+    }
+
+    // Registry defaults added from 1.151.1: tab.divider follows tab.border, and
+    // confetti.color2 follows charts.orange (not minimap.findMatchHighlight).
+    let modern = Theme::dark_modern();
+    assert_eq!(hex(&modern, "tab.divider"), hex(&modern, "tab.border"));
+    assert_eq!(hex(&modern, "charts.orange").as_deref(), Some("#d18616"));
+}
+
+#[test]
 fn builtin_themes_load_by_id_and_label() {
     for b in nv_theme::BUILTIN_THEMES {
         let t = Theme::builtin(b.id).unwrap_or_else(|| panic!("{} loads", b.id));

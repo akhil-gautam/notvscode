@@ -353,6 +353,8 @@ pub const SINGLE_TERMINAL_TAB_PADDING: f32 = tokens::SPACING_2;
 /// Editor tab strip (measured y 36..68) and tab label inset (measured: file icon at x 363 in
 /// a tab starting at 353).
 pub const TAB_HEIGHT: f32 = 32.;
+/// `.tab-divider { height: var(--vscode-spacing-size160) }` (`spacing.size160`).
+pub const TAB_DIVIDER_HEIGHT: f32 = 16.;
 pub const TAB_PADDING_LEFT: f32 = 10.;
 /// `.tab.drop-target-left:after, .tab.drop-target-right:before { width: 2px }`: the line
 /// between tabs where a dragged tab would drop.

@@ -40,6 +40,27 @@ fn tab_key(doc: DocId) -> SharedString {
     format!("tab-{doc}").into()
 }
 
+/// The colour of the divider before a tab in a connected tab strip: VS Code 1.151.1's
+/// `.modern-ui-connected-editor-tabs` `.tab-divider`, drawn between two adjacent tabs that are
+/// both inactive (`.tab:not(.active) + .tab:not(.active)`) outside high-contrast themes, in
+/// `tab.divider`. `prev_active` is the preceding tab's active state (`None` on the first tab).
+pub fn tab_divider_color(
+    theme: &nv_theme::Theme,
+    prev_active: Option<bool>,
+    active: bool,
+) -> Option<Hsla> {
+    if active
+        || prev_active != Some(false)
+        || matches!(
+            theme.kind,
+            nv_theme::ThemeKind::HighContrastDark | nv_theme::ThemeKind::HighContrastLight
+        )
+    {
+        return None;
+    }
+    theme.color("tab.divider").map(hsla_of)
+}
+
 /// How a tab is drawn, from VS Code 1.139's connected modern tabs
 /// (`.modern-ui-tabs.monaco-workbench` and `.modern-ui-connected-editor-tabs`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -940,6 +961,25 @@ impl Workbench {
                                     .bg(top),
                             )
                         })
+                        .when_some(
+                            tab_divider_color(
+                                t,
+                                ix.checked_sub(1).map(|p| group.active_index() == Some(p)),
+                                active,
+                            ),
+                            |d, c| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("tab-divider-{ix}"))
+                                        .absolute()
+                                        .top(px((l::TAB_HEIGHT - l::TAB_DIVIDER_HEIGHT) / 2.))
+                                        .left_0()
+                                        .w(px(l::tokens::STROKE))
+                                        .h(px(l::TAB_DIVIDER_HEIGHT))
+                                        .bg(c),
+                                )
+                            },
+                        )
                         .child(match &doc.pane {
                             // A pane's tab has its icon where a file has its file icon.
                             Some(pane) => {

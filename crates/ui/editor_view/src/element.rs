@@ -442,6 +442,21 @@ fn shape(window: &mut Window, style: &EditorStyle, text: String, runs: &[TextRun
         .shape_line(SharedString::from(text), style.font_size, runs, None)
 }
 
+/// `.monaco-editor .currentFindMatch`: `background-color: findMatchBackground`, `border: 2px
+/// solid findMatchBorder` (`box-sizing: border-box`); no border when the colour is unset.
+fn current_find_match_quad(
+    mut q: gpui::PaintQuad,
+    bg: Hsla,
+    border: Option<Hsla>,
+) -> gpui::PaintQuad {
+    q.background = bg.into();
+    if let Some(border) = border {
+        q.border_widths = gpui::Edges::all(px(2.));
+        q.border_color = border;
+    }
+    q
+}
+
 fn plain_run(style: &EditorStyle, len: usize, color: Hsla) -> TextRun {
     TextRun {
         len,
@@ -1330,7 +1345,6 @@ impl Element for EditorElement {
                         | RectKind::WordHighlightStrong
                         | RectKind::WordHighlightText
                         | RectKind::FindMatch
-                        | RectKind::CurrentFindMatch
                 ) {
                     paint(window, r);
                 }
@@ -1343,6 +1357,13 @@ impl Element for EditorElement {
                         q.border_color = border;
                     }
                     window.paint_quad(q);
+                }
+                if r.kind == RectKind::CurrentFindMatch {
+                    window.paint_quad(current_find_match_quad(
+                        quad(r),
+                        style.find.match_background,
+                        style.find.match_border,
+                    ));
                 }
                 // `current-line-exact`: a frame over the row's overlay.
                 if let RectKind::CurrentLineBorder {
@@ -1708,5 +1729,40 @@ mod tests {
         style.brackets.colors.clear();
         let runs = text_runs(&style, &[], &[run(Some(BracketClass::Level(0)), false)]);
         assert_eq!(runs[0].color, style.foreground);
+    }
+
+    #[test]
+    fn the_current_find_match_quad_has_its_border_only_when_set() {
+        let bg = Hsla {
+            h: 0.5,
+            s: 0.5,
+            l: 0.5,
+            a: 0.5,
+        };
+        let border = Hsla {
+            h: 0.1,
+            s: 0.8,
+            l: 0.6,
+            a: 1.0,
+        };
+        let q = current_find_match_quad(
+            fill(
+                Bounds::new(point(px(0.), px(0.)), size(px(20.), px(18.))),
+                gpui::transparent_black(),
+            ),
+            bg,
+            Some(border),
+        );
+        assert_eq!(q.border_widths, gpui::Edges::all(px(2.)));
+        assert_eq!(q.border_color, border);
+        let unbordered = current_find_match_quad(
+            fill(
+                Bounds::new(point(px(0.), px(0.)), size(px(20.), px(18.))),
+                gpui::transparent_black(),
+            ),
+            bg,
+            None,
+        );
+        assert_eq!(unbordered.border_widths, gpui::Edges::all(px(0.)));
     }
 }

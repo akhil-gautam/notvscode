@@ -636,6 +636,8 @@ pub struct FindStyle {
     pub input_selection: Hsla,
     /// `editor.findMatchBackground`: the current match.
     pub match_background: Hsla,
+    /// `editor.findMatchBorder`: the current match's 2px border (`None` when unset).
+    pub match_border: Option<Hsla>,
     /// `editor.findMatchHighlightBackground`: the other matches.
     pub match_highlight: Hsla,
     /// `editor.findRangeHighlightBackground`: the Find in Selection scope.
@@ -677,6 +679,7 @@ impl FindStyle {
             warning_message_foreground: color("inputValidation.warningForeground"),
             input_selection: color("editor.selectionBackground"),
             match_background: color("editor.findMatchBackground"),
+            match_border: theme.color("editor.findMatchBorder").map(hsla),
             match_highlight: color("editor.findMatchHighlightBackground"),
             range_highlight: color("editor.findRangeHighlightBackground"),
         }

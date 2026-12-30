@@ -83,3 +83,26 @@ fn the_minimap_fill_is_its_theme_colour_else_the_editor_background() {
         gpui::hsla(0.5, 0.5, 0.5, 1.0)
     );
 }
+
+#[test]
+fn the_current_find_match_border_comes_from_editor_find_match_border() {
+    let hex_of = |c: Hsla| {
+        let c = Rgba::from(c);
+        nv_theme::Rgba {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+        .to_hex()
+    };
+    let dark = EditorStyle::from_theme(&Theme::dark_2026());
+    assert_eq!(
+        dark.find.match_border.map(hex_of).as_deref(),
+        Some("#3994bc")
+    );
+    let modern = EditorStyle::from_theme(&Theme::dark_modern());
+    assert_eq!(modern.find.match_border, None);
+    let hc = EditorStyle::from_theme(&Theme::builtin("Default High Contrast").unwrap());
+    assert_eq!(hc.find.match_border.map(hex_of).as_deref(), Some("#f38518"));
+}

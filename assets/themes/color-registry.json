@@ -2206,18 +2206,10 @@
   {
     "id": "charts.orange",
     "defaults": {
-      "dark": {
-        "ref": "minimap.findMatchHighlight"
-      },
-      "light": {
-        "ref": "minimap.findMatchHighlight"
-      },
-      "hcDark": {
-        "ref": "minimap.findMatchHighlight"
-      },
-      "hcLight": {
-        "ref": "minimap.findMatchHighlight"
-      }
+      "dark": "#D18616",
+      "light": "#D18616",
+      "hcDark": "#AB5A00",
+      "hcLight": "#0F4A85"
     }
   },
   {
@@ -16076,6 +16068,125 @@
       },
       "hcLight": {
         "ref": "editorInlayHint.foreground"
+      }
+    }
+  },
+  {
+    "id": "tab.divider",
+    "defaults": {
+      "dark": {
+        "ref": "tab.border"
+      },
+      "light": {
+        "ref": "tab.border"
+      },
+      "hcDark": {
+        "ref": "tab.border"
+      },
+      "hcLight": {
+        "ref": "tab.border"
+      }
+    }
+  },
+  {
+    "id": "confetti.color1",
+    "defaults": {
+      "dark": {
+        "ref": "charts.red"
+      },
+      "light": {
+        "ref": "charts.red"
+      },
+      "hcDark": {
+        "ref": "charts.red"
+      },
+      "hcLight": {
+        "ref": "charts.red"
+      }
+    }
+  },
+  {
+    "id": "confetti.color2",
+    "defaults": {
+      "dark": {
+        "ref": "charts.orange"
+      },
+      "light": {
+        "ref": "charts.orange"
+      },
+      "hcDark": {
+        "ref": "charts.orange"
+      },
+      "hcLight": {
+        "ref": "charts.orange"
+      }
+    }
+  },
+  {
+    "id": "confetti.color3",
+    "defaults": {
+      "dark": {
+        "ref": "charts.yellow"
+      },
+      "light": {
+        "ref": "charts.yellow"
+      },
+      "hcDark": {
+        "ref": "charts.yellow"
+      },
+      "hcLight": {
+        "ref": "charts.yellow"
+      }
+    }
+  },
+  {
+    "id": "confetti.color4",
+    "defaults": {
+      "dark": {
+        "ref": "charts.green"
+      },
+      "light": {
+        "ref": "charts.green"
+      },
+      "hcDark": {
+        "ref": "charts.green"
+      },
+      "hcLight": {
+        "ref": "charts.green"
+      }
+    }
+  },
+  {
+    "id": "confetti.color5",
+    "defaults": {
+      "dark": {
+        "ref": "charts.blue"
+      },
+      "light": {
+        "ref": "charts.blue"
+      },
+      "hcDark": {
+        "ref": "charts.blue"
+      },
+      "hcLight": {
+        "ref": "charts.blue"
+      }
+    }
+  },
+  {
+    "id": "confetti.color6",
+    "defaults": {
+      "dark": {
+        "ref": "charts.purple"
+      },
+      "light": {
+        "ref": "charts.purple"
+      },
+      "hcDark": {
+        "ref": "charts.purple"
+      },
+      "hcLight": {
+        "ref": "charts.purple"
       }
     }
   }
