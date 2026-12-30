@@ -62,7 +62,7 @@ fn git_message(stdout: &str, stderr: &str) -> String {
         lines.last()
     };
     match line {
-        Some(line) => format!("Git: {line}"),
+        Some(line) => format!("Git: {}", crate::log::redact_url_userinfo(line)),
         None => "Git error".into(),
     }
 }
@@ -121,6 +121,12 @@ pub(crate) fn git<S: AsRef<OsStr>>(
     input: Option<&[u8]>,
 ) -> Result<Vec<u8>, ScmError> {
     git_with_timeout(cwd, args, input, GIT_TIMEOUT)
+}
+
+fn redacted_args<S: AsRef<OsStr>>(args: &[S]) -> Vec<String> {
+    args.iter()
+        .map(|a| crate::log::redact_url_userinfo(&a.as_ref().to_string_lossy()))
+        .collect()
 }
 
 fn arg_strings<S: AsRef<OsStr>>(args: &[S]) -> Vec<String> {
@@ -193,7 +199,7 @@ fn git_logged_once<S: AsRef<OsStr>>(
                 command: subcommand(&arg_strings(args)),
                 secs: timeout.as_secs(),
             };
-            tracing::warn!(args = ?arg_strings(args), %err, "git timed out");
+            tracing::warn!(args = ?redacted_args(args), %err, "git timed out");
             return Err(err);
         }
         Err(e) => return Err(e.into()),
@@ -217,7 +223,7 @@ fn git_logged_once<S: AsRef<OsStr>>(
         stdout: String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
         stderr: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
     };
-    tracing::debug!(args = ?arg_strings(args), %err, "git failed");
+    tracing::debug!(args = ?redacted_args(args), %err, "git failed");
     Err(err)
 }
 
@@ -403,6 +409,27 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_args_and_git_message_redact_url_userinfo() {
+        let args = ["clone", "https://user:token@example.com/r.git", "/dest"];
+        let logged = redacted_args(&args);
+        assert_eq!(
+            logged,
+            ["clone", "https://<redacted>@example.com/r.git", "/dest"]
+        );
+        // What git is given is untouched.
+        assert_eq!(arg_strings(&args), args);
+        let msg = git_message(
+            "",
+            "fatal: unable to access 'https://user:token@example.com/r.git': The requested URL returned error: 403",
+        );
+        assert!(!msg.contains("user:token"), "{msg}");
+        assert!(
+            msg.contains("https://<redacted>@example.com/r.git"),
+            "{msg}"
+        );
+    }
 
     fn failed(args: &[&str], stderr: &str) -> ScmError {
         ScmError::Git {
