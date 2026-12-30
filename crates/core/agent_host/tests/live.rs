@@ -54,6 +54,10 @@ fn installed_agents_answer_a_prompt() {
         let Some(binary) = d.binary.clone() else {
             continue;
         };
+        // `NV_LIVE_ONLY=kimi`: that agent alone.
+        if std::env::var("NV_LIVE_ONLY").is_ok_and(|only| only != d.spec.id) {
+            continue;
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = dir.path().canonicalize().expect("canonical");
         let thread = Thread::new(cwd.clone(), nv_threads::now_ms());
