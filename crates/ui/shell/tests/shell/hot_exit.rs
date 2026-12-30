@@ -2018,3 +2018,67 @@ fn coming_back_to_a_folder_within_the_backup_delay_opens_no_second_copy_of_an_un
         .collect();
     assert_eq!(kept, ["typed in A"]);
 }
+
+// Typing after confirm_shutdown_now took its snapshot must not be lost when the shutdown
+// backup finishes and the window closes.
+
+#[gpui::test]
+fn text_typed_during_a_shutdown_backup_is_not_lost_when_the_window_closes(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    cx.update(|cx| nv_shell::hot_exit::slow_backups_for_tests(cx, Duration::from_millis(600)));
+    let a = h.file("a.txt", "disk\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(!go.get(), "the slow backup is still pending");
+
+    // The snapshot is "xdisk\n"; type "y" while its backup write is still pending, then
+    // let the shutdown write finish before the new edit's own 1 s backup timer.
+    cx.simulate_input(h.any, "y");
+    wait(cx, 700);
+
+    if !go.get() && cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Save");
+        settle(cx);
+    }
+    let store = BackupStore::new(root);
+    let id = backup_id(&h, cx);
+    let key = BackupKey::File(a.clone());
+    let saved = std::fs::read_to_string(&a).unwrap();
+    let backed = store.read(&id, &key).map(|(_, text)| text);
+    assert!(go.get(), "shutdown proceeded after the newer text was kept");
+    assert!(
+        saved == "xydisk\n" || backed.as_deref() == Some("xydisk\n"),
+        "every keystroke survived: saved={saved:?} backup={backed:?}"
+    );
+}
+
+/// A document that was clean when the shutdown began is looked at again too.
+#[gpui::test]
+fn text_typed_into_a_clean_document_during_a_shutdown_backup_is_not_lost(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    cx.update(|cx| nv_shell::hot_exit::slow_backups_for_tests(cx, Duration::from_millis(600)));
+    let a = h.file("a.txt", "a\n");
+    let b = h.file("b.txt", "b\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    h.open(cx, &b);
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(!go.get(), "the slow backup is still pending");
+    cx.simulate_input(h.any, "y");
+    wait(cx, 700);
+    if !go.get() && cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Save");
+        settle(cx);
+    }
+    let store = BackupStore::new(root);
+    let backed = store
+        .read(&backup_id(&h, cx), &BackupKey::File(b.clone()))
+        .map(|(_, text)| text);
+    let saved = std::fs::read_to_string(&b).unwrap();
+    assert!(go.get(), "the shutdown went on");
+    assert!(
+        saved == "yb\n" || backed.as_deref() == Some("yb\n"),
+        "saved={saved:?} backup={backed:?}"
+    );
+}

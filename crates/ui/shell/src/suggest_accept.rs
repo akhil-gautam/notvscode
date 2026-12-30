@@ -11,7 +11,7 @@ use crate::{
     suggest::{Trigger, WidgetState},
     workbench::Workbench,
 };
-use gpui::{Context, Window};
+use gpui::{Context, EntityId, Window};
 use nv_command::Args;
 use nv_editor::snippet::escape;
 use nv_lsp::Suggestion;
@@ -155,6 +155,7 @@ fn resolves(provider: Option<&CompletionOptions>) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LateEdits {
     doc: DocId,
+    view: EntityId,
     end: usize,
     version: u64,
 }
@@ -211,7 +212,7 @@ impl Workbench {
         let Some(doc) = self.doc(session.doc) else {
             return;
         };
-        let (view, path) = (doc.cursor_view().clone(), doc.path.clone());
+        let (view, path) = (session.view.clone(), doc.path.clone());
         let language = view.read(cx).editor().language().id;
         let replace = self.settings.for_language(language).editor.suggest.replace != alternative;
         let provider = self
@@ -319,6 +320,7 @@ impl Workbench {
         if resolving {
             let late = LateEdits {
                 doc: session.doc,
+                view: session.view.entity_id(),
                 end,
                 version,
             };
@@ -373,8 +375,13 @@ impl Workbench {
         let Some(doc) = self.doc(late.doc) else {
             return;
         };
+        // The split it was accepted in may be closed by now; the text is the document's.
+        let view = doc
+            .view_by_id(late.view)
+            .unwrap_or_else(|| doc.cursor_view())
+            .clone();
         let edits = edits.unwrap_or_default();
-        doc.cursor_view().clone().update(cx, |v, cx| {
+        view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 if e.version() != late.version {
                     return;

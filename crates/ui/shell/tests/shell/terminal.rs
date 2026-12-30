@@ -1103,3 +1103,86 @@ fn a_shell_environment_failure_found_while_the_app_is_busy_is_still_reported(
         )
     );
 }
+
+type CapturedLinkLogs = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
+
+struct LinkLogCapture {
+    events: CapturedLinkLogs,
+}
+
+struct LinkFieldVisitor(Vec<(String, String)>);
+
+impl tracing::field::Visit for LinkFieldVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0
+            .push((field.name().to_string(), format!("{value:?}")));
+    }
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push((field.name().to_string(), value.to_string()));
+    }
+}
+
+impl tracing::Subscriber for LinkLogCapture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+        tracing::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut visitor = LinkFieldVisitor(Vec::new());
+        event.record(&mut visitor);
+        self.events.lock().unwrap().push(visitor.0);
+    }
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+#[gpui::test]
+fn schemeless_terminal_link_log_refuses_without_logging_the_url(cx: &mut TestAppContext) {
+    use nv_terminal::links::LinkTarget;
+
+    let h = setup(cx);
+    let secret = "/private/home/project/sk-live-secret-token-123";
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = LinkLogCapture {
+        events: events.clone(),
+    };
+    tracing::subscriber::with_default(capture, || {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.open_terminal_link(LinkTarget::Url(secret.to_string()), window, cx);
+            })
+            .unwrap();
+    });
+
+    let events = events.lock().unwrap();
+    assert!(!events.is_empty(), "a refusal was logged");
+    let mut found_kind = false;
+    for event in events.iter() {
+        let fields: Vec<&str> = event.iter().map(|(name, _)| name.as_str()).collect();
+        let joined: String = event
+            .iter()
+            .map(|(name, value)| format!("{name}={value} "))
+            .collect();
+        assert!(!joined.contains(secret), "secret URL leaked in {joined}");
+        assert!(
+            !joined.contains("sk-live-secret-token-123"),
+            "token leaked in {joined}"
+        );
+        assert!(
+            !fields.contains(&"url"),
+            "raw url field logged in {fields:?}"
+        );
+        if event
+            .iter()
+            .any(|(name, value)| name == "kind" && value == "url")
+            && joined.to_lowercase().contains("refus")
+        {
+            found_kind = true;
+        }
+    }
+    assert!(found_kind, "log names the refusal and its kind: {events:?}");
+}

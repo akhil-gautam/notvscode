@@ -1173,3 +1173,101 @@ fn suggest_request_on_three_megabyte_line_is_bounded(cx: &mut TestAppContext) {
     let text = h.text(cx);
     assert!(text.ends_with(" console.log();\n"));
 }
+
+#[gpui::test]
+fn accepting_suggestion_uses_the_session_view_not_cursor_view(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let text = "let apple = 1;\nlet apricot = 2;\nap\n";
+    let p = h.file("a.rs", text);
+    h.open(cx, &p);
+    ready(&h, cx);
+
+    let run_cmd = |h: &Harness, cx: &mut TestAppContext, id: &str| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.run_command(id, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    run_cmd(&h, cx, "workbench.action.splitEditorRight");
+    run_cmd(&h, cx, "workbench.action.focusFirstEditorGroup");
+    let view_a = h
+        .window
+        .update(cx, |wb, _, _| wb.active_view().unwrap())
+        .unwrap();
+
+    let word_at = text.rfind("ap").unwrap() + 2;
+    cursor_at(&h, cx, word_at);
+    run_cmd(&h, cx, "workbench.action.focusSecondEditorGroup");
+    let view_b = h
+        .window
+        .update(cx, |wb, _, _| wb.active_view().unwrap())
+        .unwrap();
+    assert_ne!(
+        view_a.entity_id(),
+        view_b.entity_id(),
+        "the split gave the file a second view"
+    );
+    cursor_at(&h, cx, 0);
+
+    run_cmd(&h, cx, "workbench.action.focusFirstEditorGroup");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| { wb.active_view().unwrap().entity_id() })
+            .unwrap(),
+        view_a.entity_id()
+    );
+    keys(&h, cx, "ctrl-space");
+    until(cx, "the suggestions", |cx| open(&h, cx));
+
+    // Activate view B's group in the group model (as group activation paths do) and emit
+    // view B's Scrolled event: cursor_group and cursor_view become view B while gpui focus
+    // and the suggest session stay on view A.
+    h.window
+        .update(cx, |wb, _, _| {
+            let b_group = wb
+                .doc_for_any_path(&p)
+                .and_then(|id| wb.doc(id))
+                .and_then(|d| {
+                    d.views()
+                        .find(|(_, v)| v.entity_id() == view_b.entity_id())
+                        .map(|(g, _)| g)
+                })
+                .unwrap();
+            let gi = wb
+                .groups
+                .groups()
+                .iter()
+                .position(|g| g.id == b_group)
+                .unwrap();
+            wb.groups.focus_group(gi);
+        })
+        .unwrap();
+    view_b.update(cx, |_, cx| {
+        cx.emit(nv_editor_view::EditorEvent::Scrolled);
+    });
+    assert_eq!(state(&h, cx), Some(WidgetState::Open), "suggest still open");
+    h.window
+        .update(cx, |wb, _, _cx| {
+            let d = wb.doc_for_any_path(&p).and_then(|id| wb.doc(id)).unwrap();
+            assert_eq!(
+                d.cursor_view().entity_id(),
+                view_b.entity_id(),
+                "cursor_view now points at view B"
+            );
+        })
+        .unwrap();
+
+    run_cmd(&h, cx, "acceptSelectedSuggestion");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, cx| {
+                let id = wb.doc_for_any_path(&p).unwrap();
+                wb.doc(id).unwrap().primary_view().read(cx).editor().text()
+            })
+            .unwrap(),
+        "let apple = 1;\nlet apricot = 2;\napple\n",
+        "the suggestion lands at the session view's cursor"
+    );
+}

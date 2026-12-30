@@ -998,3 +998,38 @@ fn replace_all_skips_a_file_that_is_being_moved(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn replace_all_at_the_result_limit_does_not_report_an_unqualified_success(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let many = "needle ".repeat(nv_workspace::search::MAX_RESULTS + 5);
+    std::fs::write(ws.join("many.txt"), format!("{many}\n")).unwrap();
+    std::fs::remove_file(ws.join("notes.md")).unwrap();
+    std::fs::remove_file(ws.join("src/main.rs")).unwrap();
+    cx.simulate_keystrokes(h.any, "shift-cmd-f");
+    cx.run_until_parked();
+    search_for(&h, cx, "needle");
+    h.click(cx, "search-toggle-replace");
+    set_input(&h, cx, "replace", "x");
+    cx.simulate_keystrokes(h.any, "alt-cmd-enter");
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+
+    let text = std::fs::read_to_string(ws.join("many.txt")).unwrap();
+    assert_eq!(text.matches("needle").count(), 5, "unlisted matches remain");
+    let notice = h
+        .window
+        .update(cx, |wb, _, _| wb.search.as_ref()?.notice.clone())
+        .unwrap()
+        .expect("a replace notice");
+    assert!(
+        notice.contains("Replaced 20000 occurrences across 1 file"),
+        "states how many occurrences changed: {notice}"
+    );
+    assert!(
+        notice.contains("The result set only contains a subset of all matches"),
+        "must not read as a clean full replacement of the file: {notice}"
+    );
+}

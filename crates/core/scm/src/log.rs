@@ -9,6 +9,54 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+/// `text` with the `user:password@` of every URL in it replaced: for logs.
+pub(crate) fn redact_url_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("://") {
+        let before = &rest[..pos];
+        let scheme_start = before
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            .last()
+            .map(|(i, _)| i)
+            .unwrap_or(before.len());
+        let scheme = &before[scheme_start..];
+        if !scheme
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        {
+            out.push_str(&rest[..pos + 3]);
+            rest = &rest[pos + 3..];
+            continue;
+        }
+        out.push_str(&rest[..pos + 3]);
+        let after = &rest[pos + 3..];
+        let auth_end = after
+            .char_indices()
+            .find(|(_, c)| {
+                matches!(
+                    c,
+                    '/' | '?' | '#' | '\\' | ' ' | '\t' | '\n' | '\r' | '"' | '<' | '>'
+                )
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(after.len());
+        let authority = &after[..auth_end];
+        if let Some(at) = authority.rfind('@') {
+            out.push_str("<redacted>@");
+            out.push_str(&authority[at + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        rest = &after[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandLogLine {
     pub args: Vec<String>,
@@ -33,15 +81,16 @@ impl CommandLogLine {
     ) -> CommandLogLine {
         let listed = args.iter().any(|a| commands_to_log.contains(a));
         CommandLogLine {
-            args: args.to_vec(),
+            args: args.iter().map(|a| redact_url_userinfo(a)).collect(),
             millis,
             cancelled,
             stderr: if cancelled {
                 String::new()
             } else {
-                stderr.to_string()
+                redact_url_userinfo(stderr)
             },
-            stdout: (listed && !cancelled && !stdout.is_empty()).then(|| stdout.to_string()),
+            stdout: (listed && !cancelled && !stdout.is_empty())
+                .then(|| redact_url_userinfo(stdout)),
         }
     }
 
@@ -222,5 +271,55 @@ mod tests {
     fn a_cancelled_command_logs_only_its_line() {
         let line = CommandLogLine::new(&args(&["push"]), 9, true, "out", "err", &["push".into()]);
         assert_eq!(line.entries(), ["> git push [9ms] (cancelled)"]);
+    }
+
+    #[test]
+    fn git_urls_redact_userinfo_in_args_stdout_and_stderr() {
+        let a = args(&[
+            "fetch",
+            "https://user:token@example.com:8443/org/repo.git",
+            "ssh://git:secret@example.com/org/repo.git",
+        ]);
+        let line = CommandLogLine::new(
+            &a,
+            4,
+            false,
+            "from https://outuser:outpass@other.example/repo\n",
+            "fatal: could not read https://erruser:errpass@third.example/x (or git@github.com:org/repo.git)\n",
+            &["fetch".into()],
+        );
+        let entries = line.entries().join("\n");
+        for secret in [
+            "user:token",
+            "git:secret",
+            "outuser:outpass",
+            "erruser:errpass",
+        ] {
+            assert!(!entries.contains(secret), "{secret} leaked in {entries}");
+            assert!(
+                !line.args.join(" ").contains(secret),
+                "{secret} in {:?}",
+                line.args
+            );
+        }
+        assert!(entries.contains("https://<redacted>@example.com:8443/org/repo.git"));
+        assert!(entries.contains("ssh://<redacted>@example.com/org/repo.git"));
+        assert!(entries.contains("from https://<redacted>@other.example/repo"));
+        assert!(entries.contains("https://<redacted>@third.example/x"));
+        assert!(
+            entries.contains("git@github.com:org/repo.git"),
+            "scp syntax is not a URL authority"
+        );
+        assert_eq!(redact_url_userinfo("plain text"), "plain text");
+        // `( ) '` are legal in a password, and an IPv6 host has brackets.
+        for url in ["https://u:p(a)s's@example.com/r", "https://u:pass@[::1]/r"] {
+            let out = redact_url_userinfo(url);
+            assert!(out.starts_with("https://<redacted>@"), "{out}");
+            assert!(!out.contains("s's") && !out.contains("pass"), "{out}");
+        }
+        assert_eq!(
+            redact_url_userinfo("https://example.com/org/repo.git"),
+            "https://example.com/org/repo.git"
+        );
     }
 }

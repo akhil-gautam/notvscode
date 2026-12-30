@@ -40,15 +40,13 @@ impl EditQueue {
     }
 }
 
-/// Where applying the steps of an edit stands.
-enum Progress {
-    Done,
-    /// Step `next` waits for these documents to finish loading.
-    Wait {
-        next: usize,
-        docs: Vec<DocId>,
-    },
+/// One text-edit step's outcome.
+enum TextStep {
+    Applied,
+    Wait { docs: Vec<DocId> },
 }
+
+const CLOSED: &str = "the window closed";
 
 impl Workbench {
     /// Apply `edit`; `done` runs once it has been applied or refused. Open documents change
@@ -445,183 +443,271 @@ impl Workbench {
             .map_err(|e| format!("{}: {e}", file.path.display()))
     }
 
-    /// Run the steps from `from` until one has to wait for a file to load.
-    fn apply_steps(
+    /// Apply one step of text edits (already checked up front by `check_edit`). Returns
+    /// `Wait` when the document for `file.path` is still loading.
+    fn apply_edit_step(
         &mut self,
-        changes: &[Change],
-        from: usize,
-        retry: bool,
+        file: &DocumentEdits,
+        retried: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<Progress, String> {
-        for (at, change) in changes.iter().enumerate().skip(from) {
-            match change {
-                Change::Edits(file) => {
-                    let id = match self.doc_for_any_path(&file.path) {
-                        Some(id) => id,
-                        // A move started while the edit waited: not opened at the old name.
-                        None if self.is_moving(&file.path) => {
-                            return Err(being_moved(&file.path));
-                        }
-                        // Once is enough: a file that did not open does not open on a retry.
-                        None if file.path.is_file() && !(retry && at == from) => {
-                            self.open_background(file.path.clone(), window, cx)
-                        }
-                        None => {
-                            return Err(format!("{}: cannot open the file", file.path.display()));
-                        }
-                    };
-                    if self.doc(id).is_some_and(|d| d.large_file_prompt.is_some()) {
-                        return Err(format!(
-                            "{}: awaiting large-file confirmation",
-                            file.path.display()
-                        ));
-                    }
-                    if self.doc(id).is_some_and(|d| d.loading) {
-                        return Ok(Progress::Wait {
-                            next: at,
-                            docs: vec![id],
-                        });
-                    }
-                    self.check_document(id, file, cx)?;
-                    let Some(view) = self.doc(id).map(|d| d.primary_view().clone()) else {
-                        return Err(format!("{}: the file was closed", file.path.display()));
-                    };
-                    let result = view.update(cx, |v, cx| {
-                        v.update_editor(cx, |ed| {
-                            let byte_edits = nv_lsp::text_edits(&ed.rope(), &file.edits);
-                            ed.apply_edits(&byte_edits)
-                        })
-                    });
-                    result.map_err(|e| format!("{}: {e}", file.path.display()))?;
-                    // The server hears of the edit before it hears the edit was applied.
-                    self.lsp_changed(id, cx);
-                }
-                Change::Op(op) => self.file_op(op, &changes[..at], window, cx)?,
+    ) -> Result<TextStep, String> {
+        let id = match self.doc_for_any_path(&file.path) {
+            Some(id) => id,
+            // A move started while the edit waited: not opened at the old name.
+            None if self.is_moving(&file.path) => return Err(being_moved(&file.path)),
+            // Once is enough: a file that did not open does not open on a retry.
+            None if file.path.is_file() && !retried => {
+                self.open_background(file.path.clone(), window, cx)
             }
+            None => {
+                return Err(format!("{}: cannot open the file", file.path.display()));
+            }
+        };
+        if self.doc(id).is_some_and(|d| d.large_file_prompt.is_some()) {
+            return Err(format!(
+                "{}: awaiting large-file confirmation",
+                file.path.display()
+            ));
         }
-        Ok(Progress::Done)
+        if self.doc(id).is_some_and(|d| d.loading) {
+            return Ok(TextStep::Wait { docs: vec![id] });
+        }
+        self.check_document(id, file, cx)?;
+        let Some(view) = self.doc(id).map(|d| d.primary_view().clone()) else {
+            return Err(format!("{}: the file was closed", file.path.display()));
+        };
+        view.update(cx, |v, cx| {
+            v.update_editor(cx, |ed| {
+                let byte_edits = nv_lsp::text_edits(&ed.rope(), &file.edits);
+                ed.apply_edits(&byte_edits)
+            })
+        })
+        .map_err(|e| format!("{}: {e}", file.path.display()))?;
+        // The server hears of the edit before it hears the edit was applied.
+        self.lsp_changed(id, cx);
+        Ok(TextStep::Applied)
     }
 
-    /// One resource operation of an edit, on disk (as VS Code's `WorkingCopyFileService`
-    /// does); open documents follow a rename and close with a delete.
-    fn file_op(
-        &mut self,
-        op: &FileOp,
-        prior: &[Change],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let fail = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-        let mut changed = Vec::new();
-        match op {
-            FileOp::Create {
-                path,
-                overwrite,
-                ignore_if_exists,
-            } => {
-                if path.exists() && !overwrite {
-                    if *ignore_if_exists {
-                        return Ok(());
+    /// The documents under `to` that a rename of `from` onto it replaces. An error when one
+    /// has unsaved changes.
+    fn check_rename_replaces(
+        &self,
+        from: &Path,
+        to: &Path,
+        to_exists: bool,
+        cx: &App,
+    ) -> Result<Vec<DocId>, String> {
+        let moving = self.documents_under(from);
+        let replaced: Vec<DocId> = if to_exists {
+            self.documents_under(to)
+                .into_iter()
+                .filter(|id| !moving.contains(id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(d) = replaced
+            .iter()
+            .find_map(|id| self.doc(*id).filter(|d| d.is_dirty(cx)))
+        {
+            return Err(format!(
+                "{} has unsaved changes, so it was not replaced.",
+                d.file_name()
+            ));
+        }
+        Ok(replaced)
+    }
+}
+
+fn text_version(d: &crate::documents::Document, cx: &App) -> u64 {
+    d.primary_view().read(cx).editor().alternative_version()
+}
+
+/// One workspace-edit file operation's disk work runs on a background thread, and this
+/// future is awaited before the next step starts, so an edit after an operation never
+/// overtakes it and operations keep the server's order. Only the document/window bookkeeping
+/// around the disk work runs on the UI thread.
+async fn run_file_op(
+    this: &WeakEntity<Workbench>,
+    cx: &mut AsyncWindowContext,
+    op: &FileOp,
+    prior: &[Change],
+) -> Result<(), String> {
+    match op {
+        FileOp::Create {
+            path,
+            overwrite,
+            ignore_if_exists,
+        } => {
+            let p = path.clone();
+            let (overwrite, ignore_if_exists) = (*overwrite, *ignore_if_exists);
+            let wrote = cx
+                .background_executor()
+                .spawn(async move {
+                    if p.exists() && !overwrite {
+                        if ignore_if_exists {
+                            return Ok(false);
+                        }
+                        return Err(format!("{} already exists", p.display()));
                     }
-                    return Err(format!("{} already exists", path.display()));
-                }
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
-                }
-                std::fs::write(path, "").map_err(|e| fail(path, e))?;
-                changed.push(path.clone());
+                    if let Some(dir) = p.parent() {
+                        std::fs::create_dir_all(dir)
+                            .map_err(|e| format!("{}: {e}", dir.display()))?;
+                    }
+                    std::fs::write(&p, "").map_err(|e| format!("{}: {e}", p.display()))?;
+                    Ok(true)
+                })
+                .await?;
+            if wrote {
+                let path = path.clone();
+                update_workbench(this, cx, move |wb, window, cx| {
+                    wb.on_disk_changes(&[path], false, window, cx);
+                })
+                .await
+                .ok_or(CLOSED)?;
             }
-            FileOp::Rename {
-                from,
-                to,
-                overwrite,
-                ignore_if_exists,
-            } => {
-                if to.exists() && !overwrite {
-                    if *ignore_if_exists {
-                        return Ok(());
-                    }
-                    return Err(format!("{} already exists", to.display()));
-                }
-                if let Some(dir) = to.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
-                }
-                // The file replaced has its documents closed with it (one document per
-                // file, as Explorer's Replace does); unsaved changes in them are not lost
-                // unasked.
-                let moving = self.documents_under(from);
-                let replaced: Vec<DocId> = if to.exists() {
-                    self.documents_under(to)
-                        .into_iter()
-                        .filter(|id| !moving.contains(id))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                if let Some(d) = replaced
-                    .iter()
-                    .find_map(|id| self.doc(*id).filter(|d| d.is_dirty(cx)))
-                {
-                    return Err(format!(
-                        "{} has unsaved changes, so it was not replaced.",
-                        d.file_name()
-                    ));
-                }
-                // As an Explorer rename: writes of the documents there stop before the
-                // file moves, and the documents follow it after.
-                let from_key = crate::documents::entry_key(from);
-                let before = crate::explorer_ops::stamp_documents(self.begin_move(from, &from_key));
-                if let Err(e) = std::fs::rename(from, to) {
-                    self.end_move_of(from, &before, window, cx);
-                    return Err(fail(from, e));
-                }
-                for id in replaced {
-                    self.forget_document(id);
-                }
-                self.repoint_documents(from, &from_key, to, &before, window, cx);
-                changed.extend([from.clone(), to.clone()]);
+            Ok(())
+        }
+        FileOp::Rename {
+            from,
+            to,
+            overwrite,
+            ignore_if_exists,
+        } => {
+            let (from_bg, to_bg) = (from.clone(), to.clone());
+            let (to_exists, from_key) = cx
+                .background_executor()
+                .spawn(async move { (to_bg.exists(), crate::documents::entry_key(&from_bg)) })
+                .await;
+            if to_exists && !*overwrite && !*ignore_if_exists {
+                return Err(format!("{} already exists", to.display()));
             }
-            FileOp::Delete {
-                path,
-                recursive,
-                ignore_if_not_exists,
-            } => {
-                if !path.exists() {
-                    if *ignore_if_not_exists {
-                        return Ok(());
+            if to_exists && !*overwrite {
+                return Ok(());
+            }
+            let (from_ui, to_ui, key_ui) = (from.to_path_buf(), to.to_path_buf(), from_key.clone());
+            let pending = update_workbench(this, cx, move |wb, _, cx| {
+                // Closed now, while they are known to have no unsaved text: text typed into
+                // them during the disk work would have no file to go to.
+                for id in wb.check_rename_replaces(&from_ui, &to_ui, to_exists, cx)? {
+                    wb.forget_document(id);
+                }
+                Ok::<_, String>(wb.begin_move(&from_ui, &key_ui))
+            })
+            .await
+            .ok_or(CLOSED)??;
+            let (from_mv, to_mv, to_dir) =
+                (from.clone(), to.clone(), to.parent().map(Path::to_path_buf));
+            let (before, moved) = cx
+                .background_executor()
+                .spawn(async move {
+                    let before = crate::explorer_ops::stamp_documents(pending);
+                    let result = (|| -> Result<(), String> {
+                        // Made since the first look: not the server's to replace.
+                        if !to_exists && to_mv.exists() {
+                            return Err(format!("{} already exists", to_mv.display()));
+                        }
+                        if let Some(dir) = to_dir {
+                            std::fs::create_dir_all(&dir)
+                                .map_err(|e| format!("{}: {e}", dir.display()))?;
+                        }
+                        std::fs::rename(&from_mv, &to_mv)
+                            .map_err(|e| format!("{}: {e}", from_mv.display()))
+                    })();
+                    (before, result)
+                })
+                .await;
+            let from_end = from.clone();
+            let to_end = to.clone();
+            let from_key_end = from_key.clone();
+            update_workbench(this, cx, move |wb, window, cx| match moved {
+                Ok(()) => {
+                    wb.repoint_documents(&from_end, &from_key_end, &to_end, &before, window, cx);
+                    wb.on_disk_changes(&[from_end.clone(), to_end], false, window, cx);
+                    Ok(())
+                }
+                Err(e) => {
+                    wb.end_move_of(&from_end, &before, window, cx);
+                    Err(e)
+                }
+            })
+            .await
+            .ok_or(CLOSED)?
+        }
+        FileOp::Delete {
+            path,
+            recursive,
+            ignore_if_not_exists,
+        } => {
+            let (path_bg, recursive, ignore_if_not_exists) =
+                (path.clone(), *recursive, *ignore_if_not_exists);
+            let exists = cx
+                .background_executor()
+                .spawn(async move {
+                    if !path_bg.exists() {
+                        return if ignore_if_not_exists {
+                            Ok(false)
+                        } else {
+                            Err(format!("{} does not exist", path_bg.display()))
+                        };
                     }
-                    return Err(format!("{} does not exist", path.display()));
-                }
-                if path.is_dir()
-                    && !recursive
-                    && path.read_dir().is_ok_and(|mut d| d.next().is_some())
-                {
-                    return Err(format!("{} is not empty", path.display()));
-                }
-                // The user may have typed since `check_edit` (the edit waited for loads).
-                self.check_delete_keeps_unsaved(path, Some(prior), cx)?;
-                let workspace = self
+                    if path_bg.is_dir()
+                        && !recursive
+                        && path_bg.read_dir().is_ok_and(|mut d| d.next().is_some())
+                    {
+                        return Err(format!("{} is not empty", path_bg.display()));
+                    }
+                    Ok(true)
+                })
+                .await?;
+            if !exists {
+                return Ok(());
+            }
+            // The user may have typed since `check_edit` (the edit waited for loads).
+            let (path_ck, prior_ck) = (path.to_path_buf(), prior.to_vec());
+            let (workspace, checked) = update_workbench(this, cx, move |wb, _, cx| {
+                wb.check_delete_keeps_unsaved(&path_ck, Some(&prior_ck), cx)?;
+                let workspace = wb
                     .folder
                     .clone()
-                    .or_else(|| path.parent().map(Path::to_path_buf))
+                    .or_else(|| path_ck.parent().map(Path::to_path_buf))
                     .unwrap_or_default();
-                nv_workspace::move_to_trash(path, &workspace).map_err(|e| e.to_string())?;
-                let gone: Vec<DocId> = self
+                let checked: HashMap<DocId, u64> = wb
                     .documents
                     .iter()
-                    .filter(|d| d.path.as_deref().is_some_and(|p| p.starts_with(path)))
+                    .filter(|d| d.path.as_deref().is_some_and(|p| p.starts_with(&path_ck)))
+                    .map(|d| (d.id, text_version(d, cx)))
+                    .collect();
+                Ok::<_, String>((workspace, checked))
+            })
+            .await
+            .ok_or(CLOSED)??;
+            let (path_tr, ws_tr) = (path.to_path_buf(), workspace);
+            cx.background_executor()
+                .spawn(async move {
+                    nv_workspace::move_to_trash(&path_tr, &ws_tr).map_err(|e| e.to_string())
+                })
+                .await?;
+            let path_done = path.to_path_buf();
+            update_workbench(this, cx, move |wb, window, cx| {
+                // Text typed since the check has no file to go to: its tab stays.
+                let gone: Vec<DocId> = wb
+                    .documents
+                    .iter()
+                    .filter(|d| d.path.as_deref().is_some_and(|p| p.starts_with(&path_done)))
+                    .filter(|d| !d.is_dirty(cx) || checked.get(&d.id) == Some(&text_version(d, cx)))
                     .map(|d| d.id)
                     .collect();
                 for id in gone {
-                    self.forget_document(id);
+                    wb.forget_document(id);
                 }
-                self.sync_editor_state(window, cx);
-                changed.push(path.clone());
-            }
+                wb.sync_editor_state(window, cx);
+                wb.on_disk_changes(&[path_done], false, window, cx);
+            })
+            .await
+            .ok_or_else(|| CLOSED.to_string())
         }
-        self.on_disk_changes(&changed, false, window, cx);
-        Ok(())
     }
 }
 
@@ -697,7 +783,6 @@ async fn run(
     cx: &mut AsyncWindowContext,
     changes: &[Change],
 ) -> Result<(), String> {
-    const CLOSED: &str = "the window closed";
     let (waiting, opened) = update_workbench(this, cx, |wb, window, cx| {
         wb.open_for_edit(changes, window, cx)
     })
@@ -719,29 +804,35 @@ async fn apply(
     changes: &[Change],
     waiting: &[DocId],
 ) -> Result<(), String> {
-    const CLOSED: &str = "the window closed";
     loaded(this, cx, waiting).await?;
-    // Checked and applied in one turn: nothing can change between the two.
-    let first = update_workbench(this, cx, move |wb, window, cx| {
-        wb.check_edit(changes, cx)?;
-        wb.apply_steps(changes, 0, false, window, cx)
-    })
-    .await
-    .ok_or(CLOSED)??;
-    let (mut progress, mut retry) = (first, true);
-    loop {
-        match progress {
-            Progress::Done => return Ok(()),
-            Progress::Wait { next, docs } => {
-                loaded(this, cx, &docs).await?;
-                let from = next;
-                progress = update_workbench(this, cx, move |wb, window, cx| {
-                    wb.apply_steps(changes, from, retry, window, cx)
-                })
-                .await
-                .ok_or(CLOSED)??;
-                retry = true;
+    // All steps are checked up front before the first change, so a refusal applies nothing.
+    update_workbench(this, cx, move |wb, _, cx| wb.check_edit(changes, cx))
+        .await
+        .ok_or(CLOSED)??;
+    let mut at = 0;
+    while at < changes.len() {
+        match &changes[at] {
+            Change::Edits(file) => {
+                let mut retried = false;
+                loop {
+                    let file = file.clone();
+                    let step = update_workbench(this, cx, move |wb, window, cx| {
+                        wb.apply_edit_step(&file, retried, window, cx)
+                    })
+                    .await
+                    .ok_or(CLOSED)??;
+                    match step {
+                        TextStep::Applied => break,
+                        TextStep::Wait { docs } => {
+                            loaded(this, cx, &docs).await?;
+                            retried = true;
+                        }
+                    }
+                }
             }
+            Change::Op(op) => run_file_op(this, cx, op, &changes[..at]).await?,
         }
+        at += 1;
     }
+    Ok(())
 }

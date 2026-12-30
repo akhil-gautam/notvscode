@@ -697,6 +697,8 @@ impl Workbench {
             .iter()
             .filter_map(|id| self.backup_job(*id, cx))
             .collect();
+        let snapshot_versions: HashMap<DocId, u64> =
+            jobs.iter().map(|j| (j.id, j.meta.version_id)).collect();
         let written_to: HashMap<DocId, Located> = jobs
             .iter()
             .map(|j| (j.id, (j.window.clone(), j.key.clone())))
@@ -707,6 +709,9 @@ impl Workbench {
             ShutdownReason::Quit => QUIT_ANYWAY,
             ShutdownReason::Reload => RELOAD_ANYWAY,
         };
+        type Proceed = dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>);
+        let proceed: std::rc::Rc<std::cell::RefCell<Option<Box<Proceed>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(proceed))));
         cx.spawn_in(window, async move |this, cx| {
             // 1. The backups, with the modal when they take long (`withProgress` with
             // `delay: 800`): it closes when the backups are done, whatever came of them.
@@ -752,33 +757,51 @@ impl Workbench {
                 .filter(|(_, r)| r.is_ok())
                 .map(|(id, _)| *id)
                 .collect();
-            let remaining: Vec<DocId> = dirty
+            let backed_versions: HashMap<DocId, u64> = backed
                 .iter()
-                .copied()
-                .filter(|id| !backed.contains(id))
+                .filter_map(|id| snapshot_versions.get(id).map(|v| (*id, *v)))
                 .collect();
-            // What was written is this window's, and the backups its documents had before
-            // a rename or a folder change are moot now (the timers that would have retired
-            // them were cancelled).
-            if !backed.is_empty() {
-                let backed: Vec<(DocId, Located)> = backed
-                    .iter()
-                    .filter_map(|id| written_to.get(id).map(|l| (*id, l.clone())))
-                    .collect();
-                let store = store.clone();
-                update_workbench(&this, cx, move |wb, _, _| {
-                    for (id, located) in backed {
+            let backed_locs: Vec<(DocId, Located)> = backed
+                .iter()
+                .filter_map(|id| written_to.get(id).map(|l| (*id, l.clone())))
+                .collect();
+            let remaining = update_workbench(&this, cx, {
+                let proceed = proceed.clone();
+                move |wb, window, cx| {
+                    // What was written is this window's, and the backups its documents had
+                    // before a rename or a folder change are moot now (the timers that would
+                    // have retired them were cancelled).
+                    for (id, located) in backed_locs {
                         wb.hot_exit.owned.insert(located.clone());
                         wb.retire_stale_backups(id, &store, &located);
                     }
-                })
-                .await;
-            }
-            // 2. Everything is backed up: nothing to ask.
-            if remaining.is_empty() {
-                update_workbench(&this, cx, move |wb, window, cx| proceed(wb, window, cx)).await;
-                return;
-            }
+                    // Text typed after a snapshot is not in that backup, and a document
+                    // clean then may be dirty now: every dirty document has to be at the
+                    // version written. Checked in the turn that runs `proceed`.
+                    let remaining: Vec<DocId> = wb
+                        .documents
+                        .iter()
+                        .filter(|d| d.is_dirty(cx))
+                        .filter(|d| {
+                            let version = d.primary_view().read(cx).editor().alternative_version();
+                            backed_versions.get(&d.id) != Some(&version)
+                        })
+                        .map(|d| d.id)
+                        .collect();
+                    if remaining.is_empty() {
+                        if let Some(p) = proceed.borrow_mut().take() {
+                            p(wb, window, cx);
+                        }
+                        None
+                    } else {
+                        Some(remaining)
+                    }
+                }
+            })
+            .await
+            .flatten();
+            // 2. Everything is backed up at its current text: nothing to ask (`proceed` ran).
+            let Some(remaining) = remaining else { return };
             let names: Vec<String> = update_workbench(&this, cx, {
                 let remaining = remaining.clone();
                 move |wb, _, _| {
@@ -809,8 +832,13 @@ impl Workbench {
                 .await;
                 let Some(answer) = answer else { return };
                 if answer.await.unwrap_or(0) == 1 {
-                    update_workbench(&this, cx, move |wb, window, cx| proceed(wb, window, cx))
-                        .await;
+                    let proceed = proceed.clone();
+                    update_workbench(&this, cx, move |wb, window, cx| {
+                        if let Some(p) = proceed.borrow_mut().take() {
+                            p(wb, window, cx);
+                        }
+                    })
+                    .await;
                 }
                 return;
             }
@@ -846,6 +874,7 @@ impl Workbench {
                             return;
                         }
                     }
+                    let proceed = proceed.clone();
                     update_workbench(&this, cx, move |wb, window, cx| {
                         if remaining
                             .iter()
@@ -856,16 +885,21 @@ impl Workbench {
                         for id in &remaining {
                             wb.discard_backup(*id, cx);
                         }
-                        proceed(wb, window, cx);
+                        if let Some(p) = proceed.borrow_mut().take() {
+                            p(wb, window, cx);
+                        }
                     })
                     .await;
                 }
                 1 => {
+                    let proceed = proceed.clone();
                     update_workbench(&this, cx, move |wb, window, cx| {
                         for id in &remaining {
                             wb.discard_backup(*id, cx);
                         }
-                        proceed(wb, window, cx);
+                        if let Some(p) = proceed.borrow_mut().take() {
+                            p(wb, window, cx);
+                        }
                     })
                     .await;
                 }

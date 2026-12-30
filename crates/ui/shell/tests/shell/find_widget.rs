@@ -501,3 +501,109 @@ fn the_widget_follows_the_bundles_three_tiers(cx: &mut TestAppContext) {
     }
     assert_eq!(seen.len(), 4, "every tier was tried: {seen:?}");
 }
+
+#[gpui::test]
+fn replace_all_on_a_heap_large_editor_warns_and_leaves_the_text(cx: &mut TestAppContext) {
+    use nv_workspace::notifications::Severity;
+    let h = setup(cx);
+    open_text(&h, cx, "foo foo foo\n");
+    cx.simulate_keystrokes(h.any, "alt-cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "foo");
+    cx.run_until_parked();
+    h.click(cx, "find-toggle-replace");
+    h.click(cx, "find-toggle-replace");
+    assert!(h.context_true(cx, "replaceInputFocussed"));
+    cx.simulate_input(h.any, "bar");
+    cx.run_until_parked();
+
+    // Lower the heap threshold below this text's length and re-evaluate: heap_large is set
+    // while large_file mode (and its find behavior) stays off.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.options.heap_operation_threshold = 4;
+                    e.reevaluate_large_file();
+                });
+            });
+        })
+        .unwrap();
+    assert!(
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .is_too_large_for_heap_operation()
+            })
+            .unwrap()
+    );
+
+    let last_warning = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                wb.notifications()
+                    .items()
+                    .iter()
+                    .find(|n| {
+                        n.severity() == Severity::Warning
+                            && n.text()
+                                == "The file is too large to perform a replace all operation."
+                    })
+                    .map(|n| n.id())
+            })
+            .unwrap()
+    };
+    assert_eq!(last_warning(cx), None);
+
+    // Replace All button in the find widget.
+    h.click(cx, "find-replace-all");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "foo foo foo\n", "button replace all refused");
+    let w1 = last_warning(cx);
+    assert!(w1.is_some(), "button click warned");
+
+    // Cmd+Enter in the replace input.
+    h.click(cx, "replace-input");
+    assert!(h.context_true(cx, "replaceInputFocussed"));
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(
+        h.text(cx),
+        "foo foo foo\n",
+        "keybinding replace all refused"
+    );
+    let w2 = last_warning(cx);
+    assert!(w2.is_some() && w2 != w1, "cmd-enter warned");
+
+    // Command palette / registry path.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command("editor.action.replaceAll", window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "foo foo foo\n", "command replace all refused");
+    let w3 = last_warning(cx);
+    assert!(w3.is_some() && w3 != w2, "command warned");
+
+    // With largeFileOptimizations off, heap_large is false and replace all runs.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |e| {
+                    e.options.large_file_optimizations = false;
+                    e.reevaluate_large_file();
+                });
+            });
+        })
+        .unwrap();
+    cx.simulate_keystrokes(h.any, "cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(h.text(cx), "bar bar bar\n");
+    assert_eq!(last_warning(cx), w3);
+}

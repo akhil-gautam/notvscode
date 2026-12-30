@@ -115,6 +115,9 @@ pub enum EditorEvent {
     /// lines) was attached to the view: the host warns once that the display features are
     /// off (VS Code's `largeFileOptimizationsWarner` runs on every model change).
     LargeFileNotice,
+    /// `editor.action.replaceAll` was refused because the model is too large for heap
+    /// operations (`isTooLargeForHeapOperation`): the host warns with nls 1150.
+    ReplaceAllTooLarge,
     /// The number of rows the content takes changed (an edit, or a new wrapping width), as
     /// [`EditorView::content_rows`] tells: a host sizing the view to its content lays it
     /// out again (VS Code `onDidContentSizeChange` with `contentHeightChanged`).
@@ -1439,6 +1442,11 @@ impl EditorView {
     /// Run an editor command by VS Code id. False when `id` is not an editor command.
     pub fn run_command(&mut self, id: &str, args: &Args, cx: &mut Context<Self>) -> bool {
         self.marked = None;
+        // FindReplaceController.replaceAll: warn and do not replace (`!0` = handled).
+        if id == "editor.action.replaceAll" && self.editor.is_too_large_for_heap_operation() {
+            cx.emit(EditorEvent::ReplaceAllTooLarge);
+            return true;
+        }
         if id == "editor.action.toggleStickyScroll" {
             cx.emit(EditorEvent::StickyScrollToggleRequested);
             return true;
