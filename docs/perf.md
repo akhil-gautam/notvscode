@@ -151,7 +151,8 @@ report to `PERF_ERROR_REPORT` (defaulting to `NOTVSCODE_PROBE_OUT`) when set. A 
 passes through its exit code and writes no report. A missing app report is turned into an
 `error: "no report"` report (exit 3).
 
-Every app launch runs through `env -i` with only: a fresh `HOME` and fresh `TMPDIR` under
+Every app launch runs through `env -i` with only: a fresh `HOME` (also as `CFFIXED_USER_HOME`,
+which AppKit's preferences follow) and a fresh `TMPDIR` under
 `PERF_WORK` (both deleted after the run), `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (no agent CLI
 directories), `NOTVSCODE_BACKGROUND=1`, and the scenario's `NOTVSCODE_PROBE*` variables.
 No single-instance socket, session, backup or trust state is shared with the user's app.
@@ -172,3 +173,26 @@ median, even = mean of the middle two), merges with `perf-gate collect --criteri
 - open-1gb: 180 s / 6144 MB
 - idle: 90 s / 1024 MB
 - benches: 1800 s / 6144 MB (fixtures: 900 s / 4096 MB; small fixture prep: 120 s / 1024 MB)
+
+## The gate and its baselines (Task 26)
+
+`.github/workflows/perf.yml` runs `run-all.sh` every night, on a pull request labelled `perf`
+(never for a fork: the runner is our own machine), and by hand. It then runs
+
+    perf-gate check --baselines perf/baselines.json --run "$PERF_WORK/run.json" [--targets]
+
+which fails on a gated metric more than 10% worse than its baseline, or missing. `--targets`
+also checks the spec's absolute numbers.
+
+First run on a new machine:
+1. All metrics start pending: they are printed and gate nothing.
+2. Start the workflow by hand with `bless`. It uploads `baselines-proposed.json`; CI never
+   commits or pushes.
+3. Compare it with the targets. A metric over its target is a bug to fix, not a baseline to
+   accept. Then commit the file, with the machine from `baselines-machine.txt`.
+
+To accept a change that costs time on purpose, run `perf-gate update --only <metric>` in the pull
+request and say why in its text.
+
+The machine needs a 120 Hz display (or a dummy plug set to 120 Hz), logged in and unlocked, with
+nothing covering the window. Numbers from different machines are not comparable.

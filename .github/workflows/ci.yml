@@ -21,11 +21,25 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo test -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat
-      - run: cargo clippy -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat --all-targets -- -D warnings
+      # nv_perf is not here: its benches use nv_editor_view, and with it gpui. `full` tests it.
+      - run: cargo test -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff
+      - run: cargo clippy -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff --all-targets -- -D warnings
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources advisories
+
+  # Which of these pass on Linux is not known yet. Move the ones that do into `core`.
+  linux-probe:
+    name: linux probe (may fail)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --no-fail-fast -p nv_lsp -p nv_fake_lsp -p nv_scm -p nv_terminal
 
   full:
     name: full (macos)
@@ -42,3 +56,9 @@ jobs:
       - run: cargo build --workspace
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The measuring mode is built only by the perf job otherwise, and would rot unseen.
+      - run: cargo clippy -p notvscode --all-targets --features probe -- -D warnings
+      # After the build: the bundle test packs target/debug/notvscode.
+      - run: scripts/test-launcher.sh
+      - run: scripts/test-bundle.sh
+      - run: scripts/test-perf-scripts.sh
