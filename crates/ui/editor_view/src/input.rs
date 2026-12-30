@@ -73,6 +73,9 @@ impl EntityInputHandler for EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let range = range_utf16
             .map(|r| self.to_bytes(&r))
             .or_else(|| self.marked.take());
@@ -95,6 +98,9 @@ impl EntityInputHandler for EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let range = range_utf16
             .map(|r| self.to_bytes(&r))
             .or_else(|| self.marked.clone());
@@ -150,5 +156,9 @@ impl EntityInputHandler for EditorView {
         self.layout.as_ref()?;
         let offset = self.offset_for_position(point);
         Some(self.editor.rope().byte_to_utf16(offset))
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.sticky.focused.is_none()
     }
 }

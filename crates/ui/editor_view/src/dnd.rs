@@ -31,7 +31,11 @@ impl EditorView {
     /// (`!readOnly && dragAndDrop && !columnSelection && !altKey && detail < 2 && primary non-empty
     /// && contains position`), without dispatching the normal click (`_dispatchMouse` skipped).
     pub(crate) fn try_start_dnd(&mut self, ev: &MouseDownEvent) -> Option<usize> {
-        if ev.click_count >= 2 || ev.modifiers.alt || self.editor.is_dragging() {
+        if ev.click_count >= 2
+            || ev.modifiers.alt
+            || self.editor.is_dragging()
+            || self.sticky.focused.is_some()
+        {
             return None;
         }
         let offset = self.content_text_offset(ev.position)?;
@@ -209,6 +213,10 @@ impl EditorView {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
+        if self.sticky.focused.is_some() {
+            cx.notify();
+            return;
+        }
         if self.editor.version() != dnd.version
             || !self.editor.options.drag_and_drop
             || self.editor.options.column_selection

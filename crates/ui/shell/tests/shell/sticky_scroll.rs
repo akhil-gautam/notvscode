@@ -197,3 +197,112 @@ fn after_a_click_in_the_text_the_arrows_move_the_cursor_again(cx: &mut TestAppCo
     cx.simulate_keystrokes(h.any, "down");
     assert_eq!(cursor_row(&h, cx), row + 1);
 }
+
+#[gpui::test]
+fn c09_sticky_scroll_focus_ignores_typing_paste_delete_and_ime(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    use nv_text::{SelRange, Selections};
+
+    let h = setup(cx);
+    user_settings(cx, &h, INDENTATION);
+    let p = h.file("a.txt", SCOPES);
+    h.open(cx, &p);
+    scroll_to(&h, cx, 3.0);
+
+    // A non-empty selection so cut/delete would have something to remove if they fired.
+    h.window
+        .update(cx, |wb, _, cx| {
+            let v = wb.active_view().unwrap().clone();
+            v.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    ed.set_selections(Selections::single(SelRange::new(10, 14)));
+                })
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    dispatch(&h, cx, "editor.action.focusStickyScroll");
+    assert!(h.context_true(cx, "stickyScrollFocused"));
+    assert!(!h.context_true(cx, "editorTextFocus"));
+    assert!(
+        !h.context_true(cx, "textInputFocus"),
+        "textInputFocus is false while sticky scroll has focus (VS Code U5i._updateFromFocus)"
+    );
+
+    let before_text = h.text(cx);
+    let before_sels = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.active_view()
+                .unwrap()
+                .read(cx)
+                .editor()
+                .selections()
+                .ranges()
+                .to_vec()
+        })
+        .unwrap();
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("PASTED".into()));
+    cx.simulate_input(h.any, "x");
+    for key in [
+        "backspace",
+        "delete",
+        "cmd-backspace",
+        "ctrl-backspace",
+        "alt-backspace",
+        "cmd-x",
+        "cmd-v",
+    ] {
+        cx.simulate_keystrokes(h.any, key);
+        cx.run_until_parked();
+    }
+
+    // Direct IME marked input and commit through the input handler too.
+    h.window
+        .update(cx, |wb, window, cx| {
+            let v = wb.active_view().unwrap().clone();
+            v.update(cx, |v, cx| {
+                v.replace_and_mark_text_in_range(None, "あ", None, window, cx);
+                assert!(v.marked_text_range(window, cx).is_none());
+                v.replace_text_in_range(None, "あい", window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(h.text(cx), before_text, "document text unchanged");
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.active_view()
+                    .unwrap()
+                    .read(cx)
+                    .editor()
+                    .selections()
+                    .ranges()
+                    .to_vec()
+            })
+            .unwrap(),
+        before_sels,
+        "selections unchanged"
+    );
+    assert!(
+        h.context_true(cx, "stickyScrollFocused"),
+        "sticky still focused"
+    );
+
+    // Escape returns focus to the editor; typing then edits the document again.
+    cx.simulate_keystrokes(h.any, "escape");
+    cx.run_until_parked();
+    assert!(!h.context_true(cx, "stickyScrollFocused"));
+    assert!(h.context_true(cx, "textInputFocus"));
+    cx.simulate_input(h.any, "Z");
+    cx.run_until_parked();
+    assert_ne!(
+        h.text(cx),
+        before_text,
+        "typing works after leaving sticky focus"
+    );
+}

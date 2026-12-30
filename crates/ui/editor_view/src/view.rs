@@ -1446,6 +1446,18 @@ impl EditorView {
         if let Some(done) = self.sticky_command(id, cx) {
             return done;
         }
+        // While the sticky widget has the focus it takes no text edits (VS Code's text
+        // focus is off then); its own five commands already ran above.
+        if self.sticky.focused.is_some()
+            && nv_editor::find_command(id).is_some_and(|cmd| {
+                matches!(
+                    cmd.kind,
+                    nv_editor::CommandKind::Edit | nv_editor::CommandKind::History
+                )
+            })
+        {
+            return true;
+        }
         // A simple widget has no find contribution: its keys do nothing there.
         if self.style.simple.is_some() && nv_editor::find::FIND_COMMANDS.contains(&id) {
             return true;
@@ -1486,9 +1498,13 @@ impl EditorView {
     fn write_context_from(&self, parts: crate::find_widget::FocusParts, ctx: &mut ContextKeys) {
         let focused = parts.text;
         // The focused widget is its own DOM tree: the text has no focus while it has.
-        ctx.set_bool("editorTextFocus", focused && self.sticky.focused.is_none());
+        let editor_text_focus = focused && self.sticky.focused.is_none();
+        ctx.set_bool("editorTextFocus", editor_text_focus);
         ctx.set_bool("editorFocus", parts.any());
-        ctx.set_bool("textInputFocus", focused || parts.find || parts.replace);
+        ctx.set_bool(
+            "textInputFocus",
+            editor_text_focus || parts.find || parts.replace,
+        );
         ctx.set_bool("findWidgetVisible", self.editor.find_state().revealed);
         ctx.set_bool("findInputFocussed", parts.find);
         ctx.set_bool("replaceInputFocussed", parts.replace);
@@ -1533,6 +1549,9 @@ impl EditorView {
     }
 
     pub fn cut(&mut self, cx: &mut Context<Self>) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let payload = self.update_editor(cx, |ed| ed.cut());
         match payload {
             Ok(p) => cx.write_to_clipboard(clipboard_item(&p)),
@@ -1543,6 +1562,9 @@ impl EditorView {
     /// Nothing happens without text on the clipboard (an image only), like VS Code's paste
     /// handler.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -2170,6 +2192,7 @@ impl EditorView {
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
         if self.focused
+            && self.sticky.focused.is_none()
             && ev.keystroke.key == "enter"
             && !(m.control || m.alt || m.platform || m.function)
             && self.marked.is_none()
