@@ -10,6 +10,12 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // Large-file confirmation placeholder (large_file_confirmation.rs): its setting key,
+    // its two local Action ids (not registered commands) and the ErrorEditor pane id.
+    "workbench.editorLargeFileConfirmation",
+    "workbench.action.openLargeFile",
+    "workbench.action.configureEditorLargeFileConfirmation",
+    "workbench.editors.errorEditor",
     // The setting `notvscode://file/...` URLs ask by (open_paths.rs).
     "security.promptForLocalFileProtocolHandling",
     // The sysctl the crash report's header reads the macOS version from (app main.rs).
