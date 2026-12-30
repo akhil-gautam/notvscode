@@ -253,6 +253,9 @@ pub struct WindowEnv {
     pub bounds_spec: Option<String>,
     /// Open behind the user's apps without activating (captures).
     pub background: bool,
+    /// Draw at the display's rate even while inactive (gpui holds an inactive window to
+    /// 30 frames a second): the measuring runs open in the background.
+    pub full_frame_rate: bool,
 }
 
 impl Global for WindowEnv {}
@@ -397,7 +400,14 @@ pub fn open_workbench_window(
             new_window_bounds(cx, anchor, folder)
         }
     };
-    let window = match cx.open_window(window_options(bounds, !background), |window, cx| {
+    let mut options = window_options(bounds, !background);
+    if cx
+        .try_global::<WindowEnv>()
+        .is_some_and(|e| e.full_frame_rate)
+    {
+        options.inactive_frame_interval = None;
+    }
+    let window = match cx.open_window(options, |window, cx| {
         cx.new(|cx| Workbench::new(window, cx))
     }) {
         Ok(handle) => handle,

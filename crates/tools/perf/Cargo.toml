@@ -9,6 +9,26 @@ publish.workspace = true
 name = "perf-gate"
 path = "src/bin/perf-gate.rs"
 
+[[bench]]
+name = "buffer"
+harness = false
+
+[[bench]]
+name = "syntax"
+harness = false
+
+[[bench]]
+name = "plan"
+harness = false
+
+[[bench]]
+name = "load"
+harness = false
+
+[[bench]]
+name = "find"
+harness = false
+
 [dependencies]
 libc.workspace = true
 serde.workspace = true
@@ -16,6 +36,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+nv_display.workspace = true
+nv_editor.workspace = true
+nv_editor_view.workspace = true
+nv_fs.workspace = true
 nv_syntax.workspace = true
 nv_text.workspace = true
 tempfile.workspace = true

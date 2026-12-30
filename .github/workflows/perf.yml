@@ -1,0 +1,84 @@
+# Speed and memory against perf/baselines.json, on a Mac with a 120 Hz display (docs/perf.md).
+name: perf
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Check the spec's absolute targets too
+        type: boolean
+        default: false
+      bless:
+        description: Propose this run as the new baselines (an artifact; a person commits it)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  perf:
+    # A fork's code never runs on our own machine, labelled or not.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      (github.event.label.name == 'perf' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, macOS, perf]
+    timeout-minutes: 90
+    concurrency: perf-mac-mini
+    env:
+      PERF_WORK: ${{ github.workspace }}/../perf-work
+      PERF_TARGET: ${{ github.workspace }}/../perf-target
+      NOTVSCODE_PROBE_HZ: "120"
+      CARGO_NET_OFFLINE: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      - name: Measure
+        run: scripts/perf/run-all.sh
+      - name: Gate
+        env:
+          TARGETS: ${{ inputs.targets && '--targets' || '' }}
+        run: >-
+          "$PERF_TARGET/release/perf-gate" check
+          --baselines perf/baselines.json --run "$PERF_WORK/run.json" $TARGETS
+      - name: Propose baselines
+        if: inputs.bless
+        run: |
+          cp perf/baselines.json "$PERF_WORK/baselines-proposed.json"
+          "$PERF_TARGET/release/perf-gate" update \
+            --baselines "$PERF_WORK/baselines-proposed.json" --run "$PERF_WORK/run.json"
+          echo "$(sysctl -n machdep.cpu.brand_string), $(sw_vers -productVersion), $NOTVSCODE_PROBE_HZ Hz" \
+            > "$PERF_WORK/baselines-machine.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf
+          path: |
+            ${{ github.workspace }}/../perf-work/run.json
+            ${{ github.workspace }}/../perf-work/probe-reports/
+            ${{ github.workspace }}/../perf-work/criterion/
+            ${{ github.workspace }}/../perf-work/baselines-proposed.json
+            ${{ github.workspace }}/../perf-work/baselines-machine.txt
+          if-no-files-found: warn
+
+  fuzz:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@v2
+      - run: PROPTEST_CASES=100000 cargo test -p nv_fuzz --release

@@ -10,12 +10,28 @@
       "noise_floor": 10.0,
       "gated": false
     },
+    "edit_100k_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 5.0,
+      "gated": false
+    },
     "find_1m_lines_ms": {
       "unit": "ms",
       "better": "lower",
       "value": null,
       "target": null,
       "noise_floor": 5.0,
+      "gated": false
+    },
+    "highlight_viewport_after_edit_bg_us": {
+      "unit": "us",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 50.0,
       "gated": false
     },
     "highlight_viewport_after_edit_us": {
@@ -48,6 +64,14 @@
       "value": null,
       "target": null,
       "noise_floor": 5.0,
+      "gated": false
+    },
+    "keystroke_100k_p99_ms": {
+      "unit": "ms",
+      "better": "lower",
+      "value": null,
+      "target": null,
+      "noise_floor": 0.3,
       "gated": false
     },
     "keystroke_p99_ms": {
@@ -103,6 +127,14 @@
       "better": "lower",
       "value": null,
       "target": 0.0,
+      "noise_floor": 0.0,
+      "gated": false
+    },
+    "typing_mid_draw_dropped": {
+      "unit": "count",
+      "better": "lower",
+      "value": null,
+      "target": null,
       "noise_floor": 0.0,
       "gated": false
     }
