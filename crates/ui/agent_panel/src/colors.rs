@@ -109,18 +109,14 @@ pub const KEYS: &[&str] = &[
 ];
 
 fn hsla(theme: &Theme, key: &str) -> Hsla {
-    theme
-        .color(key)
-        .map(|c| {
-            Rgba {
-                r: c.r,
-                g: c.g,
-                b: c.b,
-                a: c.a,
-            }
-            .into()
-        })
-        .unwrap_or_else(gpui::transparent_black)
+    let c = theme.drawn_color(key);
+    Rgba {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+    .into()
 }
 
 impl ChatColors {

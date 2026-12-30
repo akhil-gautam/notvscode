@@ -232,6 +232,7 @@ impl Workbench {
                             character: char::from_u32(icon.codepoint()).unwrap_or(' '),
                             size: 16.,
                             color: None,
+                            keeps_color: false,
                         },
                         tooltip: CLOSE_EDITOR.into(),
                     }),

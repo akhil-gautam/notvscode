@@ -445,6 +445,7 @@ impl Workbench {
                 character: i.glyph(),
                 size: 16.,
                 color: Some(color(&theme, p.found.kind.color_key())),
+                keeps_color: false,
             });
             items.push(QuickPickItem {
                 label: p.found.name.clone(),

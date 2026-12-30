@@ -102,6 +102,7 @@ impl Workbench {
                                 .unwrap_or(' '),
                             size: 16.,
                             color: None,
+                            keeps_color: false,
                         },
                         tooltip: if auto {
                             strings::DETECT_ENABLED

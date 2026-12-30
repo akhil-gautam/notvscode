@@ -482,6 +482,30 @@ impl Theme {
         self.color(key).unwrap_or(fallback)
     }
 
+    /// The colour to draw for `key`, following CSS where a theme leaves it unset: text takes
+    /// the colour around it, a fill, border or shadow draws nothing. An id the registry lacks
+    /// (a misspelled one) is magenta.
+    pub fn drawn_color(&self, key: &str) -> Rgba {
+        if let Some(c) = self.color(key) {
+            return c;
+        }
+        let magenta = Rgba::rgb(0xff, 0x00, 0xff);
+        let clear = Rgba {
+            a: 0.,
+            ..Rgba::rgb(0, 0, 0)
+        };
+        match key {
+            _ if !ColorRegistry::builtin().contains(key) => magenta,
+            // High contrast: VS Code only outlines a selected row. Our lists draw no such
+            // outline, so its colour tints the row.
+            "list.activeSelectionBackground" | "list.inactiveSelectionBackground" => self
+                .color("contrastActiveBorder")
+                .map_or(clear, |c| Rgba { a: 0.35, ..c }),
+            _ if key.ends_with("oreground") => self.color_or("foreground", magenta),
+            _ => clear,
+        }
+    }
+
     /// Style for a syntax capture name (see [`scopes_for_capture`]), precomputed at load.
     pub fn style_for_capture(&self, capture: &str) -> TokenStyle {
         known_captures()

@@ -358,6 +358,8 @@ pub const TAB_HEIGHT: f32 = 32.;
 pub const TAB_FIT_MAX_WIDTH: f32 = 400.;
 /// `2 * (--modern-ui-connected-tab-shoulder-radius + strokeThickness)`.
 pub const TAB_FIT_SHOULDERS: f32 = 2. * (tokens::RADIUS_MEDIUM + 2. * tokens::STROKE);
+/// `.tab-divider { height: var(--vscode-spacing-size160) }` (`spacing.size160`).
+pub const TAB_DIVIDER_HEIGHT: f32 = 16.;
 pub const TAB_PADDING_LEFT: f32 = 10.;
 /// `.tab.drop-target-left:after, .tab.drop-target-right:before { width: 2px }`: the line
 /// between tabs where a dragged tab would drop.
@@ -388,30 +390,41 @@ pub const BREADCRUMB_LAST_PADDING: f32 = 8.;
 /// `.shows-symbol-icon .codicon[class*=codicon-symbol-] { padding-right: 6px }`.
 pub const BREADCRUMB_SYMBOL_ICON_GAP: f32 = 6.;
 
-/// Status bar: `StatusbarPart.HEIGHT` 22 + `FLOATING_BOTTOM_PADDING` 6 = 28 (measured
-/// y 872..900, below the cards' 4pt bottom margin; no fill, the shell shows through).
-/// Padding: `.modern-ui.monaco-workbench.floating-panels .part.statusbar{padding-top:0;
-/// padding-bottom:var(--vscode-spacing-size40)}` beats the less specific
-/// `.floating-panels .part.statusbar{padding:2px 6px}`, whose 6px sides stay (the
-/// `activitybar-compact` override to the card margin does not apply by default). Measured:
-/// the items center at y 884 = (872 + 896) / 2.
+/// Status bar height and bottom padding: NV keeps its 28pt bar (`STATUS_BAR_HEIGHT` 28,
+/// bottom padding 4, items centered at y 884 = (872 + 896) / 2). The 1.151.1 CSS changes
+/// the horizontal inset via [`status_bar_inline_inset`]; its `.matches-shell-background`
+/// and `--modern-ui-statusbar-block-end-inset` adjustments only affect vertical padding.
 pub const STATUS_BAR_HEIGHT: f32 = 28.;
-pub const STATUS_BAR_PADDING_X: f32 = tokens::SPACING_6;
 pub const STATUS_BAR_PADDING_BOTTOM: f32 = tokens::SPACING_4;
+
+/// The status bar's horizontal inset `--modern-ui-statusbar-inline-inset` on
+/// `.monaco-workbench.floating-panels .part.statusbar` (VS Code 1.151.1 CSS):
+/// `size120` (12px) by default; `size80` (8px) on `.activitybar-compact:not(.modern-ui-compact)
+/// :not(.noactivitybar)` or `.modern-ui-compact`; `size40` (4px) on `.modern-ui-compact
+/// .activitybar-compact` or `.noactivitybar`. NV's shell always renders floating panels.
+pub fn status_bar_inline_inset(
+    activity_bar_compact: bool,
+    modern_ui_compact: bool,
+    activity_bar_shown: bool,
+) -> f32 {
+    if !activity_bar_shown || (modern_ui_compact && activity_bar_compact) {
+        tokens::SPACING_4
+    } else if modern_ui_compact || activity_bar_compact {
+        tokens::SPACING_8
+    } else {
+        tokens::SPACING_12
+    }
+}
+
 /// Status items: `.statusbar-item-label{margin:0 3px;padding:0 5px}`, 12px text, 16px
 /// codicons (the `.codicon` default; measured: the error icon's ink is 14pt wide).
 pub const STATUS_ITEM_PADDING: f32 = 5.;
 pub const STATUS_ITEM_MARGIN: f32 = 3.;
-/// The first left item and its label: padding-left `--modern-ui-floating-card-margin`
-/// (`.floating-panels ... .statusbar-item.left.first-visible-item` and its label), label
-/// margin 0 (`.first-visible-item>.statusbar-item-label{margin-left:0;margin-right:0}`) and
-/// padding-right 6 (`.modern-ui ... first-visible-item>.statusbar-item-label{padding:0 6px}`).
-/// The last right item: padding-right 2px (`.right.last-visible-item`), its label margin 0
-/// and padding 0 6px. Measured: remote icon ink at x 17 (box 6 + 4 + 4 = 14), bell ink ends
-/// at 1424 (box ends 1440 - 6 - 2 - 6 = 1426).
-pub const STATUS_FIRST_ITEM_PADDING: f32 = CARD_MARGIN;
+/// The first left and last right items: outer item padding 0 on the bar's edge side
+/// (VS Code 1.151.1 `.floating-panels ... .first-visible-item { padding-left: sizeNone }`
+/// and `.last-visible-item { padding-right: sizeNone }`, overriding `padding-left: 2px`),
+/// label margin 0 and label padding `0 size60` (6px).
 pub const STATUS_EDGE_LABEL_PADDING: f32 = tokens::SPACING_6;
-pub const STATUS_LAST_ITEM_PADDING: f32 = tokens::SPACING_2;
 pub const STATUS_FONT: f32 = 12.;
 pub const STATUS_ICON: f32 = 16.;
 
@@ -535,7 +548,7 @@ pub struct ShellColors {
 fn first(theme: &Theme, keys: &[&str]) -> Rgba {
     keys.iter()
         .find_map(|k| theme.color(k))
-        .unwrap_or(Rgba::rgb(0xff, 0x00, 0xff))
+        .unwrap_or_else(|| theme.drawn_color(keys[keys.len() - 1]))
 }
 
 impl ShellColors {

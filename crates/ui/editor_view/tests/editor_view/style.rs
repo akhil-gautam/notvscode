@@ -83,3 +83,90 @@ fn the_minimap_fill_is_its_theme_colour_else_the_editor_background() {
         gpui::hsla(0.5, 0.5, 0.5, 1.0)
     );
 }
+
+#[test]
+fn the_current_find_match_border_comes_from_editor_find_match_border() {
+    let hex_of = |c: Hsla| {
+        let c = Rgba::from(c);
+        nv_theme::Rgba {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+        .to_hex()
+    };
+    let dark = EditorStyle::from_theme(&Theme::dark_2026());
+    assert_eq!(
+        dark.find.match_border.map(hex_of).as_deref(),
+        Some("#3994bc")
+    );
+    let modern = EditorStyle::from_theme(&Theme::dark_modern());
+    assert_eq!(modern.find.match_border, None);
+    let hc = EditorStyle::from_theme(&Theme::builtin("Default High Contrast").unwrap());
+    assert_eq!(hc.find.match_border.map(hex_of).as_deref(), Some("#f38518"));
+}
+
+#[test]
+fn high_contrast_find_colours_follow_vs_code_1_151_1() {
+    let hex_of = |c: Hsla| {
+        let c = Rgba::from(c);
+        nv_theme::Rgba {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+        .to_hex()
+    };
+    let dark = EditorStyle::from_theme(&Theme::builtin("Default High Contrast").unwrap());
+    assert_eq!(hex_of(dark.find.match_background), "#914f0e");
+    assert_eq!(hex_of(dark.find.match_highlight), "#f3851859");
+    assert_eq!(
+        dark.find.match_foreground.map(hex_of).as_deref(),
+        Some("#ffffff")
+    );
+    assert_eq!(
+        dark.find.match_highlight_foreground.map(hex_of).as_deref(),
+        Some("#ffffff")
+    );
+
+    let light = EditorStyle::from_theme(&Theme::builtin("Default High Contrast Light").unwrap());
+    assert_eq!(hex_of(light.find.match_background), "#4f98d1");
+    assert_eq!(hex_of(light.find.match_highlight), "#006bbd59");
+    assert_eq!(
+        light.find.match_foreground.map(hex_of).as_deref(),
+        Some("#000000")
+    );
+    assert_eq!(
+        light.find.match_highlight_foreground.map(hex_of).as_deref(),
+        Some("#000000")
+    );
+
+    // Dark and light themes keep null foreground defaults and their own backgrounds.
+    let d26 = EditorStyle::from_theme(&Theme::dark_2026());
+    assert_eq!(d26.find.match_foreground, None);
+    assert_eq!(d26.find.match_highlight_foreground, None);
+    assert_eq!(hex_of(d26.find.match_background), "#27678290");
+    assert_eq!(hex_of(d26.find.match_highlight), "#27678280");
+}
+
+#[test]
+fn the_minimap_find_marker_uses_the_1_151_1_default() {
+    let hex_of = |c: Hsla| {
+        let c = Rgba::from(c);
+        nv_theme::Rgba {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+        .to_hex()
+    };
+    let mm_find = |t: Theme| {
+        let mm = EditorStyle::from_theme(&t).minimap.expect("minimap");
+        hex_of(mm.find)
+    };
+    assert_eq!(mm_find(Theme::dark_2026()), "#3a94bccc");
+    assert_eq!(mm_find(Theme::light_2026()), "#0069cccc");
+}

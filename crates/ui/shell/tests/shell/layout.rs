@@ -27,7 +27,7 @@ fn dark_2026_chrome_colors_follow_window_activation() {
     assert_eq!(active.command_center_border.to_hex(), "#2e3031");
     assert_eq!(inactive.command_center_border.to_hex(), "#8c8c8c40");
     assert_eq!(inactive.command_center_foreground.to_hex(), "#8c8c8c");
-    assert_eq!(active.card_border.to_hex(), "#2a2b2c");
+    assert_eq!(active.card_border.to_hex(), "#242526");
     assert_eq!(active.activity_bar_border.to_hex(), "#252526");
     assert_eq!(inactive.list_selection_background.to_hex(), "#2c2d2e");
     assert_eq!(inactive.card_border, active.card_border);

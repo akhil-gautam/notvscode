@@ -2,8 +2,8 @@
 //! chord's modifier is released (VS Code's `registerQuickNavigation`).
 use gpui::{Entity, Hsla, Modifiers, TestAppContext, WindowHandle};
 use nv_palette::{
-    KeybindingLabelStyle, QuickNavigate, QuickPick, QuickPickEvent, QuickPickItem, QuickPickStyle,
-    ReleaseKey,
+    Glyph, KeybindingLabelStyle, QuickNavigate, QuickPick, QuickPickEvent, QuickPickItem,
+    QuickPickStyle, ReleaseKey,
 };
 use nv_widgets::TextInputStyle;
 use std::{cell::RefCell, rc::Rc};
@@ -18,6 +18,8 @@ fn style() -> QuickPickStyle {
         focus_background: c,
         focus_foreground: c,
         focus_highlight: c,
+        focus_icon_foreground: c,
+        focus_outline: None,
         hover_background: c,
         hover_foreground: c,
         highlight: c,
@@ -39,6 +41,63 @@ fn style() -> QuickPickStyle {
             cursor: c,
         },
     }
+}
+
+#[test]
+fn focused_row_icon_and_description_take_the_focus_colours() {
+    let glyph = Hsla {
+        h: 0.1,
+        s: 0.5,
+        l: 0.4,
+        a: 1.0,
+    };
+    let mut st = style();
+    st.foreground = Hsla {
+        h: 0.0,
+        a: 1.0,
+        ..glyph
+    };
+    st.focus_foreground = Hsla {
+        h: 0.3,
+        a: 1.0,
+        ..glyph
+    };
+    st.description = Hsla {
+        h: 0.6,
+        a: 1.0,
+        ..glyph
+    };
+    st.focus_icon_foreground = Hsla {
+        h: 0.8,
+        a: 1.0,
+        ..glyph
+    };
+
+    let icon = |color, keeps_color| Glyph {
+        font_family: "codicon".into(),
+        character: 'x',
+        size: 16.,
+        color,
+        keeps_color,
+    };
+    let own = Some(glyph);
+    assert_eq!(
+        st.icon_color(true, &icon(own, false)),
+        st.focus_icon_foreground
+    );
+    assert_eq!(
+        st.icon_color(true, &icon(None, false)),
+        st.focus_icon_foreground
+    );
+    // A file icon or a symbol in the label.
+    assert_eq!(st.icon_color(true, &icon(own, true)), glyph);
+    assert_eq!(st.icon_color(true, &icon(None, true)), st.focus_foreground);
+    assert_eq!(st.icon_color(false, &icon(own, false)), glyph);
+    assert_eq!(st.icon_color(false, &icon(None, true)), st.foreground);
+    assert_eq!(st.description_color(true), st.focus_foreground);
+    assert_eq!(st.description_color(false), st.description);
+    assert_eq!(st.description_opacity(true), 1.0);
+    assert_eq!(st.description_opacity(false), 0.7);
 }
 
 struct Rig {

@@ -87,6 +87,7 @@ fn glyph(i: Icon) -> Glyph {
         character: i.glyph(),
         size: 16.,
         color: None,
+        keeps_color: false,
     }
 }
 

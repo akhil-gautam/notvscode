@@ -55,6 +55,7 @@ enum OpKind {
     IfDefinedThenElse,
     LessProminent,
     Mix,
+    SetAlpha,
 }
 
 /// One registry entry: its default per [`RegistryType`].
@@ -73,7 +74,8 @@ pub struct ColorRegistry {
 const EMBEDDED: &str = include_str!("../../../../assets/themes/color-registry.json");
 
 impl ColorRegistry {
-    /// VS Code 1.139.1's registry, parsed once.
+    /// VS Code's registry (1.139.1 base plus the 1.151.1 entries in `assets/themes/NOTICE.md`),
+    /// parsed once.
     pub fn builtin() -> &'static ColorRegistry {
         static REGISTRY: OnceLock<ColorRegistry> = OnceLock::new();
         REGISTRY.get_or_init(|| {
@@ -171,6 +173,7 @@ fn parse_def(v: &Value) -> Def {
                 Some("ifDefinedThenElse") => OpKind::IfDefinedThenElse,
                 Some("lessProminent") => OpKind::LessProminent,
                 Some("mix") => OpKind::Mix,
+                Some("setAlpha") => OpKind::SetAlpha,
                 other => {
                     tracing::warn!(op = ?other, "color registry: unknown op");
                     return Def::None;
@@ -324,6 +327,11 @@ impl Col {
         Col::new(self.r, self.g, self.b, self.a * f)
     }
 
+    /// VS Code 1.151.1 `color.ts` op 8: `new RGBA(r, g, b, opacity)` — sets alpha outright.
+    fn with_alpha(self, opacity: f64) -> Col {
+        Col::new(self.r, self.g, self.b, opacity)
+    }
+
     fn is_opaque(self) -> bool {
         self.a == 1.0
     }
@@ -437,6 +445,7 @@ impl Evaluator<'_> {
             Def::Ref(id) => self.color(id),
             Def::Op(op, a) => match op {
                 OpKind::Transparent => Some(self.arg(a, 0)?.transparent(Self::num(a, 1))),
+                OpKind::SetAlpha => Some(self.arg(a, 0)?.with_alpha(Self::num(a, 1))),
                 OpKind::Lighten => Some(self.arg(a, 0)?.lighten(Self::num(a, 1))),
                 OpKind::Darken => Some(self.arg(a, 0)?.darken(Self::num(a, 1))),
                 OpKind::Opaque => match self.arg(a, 1) {

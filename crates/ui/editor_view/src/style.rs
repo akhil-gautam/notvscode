@@ -636,8 +636,15 @@ pub struct FindStyle {
     pub input_selection: Hsla,
     /// `editor.findMatchBackground`: the current match.
     pub match_background: Hsla,
+    /// `editor.findMatchBorder`: the current match's 2px border (`None` when unset).
+    pub match_border: Option<Hsla>,
     /// `editor.findMatchHighlightBackground`: the other matches.
     pub match_highlight: Hsla,
+    /// `editor.findMatchForeground`: text colour of the current match (`None` when unset).
+    pub match_foreground: Option<Hsla>,
+    /// `editor.findMatchHighlightForeground`: text colour of the other matches (VS Code
+    /// 1.151.1 `.findMatchInline`; `None` when unset).
+    pub match_highlight_foreground: Option<Hsla>,
     /// `editor.findRangeHighlightBackground`: the Find in Selection scope.
     pub range_highlight: Hsla,
 }
@@ -677,7 +684,12 @@ impl FindStyle {
             warning_message_foreground: color("inputValidation.warningForeground"),
             input_selection: color("editor.selectionBackground"),
             match_background: color("editor.findMatchBackground"),
+            match_border: theme.color("editor.findMatchBorder").map(hsla),
             match_highlight: color("editor.findMatchHighlightBackground"),
+            match_foreground: theme.color("editor.findMatchForeground").map(hsla),
+            match_highlight_foreground: theme
+                .color("editor.findMatchHighlightForeground")
+                .map(hsla),
             range_highlight: color("editor.findRangeHighlightBackground"),
         }
     }
@@ -722,8 +734,7 @@ pub fn hsla(c: nv_theme::Rgba) -> Hsla {
 
 impl EditorStyle {
     pub fn from_theme(theme: &Theme) -> Self {
-        let magenta = nv_theme::Rgba::rgb(0xff, 0x00, 0xff);
-        let color = |key: &str| hsla(theme.color_or(key, magenta));
+        let color = |key: &str| hsla(theme.drawn_color(key));
         let foreground = color("editor.foreground");
         let background = color("editor.background");
         Self {
@@ -751,7 +762,7 @@ impl EditorStyle {
                 .map(hsla)
                 .unwrap_or_else(|| {
                     // `.transparent(.4)`: the alpha scaled and rounded to a byte.
-                    let c = theme.color_or("editorLineNumber.foreground", magenta);
+                    let c = theme.drawn_color("editorLineNumber.foreground");
                     let a = (f64::from(c.a) * 0.4 * 255.0).round() / 255.0;
                     hsla(nv_theme::Rgba { a: a as f32, ..c })
                 }),
@@ -846,10 +857,7 @@ impl EditorStyle {
             render_whitespace: nv_settings::RenderWhitespace::Selection,
             whitespace: color("editorWhitespace.foreground"),
             highlights: HighlightStyle::from_theme(theme),
-            overview: OverviewStyle::from_theme(
-                theme,
-                theme.color_or("editor.background", magenta),
-            ),
+            overview: OverviewStyle::from_theme(theme, theme.drawn_color("editor.background")),
         }
     }
 
@@ -990,7 +998,9 @@ mod minimap_colour_tests {
         let style = EditorStyle::from_theme(&Theme::dark_2026());
         let ms = style.minimap.clone().expect("minimap");
         assert!(same(ms.selection, rgba(0x276782dd)));
-        assert!(same(ms.find, rgba(0x27678280)));
+        // VS Code 1.151.1 `minimap.findMatchHighlight`: `editorOverviewRuler.findMatchForeground`
+        // (#3a94bc in Dark 2026) with its alpha set to 0.8.
+        assert!(same(ms.find, rgba(0x3a94bccc)));
         let line = ms.color(SelectionLine, &style);
         assert_eq!(
             (line.h, line.s, line.l),
