@@ -8,6 +8,7 @@ fn key(version: u64, row: u32) -> LayoutKey {
         tab_size: 4,
         marked: None,
         inline: Vec::new(),
+        find_text: Vec::new(),
         injections: 0,
         display: 0,
     }

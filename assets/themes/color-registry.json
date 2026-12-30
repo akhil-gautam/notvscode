@@ -784,8 +784,40 @@
     "defaults": {
       "dark": "#515c6a",
       "light": "#a8ac94",
-      "hcDark": null,
-      "hcLight": null
+      "hcDark": {
+        "op": "opaque",
+        "args": [
+          {
+            "op": "transparent",
+            "args": [
+              {
+                "ref": "contrastActiveBorder"
+              },
+              0.6
+            ]
+          },
+          {
+            "ref": "editor.background"
+          }
+        ]
+      },
+      "hcLight": {
+        "op": "opaque",
+        "args": [
+          {
+            "op": "transparent",
+            "args": [
+              {
+                "ref": "contrastActiveBorder"
+              },
+              0.69
+            ]
+          },
+          {
+            "ref": "editor.background"
+          }
+        ]
+      }
     }
   },
   {
@@ -793,8 +825,8 @@
     "defaults": {
       "dark": null,
       "light": null,
-      "hcDark": null,
-      "hcLight": null
+      "hcDark": "#ffffff",
+      "hcLight": "#000000"
     }
   },
   {
@@ -802,8 +834,24 @@
     "defaults": {
       "dark": "#ea5c0055",
       "light": "#ea5c0055",
-      "hcDark": null,
-      "hcLight": null
+      "hcDark": {
+        "op": "transparent",
+        "args": [
+          {
+            "ref": "contrastActiveBorder"
+          },
+          0.35
+        ]
+      },
+      "hcLight": {
+        "op": "transparent",
+        "args": [
+          {
+            "ref": "contrastActiveBorder"
+          },
+          0.35
+        ]
+      }
     }
   },
   {
@@ -811,8 +859,8 @@
     "defaults": {
       "dark": null,
       "light": null,
-      "hcDark": null,
-      "hcLight": null
+      "hcDark": "#ffffff",
+      "hcLight": "#000000"
     }
   },
   {

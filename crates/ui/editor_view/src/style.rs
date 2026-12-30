@@ -640,6 +640,11 @@ pub struct FindStyle {
     pub match_border: Option<Hsla>,
     /// `editor.findMatchHighlightBackground`: the other matches.
     pub match_highlight: Hsla,
+    /// `editor.findMatchForeground`: text colour of the current match (`None` when unset).
+    pub match_foreground: Option<Hsla>,
+    /// `editor.findMatchHighlightForeground`: text colour of the other matches (VS Code
+    /// 1.151.1 `.findMatchInline`; `None` when unset).
+    pub match_highlight_foreground: Option<Hsla>,
     /// `editor.findRangeHighlightBackground`: the Find in Selection scope.
     pub range_highlight: Hsla,
 }
@@ -681,6 +686,10 @@ impl FindStyle {
             match_background: color("editor.findMatchBackground"),
             match_border: theme.color("editor.findMatchBorder").map(hsla),
             match_highlight: color("editor.findMatchHighlightBackground"),
+            match_foreground: theme.color("editor.findMatchForeground").map(hsla),
+            match_highlight_foreground: theme
+                .color("editor.findMatchHighlightForeground")
+                .map(hsla),
             range_highlight: color("editor.findRangeHighlightBackground"),
         }
     }

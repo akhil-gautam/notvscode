@@ -146,6 +146,8 @@ pub(crate) struct RowsKey {
     pub display: u64,
     /// The matched brackets, when the theme colours their characters.
     pub bracket_match: Option<Rc<[nv_editor::BracketHighlight]>>,
+    /// Find match generation and current match, when find text colours apply.
+    pub find_text: Option<(u64, Option<Range<usize>>)>,
 }
 
 /// What a frame's minimap rows were gathered from (its rows follow the scroll, its columns

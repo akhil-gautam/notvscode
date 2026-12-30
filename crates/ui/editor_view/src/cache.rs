@@ -14,6 +14,8 @@ pub struct LayoutKey {
     pub marked: Option<(usize, usize)>,
     /// Diagnostics' faded and struck-through text on the row, as text indices.
     pub inline: Vec<(usize, usize, nv_editor::InlineStyle)>,
+    /// Find match spans on the row (line text indices and kind), when find text colours apply.
+    pub find_text: Vec<(usize, usize, crate::plan::FindMatchText)>,
     /// The row's own text and injected spans ([`row_injections`]): a decoration that changed on
     /// another row leaves this row's shaping alone.
     pub injections: u64,

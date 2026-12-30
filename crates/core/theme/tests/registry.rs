@@ -170,6 +170,46 @@ fn transform_edge_cases_match_hand_computed_vs_code_values() {
 }
 
 #[test]
+fn hc_find_defaults_follow_vs_code_1_151_1() {
+    let hex = |t: &Theme, k: &str| t.color(k).map(|c| c.to_hex());
+    let dark = Theme::builtin("Default High Contrast").unwrap();
+    assert_eq!(
+        hex(&dark, "editor.findMatchBackground").as_deref(),
+        Some("#914f0e")
+    );
+    assert_eq!(
+        hex(&dark, "editor.findMatchHighlightBackground").as_deref(),
+        Some("#f3851859")
+    );
+    assert_eq!(
+        hex(&dark, "editor.findMatchForeground").as_deref(),
+        Some("#ffffff")
+    );
+    assert_eq!(
+        hex(&dark, "editor.findMatchHighlightForeground").as_deref(),
+        Some("#ffffff")
+    );
+
+    let light = Theme::builtin("Default High Contrast Light").unwrap();
+    assert_eq!(
+        hex(&light, "editor.findMatchBackground").as_deref(),
+        Some("#4f98d1")
+    );
+    assert_eq!(
+        hex(&light, "editor.findMatchHighlightBackground").as_deref(),
+        Some("#006bbd59")
+    );
+    assert_eq!(
+        hex(&light, "editor.findMatchForeground").as_deref(),
+        Some("#000000")
+    );
+    assert_eq!(
+        hex(&light, "editor.findMatchHighlightForeground").as_deref(),
+        Some("#000000")
+    );
+}
+
+#[test]
 fn to_hex_rounds_alpha_like_vs_code() {
     assert_eq!(Rgba::parse("#ABCDEF").unwrap().to_hex(), "#abcdef");
     assert_eq!(Rgba::parse("#abcdef80").unwrap().to_hex(), "#abcdef80");

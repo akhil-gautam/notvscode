@@ -8,4 +8,6 @@ The eleven themes added with the Preferences work are copied verbatim from VS Co
 
 `2026-dark.json`, `2026-light.json` and `light_modern.json` were re-copied verbatim from VS Code 1.151.1 (`extensions/theme-defaults/themes/`).
 
+`color-registry.json` also takes VS Code 1.151.1's high-contrast defaults for `editor.findMatchBackground` (hcDark/hcLight: `opaque` of `contrastActiveBorder` at factor 0.6 / 0.69 over `editor.background`), `editor.findMatchHighlightBackground` (hcDark/hcLight: `transparent` `contrastActiveBorder` at 0.35) and `editor.findMatchForeground` / `editor.findMatchHighlightForeground` (hcDark `#ffffff`, hcLight `#000000`).
+
 `color-registry.json` also carries from VS Code 1.151.1's `workbench.desktop.main.js`: `tab.divider` (default: reference to `tab.border`), `confetti.color1`..`confetti.color6` (defaults: references to `charts.red`, `charts.orange`, `charts.yellow`, `charts.green`, `charts.blue`, `charts.purple`) so the 1.151.1 themes' keys are registered, and `charts.orange`'s literal defaults (`#D18616`, `#D18616`, `#AB5A00`, `#0F4A85`) which both 1.143.0 and 1.151.1 register in place of the 1.139.1 reference to `minimap.findMatchHighlight` (keeping `confetti.color2` and minimap marker colours independent).

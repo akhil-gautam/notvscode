@@ -1027,6 +1027,14 @@ impl Rect {
     }
 }
 
+/// Which find match's text is in a run: VS Code 1.151.1's `findMatchInline` (other matches)
+/// or `currentFindMatchInline` (the current match) inline class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FindMatchText {
+    Highlight,
+    Current,
+}
+
 /// A run of a row's text with one style.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
@@ -1052,6 +1060,9 @@ pub struct Run {
     /// A matched bracket's character takes `editorBracketMatch.foreground`
     /// (`.bracket-match-inline`).
     pub match_foreground: bool,
+    /// A find match's text takes `editor.findMatchHighlightForeground` (`Highlight`) or
+    /// `editor.findMatchForeground` (`Current`) where the theme sets them (VS Code 1.151.1).
+    pub find_text: Option<FindMatchText>,
 }
 
 /// The blanks of each planned row that render whitespace marks (`prepareRender` of the
@@ -1657,17 +1668,43 @@ pub fn line_inline(
     inline
 }
 
+/// The find match spans on `line` as `(line text range, kind)`, clipped to the line's buffer
+/// range. `current` names the current match among `matches` (`find_matches` includes it).
+pub fn find_text_in_line(
+    line: &DisplayLine,
+    matches: &[Range<usize>],
+    current: Option<&Range<usize>>,
+) -> Vec<(Range<usize>, FindMatchText)> {
+    let start = line.buffer_start;
+    let end = start + line.buffer_len;
+    let mut out = Vec::new();
+    let begin = matches.partition_point(|r| r.end <= start);
+    for orig in matches[begin..].iter().take_while(|r| r.start < end) {
+        let Some(mapped) = marked_in_line(line, Some(orig)) else {
+            continue;
+        };
+        let kind = if current == Some(orig) {
+            FindMatchText::Current
+        } else {
+            FindMatchText::Highlight
+        };
+        out.push((mapped, kind));
+    }
+    out
+}
+
 /// Style runs covering all of `line.text`: highlight chunks, gaps unstyled, split around
 /// the marked range.
 pub fn runs_for(line: &DisplayLine, marked: Option<Range<usize>>) -> Vec<Run> {
-    runs_with(line, marked, &[])
+    runs_with(line, marked, &[], &[])
 }
 
-/// [`runs_for`], also split around diagnostics' inline styles.
+/// [`runs_for`], also split around diagnostics' inline styles and find match spans.
 pub fn runs_with(
     line: &DisplayLine,
     marked: Option<Range<usize>>,
     inline: &[(Range<usize>, InlineStyle)],
+    find: &[(Range<usize>, FindMatchText)],
 ) -> Vec<Run> {
     let mut spans: Vec<(Range<usize>, Option<HighlightId>)> = Vec::new();
     let mut at = 0;
@@ -1690,6 +1727,7 @@ pub fn runs_with(
     enum Kind {
         Marked,
         Style(usize),
+        Find(usize),
         /// An empty mark styles nothing but still splits the run.
         Cut,
     }
@@ -1709,10 +1747,14 @@ pub fn runs_with(
     for (i, (range, _)) in inline.iter().enumerate() {
         add(range, Kind::Style(i));
     }
+    for (i, (range, _)) in find.iter().enumerate() {
+        add(range, Kind::Find(i));
+    }
     edges.sort_by_key(|e| e.0);
     let mut next_edge = 0;
     let (mut underline, mut faded, mut struck, mut link, mut control, mut matched) =
         (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut find_hl, mut find_cur) = (0u32, 0u32);
     // The semantic marks covering the window, by their place in `inline` (the first wins).
     let mut semantic: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut bracket: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
@@ -1770,6 +1812,10 @@ pub fn runs_with(
                             }
                         }
                     },
+                    Kind::Find(i) => match find[i].1 {
+                        FindMatchText::Highlight => delta(&mut find_hl),
+                        FindMatchText::Current => delta(&mut find_cur),
+                    },
                 }
                 next_edge += 1;
             }
@@ -1791,6 +1837,13 @@ pub fn runs_with(
                 inject: None,
                 control: control > 0,
                 match_foreground: matched > 0,
+                find_text: if find_cur > 0 {
+                    Some(FindMatchText::Current)
+                } else if find_hl > 0 {
+                    Some(FindMatchText::Highlight)
+                } else {
+                    None
+                },
             });
             at = to;
             if at >= r.end {
@@ -2203,6 +2256,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                             &[]
                         },
                     ),
+                    &[],
                 )
             });
             PlannedRow {
