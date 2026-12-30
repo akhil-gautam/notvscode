@@ -27,6 +27,24 @@ fn main() {
     {
         std::process::exit(nv_adapters::mcp_exec::main(&raw[1..]));
     }
+    let probe_env = std::env::var("NOTVSCODE_PROBE").ok();
+    let probe_startup =
+        notvscode_launch::probe::startup_plan(probe_env.as_deref(), cfg!(feature = "probe"));
+    if probe_startup.active {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Err(msg) = notvscode_launch::probe::probe_home_refusal(
+            home.as_deref(),
+            notvscode_launch::probe::passwd_home_dir().as_deref(),
+        ) {
+            eprintln!("notvscode probe: {msg}");
+            if let Some(out) = std::env::var_os("NOTVSCODE_PROBE_OUT").map(PathBuf::from) {
+                let report =
+                    notvscode_launch::probe::startup_refusal_report(probe_env.as_deref(), &msg);
+                let _ = notvscode_launch::probe::write_report_file(&out, &report);
+            }
+            std::process::exit(3);
+        }
+    }
     // The order is pre-audit R1's: the command line first (help, version and a goto format
     // error touch nothing), then stdin and --wait as `cli.js` does them, then the instance
     // claim, and only then the log and the crash hook, in the primary.
@@ -62,15 +80,23 @@ fn main() {
     // Before anything reads or writes the user data (the backups' housekeeping, the empty
     // windows' backups, the session): a launch while notvscode runs hands its words over and
     // exits here.
-    let instance = claim_instance(&words);
+    let instance = if probe_startup.skip_instance {
+        None
+    } else {
+        claim_instance(&words)
+    };
     // The primary: the log file and the crash report (`~/Library/Logs/notvscode`).
     // A pinned window (`NOTVSCODE_WINDOW_BOUNDS`, parity capture) is not the primary: it uses
     // stderr-only logging and installs no crash hook (AM-7E-C1-1).
     primary_log_setup(|k| std::env::var_os(k)).install(crash_context(&version, &os_version()));
     // The login shell's environment (language servers' `PATH`) is read while the app starts.
-    nv_lsp::shell_env::start_capture();
+    if !probe_startup.skip_shell_env {
+        nv_lsp::shell_env::start_capture();
+    }
     // Every git process gets the empty askpass and editor: nothing may wait for a prompt.
-    install_git_askpass();
+    if !probe_startup.skip_askpass {
+        install_git_askpass();
+    }
     // `--disable-workspace-trust` turns Workspace Trust off for the session.
     let trust_disabled = args.disable_workspace_trust;
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -93,7 +119,12 @@ fn main() {
             nv_shell::trust::disable_workspace_trust(cx);
         }
         nv_shell::settings::enable_file_watching(cx);
-        cx.set_global(nv_shell::chat::AgentHostGlobal::installed());
+        let agent_host = if probe_startup.stub_agents {
+            notvscode_launch::probe::empty_agents_global()
+        } else {
+            nv_shell::chat::AgentHostGlobal::installed()
+        };
+        cx.set_global(agent_host);
         nv_shell::terminal_panel::enable_pty(cx);
         nv_shell::keyboard::use_system_layout(cx);
         nv_shell::lsp::enable_language_servers(cx);
@@ -107,7 +138,7 @@ fn main() {
         if let Some(path) = nv_workspace::Storage::default_path() {
             // The parity capture may run beside the user's notvscode: it reads the state and
             // writes none of it.
-            if std::env::var_os(nv_window::BOUNDS_ENV).is_some() {
+            if std::env::var_os(nv_window::BOUNDS_ENV).is_some() || probe_startup.skip_session {
                 nv_shell::folder::load_storage_read_only(cx, path);
             } else {
                 nv_shell::load_storage(cx, path);
@@ -118,8 +149,14 @@ fn main() {
         // A pinned window (NOTVSCODE_WINDOW_BOUNDS, the parity capture) restores nothing and
         // writes no session.
         let settings = nv_shell::settings::app_settings(cx);
-        let env = Env::from_process(&settings);
-        if !session_enabled(&env) {
+        let mut env = Env::from_process(&settings);
+        let window_bounds_spec = env.bounds.clone();
+        let restore_sessions = session_enabled(&env) && !probe_startup.skip_session;
+        if probe_startup.skip_session {
+            env.bounds = Some(String::new());
+            env.restore = nv_workspace::session::RestoreSetting::None;
+        }
+        if !restore_sessions {
             nv_shell::session::disable_session_writes(cx);
         }
         let storage = nv_shell::folder::storage(cx).cloned().unwrap_or_default();
@@ -133,10 +170,14 @@ fn main() {
         if let Some(root) = nv_workspace::Storage::default_path()
             .and_then(|p| p.parent().map(|d| d.join("Backups")))
         {
-            nv_shell::hot_exit::install_backups(cx, root, session_enabled(&env));
-            if session_enabled(&env) {
+            nv_shell::hot_exit::install_backups(cx, root, restore_sessions);
+            if restore_sessions && !probe_startup.skip_backup_prune {
                 nv_shell::hot_exit::prune_backups(cx);
+            }
+            if restore_sessions && !probe_startup.skip_trust_prune {
                 nv_shell::trust::prune_workspace_trust(cx);
+            }
+            if restore_sessions {
                 plans =
                     with_empty_window_backups(plans, nv_shell::hot_exit::empty_window_backups(cx));
             }
@@ -144,7 +185,7 @@ fn main() {
         // NOTVSCODE_BACKGROUND=1: open behind the user's apps without activating (captures).
         let background = std::env::var_os(nv_window::BACKGROUND_ENV).is_some_and(|v| v == "1");
         cx.set_global(nv_window::WindowEnv {
-            bounds_spec: env.bounds.clone(),
+            bounds_spec: window_bounds_spec,
             background,
         });
         let mut opened = Vec::new();
@@ -152,6 +193,19 @@ fn main() {
             if let Some(window) = nv_window::open_workbench_window(cx, plan.clone(), None) {
                 opened.push((plan, window));
             }
+        }
+        if let Some((_, first_window)) = opened.first() {
+            notvscode_launch::probe::start_if_requested(first_window, cx);
+        } else if probe_startup.active {
+            eprintln!("notvscode probe: no workbench window opened");
+            if let Some(out) = std::env::var_os("NOTVSCODE_PROBE_OUT").map(PathBuf::from) {
+                let report = notvscode_launch::probe::startup_refusal_report(
+                    probe_env.as_deref(),
+                    "no workbench window opened",
+                );
+                let _ = notvscode_launch::probe::write_report_file(&out, &report);
+            }
+            std::process::exit(3);
         }
         // `-g` positions, `-d` and `--wait` on the windows that opened.
         nv_shell::open_paths::after_launch(&opened, &launch, cx);
