@@ -61,7 +61,7 @@ pub struct Prepaint {
     numbers: Vec<(ShapedLine, f32, bool)>,
     /// The graphemes under block and wide line cursors, shaped, with their x and y.
     cursor_glyphs: Vec<(ShapedLine, f32, f32)>,
-    style: EditorStyle,
+    style: std::rc::Rc<EditorStyle>,
     focused: bool,
     /// The vertical and horizontal sliders' opacity and state.
     sliders: [(f32, SliderState); 2],
@@ -305,16 +305,46 @@ fn sticky_paint(
     StickyPaint { shaped, tinted }
 }
 
-struct Shaped<'a>(&'a [(DisplayLine, ShapedLine)]);
+pub struct Shaped<'a> {
+    rows: &'a [(DisplayLine, ShapedLine)],
+    probes: std::cell::Cell<usize>,
+}
+
+impl<'a> Shaped<'a> {
+    pub fn new(rows: &'a [(DisplayLine, ShapedLine)]) -> Self {
+        Self {
+            rows,
+            probes: std::cell::Cell::new(0),
+        }
+    }
+
+    pub fn probes(&self) -> usize {
+        self.probes.get()
+    }
+}
 
 impl LineMeasure for Shaped<'_> {
     fn x_for_index(&self, line: &DisplayLine, text_ix: usize) -> f32 {
-        self.0
-            .iter()
-            .find(|(l, _)| l.row == line.row)
-            .map(|(_, s)| s.x_for_index(text_ix).as_f32())
-            .unwrap_or(0.0)
+        // The shaped rows are sorted by `row`, which skips numbers across folds, zones
+        // and wraps: binary search by row, never `row - first_row` indexing.
+        let found = self.rows.binary_search_by(|(l, _)| {
+            self.probes.set(self.probes.get() + 1);
+            l.row.cmp(&line.row)
+        });
+        match found {
+            Ok(ix) => self.rows[ix].1.x_for_index(text_ix).as_f32(),
+            Err(_) => 0.0,
+        }
     }
+}
+
+/// The shaped line of display `row` in `rows` (sorted by `row`), by binary search.
+pub(crate) fn find_shaped_row(
+    rows: &[(DisplayLine, ShapedLine)],
+    row: u32,
+) -> Option<&(DisplayLine, ShapedLine)> {
+    let ix = rows.binary_search_by_key(&row, |(l, _)| l.row).ok()?;
+    rows.get(ix)
 }
 
 fn run_font(style: &EditorStyle, bold: bool, italic: bool) -> Font {
@@ -637,9 +667,15 @@ impl Element for EditorElement {
                 .map_or(0.0, crate::zoom::EditorZoom::level);
             let scale = view.window_factor(cx);
             view.apply_zoom(level, scale);
+            // Shared style handle: cloned only when this frame overrides the font (zoom).
             let mut style = view.style.clone();
-            // The zoomed font and row height are what every size below is made from.
-            (style.font_size, style.line_height) = view.font_at(level);
+            let font = view.font_at(level);
+            if font != (style.font_size, style.line_height) {
+                view.style_deep_copies += 1;
+                let s = std::rc::Rc::make_mut(&mut style);
+                s.font_size = font.0;
+                s.line_height = font.1;
+            }
             let digit_width = *view.digit_width.get_or_insert_with(|| {
                 let run = plain_run(&style, 1, style.foreground);
                 shape(window, &style, "0".into(), &[run]).width()
@@ -784,8 +820,7 @@ impl Element for EditorElement {
                                 let m = plan::marked_in_line(&line, marked.as_ref());
                                 let mut inline = plan::line_inline(
                                     &line,
-                                    view.editor.diagnostics(),
-                                    view.editor.semantic_tokens(),
+                                    &view.editor,
                                     &brackets,
                                     key.link.as_ref(),
                                     key.bracket_match.as_deref().unwrap_or(&[]),
@@ -868,15 +903,18 @@ impl Element for EditorElement {
                 .trunc()
                 .clamp(0.0, view.max_scroll_x_in(&metrics));
 
-            let (find_matches, current_match, find_scope) = if view.editor.find_state().revealed {
-                (
-                    view.editor.find_matches_shared(),
-                    view.editor.current_find_match(),
-                    view.editor.find_scope().unwrap_or_default(),
-                )
-            } else {
-                Default::default()
-            };
+            let (find_matches, current_match, find_scope, find_matches_epoch) =
+                if view.editor.find_state().revealed {
+                    (
+                        view.editor.find_matches_shared(),
+                        view.editor.current_find_match(),
+                        view.editor.find_scope().unwrap_or_default(),
+                        // Read last: the calls above may run the search.
+                        view.editor.find_matches_generation(),
+                    )
+                } else {
+                    Default::default()
+                };
             let state = ViewState {
                 // Not `focus_handle.is_focused`: that stays true in an inactive window.
                 focused: view.focused,
@@ -895,6 +933,8 @@ impl Element for EditorElement {
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
                 words_epoch: view.words_epoch,
+                selection_highlights_epoch: highlights.selection_epoch,
+                find_matches_epoch,
                 brackets: brackets.clone(),
                 bracket_match: highlights.brackets,
                 selection_highlights: highlights.selection,
@@ -943,7 +983,7 @@ impl Element for EditorElement {
                 &view.editor,
                 &display_lines,
                 &metrics,
-                &Shaped(&shaped),
+                &Shaped::new(&shaped),
                 &state,
             );
             crate::sticky::attach_sticky_cached(
@@ -1183,7 +1223,7 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.view.clone()),
             cx,
         );
-        let style = &prepaint.style;
+        let style: &EditorStyle = &prepaint.style;
         let focused = prepaint.focused;
         let origin = bounds.origin;
         let lh = style.line_height;

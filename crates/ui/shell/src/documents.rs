@@ -3140,6 +3140,7 @@ impl Workbench {
         self.refilter_explorer();
         self.apply_explorer_view_settings(true, window, cx);
         self.sync_settings_editor(cx);
+        self.breadcrumbs_settings_applied(window, cx);
         cx.notify();
     }
 

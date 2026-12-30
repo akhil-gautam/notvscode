@@ -273,6 +273,7 @@ pub struct Workbench {
     pub(crate) pending_selection: Option<(PathBuf, u32, std::ops::Range<usize>)>,
     /// Each visible editor's symbol path at the cursor (the breadcrumbs).
     pub(crate) breadcrumb_symbols: HashMap<DocId, crate::breadcrumbs::CrumbSymbols>,
+    pub(crate) breadcrumbs_was_enabled: bool,
     /// The editors whose outline is behind their text, and the pause after which it is
     /// built again.
     pub(crate) breadcrumb_debounce: Option<crate::breadcrumbs::SymbolsDebounce>,
@@ -731,6 +732,7 @@ impl Workbench {
             search: None,
             pending_selection: None,
             breadcrumb_symbols: HashMap::new(),
+            breadcrumbs_was_enabled: true,
             breadcrumb_debounce: None,
             breadcrumb_scroll: Default::default(),
             breadcrumb_picker: None,
@@ -915,6 +917,7 @@ impl Workbench {
         self.write_part_context(&mut view);
         self.write_layout_context(&mut view, chat.is_true("inChat"));
         self.write_settings_context(&mut view, cx);
+        view.set_bool("config.breadcrumbs.enabled", self.breadcrumbs_enabled());
         self.write_notification_context(&mut view);
         self.write_open_editors_context(&mut view);
         self.write_outline_context(&mut view);

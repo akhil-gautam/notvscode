@@ -236,11 +236,13 @@ pub struct Editor {
     tracked: Option<Vec<ChangeSet>>,
     /// Where the last paste put its text (see [`Editor::take_pasted`]).
     pub(crate) pasted: Option<Range<usize>>,
-    pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticDecoration>,
-    /// Bumped by [`Editor::set_diagnostics`] (edits bump the version instead).
-    pub(crate) diagnostics_generation: u64,
-    pub(crate) semantic_tokens: Vec<crate::semantic::SemanticToken>,
-    pub(crate) semantic_generation: u64,
+    /// Semantic tokens and diagnostic decorations of the document, shared with its
+    /// splits and mapped once per edit.
+    pub(crate) marks: crate::marks_slot::MarksSlot,
+    pub(crate) diagnostic_checks: std::cell::Cell<u64>,
+    pub(crate) decoration_checks: std::cell::Cell<u64>,
+    pub(crate) overview_cursor_sorts: std::cell::Cell<u64>,
+    pub(crate) local_marks_maps: u64,
     pub(crate) zones: Vec<crate::zones::Zone>,
     pub(crate) next_zone: u64,
     /// Bumped by every change to the zones or what moves them (an edit).
@@ -309,7 +311,7 @@ impl Editor {
         language: Option<Arc<Language>>,
         options: EditorOptions,
     ) -> Self {
-        Self::build(shared, language, options, None, None)
+        Self::build(shared, language, options, None, None, None)
     }
 
     /// For a streamed open's head: `large_file` and `heap_large` are decided from the
@@ -326,16 +328,19 @@ impl Editor {
             language,
             options,
             None,
+            None,
             Some((large_file, heap_large)),
         )
     }
 
-    /// `syntax` is the document's state when an editor of it exists: it is shared, not built.
+    /// `syntax` and `marks` are the document's state when an editor of it exists: they are
+    /// shared, not rebuilt.
     fn build(
         shared: SharedBuffer,
         language: Option<Arc<Language>>,
         options: EditorOptions,
         syntax: Option<SyntaxSlot>,
+        marks: Option<crate::marks_slot::MarksSlot>,
         large_override: Option<(bool, bool)>,
     ) -> Self {
         let info = language_info(language.as_deref());
@@ -370,6 +375,8 @@ impl Editor {
             )
         });
         let known_rows = shared.borrow().rope().len_lines() as u32;
+        let marks =
+            marks.unwrap_or_else(|| crate::marks_slot::MarksSlot::new(shared.borrow().version()));
         let reader = shared.borrow_mut().open_reader();
         Self {
             shared,
@@ -404,10 +411,11 @@ impl Editor {
             symbols: None,
             tracked: None,
             pasted: None,
-            diagnostics: Vec::new(),
-            diagnostics_generation: 0,
-            semantic_tokens: Vec::new(),
-            semantic_generation: 0,
+            marks,
+            diagnostic_checks: std::cell::Cell::new(0),
+            decoration_checks: std::cell::Cell::new(0),
+            overview_cursor_sorts: std::cell::Cell::new(0),
+            local_marks_maps: 0,
             zones: Vec::new(),
             next_zone: 0,
             zone_rev: 0,
@@ -497,6 +505,52 @@ impl Editor {
     pub fn shares_buffer_with(&self, other: &Editor) -> bool {
         self.shared.ptr_eq(&other.shared)
     }
+    /// Diagnostic decorations examined by inline and squiggle queries (tests count it).
+    pub fn diagnostic_checks(&self) -> u64 {
+        self.diagnostic_checks.get()
+    }
+
+    /// Quick-diff marks and line ranges examined when building a frame (tests count it).
+    pub fn decoration_checks(&self) -> u64 {
+        self.decoration_checks.get()
+    }
+
+    /// Times a frame's overview cursor list was sorted (tests count it).
+    pub fn overview_cursor_sorts(&self) -> u64 {
+        self.overview_cursor_sorts.get()
+    }
+
+    #[doc(hidden)]
+    pub fn diagnostic_checks_counter(&self) -> &std::cell::Cell<u64> {
+        &self.diagnostic_checks
+    }
+
+    #[doc(hidden)]
+    pub fn decoration_checks_counter(&self) -> &std::cell::Cell<u64> {
+        &self.decoration_checks
+    }
+
+    #[doc(hidden)]
+    pub fn overview_cursor_sorts_counter(&self) -> &std::cell::Cell<u64> {
+        &self.overview_cursor_sorts
+    }
+
+    /// How many edits this editor itself mapped diagnostics and semantic tokens through
+    /// (tests count it).
+    pub fn local_marks_maps(&self) -> u64 {
+        self.local_marks_maps
+    }
+
+    #[doc(hidden)]
+    pub fn diagnostics_storage_ptr(&self) -> *const crate::diagnostics::DiagnosticDecoration {
+        self.marks.diagnostics().as_ptr()
+    }
+
+    #[doc(hidden)]
+    pub fn semantic_tokens_storage_ptr(&self) -> *const crate::semantic::SemanticToken {
+        self.marks.semantic().as_ptr()
+    }
+
     pub fn selections(&self) -> &Selections {
         &self.selections
     }
@@ -1356,15 +1410,18 @@ impl Editor {
     /// inline injections, the snippet session, the folds and the auto-closed positions. The one place a new kind of view
     /// state is added; remote changes go through here too. `text_after` is the text once
     /// `changes` applied (the folds and injections re-derive rows from it).
-    pub fn map_view_state(&mut self, changes: &ChangeSet, text_after: &Rope) {
+    pub(crate) fn map_view_state(&mut self, version: u64, changes: &ChangeSet, text_after: &Rope) {
         // A closer whose own char was deleted is gone, even if another closer moves in.
         self.autoclosed.retain(|&pos| !deletes(changes, pos));
         if let Some(first) = changes.changed_ranges().first() {
             self.brackets.edited(first.start);
         }
         self.map_find_scope(changes);
-        self.map_diagnostics(changes);
-        self.map_semantic_tokens(changes);
+        // The document's marks are shared: only the first split to apply this change maps
+        // them (siblings that read the change later skip it inside `map_edits`).
+        if self.marks.map_edits(version, changes) {
+            self.local_marks_maps += 1;
+        }
         self.map_zones(changes);
         self.map_anchor(changes);
         self.map_injections(changes, text_after);
@@ -1478,7 +1535,7 @@ impl Editor {
         }
         self.syntax
             .edit(change.version, &change.changes, &change.text_after);
-        self.map_view_state(&change.changes, &change.text_after);
+        self.map_view_state(change.version, &change.changes, &change.text_after);
     }
 
     /// Keep only auto-closed positions that still hold a closing char.
@@ -1496,8 +1553,8 @@ impl Editor {
     }
 
     /// An editor on the same text with its own selections (a cursor at 0), scroll, display
-    /// map, folds, wrap, syntax tree, zones and find state. The diagnostics and semantic tokens the
-    /// text carries are copied, so a new view of a file with errors shows them at once.
+    /// map, folds, wrap, syntax tree, zones and find state. The syntax state, diagnostics and
+    /// semantic tokens are shared, so a new view of a file with errors shows them at once.
     pub fn sibling(&self) -> Editor {
         // One syntax state per document: the split reads the tree this editor keeps current.
         let mut other = Editor::build(
@@ -1505,15 +1562,12 @@ impl Editor {
             self.grammar.clone(),
             self.options.clone(),
             Some(self.syntax.clone()),
+            Some(self.marks.clone()),
             None,
         );
         other.wrap_request = self.wrap_request;
         other.set_large_file(self.large_file);
         other.heap_large = self.heap_large;
-        other.diagnostics = self.diagnostics.clone();
-        other.diagnostics_generation = self.diagnostics_generation;
-        other.semantic_tokens = self.semantic_tokens.clone();
-        other.semantic_generation = self.semantic_generation;
         // Folding is per editor (VS Code keeps one folding model per code editor): the new
         // view starts with every region open, from the same settings and provider ranges.
         // Soft wrap and the word wrap toggle follow too, so the view wraps at once.

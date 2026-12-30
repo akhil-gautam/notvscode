@@ -29,6 +29,7 @@ pub mod large_file;
 mod line_keys;
 pub mod line_ops;
 mod lines;
+mod marks_slot;
 mod mouse;
 mod movement;
 mod multi;

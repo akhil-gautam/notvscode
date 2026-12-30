@@ -1221,7 +1221,10 @@ impl Workbench {
                     (self.tabs_mode() != crate::tab_modes::ShowTabs::None)
                         .then(|| self.render_tabs(gi, cx)),
                 )
-                .child(self.render_breadcrumbs(gi, doc, cx))
+                .children(
+                    self.breadcrumbs_enabled()
+                        .then(|| self.render_breadcrumbs(gi, doc, cx)),
+                )
                 .child(match (&doc.large_file_prompt, &doc.diff, &doc.pane) {
                     (Some(prompt), _, _) => body.child(self.render_large_file_placeholder(
                         doc.id,

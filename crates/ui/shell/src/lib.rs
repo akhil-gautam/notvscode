@@ -157,7 +157,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 228] = [
+pub const CONTEXT_KEYS: [&str; 229] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -273,6 +273,7 @@ pub const CONTEXT_KEYS: [&str; 228] = [
     "workbench.panel.repl.view.active",
     "terminal.active",
     "panelFocus",
+    "config.breadcrumbs.enabled",
     "config.git.enabled",
     "config.git.allowForcePush",
     "git.missing",

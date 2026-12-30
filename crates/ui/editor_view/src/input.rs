@@ -73,6 +73,9 @@ impl EntityInputHandler for EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let range = range_utf16
             .map(|r| self.to_bytes(&r))
             .or_else(|| self.marked.take());
@@ -95,6 +98,9 @@ impl EntityInputHandler for EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let range = range_utf16
             .map(|r| self.to_bytes(&r))
             .or_else(|| self.marked.clone());
@@ -120,7 +126,7 @@ impl EntityInputHandler for EditorView {
         let l = self.layout.as_ref()?;
         let bytes = self.to_bytes(&range_utf16);
         let row = self.editor.display_point(bytes.start).row;
-        let (line, shaped) = l.rows.iter().find(|(line, _)| line.row == row)?;
+        let (line, shaped) = crate::element::find_shaped_row(&l.rows, row)?;
         let x_of = |b: usize| {
             let col = b.saturating_sub(line.buffer_start).min(line.buffer_len);
             shaped.x_for_index(line.text_index(col))
@@ -150,5 +156,9 @@ impl EntityInputHandler for EditorView {
         self.layout.as_ref()?;
         let offset = self.offset_for_position(point);
         Some(self.editor.rope().byte_to_utf16(offset))
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.sticky.focused.is_none()
     }
 }

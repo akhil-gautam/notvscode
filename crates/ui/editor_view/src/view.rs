@@ -250,7 +250,7 @@ struct SliderDrag {
 pub struct EditorView {
     pub(crate) editor: Editor,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) style: EditorStyle,
+    pub(crate) style: Rc<EditorStyle>,
     pub(crate) marked: Option<Range<usize>>,
     /// Whole lines highlighted for a preview (`rangeHighlight`).
     pub(crate) range_highlight: Option<Range<usize>>,
@@ -316,8 +316,10 @@ pub struct EditorView {
     /// `autohide: scroll`: the document scrolled less than [`MINIMAP_HIDE_DELAY`] ago (the
     /// minimap's `active` class).
     pub(crate) minimap_active: bool,
-    /// Counts the scrolls: a hide timer only acts when no scroll came after it started.
-    pub(crate) minimap_hide_epoch: u64,
+    /// When a scroll-shown minimap hides; every scroll moves it. One task waits for it.
+    pub(crate) minimap_hide_deadline: std::time::Instant,
+    pub(crate) minimap_hide_running: bool,
+    pub(crate) minimap_hide_tasks_spawned: usize,
     pub(crate) decorations: Rc<Decorations>,
     /// The views shown in the editor's view zones.
     pub(crate) zone_views: Vec<(nv_editor::ZoneId, gpui::AnyView)>,
@@ -333,7 +335,9 @@ pub struct EditorView {
     /// The offset reported by the last [`EditorEvent::MouseHover`].
     pub(crate) mouse_hover: Option<usize>,
     /// [`EditorView::set_highlights`].
-    pub(crate) highlights: Vec<Range<usize>>,
+    pub(crate) highlights: Rc<[Range<usize>]>,
+    pub(crate) highlights_deep_copies: u64,
+    pub(crate) style_deep_copies: u64,
     /// [`EditorView::set_word_highlights`].
     pub(crate) word_highlights: Rc<[(Range<usize>, crate::plan::WordHighlight)]>,
     pub(crate) words_epoch: u64,
@@ -444,7 +448,9 @@ impl EditorView {
             minimap_hover: false,
             minimap_drag: None,
             minimap_active: false,
-            minimap_hide_epoch: 0,
+            minimap_hide_deadline: std::time::Instant::now(),
+            minimap_hide_running: false,
+            minimap_hide_tasks_spawned: 0,
             decorations: Rc::default(),
             zone_views: Vec::new(),
             zone_arrows: Vec::new(),
@@ -479,11 +485,13 @@ impl EditorView {
             highlight: Default::default(),
             document_highlights_active: false,
             content_rows: None,
-            highlights: Vec::new(),
+            highlights: Rc::from([]),
+            highlights_deep_copies: 0,
+            style_deep_copies: 0,
             word_highlights: Rc::from([]),
             words_epoch: 0,
             semantic_palette: Vec::new(),
-            style,
+            style: Rc::new(style),
             marked: None,
             range_highlight: None,
             layout: None,
@@ -602,7 +610,7 @@ impl EditorView {
     /// The style with the zoomed font size and line height: what popups sized to the editor's
     /// text (hover, suggest, rename, code actions) are built from.
     pub fn zoomed_style(&self, cx: &App) -> EditorStyle {
-        let mut style = self.style.clone();
+        let mut style = self.style.as_ref().clone();
         (style.font_size, style.line_height) = self.effective_font(cx);
         style
     }
@@ -654,7 +662,7 @@ impl EditorView {
     /// its max line width when the font changes), and the find widget's inputs restyle.
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.find_widget.set_style(&style.find, cx);
-        self.style = style;
+        self.style = Rc::new(style);
         // The marks hold the old style's colours.
         self.overview_cache = None;
         self.whitespace_cache.clear();
@@ -691,6 +699,23 @@ impl EditorView {
         palette: Vec<crate::style::SemanticPaint>,
         cx: &mut Context<Self>,
     ) {
+        self.apply_semantic_palette(palette);
+        self.editor.set_semantic_tokens(tokens);
+        cx.notify();
+    }
+
+    /// Repaint shared semantic tokens with a new (or this view's) palette: the tokens
+    /// themselves live on the document and are already visible to every split.
+    pub fn set_semantic_palette(
+        &mut self,
+        palette: Vec<crate::style::SemanticPaint>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_semantic_palette(palette);
+        cx.notify();
+    }
+
+    fn apply_semantic_palette(&mut self, palette: Vec<crate::style::SemanticPaint>) {
         if palette != self.semantic_palette {
             // A shaped row keyed by a style number would keep the number's old paint.
             self.semantic_palette = palette;
@@ -698,8 +723,6 @@ impl EditorView {
             self.minimap_cache.clear();
             self.cache.clear();
         }
-        self.editor.set_semantic_tokens(tokens);
-        cx.notify();
     }
 
     /// What this view shows of its text beyond the editor's state: the paints its semantic
@@ -727,8 +750,18 @@ impl EditorView {
 
     /// Ranges to highlight (a peek preview's references); they are not moved by edits.
     pub fn set_highlights(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
-        self.highlights = ranges;
+        self.highlights = ranges.into();
         cx.notify();
+    }
+
+    /// Peek-highlight range lists deep-copied into frame state (tests count it).
+    pub fn highlights_deep_copies(&self) -> u64 {
+        self.highlights_deep_copies
+    }
+
+    /// Editor styles deep-cloned to lay out frames (tests count it).
+    pub fn style_deep_copies(&self) -> u64 {
+        self.style_deep_copies
     }
 
     /// The occurrences of the word at the cursor (VS Code's word highlighter); an edit
@@ -1210,30 +1243,51 @@ impl EditorView {
             return;
         }
         self.minimap_active = true;
-        self.minimap_hide_epoch += 1;
-        self.start_minimap_hide_timer(cx);
+        self.minimap_hide_deadline =
+            cx.background_executor().now() + crate::style::MINIMAP_HIDE_DELAY;
+        self.ensure_minimap_hide_task(cx);
         cx.notify();
     }
 
-    fn start_minimap_hide_timer(&mut self, cx: &mut Context<Self>) {
-        let (epoch, window) = (self.minimap_hide_epoch, self.window);
+    /// Hide tasks spawned since the view was created (tests count them).
+    pub fn minimap_hide_tasks_spawned(&self) -> usize {
+        self.minimap_hide_tasks_spawned
+    }
+
+    /// One hide task per minimap activation: later scrolls only push its deadline out,
+    /// and the task re-sleeps until that deadline.
+    fn ensure_minimap_hide_task(&mut self, cx: &mut Context<Self>) {
+        if self.minimap_hide_running {
+            return;
+        }
+        self.minimap_hide_running = true;
+        self.minimap_hide_tasks_spawned += 1;
+        let window = self.window;
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::style::MINIMAP_HIDE_DELAY)
-                .await;
-            // A busy app hides the minimap a frame later.
-            busy::update_when_free(window, &this, cx, |this, cx| {
-                if this.minimap_hide_epoch != epoch || !this.minimap_active {
-                    return;
-                }
-                if this.minimap_hover {
-                    this.start_minimap_hide_timer(cx);
-                } else {
+            loop {
+                let delay = busy::update_when_free(window, &this, cx, |this, cx| {
+                    let now = cx.background_executor().now();
+                    if !this.minimap_active {
+                        this.minimap_hide_running = false;
+                        return None;
+                    }
+                    if now < this.minimap_hide_deadline {
+                        return Some(this.minimap_hide_deadline - now);
+                    }
+                    if this.minimap_hover {
+                        this.minimap_hide_deadline = now + crate::style::MINIMAP_HIDE_DELAY;
+                        return Some(crate::style::MINIMAP_HIDE_DELAY);
+                    }
+                    // A busy app hides the minimap a frame later.
                     this.minimap_active = false;
+                    this.minimap_hide_running = false;
                     cx.notify();
-                }
-            })
-            .await;
+                    None
+                })
+                .await;
+                let Some(delay) = delay.flatten() else { return };
+                cx.background_executor().timer(delay).await;
+            }
         })
         .detach();
     }
@@ -1392,6 +1446,18 @@ impl EditorView {
         if let Some(done) = self.sticky_command(id, cx) {
             return done;
         }
+        // While the sticky widget has the focus it takes no text edits (VS Code's text
+        // focus is off then); its own five commands already ran above.
+        if self.sticky.focused.is_some()
+            && nv_editor::find_command(id).is_some_and(|cmd| {
+                matches!(
+                    cmd.kind,
+                    nv_editor::CommandKind::Edit | nv_editor::CommandKind::History
+                )
+            })
+        {
+            return true;
+        }
         // A simple widget has no find contribution: its keys do nothing there.
         if self.style.simple.is_some() && nv_editor::find::FIND_COMMANDS.contains(&id) {
             return true;
@@ -1432,9 +1498,13 @@ impl EditorView {
     fn write_context_from(&self, parts: crate::find_widget::FocusParts, ctx: &mut ContextKeys) {
         let focused = parts.text;
         // The focused widget is its own DOM tree: the text has no focus while it has.
-        ctx.set_bool("editorTextFocus", focused && self.sticky.focused.is_none());
+        let editor_text_focus = focused && self.sticky.focused.is_none();
+        ctx.set_bool("editorTextFocus", editor_text_focus);
         ctx.set_bool("editorFocus", parts.any());
-        ctx.set_bool("textInputFocus", focused || parts.find || parts.replace);
+        ctx.set_bool(
+            "textInputFocus",
+            editor_text_focus || parts.find || parts.replace,
+        );
         ctx.set_bool("findWidgetVisible", self.editor.find_state().revealed);
         ctx.set_bool("findInputFocussed", parts.find);
         ctx.set_bool("replaceInputFocussed", parts.replace);
@@ -1479,6 +1549,9 @@ impl EditorView {
     }
 
     pub fn cut(&mut self, cx: &mut Context<Self>) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let payload = self.update_editor(cx, |ed| ed.cut());
         match payload {
             Ok(p) => cx.write_to_clipboard(clipboard_item(&p)),
@@ -1489,6 +1562,9 @@ impl EditorView {
     /// Nothing happens without text on the clipboard (an image only), like VS Code's paste
     /// handler.
     pub fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.sticky.focused.is_some() {
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -1566,7 +1642,7 @@ impl EditorView {
         }
         let row = self.editor.row_at_layout(row_f);
         let x = (position.x - l.bounds.origin.x).as_f32() - l.text_x + self.scroll_x;
-        match l.rows.iter().find(|(line, _)| line.row == row) {
+        match crate::element::find_shaped_row(&l.rows, row) {
             Some((line, shaped)) => {
                 let ix = closest_text_index(line, shaped, gpui::px(x.max(0.0)));
                 let affinity = if line.continues && ix >= line.text.len() {
@@ -2116,6 +2192,7 @@ impl EditorView {
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
         if self.focused
+            && self.sticky.focused.is_none()
             && ev.keystroke.key == "enter"
             && !(m.control || m.alt || m.platform || m.function)
             && self.marked.is_none()
@@ -2422,7 +2499,7 @@ pub(crate) fn reveal_x(
     if editor.display_point(sel.end()).row != row {
         return scroll_x;
     }
-    let Some((line, shaped)) = rows.iter().find(|(line, _)| line.row == row) else {
+    let Some((line, shaped)) = crate::element::find_shaped_row(rows, row) else {
         return scroll_x;
     };
     let x_of = |offset: usize| {

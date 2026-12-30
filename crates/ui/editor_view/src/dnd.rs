@@ -31,7 +31,11 @@ impl EditorView {
     /// (`!readOnly && dragAndDrop && !columnSelection && !altKey && detail < 2 && primary non-empty
     /// && contains position`), without dispatching the normal click (`_dispatchMouse` skipped).
     pub(crate) fn try_start_dnd(&mut self, ev: &MouseDownEvent) -> Option<usize> {
-        if ev.click_count >= 2 || ev.modifiers.alt || self.editor.is_dragging() {
+        if ev.click_count >= 2
+            || ev.modifiers.alt
+            || self.editor.is_dragging()
+            || self.sticky.focused.is_some()
+        {
             return None;
         }
         let offset = self.content_text_offset(ev.position)?;
@@ -69,7 +73,7 @@ impl EditorView {
             return None;
         }
         let row = self.editor.row_at_layout(row_f);
-        let (line, shaped) = l.rows.iter().find(|(line, _)| line.row == row)?;
+        let (line, shaped) = crate::element::find_shaped_row(&l.rows, row)?;
         let line_end_x = shaped.x_for_index(line.text.len()).as_f32();
         let content_x = local_x - l.text_x + self.scroll_x;
         if content_x >= line_end_x {
@@ -153,7 +157,7 @@ impl EditorView {
     fn dnd_horizontal_reveal(&self, offset: usize) -> Option<f32> {
         let l = self.layout.as_ref()?;
         let dp = self.editor.display_point(offset);
-        let x_in_line = match l.rows.iter().find(|(line, _)| line.row == dp.row) {
+        let x_in_line = match crate::element::find_shaped_row(&l.rows, dp.row) {
             Some((line, shaped)) => shaped
                 .x_for_index(line.text_index(offset.saturating_sub(line.buffer_start)))
                 .as_f32(),
@@ -209,6 +213,10 @@ impl EditorView {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
+        if self.sticky.focused.is_some() {
+            cx.notify();
+            return;
+        }
         if self.editor.version() != dnd.version
             || !self.editor.options.drag_and_drop
             || self.editor.options.column_selection

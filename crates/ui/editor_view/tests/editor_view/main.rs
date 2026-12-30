@@ -3,6 +3,7 @@ mod async_syntax;
 mod brackets;
 mod busy_app;
 mod cache;
+mod cost_carries;
 mod cursor;
 mod dnd;
 mod find_tier;

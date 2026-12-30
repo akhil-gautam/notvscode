@@ -1057,3 +1057,49 @@ fn dnd_g7_crlf_drag_preserves_line_endings_and_one_undo(cx: &mut TestAppContext)
     view.update(cx, |v, cx| v.run_command("undo", &Args::none(), cx));
     assert_eq!(text(&view, cx), src);
 }
+
+#[gpui::test]
+fn c09_drop_while_sticky_focused_leaves_text_selection_and_version(cx: &mut TestAppContext) {
+    use nv_settings::StickyModel;
+    let src = format!(
+        "fn outer() {{\n    filler one\n    filler two\n    «ab|»cd ef\n{}}}\n",
+        "    more words here\n".repeat(40)
+    );
+    let mut style = style_dark();
+    style.display.sticky_scroll.default_model = StickyModel::Indentation;
+    let (view, cx) = open_with(
+        cx,
+        move || editor_with(&src, None, EditorOptions::default()),
+        style,
+    );
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| {
+            ed.refresh_folding();
+            ed.set_scroll_row(2.0);
+        })
+    });
+    paint(cx);
+
+    let before_text = text(&view, cx);
+    let before_version = view.read_with(cx, |v, _| v.editor().version());
+    let before_marked = marked_text(&view, cx);
+
+    let p_press = pos(&view, cx, 3, 4);
+    let p_target = pos(&view, cx, 3, 8);
+    down!(cx, p_press, Modifiers::default());
+    move_left!(cx, p_target, Modifiers::default());
+
+    // Sticky scroll takes the focus mid-gesture (e.g. Focus Sticky Scroll command).
+    view.update(cx, |v, cx| {
+        v.run_command("editor.action.focusStickyScroll", &Args::none(), cx)
+    });
+    assert!(view.read_with(cx, |v, _| v.sticky_focused().is_some()));
+    up!(cx, p_target, Modifiers::default());
+
+    assert_eq!(text(&view, cx), before_text, "drop changed nothing");
+    assert_eq!(marked_text(&view, cx), before_marked, "selection unchanged");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.editor().version()),
+        before_version
+    );
+}

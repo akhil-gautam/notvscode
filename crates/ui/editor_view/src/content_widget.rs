@@ -122,7 +122,7 @@ impl EditorView {
         let l = self.layout.as_ref()?;
         let offset = offset.min(self.editor.rope().len_bytes());
         let row = self.editor.display_point(offset).row;
-        let (line, shaped) = l.rows.iter().find(|(line, _)| line.row == row)?;
+        let (line, shaped) = crate::element::find_shaped_row(&l.rows, row)?;
         let lh = l.metrics.line_height;
         let top = (self.editor.layout_row(row) - self.editor.scroll_row()) * lh;
         let col = offset

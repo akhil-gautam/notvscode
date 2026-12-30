@@ -83,10 +83,31 @@ impl SelRange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct Selections {
     ranges: Vec<SelRange>,
     primary: usize,
+    rev: u64,
+}
+
+fn next_rev() -> u64 {
+    static REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl std::fmt::Debug for Selections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Selections")
+            .field("ranges", &self.ranges)
+            .field("primary", &self.primary)
+            .finish()
+    }
+}
+
+impl PartialEq for Selections {
+    fn eq(&self, other: &Self) -> bool {
+        self.ranges == other.ranges && self.primary == other.primary
+    }
 }
 
 impl Selections {
@@ -94,14 +115,25 @@ impl Selections {
         Self {
             ranges: vec![range],
             primary: 0,
+            rev: next_rev(),
         }
     }
 
     pub fn from_ranges(ranges: Vec<SelRange>, primary: usize) -> Self {
         assert!(!ranges.is_empty(), "at least one selection is required");
-        let mut s = Self { ranges, primary };
+        let mut s = Self {
+            ranges,
+            primary,
+            rev: 0,
+        };
         s.normalize();
         s
+    }
+
+    /// A value that changes whenever the selection ranges or primary index change
+    /// (a cache key without hashing or reading the ranges).
+    pub fn rev(&self) -> u64 {
+        self.rev
     }
 
     pub fn ranges(&self) -> &[SelRange] {
@@ -174,5 +206,6 @@ impl Selections {
             .position(|(_, ids)| ids.contains(&primary_before))
             .unwrap_or(0);
         self.ranges = merged.into_iter().map(|(r, _)| r).collect();
+        self.rev = next_rev();
     }
 }

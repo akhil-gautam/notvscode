@@ -1,4 +1,3 @@
-breadcrumbs.toggle
 editor.debug.action.toggleBreakpoint
 editor.emmet.action.expandAbbreviation
 update.checkForUpdate

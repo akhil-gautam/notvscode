@@ -111,7 +111,7 @@ impl EditorView {
             return None;
         }
         let row = self.editor.row_at_layout(row_f);
-        let (line, shaped) = l.rows.iter().find(|(line, _)| line.row == row)?;
+        let (line, shaped) = crate::element::find_shaped_row(&l.rows, row)?;
         let text_x = gpui::px(x - l.text_x + self.scroll_x);
         line.injected
             .iter()

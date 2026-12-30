@@ -1036,3 +1036,206 @@ fn a_keystroke_computes_the_picker_view_once(cx: &mut TestAppContext) {
         "a repaint reuses it"
     );
 }
+
+fn user_settings(cx: &mut TestAppContext, h: &Harness, json: &str) -> std::path::PathBuf {
+    let path = h.dir.join("user").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json).unwrap();
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    cx.run_until_parked();
+    path
+}
+
+fn run_cmd(h: &Harness, cx: &mut TestAppContext, id: &'static str) {
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::dispatch_command(id, &nv_command::Args::none(), window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn enabled_setting(h: &Harness, cx: &mut TestAppContext) -> Option<bool> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.settings
+                .value("breadcrumbs.enabled")
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn c11_toggle_controls_setting_bar_space_and_menu_check_marks(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, "{}\n");
+    let p = h.file("a.rs", "fn main() {\n    let a = 1;\n}\n");
+    h.open(cx, &p);
+
+    let bar0 = h.bounds(cx, "breadcrumbs").expect("bar drawn by default");
+    assert!(bar0.size.height.as_f32() > 0.0);
+    let text0 = h.bounds(cx, "editor-text").expect("editor body drawn");
+    cx.update(nv_shell::menus::refresh_dynamic);
+    let entry0 = support::menus::find(cx, "View > Appearance", "Breadcrumbs");
+    assert!(
+        !entry0.disabled,
+        "breadcrumbs.toggle registered and enabled"
+    );
+    assert!(entry0.checked, "checked by default");
+
+    run_cmd(&h, cx, "breadcrumbs.toggle");
+    assert_eq!(enabled_setting(&h, cx), Some(false), "toggled off");
+    assert!(h.bounds(cx, "breadcrumbs").is_none(), "bar not drawn");
+    let text1 = h.bounds(cx, "editor-text").expect("editor body drawn");
+    let reclaimed = text1.size.height.as_f32() - text0.size.height.as_f32();
+    assert!(
+        reclaimed > 15.0 && (text1.origin.y.as_f32() - text0.origin.y.as_f32()).abs() > 15.0,
+        "editor takes the bar's space: y {} -> {}, h {} -> {}",
+        text0.origin.y.as_f32(),
+        text1.origin.y.as_f32(),
+        text0.size.height.as_f32(),
+        text1.size.height.as_f32()
+    );
+    cx.update(nv_shell::menus::refresh_dynamic);
+    assert!(
+        !support::menus::find(cx, "View > Appearance", "Breadcrumbs").checked,
+        "menu check follows breadcrumbs.enabled"
+    );
+
+    run_cmd(&h, cx, "breadcrumbs.toggle");
+    assert_eq!(enabled_setting(&h, cx), Some(true));
+    assert!(h.bounds(cx, "breadcrumbs").is_some(), "bar back");
+    let text2 = h.bounds(cx, "editor-text").expect("editor body drawn");
+    assert_eq!(text2, text0, "editor layout returns to the original");
+    cx.update(nv_shell::menus::refresh_dynamic);
+    assert!(support::menus::find(cx, "View > Appearance", "Breadcrumbs").checked);
+}
+
+#[gpui::test]
+fn c11_hiding_while_bar_focused_returns_focus_to_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let path = user_settings(cx, &h, "{}\n");
+    let p = h.file("a.rs", "fn main() {\n    let a = 1;\n}\n");
+    h.open(cx, &p);
+
+    h.click(cx, "breadcrumb-0-0");
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.breadcrumb_picker.is_some())
+            .unwrap(),
+        "picker opened from the bar"
+    );
+    assert!(
+        h.window
+            .update(cx, |wb, window, cx| wb
+                .picker_focus
+                .contains_focused(window, cx))
+            .unwrap(),
+        "focus is in the breadcrumb bar's picker"
+    );
+
+    run_cmd(&h, cx, "breadcrumbs.toggle");
+    assert!(h.bounds(cx, "breadcrumbs").is_none());
+    assert!(
+        h.window
+            .update(cx, |wb, window, cx| {
+                let picker_gone = wb.breadcrumb_picker.is_none();
+                let editor_focused = wb
+                    .active_view()
+                    .is_some_and(|v| v.focus_handle(cx).is_focused(window));
+                picker_gone && editor_focused
+            })
+            .unwrap(),
+        "hiding from the command gives focus back to the editor"
+    );
+
+    // Turning the setting off directly (not through the command) behaves the same.
+    run_cmd(&h, cx, "breadcrumbs.toggle");
+    assert!(h.bounds(cx, "breadcrumbs").is_some());
+    h.click(cx, "breadcrumb-0-0");
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.breadcrumb_picker.is_some())
+            .unwrap()
+    );
+    std::fs::write(&path, r#"{ "breadcrumbs.enabled": false }"#).unwrap();
+    let p = path.clone();
+    cx.update(|cx| nv_shell::load_user_settings(cx, p));
+    cx.run_until_parked();
+    assert!(
+        h.bounds(cx, "breadcrumbs").is_none(),
+        "setting hides the bar"
+    );
+    assert!(
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.breadcrumb_picker.is_none()
+                    && wb
+                        .active_view()
+                        .is_some_and(|v| v.focus_handle(cx).is_focused(window))
+            })
+            .unwrap(),
+        "setting change while bar focused returns focus to editor"
+    );
+}
+
+#[gpui::test]
+fn c11_toggle_to_on_keybinding_and_when_clause(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    user_settings(cx, &h, r#"{ "breadcrumbs.enabled": false }"#);
+    let p = h.file("a.rs", "fn main() {\n    let a = 1;\n}\n");
+    h.open(cx, &p);
+
+    assert!(h.bounds(cx, "breadcrumbs").is_none(), "starts off");
+    assert_eq!(
+        h.context(cx).get("config.breadcrumbs.enabled"),
+        Some(&nv_keymap::Value::Bool(false)),
+        "config.breadcrumbs.enabled is in window context keys"
+    );
+    assert!(
+        cx.update(|cx| {
+            let reg = &cx.global::<nv_shell::Commands>().0;
+            reg.contains("breadcrumbs.toggle") && reg.contains("breadcrumbs.toggleToOn")
+        }),
+        "both commands registered"
+    );
+
+    cx.simulate_keystrokes(h.any, "shift-cmd-.");
+    cx.run_until_parked();
+    assert_eq!(
+        enabled_setting(&h, cx),
+        Some(true),
+        "shift-cmd-. turns it on"
+    );
+    assert!(
+        h.bounds(cx, "breadcrumbs").is_some(),
+        "bar drawn after toggleToOn"
+    );
+    assert_eq!(
+        h.context(cx).get("config.breadcrumbs.enabled"),
+        Some(&nv_keymap::Value::Bool(true))
+    );
+
+    // After VS Code's 50 ms, focus+select of the last crumb (its picker opens).
+    let _ = h.bounds(cx, "breadcrumbs");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(
+        h.window
+            .update(cx, |wb, _, _| wb.breadcrumb_picker.is_some())
+            .unwrap(),
+        "toggleToOn focuses and selects the last breadcrumb"
+    );
+
+    // With breadcrumbs enabled its `when` is false: pressing the key does not toggle it off.
+    run_cmd(&h, cx, "editor.action.selectEditor");
+    cx.simulate_keystrokes(h.any, "shift-cmd-.");
+    cx.run_until_parked();
+    assert_eq!(
+        enabled_setting(&h, cx),
+        Some(true),
+        "when clause blocks it when on"
+    );
+}
