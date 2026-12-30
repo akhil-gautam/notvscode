@@ -66,6 +66,7 @@ if [ "$DRY" != "1" ]; then
 		"NV_PERF_CACHE=$NV_PERF_CACHE"
 		"CRITERION_HOME=$CRITERION_HOME"
 		"CARGO_TERM_COLOR=never"
+		"CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}"
 	)
 	if [ -n "${DEVELOPER_DIR:-}" ]; then
 		cargo_envs+=("DEVELOPER_DIR=$DEVELOPER_DIR")
@@ -74,7 +75,7 @@ fi
 
 # 1. Release app build (release output in PERF_TARGET, never worktree or p7-target).
 if [ "$DRY" = "1" ]; then
-	printf 'HOME=%s/home.build TMPDIR=%s/tmp.build CARGO_TARGET_DIR=%s CARGO_INCREMENTAL=0 cargo build --release -p notvscode --features probe\n' \
+	printf 'HOME=%s/home.build TMPDIR=%s/tmp.build CARGO_TARGET_DIR=%s CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true} cargo build --release -p notvscode --features probe\n' \
 		"$PERF_WORK" "$PERF_WORK" "$PERF_TARGET"
 else
 	env -i "${cargo_envs[@]}" cargo build --release -p notvscode --features probe || exit 1
@@ -88,7 +89,7 @@ HUNDRED_K_FILE="$NV_PERF_CACHE/lines-100000.rs"
 SMALL_TYPING_FILE="$PERF_WORK/typing-small.rs"
 IDLE_WS="$PERF_WORK/idle-ws"
 if [ "$DRY" = "1" ]; then
-	printf 'HOME=%s/home.fix TMPDIR=%s/tmp.fix CARGO_TARGET_DIR=%s NV_PERF_CACHE=%s CRITERION_HOME=%s CARGO_INCREMENTAL=0 run_capped 900 4096 env -i ... cargo run -p nv_perf --release --bin perf-gate -- fixtures --dir %s --prune\n' \
+	printf 'HOME=%s/home.fix TMPDIR=%s/tmp.fix CARGO_TARGET_DIR=%s NV_PERF_CACHE=%s CRITERION_HOME=%s CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true} run_capped 900 4096 env -i ... cargo run -p nv_perf --release --bin perf-gate -- fixtures --dir %s --prune\n' \
 		"$PERF_WORK" "$PERF_WORK" "$PERF_TARGET" "$NV_PERF_CACHE" "$CRITERION_HOME" "$NV_PERF_CACHE"
 else
 	if ! run_capped 900 4096 env -i "${cargo_envs[@]}" \
@@ -117,7 +118,7 @@ fi
 
 # 3. Criterion benches under G-02's bench cap (1800 s, 6 GB) and NV_PERF_1GB=1.
 if [ "$DRY" = "1" ]; then
-	printf 'HOME=%s/home.bench TMPDIR=%s/tmp.bench CARGO_TARGET_DIR=%s NV_PERF_CACHE=%s CRITERION_HOME=%s CARGO_INCREMENTAL=0 NV_PERF_1GB=1 run_capped 1800 6144 env -i ... cargo bench -p nv_perf\n' \
+	printf 'HOME=%s/home.bench TMPDIR=%s/tmp.bench CARGO_TARGET_DIR=%s NV_PERF_CACHE=%s CRITERION_HOME=%s CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true} NV_PERF_1GB=1 run_capped 1800 6144 env -i ... cargo bench -p nv_perf\n' \
 		"$PERF_WORK" "$PERF_WORK" "$PERF_TARGET" "$NV_PERF_CACHE" "$CRITERION_HOME"
 	printf 'run_capped 120 1024 sh -c "head small syntax sample and link five idle files" _ %s %s %s\n' "$HUNDRED_K_FILE" "$SMALL_TYPING_FILE" "$IDLE_WS"
 else
