@@ -153,10 +153,12 @@ fn tab_order(h: &support::Harness, cx: &mut TestAppContext) -> Vec<String> {
 }
 
 #[gpui::test]
-fn fit_tabs_cap_long_names_and_keep_natural_or_minimum_width(cx: &mut TestAppContext) {
+fn fit_tabs_cap_long_names_and_keep_the_natural_width(cx: &mut TestAppContext) {
     let h = support::setup(cx);
-    assert_eq!(nv_shell::parts::fit_tab_limits(600.), (120., 400.));
-    assert_eq!(nv_shell::parts::fit_tab_limits(80.), (80., 80.));
+    let max = nv_shell::parts::fit_tab_max_width;
+    assert_eq!((max(600., false), max(600., true)), (400., 400.));
+    assert_eq!((max(300., false), max(300., true)), (284., 300.));
+    assert_eq!(max(10., false), 0.);
 
     let spec = nv_settings::schema::get("workbench.editor.tabSizing").unwrap();
     assert_eq!(
@@ -177,8 +179,8 @@ fn fit_tabs_cap_long_names_and_keep_natural_or_minimum_width(cx: &mut TestAppCon
     );
     let short_w = tab_w(&h, cx, 2);
     assert!(
-        (120. - 0.5..200.).contains(&short_w),
-        "short tab width {short_w}"
+        short_w < 115.,
+        "no 120px minimum in the modern tabs, got {short_w}"
     );
 
     let fit_medium = tab_w(&h, cx, 1);

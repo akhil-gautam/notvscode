@@ -353,10 +353,11 @@ pub const SINGLE_TERMINAL_TAB_PADDING: f32 = tokens::SPACING_2;
 /// Editor tab strip (measured y 36..68) and tab label inset (measured: file icon at x 363 in
 /// a tab starting at 353).
 pub const TAB_HEIGHT: f32 = 32.;
-/// VS Code 1.151.1 `.tab.sizing-fit`: `min-width: min(120px, available)` and
-/// `max-width: min(400px, available)` (workbench.desktop.main.css byte 301039).
-pub const TAB_FIT_MIN_WIDTH: f32 = 120.;
+/// VS Code 1.151.1 `--tab-sizing-fit-max-width`. The base rule's 120px minimum does not hold:
+/// `.modern-ui-tabs .tab.sizing-fit { min-width: 0 !important }`.
 pub const TAB_FIT_MAX_WIDTH: f32 = 400.;
+/// `2 * (--modern-ui-connected-tab-shoulder-radius + strokeThickness)`.
+pub const TAB_FIT_SHOULDERS: f32 = 2. * (tokens::RADIUS_MEDIUM + 2. * tokens::STROKE);
 pub const TAB_PADDING_LEFT: f32 = 10.;
 /// `.tab.drop-target-left:after, .tab.drop-target-right:before { width: 2px }`: the line
 /// between tabs where a dragged tab would drop.

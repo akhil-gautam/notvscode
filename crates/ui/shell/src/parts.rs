@@ -40,18 +40,16 @@ fn tab_key(doc: DocId) -> SharedString {
     format!("tab-{doc}").into()
 }
 
-/// How a tab is drawn, from VS Code 1.139's connected modern tabs
-/// (`.modern-ui-tabs.monaco-workbench` and `.modern-ui-connected-editor-tabs`).
-/// `(min_width, max_width)` of a `fit` tab given `--tab-sizing-fit-available-width`
-/// (1.151.1 `.tab.sizing-fit`, CSS byte 301039).
-pub fn fit_tab_limits(available_width: f32) -> (f32, f32) {
-    let available = available_width.max(0.);
-    (
-        l::TAB_FIT_MIN_WIDTH.min(available),
-        l::TAB_FIT_MAX_WIDTH.min(available),
-    )
+/// A `fit` tab's greatest width in `available` px of strip (1.151.1 `.tab.sizing-fit`). A tab
+/// that wraps may fill a row; one in a scrolling strip leaves room for its two shoulders and
+/// borders.
+pub fn fit_tab_max_width(available: f32, wrap: bool) -> f32 {
+    let shoulders = if wrap { 0. } else { l::TAB_FIT_SHOULDERS };
+    l::TAB_FIT_MAX_WIDTH.min((available - shoulders).max(0.))
 }
 
+/// How a tab is drawn, from VS Code 1.139's connected modern tabs
+/// (`.modern-ui-tabs.monaco-workbench` and `.modern-ui-connected-editor-tabs`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabStyle {
     /// `None`: the tab strip shows through.
@@ -882,7 +880,7 @@ impl Workbench {
             let toolbar_w = buttons * l::TOOLBAR_BUTTON + (buttons + 1.) * l::TOOLBAR_GAP;
             (group_width - toolbar_w).max(0.)
         };
-        let (min_w, max_w) = fit_tab_limits(available);
+        let max_w = fit_tab_max_width(available, wrap);
         let descriptions = self.tab_descriptions(gi);
         let weak_wb = cx.entity().downgrade();
         let tabs: Vec<_> = group
@@ -959,7 +957,7 @@ impl Workbench {
                         .relative()
                         .flex_none()
                         .h(px(l::TAB_HEIGHT))
-                        .when(fit, |d| d.min_w(px(min_w)).max_w(px(max_w)))
+                        .when(fit, |d| d.max_w(px(max_w)))
                         .pl(px(l::TAB_PADDING_LEFT))
                         .flex()
                         .items_center()

@@ -641,10 +641,8 @@ impl Workbench {
             applying: false,
         });
         let settings = self.settings.settings();
-        let exclude = nv_workspace::ExcludeSet::union_for_root(
-            &[&settings.files.exclude, &settings.search.exclude],
-            &root,
-        );
+        let exclude =
+            nv_workspace::ExcludeSet::union(&[&settings.files.exclude, &settings.search.exclude]);
         let use_ignore_files = settings.search.use_ignore_files;
         let flag = cancel.clone();
         let task = cx
