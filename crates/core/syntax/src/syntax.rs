@@ -975,7 +975,90 @@ fn highlight_tree(
             found.push((s, e, m.pattern_index, *id));
         }
     }
+    extra_node_spans(
+        rope,
+        tree.root_node(),
+        language.config.id,
+        &range,
+        &mut found,
+    );
     paint(found)
+}
+
+/// Sub-token captures a tree-sitter query cannot express: `#undef`'s name sits in an opaque
+/// `preproc_arg` and a JS/TS regex's `\}` escape sits in one `regex_pattern` leaf. Both are
+/// narrower than the surrounding capture, so `paint` lets them overwrite it.
+fn extra_node_spans(
+    rope: &Rope,
+    root: tree_sitter::Node<'_>,
+    lang_id: &str,
+    range: &Range<usize>,
+    found: &mut Vec<(usize, usize, usize, HighlightId)>,
+) {
+    let is_c = matches!(lang_id, "c" | "cpp");
+    let is_js = matches!(
+        lang_id,
+        "javascript" | "javascriptreact" | "typescript" | "typescriptreact"
+    );
+    if !is_c && !is_js {
+        return;
+    }
+    let pp_id = crate::highlight_id_for_capture("function.preprocessor");
+    let esc_id = crate::highlight_id_for_capture("string.regexp.escape");
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let nr = node.byte_range();
+        if nr.end <= range.start || nr.start >= range.end {
+            continue;
+        }
+        if is_c && node.kind() == "preproc_call" {
+            if let Some(pp_id) = pp_id
+                && let (Some(dir), Some(arg)) = (
+                    node.child_by_field_name("directive"),
+                    node.child_by_field_name("argument"),
+                )
+                && rope.slice(dir.byte_range()).trim() == "#undef"
+            {
+                let ar = arg.byte_range();
+                let text = rope.slice(ar.clone());
+                let trimmed = text.trim_start();
+                let lead = text.len() - trimmed.len();
+                let tok_len = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+                if tok_len > 0 {
+                    let s = (ar.start + lead).max(range.start);
+                    let e = (ar.start + lead + tok_len).min(range.end);
+                    if s < e {
+                        found.push((s, e, 0, pp_id));
+                    }
+                }
+            }
+        } else if is_js
+            && node.kind() == "regex"
+            && let Some(esc_id) = esc_id
+            && let Some(pat) = node.child_by_field_name("pattern")
+        {
+            let pr = pat.byte_range();
+            let text = rope.slice(pr.clone());
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'\\' {
+                    if bytes[i + 1] == b'}' {
+                        let s = (pr.start + i).max(range.start);
+                        let e = (pr.start + i + 2).min(range.end);
+                        if s < e {
+                            found.push((s, e, 0, esc_id));
+                        }
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.named_children(&mut cursor));
+    }
 }
 
 /// Resolve overlapping captures by painting: widest first, and for equal spans the highest

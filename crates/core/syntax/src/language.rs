@@ -451,6 +451,7 @@ const RUST_EXTRA: &str = r#"["if" "else" "match" "loop" "while" "for" "in" "retu
 const JS_EXTRA: &str = r#"["var" "let" "const" "function" "class" "get" "set" "=>"] @keyword.storage.type
 ["static" "async" "extends"] @keyword.storage.modifier
 ["if" "else" "switch" "case" "default" "for" "in" "of" "while" "do" "return" "break" "continue" "try" "catch" "finally" "throw" "await" "yield" "import" "export" "from"] @keyword.control
+(regex flags: (regex_flags) @keyword)
 "#;
 /// TypeScript only: `interface`, type aliases' `type`, `enum`, `namespace`/`module` and
 /// `accessor` are `storage.type`; `abstract`/`declare`/`override`/`public`/`protected`/
@@ -623,10 +624,14 @@ const JAVA_EXTRA: &str = r#"
 /// built-in types `storage.type.built-in.primitive` (#569CD6 / #FF7B72); character and
 /// `<…>` include literals strings; `NULL`, `true`, `false` `constant.language`; parameters
 /// `variable.parameter`; `->` uncoloured punctuation; a macro's name, object-like or
-/// function-like, `entity.name.function.preprocessor` (#569CD6 in both themes).
+/// function-like, `entity.name.function.preprocessor` (#569CD6 in both themes). The names in
+/// `#ifdef`, `#ifndef`, `#undef` and `defined` are scoped the same way (`#undef` is handled by
+/// node because its argument is an opaque `preproc_arg`).
 const C_EXTRA: &str = r##"
 (preproc_def name: (identifier) @function.preprocessor)
+(preproc_ifdef name: (identifier) @function.preprocessor)
 (preproc_function_def name: (identifier) @function.preprocessor)
+(preproc_defined (identifier) @function.preprocessor)
 ["if" "else" "for" "while" "do" "switch" "case" "default" "return" "break" "continue" "goto"] @keyword.control
 ["#include" "#define" "#if" "#ifdef" "#ifndef" "#else" "#elif" "#elifdef" "#elifndef" "#endif" (preproc_directive)] @keyword.control
 ["static" "const" "extern" "volatile" "inline" "register"] @keyword.storage.modifier

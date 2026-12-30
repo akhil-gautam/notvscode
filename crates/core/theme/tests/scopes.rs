@@ -79,7 +79,7 @@ fn variables_colour_like_vs_code_readwrite_identifiers() {
 
 #[test]
 fn every_capture_has_scopes_and_unknown_is_empty() {
-    assert_eq!(known_captures().count(), 52);
+    assert_eq!(known_captures().count(), 53);
     for c in known_captures() {
         assert!(!scopes_for_capture(c).is_empty(), "{c}");
     }
@@ -117,4 +117,20 @@ fn storage_captures_colour_like_vs_code_rust_tokens() {
     let dm = Theme::dark_modern();
     assert_eq!(fg(&dm, "keyword.storage.type"), Rgba::parse("#569CD6"));
     assert_eq!(fg(&dm, "keyword.storage.modifier"), Rgba::parse("#569CD6"));
+}
+
+#[test]
+fn regex_escape_capture_colours_like_vs_code_regexp_escape() {
+    assert_eq!(
+        scopes_for_capture("string.regexp.escape"),
+        &["constant.character.escape", "string.regexp"]
+    );
+    assert_eq!(
+        fg(&Theme::dark_modern(), "string.regexp.escape"),
+        Rgba::parse("#D7BA7D")
+    );
+    assert_eq!(
+        fg(&Theme::dark_2026(), "string.regexp.escape"),
+        Rgba::parse("#7EE787")
+    );
 }

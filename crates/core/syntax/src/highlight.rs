@@ -53,6 +53,7 @@ pub const HIGHLIGHT_NAMES: &[&str] = &[
     "module.import",
     "variable.local",
     "function.preprocessor",
+    "string.regexp.escape",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

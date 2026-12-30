@@ -81,10 +81,15 @@ const TABLE: &[(&str, &[&str]); CAPTURE_COUNT] = &[
         "function.preprocessor",
         &["entity.name.function.preprocessor"],
     ),
+    // Regex escape `\}` inside `string.regexp` (Dark 2026's #7ee787 rule needs the parent).
+    (
+        "string.regexp.escape",
+        &["constant.character.escape", "string.regexp"],
+    ),
 ];
 
 /// Number of capture names in the table (the `nv_syntax` vocabulary size).
-pub const CAPTURE_COUNT: usize = 52;
+pub const CAPTURE_COUNT: usize = 53;
 
 /// TextMate scopes for a capture name; empty for an unknown name.
 pub fn scopes_for_capture(capture: &str) -> &'static [&'static str] {
