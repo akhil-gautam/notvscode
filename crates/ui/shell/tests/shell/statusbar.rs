@@ -26,6 +26,79 @@ fn ids(model: &StatusBarModel, align: Align) -> Vec<&'static str> {
 }
 
 #[test]
+fn status_bar_inline_inset_matches_vs_code_1_151_1_css_truth_table() {
+    use nv_shell::layout::status_bar_inline_inset as inset;
+    // (activityBar.compact, window.density.layout == "compact", activity_bar_shown)
+    assert_eq!(inset(false, false, true), 12.0);
+    assert_eq!(inset(true, false, true), 8.0);
+    assert_eq!(inset(false, true, true), 8.0);
+    assert_eq!(inset(true, true, true), 4.0);
+    assert_eq!(inset(false, false, false), 4.0);
+    assert_eq!(inset(true, false, false), 4.0);
+    assert_eq!(inset(false, true, false), 4.0);
+    assert_eq!(inset(true, true, false), 4.0);
+}
+
+#[gpui::test]
+fn first_status_item_x_follows_1_151_1_inline_inset(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let set = |cx: &mut TestAppContext, json: &str| {
+        h.window
+            .update(cx, |wb, window, cx| {
+                wb.settings.set_user(Some(json)).unwrap();
+                wb.apply_settings(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let assert_pos = |cx: &mut TestAppContext, want: f32| {
+        let first = h
+            .bounds(cx, "status-left-0")
+            .expect("first left item drawn");
+        let bar = h.bounds(cx, "status-bar").expect("status bar drawn");
+        assert_eq!(
+            first.left().as_f32(),
+            want,
+            "first item x for inset {want} (json above)"
+        );
+        assert_eq!(
+            bar.size.height.as_f32(),
+            nv_shell::layout::STATUS_BAR_HEIGHT,
+            "bar height unchanged"
+        );
+    };
+    set(cx, "{}");
+    assert_pos(cx, 12.0);
+    set(cx, r#"{"workbench.activityBar.compact": true}"#);
+    assert_pos(cx, 8.0);
+    set(cx, r#"{"window.density.layout": "compact"}"#);
+    assert_pos(cx, 8.0);
+    set(
+        cx,
+        r#"{"workbench.activityBar.compact": true, "window.density.layout": "compact"}"#,
+    );
+    assert_pos(cx, 4.0);
+    set(cx, r#"{"workbench.activityBar.location": "hidden"}"#);
+    assert_pos(cx, 4.0);
+    set(
+        cx,
+        r#"{"workbench.activityBar.location": "hidden", "window.density.layout": "compact"}"#,
+    );
+    assert_pos(cx, 4.0);
+    set(cx, "{}");
+    assert_pos(cx, 12.0);
+
+    // `.modern-ui-compact`: the edge labels' side padding goes from 6 to 4.
+    let width = |cx: &mut TestAppContext| {
+        let b = h.bounds(cx, "status-left-0").expect("first item");
+        b.size.width.as_f32()
+    };
+    let normal = width(cx);
+    set(cx, r#"{"window.density.layout": "compact"}"#);
+    assert_eq!(width(cx), normal - 4.0);
+}
+
+#[test]
 fn higher_priority_entries_come_first_on_each_side() {
     let mut m = StatusBarModel::default();
     m.set(entry("mode", Align::Right, 100.1));

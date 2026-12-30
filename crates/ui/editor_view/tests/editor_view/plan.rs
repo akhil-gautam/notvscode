@@ -679,6 +679,7 @@ fn runs_with_reference(
                 inject: None,
                 control: styled(InlineStyle::Control),
                 match_foreground: styled(InlineStyle::BracketMatch),
+                find_text: None,
             });
         }
     }
@@ -723,7 +724,7 @@ fn runs_with_agrees_with_the_straightforward_version() {
         let inline = marks(&mut seed, len, round % 12);
         let marked = (round % 3 == 0).then(|| round % len..(round % len + 5).min(len));
         assert_eq!(
-            nv_editor_view::plan::runs_with(&lines[0], marked.clone(), &inline),
+            nv_editor_view::plan::runs_with(&lines[0], marked.clone(), &inline, &[]),
             runs_with_reference(&lines[0], marked, &inline),
             "round {round}: {inline:?}"
         );
@@ -739,8 +740,64 @@ fn runs_with_is_linear_in_the_marks_of_a_long_line() {
     let mut seed = 99;
     let inline = marks(&mut seed, len, 200_000);
     let start = std::time::Instant::now();
-    let runs = nv_editor_view::plan::runs_with(&lines[0], None, &inline);
+    let runs = nv_editor_view::plan::runs_with(&lines[0], None, &inline, &[]);
     let took = start.elapsed();
     assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), len);
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn find_text_in_line_and_runs_split_matches_into_current_and_other() {
+    use nv_editor_view::plan::{FindMatchText, find_text_in_line, runs_with};
+    let mut ed = editor("|let needle = needle + needle;");
+    let lines = ed.display_lines(0..1);
+    let line = &lines[0];
+    // "needle" at byte 4..10, 14..20, 23..29 in the line text.
+    let matches = vec![4..10, 14..20, 23..29];
+    let current = 14..20;
+    let spans = find_text_in_line(line, &matches, Some(&current));
+    assert_eq!(
+        spans,
+        vec![
+            (4..10, FindMatchText::Highlight),
+            (14..20, FindMatchText::Current),
+            (23..29, FindMatchText::Highlight),
+        ]
+    );
+    let runs = runs_with(line, None, &[], &spans);
+    assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line.text.len());
+    let mut at = 0;
+    let mut found = Vec::new();
+    for r in &runs {
+        found.push((at..at + r.len, r.find_text));
+        at += r.len;
+    }
+    for (range, kind) in spans {
+        assert!(
+            found.iter().any(|(r, k)| *r == range && *k == Some(kind)),
+            "{range:?} in {found:?}"
+        );
+    }
+
+    // Overlap: current wins over highlight. Empty and off-line matches make no spans.
+    let overlap = [
+        (4..20, FindMatchText::Highlight),
+        (14..20, FindMatchText::Current),
+    ];
+    let r2 = runs_with(line, None, &[], &overlap);
+    let text_at = |idx: usize| {
+        let mut at = 0;
+        for r in &r2 {
+            if at <= idx && idx < at + r.len {
+                return r.find_text;
+            }
+            at += r.len;
+        }
+        None
+    };
+    assert_eq!(text_at(6), Some(FindMatchText::Highlight));
+    assert_eq!(text_at(16), Some(FindMatchText::Current));
+    assert_eq!(text_at(19), Some(FindMatchText::Current));
+    assert_eq!(text_at(20), None);
+    assert!(find_text_in_line(line, &[10..10, 500..510], None).is_empty());
 }

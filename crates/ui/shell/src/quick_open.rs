@@ -353,6 +353,7 @@ impl Workbench {
                 character: i.glyph(),
                 size: 16.,
                 color: Some(color(&theme, s.kind.color_key())),
+                keeps_color: true,
             });
             picks.push(Pick {
                 index,
@@ -825,6 +826,7 @@ fn remove_from_history_button() -> ItemButton {
             character: char::from_u32(Icon::Close.codepoint()).unwrap_or(' '),
             size: 16.,
             color: None,
+            keeps_color: false,
         },
         tooltip: REMOVE_FROM_RECENTLY_USED.into(),
     }

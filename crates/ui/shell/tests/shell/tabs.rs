@@ -4,7 +4,7 @@ use crate::support;
 use gpui::{Bounds, TestAppContext, VisualTestContext, point, px, size};
 use nv_shell::{
     layout,
-    parts::{TabStyle, corner_masks, tab_close_glyphs},
+    parts::{TabStyle, corner_masks, tab_close_glyphs, tab_divider_color},
 };
 use nv_theme::Theme;
 use support::setup;
@@ -108,6 +108,71 @@ fn the_close_button_sits_where_vs_code_draws_it(cx: &mut TestAppContext) {
         assert_eq!(h.bounds(cx, s).unwrap(), close, "{s}");
     }
     assert_eq!(tab.left().as_f32(), 353.);
+}
+
+#[test]
+fn tab_divider_colours_follow_vs_code_1_151_1_rules() {
+    let light = Theme::light_2026();
+    assert_eq!(
+        tab_divider_color(&light, Some(false), false)
+            .map(hex)
+            .as_deref(),
+        Some("#cecece")
+    );
+    // Hidden on the first tab, beside the active tab, and in high-contrast themes.
+    assert_eq!(tab_divider_color(&light, None, false), None);
+    assert_eq!(tab_divider_color(&light, Some(true), false), None);
+    assert_eq!(tab_divider_color(&light, Some(false), true), None);
+    let dark = Theme::dark_2026();
+    assert_eq!(
+        tab_divider_color(&dark, Some(false), false)
+            .map(hex)
+            .as_deref(),
+        Some("#2a2b2c")
+    );
+    let hc = Theme::builtin("Default High Contrast").unwrap();
+    assert_eq!(tab_divider_color(&hc, Some(false), false), None);
+}
+
+#[gpui::test]
+fn connected_tabs_draw_a_divider_between_adjacent_inactive_tabs(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let p = h.file(name, name);
+        h.open(cx, &p);
+    }
+    // c (tab 2) is active; a and b (tabs 0 and 1) are adjacent inactive tabs.
+    cx.update(|cx| nv_shell::settings::set_theme_by_id(cx, "Light 2026"));
+    let tab1 = h.bounds(cx, "tab-1").expect("tab 1 drawn");
+    let div1 = h
+        .bounds(cx, "tab-divider-1")
+        .expect("divider between inactive tabs 0 and 1");
+    assert_eq!(div1.left(), tab1.left());
+    assert_eq!(div1.size.width.as_f32(), 1.0);
+    assert_eq!(div1.size.height.as_f32(), 16.0);
+    assert_eq!(div1.center().y, tab1.center().y);
+    assert!(h.bounds(cx, "tab-divider-0").is_none());
+    assert!(h.bounds(cx, "tab-divider-2").is_none());
+
+    // Activate the middle tab: no pair of adjacent inactive tabs remains.
+    h.click(cx, "tab-1");
+    for ix in 0..3 {
+        assert!(
+            h.bounds(cx, ["tab-divider-0", "tab-divider-1", "tab-divider-2"][ix])
+                .is_none(),
+            "no divider with middle tab active ({ix})"
+        );
+    }
+
+    // Reactivate tab 2 and check high-contrast hiding and Dark 2026's tab.border default.
+    h.click(cx, "tab-2");
+    cx.update(|cx| nv_shell::settings::set_theme_by_id(cx, "Default High Contrast"));
+    assert!(h.bounds(cx, "tab-divider-1").is_none(), "hidden in HC");
+    cx.update(|cx| nv_shell::settings::set_theme_by_id(cx, "Dark 2026"));
+    assert!(
+        h.bounds(cx, "tab-divider-1").is_some(),
+        "drawn in Dark 2026 from tab.divider"
+    );
 }
 
 #[test]

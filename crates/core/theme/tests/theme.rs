@@ -48,6 +48,35 @@ fn light_modern_loads() {
 }
 
 #[test]
+fn light_modern_has_the_vs_code_1_151_1_focus_colours() {
+    let t = Theme::light_modern();
+    let hex = |k: &str| t.color(k).map(|c| c.to_hex());
+    assert_eq!(
+        hex("quickInputList.focusBackground").as_deref(),
+        Some("#005fb8")
+    );
+    assert_eq!(
+        hex("quickInputList.focusForeground").as_deref(),
+        Some("#ffffff")
+    );
+    assert_eq!(
+        hex("quickInputList.focusHighlightForeground").as_deref(),
+        Some("#ffffff")
+    );
+    assert_eq!(
+        hex("quickInputList.focusIconForeground").as_deref(),
+        Some("#ffffff")
+    );
+    // Light 2026 overrides these keys itself, so its own focus colours are unchanged.
+    let l26 = Theme::light_2026();
+    assert_eq!(
+        l26.color("quickInputList.focusBackground")
+            .map(|c| c.to_hex()),
+        Some("#0069cc".to_string())
+    );
+}
+
+#[test]
 fn color_or_fallback() {
     let t = Theme::dark_modern();
     let fb = Rgba::rgb(1, 2, 3);
@@ -263,6 +292,75 @@ fn light_2026_loads() {
 }
 
 #[test]
+fn themes_2026_carry_the_vs_code_1_151_1_colors() {
+    let hex = |t: &Theme, k: &str| t.color(k).map(|c| c.to_hex());
+    let dark = Theme::dark_2026();
+    for (k, want) in [
+        ("surface.border", "#242526"),
+        ("editorGroupHeader.tabsBorder", "#242526"),
+        ("agentsPanel.border", "#242526"),
+        ("editor.findMatchBorder", "#3994bc"),
+        ("editor.placeholder.foreground", "#8c8c8c"),
+        ("statusBarItem.errorHoverBackground", "#9f250c"),
+        ("statusBarItem.remoteBackground", "#307e9f"),
+        ("statusBarItem.remoteHoverBackground", "#2b718f"),
+        ("confetti.color1", "#f28b82"),
+        ("confetti.color2", "#f2b071"),
+        ("confetti.color3", "#e8d17a"),
+        ("confetti.color4", "#8fd19e"),
+        ("confetti.color5", "#7db7f0"),
+        ("confetti.color6", "#bf9ae8"),
+        // Cascade from surface.border through registry references.
+        ("modernPanel.border", "#242526"),
+        ("tab.divider", "#2a2b2c"),
+    ] {
+        assert_eq!(hex(&dark, k).as_deref(), Some(want), "dark {k}");
+    }
+
+    let light = Theme::light_2026();
+    for (k, want) in [
+        ("editorGroupHeader.connectedTabsBackground", "#f0f0f3"),
+        ("tab.divider", "#cecece"),
+        ("editor.placeholder.foreground", "#707070"),
+        ("textCodeBlock.background", "#ececec"),
+        // Removed from 2026-light.json: now the include chain's values.
+        ("editorRuler.foreground", "#d3d3d3"),
+        ("textPreformat.background", "#0000001f"),
+        ("textPreformat.foreground", "#3b3b3b"),
+        ("statusBarItem.remoteBackground", "#0069cc"),
+        ("statusBarItem.remoteHoverBackground", "#0063c1"),
+        ("statusBarItem.remoteHoverForeground", "#ffffff"),
+        ("activityBarTop.inactiveForeground", "#606060"),
+        ("confetti.color1", "#c85b52"),
+        ("confetti.color2", "#bb762b"),
+        ("confetti.color3", "#a8861a"),
+        ("confetti.color4", "#428a5a"),
+        ("confetti.color5", "#3a7dc4"),
+        ("confetti.color6", "#8a5ebc"),
+    ] {
+        assert_eq!(hex(&light, k).as_deref(), Some(want), "light {k}");
+    }
+    let file: serde_json::Value = serde_json::from_str(&nv_jsonc::strip_comments(include_str!(
+        "../../../../assets/themes/2026-light.json"
+    )))
+    .unwrap();
+    let own = file["colors"].as_object().unwrap();
+    for k in [
+        "editorRuler.foreground",
+        "textPreformat.background",
+        "textPreformat.foreground",
+    ] {
+        assert!(!own.contains_key(k), "{k} removed from 2026-light.json");
+    }
+
+    // Registry defaults added from 1.151.1: tab.divider follows tab.border, and
+    // confetti.color2 follows charts.orange (not minimap.findMatchHighlight).
+    let modern = Theme::dark_modern();
+    assert_eq!(hex(&modern, "tab.divider"), hex(&modern, "tab.border"));
+    assert_eq!(hex(&modern, "charts.orange").as_deref(), Some("#d18616"));
+}
+
+#[test]
 fn builtin_themes_load_by_id_and_label() {
     for b in nv_theme::BUILTIN_THEMES {
         let t = Theme::builtin(b.id).unwrap_or_else(|| panic!("{} loads", b.id));
@@ -306,5 +404,36 @@ fn legacy_color_theme_names_map_like_vs_codes_migration() {
     ] {
         assert_eq!(nv_theme::builtin_theme_id(stored), Some(id), "{stored}");
         assert_eq!(Theme::builtin(stored).unwrap().name, id, "{stored}");
+    }
+}
+
+#[test]
+fn an_unset_colour_draws_as_css_does() {
+    let clear = |c: Rgba| c.a == 0.;
+    let abyss = Theme::builtin("Abyss").unwrap();
+    assert!(abyss.color("widget.border").is_none());
+    assert!(clear(abyss.drawn_color("widget.border")));
+    assert!(abyss.color("sideBar.foreground").is_none());
+    assert_eq!(
+        Some(abyss.drawn_color("sideBar.foreground")),
+        abyss.color("foreground")
+    );
+    assert_eq!(
+        Some(abyss.drawn_color("editor.background")),
+        abyss.color("editor.background")
+    );
+    assert_eq!(
+        abyss.drawn_color("editor.backgruond"),
+        Rgba::rgb(0xff, 0x00, 0xff)
+    );
+    // The one theme type whose lists have no selection fill still shows the selection.
+    let hc = Theme::builtin("Default High Contrast").unwrap();
+    assert!(clear(hc.drawn_color("toolbar.hoverBackground")));
+    let outline = hc.color("contrastActiveBorder").unwrap();
+    for key in [
+        "list.activeSelectionBackground",
+        "list.inactiveSelectionBackground",
+    ] {
+        assert_eq!(hc.drawn_color(key), Rgba { a: 0.35, ..outline });
     }
 }

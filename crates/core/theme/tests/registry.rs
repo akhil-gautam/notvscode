@@ -170,6 +170,87 @@ fn transform_edge_cases_match_hand_computed_vs_code_values() {
 }
 
 #[test]
+fn hc_find_defaults_follow_vs_code_1_151_1() {
+    let hex = |t: &Theme, k: &str| t.color(k).map(|c| c.to_hex());
+    let dark = Theme::builtin("Default High Contrast").unwrap();
+    assert_eq!(
+        hex(&dark, "editor.findMatchBackground").as_deref(),
+        Some("#914f0e")
+    );
+    assert_eq!(
+        hex(&dark, "editor.findMatchHighlightBackground").as_deref(),
+        Some("#f3851859")
+    );
+    assert_eq!(
+        hex(&dark, "editor.findMatchForeground").as_deref(),
+        Some("#ffffff")
+    );
+    assert_eq!(
+        hex(&dark, "editor.findMatchHighlightForeground").as_deref(),
+        Some("#ffffff")
+    );
+
+    let light = Theme::builtin("Default High Contrast Light").unwrap();
+    assert_eq!(
+        hex(&light, "editor.findMatchBackground").as_deref(),
+        Some("#4f98d1")
+    );
+    assert_eq!(
+        hex(&light, "editor.findMatchHighlightBackground").as_deref(),
+        Some("#006bbd59")
+    );
+    assert_eq!(
+        hex(&light, "editor.findMatchForeground").as_deref(),
+        Some("#000000")
+    );
+    assert_eq!(
+        hex(&light, "editor.findMatchHighlightForeground").as_deref(),
+        Some("#000000")
+    );
+}
+
+#[test]
+fn set_alpha_sets_alpha_to_the_value_not_multiplies_it() {
+    // VS Code 1.151.1 colorRegistry.ts case 8 (`op: 8` builder `{ value, opacity }`): `new
+    // RGBA(r, g, b, opacity)` — opacity is set directly, unlike `transparent` (case 2).
+    let reg = ColorRegistry::from_json(
+        r##"[
+          {"id": "half", "defaults": {"dark": {"op": "transparent", "args": ["#336699", 0.5]}, "light": null, "hcDark": null, "hcLight": null}},
+          {"id": "set", "defaults": {"dark": {"op": "setAlpha", "args": [{"ref": "half"}, 0.8]}, "light": null, "hcDark": null, "hcLight": null}}
+        ]"##,
+    )
+    .unwrap();
+    let r = reg.resolve_all(&HashMap::new(), RegistryType::Dark);
+    assert_eq!(
+        r.get("half").map(|c| c.to_hex()).as_deref(),
+        Some("#33669980"),
+        "input alpha is 0.5"
+    );
+    assert_eq!(
+        r.get("set").map(|c| c.to_hex()).as_deref(),
+        Some("#336699cc"),
+        "0.5 set to 0.8 is 0.8, not 0.4"
+    );
+    assert!((r["set"].a - 0.8).abs() < 1e-6);
+}
+
+#[test]
+fn minimap_find_match_highlight_default_matches_vs_code_1_151_1() {
+    let hex = |t: Theme| t.color("minimap.findMatchHighlight").map(|c| c.to_hex());
+    assert_eq!(hex(Theme::dark_2026()).as_deref(), Some("#3a94bccc"));
+    assert_eq!(hex(Theme::light_2026()).as_deref(), Some("#0069cccc"));
+    assert_eq!(hex(Theme::dark_modern()).as_deref(), Some("#d18616cc"));
+    assert_eq!(
+        hex(Theme::builtin("Default High Contrast").unwrap()).as_deref(),
+        Some("#f38518")
+    );
+    assert_eq!(
+        hex(Theme::builtin("Default High Contrast Light").unwrap()).as_deref(),
+        Some("#006bbd")
+    );
+}
+
+#[test]
 fn to_hex_rounds_alpha_like_vs_code() {
     assert_eq!(Rgba::parse("#ABCDEF").unwrap().to_hex(), "#abcdef");
     assert_eq!(Rgba::parse("#abcdef80").unwrap().to_hex(), "#abcdef80");

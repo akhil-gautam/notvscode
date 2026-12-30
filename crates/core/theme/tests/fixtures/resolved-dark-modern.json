@@ -129,7 +129,7 @@
  "problemsErrorIcon.foreground": "#f14c4c",
  "problemsWarningIcon.foreground": "#cca700",
  "problemsInfoIcon.foreground": "#59a4f9",
- "minimap.findMatchHighlight": "#ea5c0055",
+ "minimap.findMatchHighlight": "#d18616cc",
  "minimap.selectionOccurrenceHighlight": "#add6ff26",
  "minimap.selectionHighlight": "#264f78",
  "minimap.infoHighlight": "#59a4f9",
@@ -145,7 +145,7 @@
  "charts.red": "#f14c4c",
  "charts.blue": "#59a4f9",
  "charts.yellow": "#cca700",
- "charts.orange": "#ea5c0055",
+ "charts.orange": "#d18616",
  "charts.green": "#89d185",
  "charts.purple": "#b180d7",
  "list.focusBackground": null,
@@ -989,5 +989,12 @@
  "gitDecoration.stageDeletedResourceForeground": "#c74e39",
  "gitDecoration.conflictingResourceForeground": "#e4676b",
  "gitDecoration.submoduleResourceForeground": "#8db9e2",
- "git.blame.editorDecorationForeground": "#969696"
+ "git.blame.editorDecorationForeground": "#969696",
+ "tab.divider": "#2b2b2b",
+ "confetti.color1": "#f14c4c",
+ "confetti.color2": "#d18616",
+ "confetti.color3": "#cca700",
+ "confetti.color4": "#89d185",
+ "confetti.color5": "#59a4f9",
+ "confetti.color6": "#b180d7"
 }

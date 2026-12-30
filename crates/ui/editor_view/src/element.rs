@@ -400,6 +400,16 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
             if let (true, Some(c)) = (r.match_foreground, style.highlights.bracket_foreground) {
                 color = c;
             }
+            // VS Code 1.151.1: `.findMatchInline` / `.currentFindMatchInline { color }`.
+            if let Some(kind) = r.find_text {
+                let c = match kind {
+                    plan::FindMatchText::Current => style.find.match_foreground,
+                    plan::FindMatchText::Highlight => style.find.match_highlight_foreground,
+                };
+                if let Some(c) = c {
+                    color = c;
+                }
+            }
             // `color: var(--vscode-editorLink-activeForeground) !important`.
             if r.link {
                 color = style.link;
@@ -440,6 +450,21 @@ fn shape(window: &mut Window, style: &EditorStyle, text: String, runs: &[TextRun
     window
         .text_system()
         .shape_line(SharedString::from(text), style.font_size, runs, None)
+}
+
+/// `.monaco-editor .currentFindMatch`: `background-color: findMatchBackground`, `border: 2px
+/// solid findMatchBorder` (`box-sizing: border-box`); no border when the colour is unset.
+fn current_find_match_quad(
+    mut q: gpui::PaintQuad,
+    bg: Hsla,
+    border: Option<Hsla>,
+) -> gpui::PaintQuad {
+    q.background = bg.into();
+    if let Some(border) = border {
+        q.border_widths = gpui::Edges::all(px(2.));
+        q.border_color = border;
+    }
+    q
 }
 
 fn plain_run(style: &EditorStyle, len: usize, color: Hsla) -> TextRun {
@@ -792,6 +817,20 @@ impl Element for EditorElement {
             let highlights = view.frame_highlights(cx);
             let bracket_foreground = style.highlights.bracket_foreground.is_some();
             let marked = view.marked.clone();
+            let find_fg = style.find.match_foreground.is_some()
+                || style.find.match_highlight_foreground.is_some();
+            let (find_matches, current_match, find_scope, find_matches_epoch) =
+                if view.editor.find_state().revealed {
+                    (
+                        view.editor.find_matches_shared(),
+                        view.editor.current_find_match(),
+                        view.editor.find_scope().unwrap_or_default(),
+                        // Read last: the calls above may run the search.
+                        view.editor.find_matches_generation(),
+                    )
+                } else {
+                    Default::default()
+                };
             let key = RowsKey {
                 version: view.editor.version(),
                 rows: rows.clone(),
@@ -804,6 +843,7 @@ impl Element for EditorElement {
                 injections: view.editor.injection_generation(),
                 display: view.editor.display_generation(),
                 bracket_match: bracket_foreground.then(|| highlights.brackets.clone()),
+                find_text: find_fg.then(|| (find_matches_epoch, current_match.clone())),
             };
             // A blink or a repaint reuses the last frame's rows: no row text, highlight query
             // or shaping (and the line cache keeps its generations).
@@ -853,6 +893,15 @@ impl Element for EditorElement {
                                         },
                                     ));
                                 }
+                                let find_spans = if find_fg {
+                                    plan::find_text_in_line(
+                                        &line,
+                                        &find_matches,
+                                        current_match.as_ref(),
+                                    )
+                                } else {
+                                    Vec::new()
+                                };
                                 let cache_key = LayoutKey {
                                     version: key.version,
                                     row: line.row,
@@ -862,6 +911,10 @@ impl Element for EditorElement {
                                         .iter()
                                         .map(|(r, s)| (r.start, r.end, *s))
                                         .collect(),
+                                    find_text: find_spans
+                                        .iter()
+                                        .map(|(r, k)| (r.start, r.end, *k))
+                                        .collect(),
                                     injections: crate::cache::row_injections(&line),
                                     display: key.display,
                                 };
@@ -870,7 +923,7 @@ impl Element for EditorElement {
                                     let runs = text_runs(
                                         &style,
                                         &view.semantic_palette,
-                                        &plan::runs_with(&line, m, &inline),
+                                        &plan::runs_with(&line, m, &inline, &find_spans),
                                     );
                                     shape(window, &style, line.text.clone(), &runs)
                                 });
@@ -919,18 +972,6 @@ impl Element for EditorElement {
                 .trunc()
                 .clamp(0.0, view.max_scroll_x_in(&metrics));
 
-            let (find_matches, current_match, find_scope, find_matches_epoch) =
-                if view.editor.find_state().revealed {
-                    (
-                        view.editor.find_matches_shared(),
-                        view.editor.current_find_match(),
-                        view.editor.find_scope().unwrap_or_default(),
-                        // Read last: the calls above may run the search.
-                        view.editor.find_matches_generation(),
-                    )
-                } else {
-                    Default::default()
-                };
             let state = ViewState {
                 // Not `focus_handle.is_focused`: that stays true in an inactive window.
                 focused: view.focused,
@@ -1330,7 +1371,6 @@ impl Element for EditorElement {
                         | RectKind::WordHighlightStrong
                         | RectKind::WordHighlightText
                         | RectKind::FindMatch
-                        | RectKind::CurrentFindMatch
                 ) {
                     paint(window, r);
                 }
@@ -1343,6 +1383,13 @@ impl Element for EditorElement {
                         q.border_color = border;
                     }
                     window.paint_quad(q);
+                }
+                if r.kind == RectKind::CurrentFindMatch {
+                    window.paint_quad(current_find_match_quad(
+                        quad(r),
+                        style.find.match_background,
+                        style.find.match_border,
+                    ));
                 }
                 // `current-line-exact`: a frame over the row's overlay.
                 if let RectKind::CurrentLineBorder {
@@ -1677,7 +1724,39 @@ mod tests {
             inject: None,
             control: false,
             match_foreground: false,
+            find_text: None,
         }
+    }
+
+    #[test]
+    fn find_text_runs_take_the_find_foregrounds_where_set() {
+        let mut style = EditorStyle::from_theme(&Theme::dark_2026());
+        style.foreground = gpui::hsla(0.4, 0.5, 0.5, 1.0);
+        let current = gpui::hsla(0.1, 0.5, 0.9, 1.0);
+        let other = gpui::hsla(0.2, 0.5, 0.1, 1.0);
+        let mut runs = vec![
+            plan::Run {
+                find_text: Some(plan::FindMatchText::Current),
+                ..run(None, false)
+            },
+            plan::Run {
+                find_text: Some(plan::FindMatchText::Highlight),
+                ..run(None, false)
+            },
+            run(None, false),
+        ];
+        style.find.match_foreground = Some(current);
+        style.find.match_highlight_foreground = Some(other);
+        let got = text_runs(&style, &[], &runs);
+        assert_eq!(got[0].color, current);
+        assert_eq!(got[1].color, other);
+        assert_eq!(got[2].color, style.foreground);
+
+        // Where a foreground is unset, the token colour is kept.
+        style.find.match_foreground = None;
+        style.find.match_highlight_foreground = None;
+        runs[0].find_text = Some(plan::FindMatchText::Current);
+        assert_eq!(text_runs(&style, &[], &runs)[0].color, style.foreground);
     }
 
     #[test]
@@ -1708,5 +1787,40 @@ mod tests {
         style.brackets.colors.clear();
         let runs = text_runs(&style, &[], &[run(Some(BracketClass::Level(0)), false)]);
         assert_eq!(runs[0].color, style.foreground);
+    }
+
+    #[test]
+    fn the_current_find_match_quad_has_its_border_only_when_set() {
+        let bg = Hsla {
+            h: 0.5,
+            s: 0.5,
+            l: 0.5,
+            a: 0.5,
+        };
+        let border = Hsla {
+            h: 0.1,
+            s: 0.8,
+            l: 0.6,
+            a: 1.0,
+        };
+        let q = current_find_match_quad(
+            fill(
+                Bounds::new(point(px(0.), px(0.)), size(px(20.), px(18.))),
+                gpui::transparent_black(),
+            ),
+            bg,
+            Some(border),
+        );
+        assert_eq!(q.border_widths, gpui::Edges::all(px(2.)));
+        assert_eq!(q.border_color, border);
+        let unbordered = current_find_match_quad(
+            fill(
+                Bounds::new(point(px(0.), px(0.)), size(px(20.), px(18.))),
+                gpui::transparent_black(),
+            ),
+            bg,
+            None,
+        );
+        assert_eq!(unbordered.border_widths, gpui::Edges::all(px(0.)));
     }
 }

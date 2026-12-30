@@ -131,6 +131,9 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.editor.centeredLayoutFixedWidth",
     "workbench.activityBar.location",
     "config.workbench.activityBar.location",
+    // Status bar inline inset settings read in parts.rs (V151-LOOK).
+    "workbench.activityBar.compact",
+    "window.density.layout",
     "workbench.panel.defaultLocation",
     "workbench.explorer.fileView",
     "workbench.editor.enablePreview",

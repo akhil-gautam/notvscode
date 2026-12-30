@@ -1,7 +1,12 @@
 //! The workbench's quick input: one [`QuickPick`] at a time under the title bar, driven by
 //! what it is picking ([`QuickKind`]). Focus returns to the active editor when it closes,
 //! like VS Code; `inQuickOpen` is set while it is open.
-use crate::{folder, globals::ThemeExt, theme_ext::color, workbench::Workbench};
+use crate::{
+    folder,
+    globals::ThemeExt,
+    theme_ext::{color, hsla_of},
+    workbench::Workbench,
+};
 use gpui::{App, Context, Entity, Focusable, Subscription, Window, prelude::*};
 use nv_icon_theme::{IconTheme, SETI_FONT_FAMILY};
 use nv_palette::{
@@ -119,16 +124,26 @@ pub struct QuickInput {
 }
 
 pub fn quick_pick_style(cx: &App) -> QuickPickStyle {
-    let t = cx.theme();
+    quick_pick_style_of(cx.theme())
+}
+
+/// [`quick_pick_style`] for a given theme (every `QuickPick` shares this style).
+pub fn quick_pick_style_of(t: &nv_theme::Theme) -> QuickPickStyle {
+    // High contrast leaves the focused row's fill and text unset, and outlines the row.
+    let foreground = color(t, "quickInput.foreground");
+    let or = |key, unset| t.color(key).map_or(unset, hsla_of);
+    let focus_foreground = or("quickInputList.focusForeground", foreground);
     QuickPickStyle {
         background: color(t, "quickInput.background"),
         border: color(t, "widget.border"),
-        foreground: color(t, "quickInput.foreground"),
-        description: color(t, "quickInput.foreground"),
-        focus_background: color(t, "quickInputList.focusBackground"),
-        focus_foreground: color(t, "quickInputList.focusForeground"),
+        foreground,
+        description: foreground,
+        focus_background: or("quickInputList.focusBackground", gpui::transparent_black()),
+        focus_foreground,
+        focus_icon_foreground: or("quickInputList.focusIconForeground", focus_foreground),
+        focus_outline: t.color("contrastActiveBorder").map(hsla_of),
         hover_background: color(t, "list.hoverBackground"),
-        hover_foreground: color(t, "list.hoverForeground"),
+        hover_foreground: or("list.hoverForeground", foreground),
         highlight: color(t, "list.highlightForeground"),
         focus_highlight: color(t, "quickInputList.focusHighlightForeground"),
         separator_border: color(t, "pickerGroup.border"),
@@ -179,6 +194,7 @@ pub fn file_glyph(path: &std::path::Path, label_size: f32, cx: &App) -> Option<G
             character: nv_icons::Icon::File.glyph(),
             size: label_size,
             color: None,
+            keeps_color: true,
         });
     }
     let light = cx.theme().kind.is_light();
@@ -188,6 +204,7 @@ pub fn file_glyph(path: &std::path::Path, label_size: f32, cx: &App) -> Option<G
         character: icon.character,
         size: label_size * IconTheme::seti().font_size_percent / 100.,
         color: icon.color.map(crate::theme_ext::hsla_of),
+        keeps_color: true,
     })
 }
 
