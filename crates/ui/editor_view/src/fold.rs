@@ -122,10 +122,7 @@ impl EditorView {
             return Target::Other;
         }
         let local = x - l.text_x + self.scroll_x;
-        let after_text = l
-            .rows
-            .iter()
-            .find(|(line, _)| line.row == display_row)
+        let after_text = crate::element::find_shaped_row(&l.rows, display_row)
             .is_some_and(|(_, shaped)| local > shaped.width().as_f32());
         let offset = self.offset_for_position(position);
         let at_end = after_text || offset == rope.line_range(row as usize).end;

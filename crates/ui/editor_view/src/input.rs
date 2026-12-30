@@ -120,7 +120,7 @@ impl EntityInputHandler for EditorView {
         let l = self.layout.as_ref()?;
         let bytes = self.to_bytes(&range_utf16);
         let row = self.editor.display_point(bytes.start).row;
-        let (line, shaped) = l.rows.iter().find(|(line, _)| line.row == row)?;
+        let (line, shaped) = crate::element::find_shaped_row(&l.rows, row)?;
         let x_of = |b: usize| {
             let col = b.saturating_sub(line.buffer_start).min(line.buffer_len);
             shaped.x_for_index(line.text_index(col))

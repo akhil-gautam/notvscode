@@ -106,7 +106,7 @@ impl EditorView {
         // VS Code reports text (not empty space) only up to half a character past the end
         // of the line's text (`CONTENT_EMPTY` with a small horizontal distance).
         let row = self.editor.row_at_layout(row_f);
-        if let Some((line, shaped)) = l.rows.iter().find(|(line, _)| line.row == row) {
+        if let Some((line, shaped)) = crate::element::find_shaped_row(&l.rows, row) {
             let text_x = x - l.text_x + self.scroll_x;
             let end = shaped.x_for_index(line.text.len()).as_f32();
             if text_x > end + l.metrics.digit_width / 2.0 {

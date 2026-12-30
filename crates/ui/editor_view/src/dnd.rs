@@ -69,7 +69,7 @@ impl EditorView {
             return None;
         }
         let row = self.editor.row_at_layout(row_f);
-        let (line, shaped) = l.rows.iter().find(|(line, _)| line.row == row)?;
+        let (line, shaped) = crate::element::find_shaped_row(&l.rows, row)?;
         let line_end_x = shaped.x_for_index(line.text.len()).as_f32();
         let content_x = local_x - l.text_x + self.scroll_x;
         if content_x >= line_end_x {
@@ -153,7 +153,7 @@ impl EditorView {
     fn dnd_horizontal_reveal(&self, offset: usize) -> Option<f32> {
         let l = self.layout.as_ref()?;
         let dp = self.editor.display_point(offset);
-        let x_in_line = match l.rows.iter().find(|(line, _)| line.row == dp.row) {
+        let x_in_line = match crate::element::find_shaped_row(&l.rows, dp.row) {
             Some((line, shaped)) => shaped
                 .x_for_index(line.text_index(offset.saturating_sub(line.buffer_start)))
                 .as_f32(),

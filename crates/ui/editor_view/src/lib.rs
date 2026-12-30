@@ -29,6 +29,8 @@ mod zones;
 
 pub use content_widget::{ContentWidget, LineBox, Placement, WidgetPlacement};
 pub use element::EditorElement;
+#[doc(hidden)]
+pub use element::Shaped;
 pub use inline::{
     DecorationOwner, InjectSide, InjectStyle, InlayKind, InlineClick, InlineDecoration, OnClick,
 };

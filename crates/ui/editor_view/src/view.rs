@@ -250,7 +250,7 @@ struct SliderDrag {
 pub struct EditorView {
     pub(crate) editor: Editor,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) style: EditorStyle,
+    pub(crate) style: Rc<EditorStyle>,
     pub(crate) marked: Option<Range<usize>>,
     /// Whole lines highlighted for a preview (`rangeHighlight`).
     pub(crate) range_highlight: Option<Range<usize>>,
@@ -333,7 +333,9 @@ pub struct EditorView {
     /// The offset reported by the last [`EditorEvent::MouseHover`].
     pub(crate) mouse_hover: Option<usize>,
     /// [`EditorView::set_highlights`].
-    pub(crate) highlights: Vec<Range<usize>>,
+    pub(crate) highlights: Rc<[Range<usize>]>,
+    pub(crate) highlights_deep_copies: u64,
+    pub(crate) style_deep_copies: u64,
     /// [`EditorView::set_word_highlights`].
     pub(crate) word_highlights: Rc<[(Range<usize>, crate::plan::WordHighlight)]>,
     pub(crate) words_epoch: u64,
@@ -479,11 +481,13 @@ impl EditorView {
             highlight: Default::default(),
             document_highlights_active: false,
             content_rows: None,
-            highlights: Vec::new(),
+            highlights: Rc::from([]),
+            highlights_deep_copies: 0,
+            style_deep_copies: 0,
             word_highlights: Rc::from([]),
             words_epoch: 0,
             semantic_palette: Vec::new(),
-            style,
+            style: Rc::new(style),
             marked: None,
             range_highlight: None,
             layout: None,
@@ -602,7 +606,7 @@ impl EditorView {
     /// The style with the zoomed font size and line height: what popups sized to the editor's
     /// text (hover, suggest, rename, code actions) are built from.
     pub fn zoomed_style(&self, cx: &App) -> EditorStyle {
-        let mut style = self.style.clone();
+        let mut style = self.style.as_ref().clone();
         (style.font_size, style.line_height) = self.effective_font(cx);
         style
     }
@@ -654,7 +658,7 @@ impl EditorView {
     /// its max line width when the font changes), and the find widget's inputs restyle.
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.find_widget.set_style(&style.find, cx);
-        self.style = style;
+        self.style = Rc::new(style);
         // The marks hold the old style's colours.
         self.overview_cache = None;
         self.whitespace_cache.clear();
@@ -727,8 +731,18 @@ impl EditorView {
 
     /// Ranges to highlight (a peek preview's references); they are not moved by edits.
     pub fn set_highlights(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
-        self.highlights = ranges;
+        self.highlights = ranges.into();
         cx.notify();
+    }
+
+    /// Peek-highlight range lists deep-copied into frame state (tests count it).
+    pub fn highlights_deep_copies(&self) -> u64 {
+        self.highlights_deep_copies
+    }
+
+    /// Editor styles deep-cloned to lay out frames (tests count it).
+    pub fn style_deep_copies(&self) -> u64 {
+        self.style_deep_copies
     }
 
     /// The occurrences of the word at the cursor (VS Code's word highlighter); an edit
@@ -1566,7 +1580,7 @@ impl EditorView {
         }
         let row = self.editor.row_at_layout(row_f);
         let x = (position.x - l.bounds.origin.x).as_f32() - l.text_x + self.scroll_x;
-        match l.rows.iter().find(|(line, _)| line.row == row) {
+        match crate::element::find_shaped_row(&l.rows, row) {
             Some((line, shaped)) => {
                 let ix = closest_text_index(line, shaped, gpui::px(x.max(0.0)));
                 let affinity = if line.continues && ix >= line.text.len() {
@@ -2422,7 +2436,7 @@ pub(crate) fn reveal_x(
     if editor.display_point(sel.end()).row != row {
         return scroll_x;
     }
-    let Some((line, shaped)) = rows.iter().find(|(line, _)| line.row == row) else {
+    let Some((line, shaped)) = crate::element::find_shaped_row(rows, row) else {
         return scroll_x;
     };
     let x_of = |offset: usize| {

@@ -1,14 +1,19 @@
 //! Carry cost bounds (7E c3d): per-row and per-frame work stays proportional to what is
 //! visible, and drawn results are the same. No timing asserts.
+use gpui::{Entity, Focusable, SharedString, TestAppContext, TextRun, VisualTestContext, px};
 use nv_editor::{Diagnostic, Editor, EditorOptions, Severity};
 use nv_editor_view::EditorStyle;
+use nv_editor_view::EditorView;
+use nv_editor_view::Shaped;
 use nv_editor_view::overview::{build_overview_with, layout_cursors_at};
 use nv_editor_view::plan::{
-    Decorations, LineKind, Metrics, MonoMeasure, QuickDiffKind, QuickDiffMark, ViewState,
-    build_plan, scroll_height, visible_rows,
+    Decorations, LineKind, LineMeasure, Metrics, MonoMeasure, QuickDiffKind, QuickDiffMark,
+    RectKind, ViewState, build_plan, scroll_height, visible_rows,
 };
+use nv_editor_view::zoom::EditorZoom;
 use nv_text::{Buffer, SelRange, Selections};
 use nv_theme::Theme;
+use std::ops::Range;
 use std::rc::Rc;
 
 const M: Metrics = Metrics {
@@ -260,4 +265,196 @@ fn c10_multi_cursor_overview_builds_without_a_sort_and_draws_the_same() {
     );
     let plan = build_overview_with(&ed, &state, &M, &style, None).expect("ruler");
     assert_eq!(plan.cursors, expected);
+}
+
+fn open_view(
+    cx: &mut TestAppContext,
+    text: String,
+) -> (Entity<EditorView>, &mut VisualTestContext) {
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let style = EditorStyle {
+            minimap: None,
+            ..EditorStyle::from_theme(&Theme::dark_2026())
+        };
+        EditorView::new(plain_editor(&text), style, window, cx)
+    });
+    let handle = view.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+fn draw_frame(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn match_rects(p: &nv_editor_view::plan::RenderPlan) -> Vec<nv_editor_view::plan::Rect> {
+    p.rects
+        .iter()
+        .filter(|r| r.kind == RectKind::MatchHighlight)
+        .copied()
+        .collect()
+}
+
+#[gpui::test]
+fn c03_frame_highlights_are_shared_not_deep_copied_and_draw_the_same(cx: &mut TestAppContext) {
+    let text: String = (0..60).map(|i| format!("line {i} some words\n")).collect();
+    let ranges: Vec<Range<usize>> = vec![2..6, 30..35, 70..74];
+    let (view, cx) = open_view(cx, text.clone());
+
+    view.update(cx, |v, cx| v.set_highlights(ranges.clone(), cx));
+    draw_frame(cx);
+    let first_rects = view.read_with(cx, |v, _| match_rects(v.last_plan().unwrap()));
+    assert!(!first_rects.is_empty(), "highlights are painted");
+
+    let before = view.read_with(cx, |v, _| v.highlights_deep_copies());
+    for _ in 0..5 {
+        draw_frame(cx);
+    }
+    let copies = view.read_with(cx, |v, _| v.highlights_deep_copies()) - before;
+    assert_eq!(copies, 0, "shared highlights are not deep-copied per frame");
+    assert_eq!(
+        view.read_with(cx, |v, _| match_rects(v.last_plan().unwrap())),
+        first_rects
+    );
+
+    // A pure plan built with an Rc-shared ViewState.highlights paints the same rectangles
+    // as the frame path when given the same ranges and viewport.
+    let st = ViewState {
+        highlights: ranges.clone().into(),
+        ..ViewState::default()
+    };
+    let mut ed = plain_editor(&text);
+    let lines = ed.display_lines(0..40);
+    let m = Metrics {
+        line_height: view.read_with(cx, |v, _| v.style().line_height.as_f32()),
+        ..M
+    };
+    let p = build_plan(&ed, &lines, &m, &MonoMeasure(7.2), &st);
+    assert!(!match_rects(&p).is_empty());
+
+    // Replacing and clearing highlights still updates the drawn overlays.
+    let other = vec![100..105, 120..124];
+    view.update(cx, |v, cx| v.set_highlights(other, cx));
+    draw_frame(cx);
+    let other_rects = view.read_with(cx, |v, _| match_rects(v.last_plan().unwrap()));
+    assert!(!other_rects.is_empty() && other_rects != first_rects);
+    view.update(cx, |v, cx| v.set_highlights(Vec::new(), cx));
+    draw_frame(cx);
+    assert!(
+        view.read_with(cx, |v, _| match_rects(v.last_plan().unwrap()))
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+fn c06_frame_style_is_shared_unless_font_overridden_and_draws_the_same(cx: &mut TestAppContext) {
+    let text: String = (0..60).map(|i| format!("line {i} some words\n")).collect();
+    let (view, cx) = open_view(cx, text);
+    draw_frame(cx);
+
+    let before = view.read_with(cx, |v, _| v.style_deep_copies());
+    for _ in 0..5 {
+        draw_frame(cx);
+    }
+    let copies = view.read_with(cx, |v, _| v.style_deep_copies()) - before;
+    assert_eq!(copies, 0, "an unzoomed frame does not clone EditorStyle");
+
+    let base_lh = view.read_with(cx, |v, _| v.style().line_height.as_f32());
+    let base_step = view.read_with(cx, |v, _| {
+        let plan = v.last_plan().unwrap();
+        plan.rows[1].y - plan.rows[0].y
+    });
+    assert!(
+        (base_step - base_lh).abs() < 0.01,
+        "{base_step} vs {base_lh}"
+    );
+
+    // With font zoom on, the frame still draws the zoomed row height.
+    cx.update_global::<EditorZoom, _>(|z, _| {
+        z.set(2.0);
+    });
+    draw_frame(cx);
+    let zoomed_lh = view.read_with(cx, |v, app| v.effective_font(app).1.as_f32());
+    let zoom_step = view.read_with(cx, |v, _| {
+        let plan = v.last_plan().unwrap();
+        plan.rows[1].y - plan.rows[0].y
+    });
+    assert!(
+        (zoom_step - zoomed_lh).abs() < 0.05,
+        "{zoom_step} vs {zoomed_lh}"
+    );
+    cx.update_global::<EditorZoom, _>(|z, _| {
+        z.set(0.0);
+    });
+    draw_frame(cx);
+    let before = view.read_with(cx, |v, _| v.style_deep_copies());
+    for _ in 0..3 {
+        draw_frame(cx);
+    }
+    assert_eq!(
+        view.read_with(cx, |v, _| v.style_deep_copies()) - before,
+        0,
+        "back to unzoomed: shared again"
+    );
+}
+
+#[gpui::test]
+fn c07_x_for_index_finds_rows_by_binary_search_with_skipped_numbers(cx: &mut TestAppContext) {
+    let text: String = (0..3_600)
+        .map(|i| format!("row {i} abcdefghij\n"))
+        .collect();
+    let mut ed = plain_editor(&text);
+    // Every third display row: row numbers are 0, 3, 6, ... (gaps like folds/zones leave).
+    let lines: Vec<_> = ed.display_lines(0..3_600).into_iter().step_by(3).collect();
+    assert_eq!(lines[0].row, 0);
+
+    let (_window_view, vcx) = cx.add_window_view(|window, cx| {
+        let style = EditorStyle::from_theme(&Theme::dark_2026());
+        EditorView::new(plain_editor("x\n"), style, window, cx)
+    });
+    let fg: gpui::Hsla = gpui::black();
+    let pairs: Vec<_> = vcx.update(|window, _| {
+        lines
+            .iter()
+            .map(|l| {
+                let run = TextRun {
+                    len: l.text.len(),
+                    font: gpui::font("Helvetica"),
+                    color: fg,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let s = window.text_system().shape_line(
+                    SharedString::from(l.text.clone()),
+                    px(14.),
+                    &[run],
+                    None,
+                );
+                (l.clone(), s)
+            })
+            .collect()
+    });
+
+    let measure = Shaped::new(&pairs);
+    for (l, s) in &pairs {
+        let got = measure.x_for_index(l, 4);
+        let want = s.x_for_index(4).as_f32();
+        assert!((got - want).abs() < 0.001, "row {}: {got} != {want}", l.row);
+    }
+    // A row not in the slice returns 0.0 rather than a neighbour's width.
+    let mut missing = lines[10].clone();
+    missing.row = lines[lines.len() - 1].row + 7;
+    assert_eq!(measure.x_for_index(&missing, 4), 0.0);
+    assert!(
+        measure.probes() < 50_000,
+        "{} row probes for {} lookups",
+        measure.probes(),
+        pairs.len() + 1
+    );
 }

@@ -606,7 +606,7 @@ pub struct ViewState {
     /// The cmd+hover link, buffer bytes.
     pub link: Option<Range<usize>>,
     /// Ranges drawn like find matches in [`RectKind::MatchHighlight`], buffer bytes.
-    pub highlights: Vec<Range<usize>>,
+    pub highlights: Rc<[Range<usize>]>,
     /// The occurrences of the word at the cursor, buffer bytes.
     pub word_highlights: Rc<[(Range<usize>, WordHighlight)]>,
     /// Bumped whenever `word_highlights` changes (the overview ruler's cache key).
