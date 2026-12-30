@@ -643,3 +643,39 @@ fn short_section_has_no_scroll_hint(cx: &mut TestAppContext) {
     );
     assert!(h.read(|p, _| p.confirmation_overflow_hints()).is_empty());
 }
+
+/// Agents on this machine come first; one that is not says so, and its row opens the page to
+/// install it from instead of picking it.
+#[gpui::test]
+fn the_agent_menu_lists_what_runs_first_and_where_to_get_the_rest(cx: &mut TestAppContext) {
+    let mut agents = agents();
+    let mut goose = agents.list[2].clone();
+    goose.spec.id = "goose".into();
+    goose.spec.name = "goose".into();
+    agents.list.insert(0, goose);
+    let mut h = setup_with(cx, steps(json!([])), Some(agents), None);
+    h.click("chat-agent-picker");
+    let options = h.read(|p, _| p.pickers()[0].options.clone());
+    let order: Vec<_> = options.iter().map(|o| (o.id.as_str(), o.enabled)).collect();
+    assert_eq!(
+        order,
+        [
+            ("fake", true),
+            ("other", true),
+            ("goose", false),
+            ("missing", false)
+        ]
+    );
+    // Up from the first row wraps past those that cannot be picked.
+    h.keys("up enter");
+    let agent = |h: &mut Harness| h.read(|p, _| p.agent().map(|a| a.spec.id.clone()));
+    assert_eq!(agent(&mut h).as_deref(), Some("other"));
+    h.click("chat-agent-picker");
+    h.click("chat-picker-option-goose");
+    assert_eq!(
+        h.cx.opened_url().as_deref(),
+        nv_agents::install_page("goose")
+    );
+    assert_eq!(agent(&mut h).as_deref(), Some("other"), "still picked");
+    assert!(h.bounds("chat-picker-menu").is_none());
+}

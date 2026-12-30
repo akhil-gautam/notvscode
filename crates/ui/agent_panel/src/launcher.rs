@@ -29,8 +29,8 @@ impl Agents {
         self.list.iter().find(|d| d.spec.id == id)
     }
 
-    /// Find the user's agents: the login shell's `PATH`, `agents.json`, each CLI's
-    /// `--version`. Blocks for up to a few seconds: run it off the UI thread.
+    /// Find the user's agents: the login shell's `PATH`, `agents.json`, then the files on
+    /// the `PATH`; no agent is started. Blocks for up to a few seconds: run it off the UI thread.
     pub fn detect() -> Agents {
         Agents::detect_with(&Detection::default())
     }
@@ -49,7 +49,9 @@ impl Agents {
                 let probe = probe.clone();
                 registry.detect_with(&search, move |binary| probe(binary))
             }
-            None => registry.detect(&search, Duration::from_secs(3)),
+            // Nothing shows a version, and `--version` starts each agent's whole program
+            // (hundreds of MB) every time the window comes back: only look for the files.
+            None => registry.detect_with(&search, |_| None),
         };
         Agents {
             list,
@@ -73,11 +75,11 @@ impl Agents {
     }
 }
 
-/// Runs in place of `<binary> --version`.
+/// Gives the version of a binary found.
 pub type VersionProbe = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
 /// Where and how agents are looked for. The default is the app's: the user's `agents.json`,
-/// the usual directories after the `PATH`s, each CLI run with `--version`. Tests give their
+/// the usual directories after the `PATH`s, no version asked. Tests give their
 /// own, so that detection never reaches a CLI installed on the machine.
 #[derive(Clone)]
 pub struct Detection {
@@ -86,7 +88,7 @@ pub struct Detection {
     pub fallback: Option<Vec<PathBuf>>,
     /// The `agents.json` to read (`None`: the user's).
     pub config: Option<PathBuf>,
-    /// Runs in place of `<binary> --version`; it gets each binary found.
+    /// Asked for each binary's version (`None`: no version is asked).
     pub probe: Option<VersionProbe>,
     /// The least time between two looks the window's activation asks for.
     pub refresh_every: Duration,

@@ -70,13 +70,15 @@ impl AgentPanel {
         let busy = self.is_busy();
         let mut out = Vec::new();
         if let Some(agents) = &self.agents {
+            // What can run first, then what could be installed.
+            let missing = agents.list.iter().filter(|a| !a.installed());
             out.push(Picker {
                 id: PickerId::Agent,
                 title: "Open Agent Picker".into(),
                 current: self.agent_id.clone().unwrap_or_default(),
                 options: agents
-                    .list
-                    .iter()
+                    .installed()
+                    .chain(missing)
                     .map(|a| PickerOption {
                         id: a.spec.id.clone(),
                         name: a.spec.name.clone(),
@@ -339,16 +341,23 @@ impl AgentPanel {
             return;
         };
         let n = picker.options.len().max(1);
+        // The next option that can be picked, `step` rows at a time.
+        let next = |step: usize| {
+            (1..=n)
+                .map(|i| (menu.highlighted + i * step) % n)
+                .find(|&i| picker.options.get(i).is_some_and(|o| o.enabled))
+                .unwrap_or(menu.highlighted)
+        };
         match ev.keystroke.key.as_str() {
             "escape" => self.menu = None,
             "up" => {
                 if let Some(open) = &mut self.menu {
-                    open.highlighted = (open.highlighted + n - 1) % n;
+                    open.highlighted = next(n - 1);
                 }
             }
             "down" => {
                 if let Some(open) = &mut self.menu {
-                    open.highlighted = (open.highlighted + 1) % n;
+                    open.highlighted = next(1);
                 }
             }
             "enter" => {
@@ -430,7 +439,10 @@ impl AgentPanel {
         let c = self.colors;
         let highlighted = self.menu.as_ref().map(|m| m.highlighted).unwrap_or(0);
         let mut list = div()
+            .id("chat-picker-menu")
             .debug_selector(|| "chat-picker-menu".into())
+            .max_h(px(m::MENU_MAX_HEIGHT))
+            .overflow_y_scroll()
             .absolute()
             .bottom_full()
             .left_0()
@@ -456,6 +468,10 @@ impl AgentPanel {
             let oid = option.id.clone();
             let hl = i == highlighted && option.enabled;
             let selector = format!("chat-picker-option-{}", option.id);
+            // An agent that is not on this machine: its row opens the page to get it from.
+            let page = (picker.id == PickerId::Agent && !option.enabled)
+                .then(|| nv_agents::install_page(&option.id))
+                .flatten();
             list = list.child(
                 div()
                     .id(ElementId::NamedInteger(
@@ -486,6 +502,22 @@ impl AgentPanel {
                         ))
                     }))
                     .child(SharedString::from(option.name.clone()))
+                    .when_some(page, |d, page| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(c.hover))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .pl(px(12.))
+                                    .text_size(px(m::LABEL_FONT_SIZE))
+                                    .child("Install…"),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                cx.open_url(page);
+                                cx.notify();
+                            }))
+                    })
                     .when(option.enabled, |d| {
                         d.cursor_pointer().on_click(
                             cx.listener(move |this, _, window, cx| {

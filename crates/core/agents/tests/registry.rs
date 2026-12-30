@@ -1,10 +1,31 @@
-use nv_agents::{Protocol, Registry, SearchPath, builtin_agents, parse_version};
+use nv_agents::{Protocol, Registry, SearchPath, builtin_agents, install_page, parse_version};
 use std::{ffi::OsStr, path::PathBuf, time::Duration};
 
 #[test]
-fn builtins_cover_the_four_agents() {
-    let ids: Vec<_> = builtin_agents().into_iter().map(|a| a.id).collect();
-    assert_eq!(ids, ["claude", "codex", "gemini", "opencode"]);
+fn builtins_cover_the_popular_agents() {
+    let agents = builtin_agents();
+    let ids: Vec<_> = agents.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids[..4], ["claude", "codex", "gemini", "opencode"]);
+    for id in ["copilot", "cursor", "antigravity", "kimi", "goose", "qwen"] {
+        assert!(ids.contains(&id), "{id}");
+    }
+    let mut unique: Vec<_> = agents.iter().map(|a| (&a.id, &a.command)).collect();
+    unique.sort();
+    unique.dedup_by(|a, b| a.0 == b.0 || a.1 == b.1);
+    assert_eq!(unique.len(), agents.len(), "an id or a program twice");
+    for a in &agents {
+        // The agent itself runs, not a package runner that stays beside it.
+        assert!(
+            !["npx", "uvx", "node"].contains(&a.command.as_str()),
+            "{}",
+            a.id
+        );
+        assert!(
+            install_page(&a.id).is_some_and(|p| p.starts_with("https://")),
+            "{}",
+            a.id
+        );
+    }
     let r = Registry::default();
     assert_eq!(
         r.get("gemini").map(|a| a.args.clone()),
@@ -30,7 +51,7 @@ fn agents_json_overrides_adds_and_disables() {
             // point gemini at a wrapper
             "gemini": { "command": "/opt/gemini-wrapper", "env": { "GEMINI_MODEL": "flash" } },
             "codex": { "disabled": true },
-            "goose": { "name": "Goose", "command": "goose", "args": ["acp"] },
+            "mine": { "name": "Mine", "command": "mine", "args": ["acp"] },
             "broken": { "name": "No command" },
             "typo": { "comand": "x" },
         }"#,
@@ -44,10 +65,10 @@ fn agents_json_overrides_adds_and_disables() {
         Some("flash")
     );
     assert!(r.get("codex").is_none());
-    let goose = r.get("goose").expect("goose");
+    let mine = r.get("mine").expect("mine");
     assert_eq!(
-        (goose.name.as_str(), goose.protocol, goose.builtin),
-        ("Goose", Protocol::Acp, false)
+        (mine.name.as_str(), mine.protocol, mine.builtin),
+        ("Mine", Protocol::Acp, false)
     );
     assert!(r.get("broken").is_none() && r.get("typo").is_none());
     assert_eq!(warnings.len(), 2, "{warnings:?}");
@@ -149,7 +170,7 @@ mod unix {
             seen.fetch_add(1, Ordering::SeqCst);
             Some("9.9.9".to_string())
         });
-        assert_eq!(found.len(), 4);
+        assert_eq!(found.len(), builtin_agents().len());
         assert!(
             found
                 .iter()

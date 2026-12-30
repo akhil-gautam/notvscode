@@ -79,10 +79,171 @@ const BUILTIN_ADAPTERS: &[(&str, &[&str])] = &[
     ("codex", &["codex-acp"]),
 ];
 
-/// The agents notvscode knows out of the box. Gemini CLI and OpenCode speak ACP themselves;
-/// Claude Code and Codex are driven through their own machine interfaces.
+/// The popular agents of the ACP registry (<https://agentclientprotocol.com/get-started/registry>,
+/// read 2026-12-30) that speak ACP themselves: id, name, the program its own installer puts on
+/// the `PATH`, the arguments that make it an ACP agent, its page. The user's installed program
+/// runs directly: no `npx`, whose Node process stays beside each agent.
+///
+/// Left out: agents whose program shares its name with an unrelated tool (`bob`, `nova`,
+/// `pool`, `cortex`, `duo`), and the registry's wrappers for Claude Code and Codex, which
+/// notvscode drives in process. `agents.json` adds any other.
+const ACP_AGENTS: &[(&str, &str, &str, &[&str], &str)] = &[
+    (
+        "gemini",
+        "Gemini CLI",
+        "gemini",
+        &["--acp"],
+        "https://geminicli.com",
+    ),
+    (
+        "opencode",
+        "OpenCode",
+        "opencode",
+        &["acp"],
+        "https://opencode.ai",
+    ),
+    (
+        "copilot",
+        "GitHub Copilot",
+        "copilot",
+        &["--acp"],
+        "https://github.com/features/copilot/cli/",
+    ),
+    (
+        "cursor",
+        "Cursor",
+        "cursor-agent",
+        &["acp"],
+        "https://cursor.com/docs/cli/acp",
+    ),
+    // Not the registry's `--process-per-session`: a chat has its own process already, and the
+    // flag adds a worker to it.
+    (
+        "antigravity",
+        "Google Antigravity",
+        "agy",
+        &["acp"],
+        "https://antigravity.google/docs/ide/extensions",
+    ),
+    (
+        "kimi",
+        "Kimi Code",
+        "kimi",
+        &["acp"],
+        "https://moonshotai.github.io/kimi-code/",
+    ),
+    (
+        "goose",
+        "goose",
+        "goose",
+        &["acp"],
+        "https://block.github.io/goose/",
+    ),
+    (
+        "qwen",
+        "Qwen Code",
+        "qwen",
+        &["--acp"],
+        "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
+    ),
+    (
+        "cline",
+        "Cline",
+        "cline",
+        &["--acp"],
+        "https://cline.bot/cli",
+    ),
+    ("kilo", "Kilo", "kilo", &["acp"], "https://kilo.ai/"),
+    (
+        "amp",
+        "Amp",
+        "amp-acp",
+        &[],
+        "https://github.com/tao12345666333/amp-acp",
+    ),
+    (
+        "droid",
+        "Factory Droid",
+        "droid",
+        &["exec", "--output-format", "acp-daemon"],
+        "https://factory.ai/product/cli",
+    ),
+    (
+        "auggie",
+        "Auggie CLI",
+        "auggie",
+        &["--acp"],
+        "https://www.augmentcode.com/",
+    ),
+    (
+        "kiro",
+        "Kiro CLI",
+        "kiro-cli",
+        &["acp"],
+        "https://kiro.dev/docs/cli/acp/",
+    ),
+    (
+        "mistral-vibe",
+        "Mistral Vibe",
+        "vibe-acp",
+        &[],
+        "https://mistral.ai/products/vibe",
+    ),
+    (
+        "grok",
+        "Grok Build",
+        "grok",
+        &["agent", "stdio"],
+        "https://x.ai/cli",
+    ),
+    (
+        "devin",
+        "Devin",
+        "devin",
+        &["acp"],
+        "https://docs.devin.ai/cli",
+    ),
+    (
+        "junie",
+        "Junie",
+        "junie",
+        &["--acp=true"],
+        "https://junie.jetbrains.com",
+    ),
+    (
+        "qoder",
+        "Qoder CLI",
+        "qodercli",
+        &["--acp"],
+        "https://qoder.com",
+    ),
+    (
+        "codebuddy",
+        "Codebuddy Code",
+        "codebuddy",
+        &["--acp"],
+        "https://www.codebuddy.cn/cli/",
+    ),
+    (
+        "pi",
+        "pi",
+        "pi-acp",
+        &[],
+        "https://github.com/svkozak/pi-acp",
+    ),
+];
+
+/// The variables the registry sets for an agent: no self-update under a running session.
+const ACP_ENV: &[(&str, &str, &str)] = &[
+    ("auggie", "AUGMENT_DISABLE_AUTO_UPDATE", "1"),
+    ("droid", "DROID_DISABLE_AUTO_UPDATE", "true"),
+    ("droid", "FACTORY_DROID_AUTO_UPDATE_ENABLED", "false"),
+];
+
+/// The agents notvscode knows out of the box: Claude Code and Codex, driven through their own
+/// machine interfaces, and [`ACP_AGENTS`].
 pub fn builtin_agents() -> Vec<AgentSpec> {
-    vec![
+    let mut agents = vec![
         AgentSpec::builtin(
             "claude",
             "Claude Code",
@@ -97,9 +258,27 @@ pub fn builtin_agents() -> Vec<AgentSpec> {
             &["app-server"],
             Protocol::CodexAppServer,
         ),
-        AgentSpec::builtin("gemini", "Gemini CLI", "gemini", &["--acp"], Protocol::Acp),
-        AgentSpec::builtin("opencode", "OpenCode", "opencode", &["acp"], Protocol::Acp),
-    ]
+    ];
+    for (id, name, command, args, _) in ACP_AGENTS {
+        let mut spec = AgentSpec::builtin(id, name, command, args, Protocol::Acp);
+        for (_, key, value) in ACP_ENV.iter().filter(|(agent, ..)| agent == id) {
+            spec.env.insert(key.to_string(), value.to_string());
+        }
+        agents.push(spec);
+    }
+    agents
+}
+
+/// The page of the builtin agent `id` that says how to install it.
+pub fn install_page(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("https://code.claude.com/docs/en/setup"),
+        "codex" => Some("https://developers.openai.com/codex/cli"),
+        _ => ACP_AGENTS
+            .iter()
+            .find(|(agent, ..)| *agent == id)
+            .map(|(.., page)| *page),
+    }
 }
 
 /// `~/Library/Application Support/notvscode/agents.json`.

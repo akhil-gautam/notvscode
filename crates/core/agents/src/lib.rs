@@ -10,7 +10,9 @@ pub mod terminal_fuse;
 pub use nv_shell_env::agent_fuse::{NO_REAL_AGENTS_VAR, refuses_real_agent};
 pub use nv_shell_env::search::fallback_dirs;
 pub use process::{output_with_timeout, parse_version, probe_version};
-pub use registry::{AgentSpec, Detected, Protocol, Registry, agents_config_path, builtin_agents};
+pub use registry::{
+    AgentSpec, Detected, Protocol, Registry, agents_config_path, builtin_agents, install_page,
+};
 pub use search::{SearchPath, login_capture_pending, login_shell_path, wait_for_login_capture};
 
 /// Lifts the test fuse for this process (`agent_host/tests/live.rs` and
