@@ -343,7 +343,17 @@ impl Workbench {
         rescan: bool,
         cx: &mut Context<Self>,
     ) {
-        self.agent_panel
-            .update(cx, |p, cx| p.drop_deleted_attachments(paths, rescan, cx));
+        let unsaved: Vec<PathBuf> = if rescan {
+            self.documents
+                .iter()
+                .filter(|d| d.new_file || d.has_unsaved_edits(cx))
+                .filter_map(|d| d.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.agent_panel.update(cx, |p, cx| {
+            p.drop_deleted_attachments(paths, rescan, &unsaved, cx)
+        });
     }
 }

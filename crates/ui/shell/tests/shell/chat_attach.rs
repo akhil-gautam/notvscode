@@ -386,6 +386,60 @@ fn deleting_a_file_drops_its_selection_and_file_pills(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rescan_keeps_a_never_saved_documents_pill_and_still_drops_a_deleted_files(
+    cx: &mut TestAppContext,
+) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let gone = h.file("gone.txt", "saved\n");
+    let never = h.dir.join("never_saved.txt");
+    h.open(cx, &gone);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_paths(vec![never.clone()], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "draft\n");
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": never }),
+    );
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": gone }),
+    );
+    assert_eq!(attachments(&h, cx).len(), 2);
+    assert!(
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.documents.iter().any(|d| {
+                    d.path.as_ref() == Some(&never) && (d.new_file || d.has_unsaved_edits(cx))
+                })
+            })
+            .unwrap(),
+        "precondition: never_saved.txt is open and unsaved"
+    );
+
+    fs::remove_file(&gone).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        attachments(&h, cx),
+        [Attachment::File { path: never }],
+        "a rescan must keep the unsaved document's pill and drop the deleted file's pill"
+    );
+}
+
+#[gpui::test]
 fn watching_each_attached_file_drops_out_of_folder_and_folderless_pills_and_keeps_live_ones_on_rescan(
     cx: &mut TestAppContext,
 ) {
