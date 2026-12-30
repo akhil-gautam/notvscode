@@ -1222,7 +1222,7 @@ impl Workbench {
                         .then(|| self.render_tabs(gi, cx)),
                 )
                 .children(
-                    self.breadcrumbs_enabled()
+                    self.breadcrumbs_shown(doc)
                         .then(|| self.render_breadcrumbs(gi, doc, cx)),
                 )
                 .child(match (&doc.large_file_prompt, &doc.diff, &doc.pane) {

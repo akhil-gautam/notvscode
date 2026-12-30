@@ -567,3 +567,30 @@ fn the_outline_of_a_big_file_shows_once_its_first_parse_is_done(cx: &mut TestApp
             .unwrap()
     });
 }
+
+#[gpui::test]
+fn the_outline_follows_an_edit_with_breadcrumbs_off(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &["--no-document-symbol-provider"]);
+    let a = h.file("a.rs", "fn one() {}\n");
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings
+                .set_user(Some(r#"{"breadcrumbs.enabled": false}"#))
+                .unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "breadcrumbs").is_none(), "breadcrumbs are off");
+    run(&h, cx, "workbench.action.focusActiveEditorGroup");
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_input("fn two() {} ");
+    vcx.run_until_parked();
+    cx.executor()
+        .advance_clock(nv_shell::breadcrumbs::SYMBOLS_DEBOUNCE);
+    cx.run_until_parked();
+    assert_eq!(names(&h, cx), [d(0, "two"), d(0, "one")]);
+}
