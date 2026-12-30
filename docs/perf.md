@@ -118,3 +118,47 @@ Metrics and what they measure:
   limit). First window is measured from the open command to the presented frame after text
   appears; full is until `Document::loading` is false.
 - `idle_rss_mb` (MB): written by `idle-rss.sh` from `ps -o rss=` samples (max KB / 1024).
+
+## Perf scripts, isolation and watchdogs (Task 24, audit G-01–G-05)
+
+Scripts live in `scripts/perf/` (`lib.sh`, `cold-start.sh`, `idle-rss.sh`, `run-all.sh`).
+`scripts/test-perf-scripts.sh` tests them with fake binaries and a fake `ps` only (never starts
+cargo, the app or an agent CLI):
+
+    bash scripts/test-perf-scripts.sh
+
+All scripts refuse to run (exit 2) when `PERF_WORK` is unset, empty, `/`, the `$HOME` directory
+or the `getpwuid` home directory (including symlinks resolving there). Only `mktemp` directories
+created by the scripts (`home.*`, `tmp.*`, `cold-start.*`, `idle-rss.*` under `PERF_WORK`) are ever
+deleted (`perf_clean_dir` prefix guard); `PERF_WORK` itself and pre-existing directories in it are
+left alone.
+
+`run_capped <secs> <rss_mb> cmd...` starts the command, finds its child and all descendants via
+`pgrep -P` (parent-pid links, never by process name) and sums `ps -o rss= -p <pids>` every
+0.5 s. Past the deadline it sends TERM then KILL by numeric pid and exits `124`; past the RSS cap
+it does the same and exits `137`. Both write a probe-format `{"scenario":..,"metrics":{},"error":..}`
+report to `PERF_ERROR_REPORT` (defaulting to `NOTVSCODE_PROBE_OUT`) when set. A normal child exit
+passes through its exit code and writes no report. A missing app report is turned into an
+`error: "no report"` report (exit 3).
+
+Every app launch runs through `env -i` with only: a fresh `HOME` and fresh `TMPDIR` under
+`PERF_WORK` (both deleted after the run), `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (no agent CLI
+directories), `NOTVSCODE_BACKGROUND=1`, and the scenario's `NOTVSCODE_PROBE*` variables.
+No single-instance socket, session, backup or trust state is shared with the user's app.
+
+`run-all.sh` writes release artefacts to `CARGO_TARGET_DIR=$PERF_TARGET` with
+`CARGO_INCREMENTAL=0` and `CRITERION_HOME=$PERF_WORK/criterion` (default `PERF_TARGET` is
+`$PERF_WORK/release-target`; a `PERF_TARGET` inside the worktree or `p7-target` is refused).
+It calls `perf-gate fixtures --prune` under `run_capped`, runs `cargo bench -p nv_perf` with
+`NV_PERF_1GB=1`, then typing (small <2 MiB syntax file -> `keystroke_p99_ms`, 100k file ->
+`keystroke_100k_p99_ms`), scroll, paint, `open-1gb`, `idle-rss.sh` and `cold-start.sh` (10 runs,
+median, even = mean of the middle two), merges with `perf-gate collect --criterion "$CRITERION_HOME"
+--probe <reports> --out ${OUT:-$PERF_WORK/run.json}` (probe values win for shared names) and prints
+`du -sh "$PERF_TARGET"` last. `DRY_RUN=1` prints every step in order without running anything.
+
+`run_capped` caps from audit G-02:
+- cold start: 30 s / 1024 MB
+- typing, scroll, paint: 120 s / 2048 MB
+- open-1gb: 180 s / 6144 MB
+- idle: 90 s / 1024 MB
+- benches: 1800 s / 6144 MB (fixtures: 900 s / 4096 MB; small fixture prep: 120 s / 1024 MB)
