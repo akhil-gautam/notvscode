@@ -1460,16 +1460,15 @@ impl Workbench {
             model.visible(crate::statusbar::Align::Right),
         );
         let (m, p) = (l::STATUS_ITEM_MARGIN, l::STATUS_ITEM_PADDING);
-        let first = l::STATUS_FIRST_ITEM_PADDING;
         let edge = l::STATUS_EDGE_LABEL_PADDING;
         let left_items: Vec<AnyElement> = left
             .iter()
             .enumerate()
             .map(|(i, entry)| {
                 let selector = format!("status-left-{i}");
-                // The first item has the card margin's padding; the others a margin and padding.
+                // First-visible item: no outer padding-left; label keeps 0 6px.
                 let geometry = if i == 0 {
-                    ((first, 0.), 0., (first, edge))
+                    ((0., 0.), 0., (edge, edge))
                 } else {
                     ((0., 0.), m, (p, p))
                 };
@@ -1483,19 +1482,33 @@ impl Workbench {
             .map(|(i, entry)| {
                 let selector = format!("status-right-{i}");
                 let geometry = if i + 1 == right_count {
-                    ((0., l::STATUS_LAST_ITEM_PADDING), 0., (edge, edge))
+                    ((0., 0.), 0., (edge, edge))
                 } else {
                     ((0., 0.), m, (p, p))
                 };
                 self.render_status_item(entry, selector, geometry, &palette, cx)
             })
             .collect();
+        let activity_bar_compact = self
+            .settings
+            .value("workbench.activityBar.compact")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let modern_ui_compact = self
+            .settings
+            .value("window.density.layout")
+            .is_some_and(|v| v.as_str() == Some("compact"));
+        let inset = l::status_bar_inline_inset(
+            activity_bar_compact,
+            modern_ui_compact,
+            self.activity_bar_shown(),
+        );
         div()
             .debug_selector(|| "status-bar".into())
             .flex_none()
             .h(px(l::STATUS_BAR_HEIGHT))
             .w_full()
-            .px(px(l::STATUS_BAR_PADDING_X))
+            .px(px(inset))
             .pb(px(l::STATUS_BAR_PADDING_BOTTOM))
             .flex()
             .items_center()

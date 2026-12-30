@@ -138,23 +138,23 @@ fn status_items_are_spaced_like_vs_code(cx: &mut TestAppContext) {
     let a = label(cx, "status-right-0");
     let b = label(cx, "status-right-1");
     assert_eq!((b.left() - a.right()).as_f32(), 6.0);
-    // First left item (floating panels): bar padding 6, item padding-left 4, label margin
-    // 0 and padding-left 4; so the 16pt remote icon starts at 14 (measured ink x 17).
+    // VS Code 1.151.1 floating panels: bar padding-left = --modern-ui-statusbar-inline-inset
+    // (12 default), first-visible-item padding-left 0, label margin 0 and padding 0 6px.
     let first = label(cx, "status-left-0");
-    assert_eq!(first.left().as_f32(), 6.0 + 4.0);
+    assert_eq!(first.left().as_f32(), 12.0);
     let remote = label(cx, "status-remote-icon");
-    assert_eq!(remote.left().as_f32(), 14.0);
+    assert_eq!(remote.left().as_f32(), 18.0);
     assert_eq!(remote.size.width.as_f32(), 16.0);
     // Remote label padding-right 6, then the problems label's margin 3 and padding 5.
     let errors = label(cx, "status-errors-icon");
     assert_eq!((errors.left() - remote.right()).as_f32(), 14.0);
-    // Last right item (the bell): item padding-right 2, label margin 0 and padding 6, then
-    // the bar's 6 (measured ink ends at 1424).
+    // Last right item (the bell): item padding-right 0, label margin 0 and padding 6, then
+    // the bar's 12px inline inset.
     let last = label(cx, "status-right-5");
-    assert_eq!(last.right().as_f32(), bar - 6.0 - 2.0);
+    assert_eq!(last.right().as_f32(), bar - 12.0);
     assert_eq!(
         label(cx, "status-bell-icon").right().as_f32(),
-        bar - 6.0 - 2.0 - 6.0
+        bar - 12.0 - 6.0
     );
     // Items fill 872..896 above the 4pt bottom padding: centered at y 884 (measured).
     assert_eq!(first.top().as_f32(), status.top().as_f32());
