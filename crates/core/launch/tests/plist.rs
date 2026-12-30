@@ -454,15 +454,18 @@ fn document_kinds_are_vscodes_names() {
     }
 }
 
-/// T6-07: the committed icon (`assets/icon/icon.py` renders it) is a 1024x1024 PNG.
+/// T6-07: the committed icons (`assets/icon/icon.swift` draws them) are square PNGs of the size
+/// they are named for; `scripts/bundle.sh` scales the others from the 1024 px one.
 #[test]
-fn icon_is_1024_square_png() {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/icon/notvscode-1024.png");
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "the PNG signature");
-    assert_eq!(&bytes[12..16], b"IHDR");
-    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
-    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
-    assert_eq!((width, height), (1024, 1024));
+fn icons_are_square_pngs_of_their_size() {
+    for size in [1024, 32, 16] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../../assets/icon/notvscode-{size}.png"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "the PNG signature");
+        assert_eq!(&bytes[12..16], b"IHDR");
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        assert_eq!((width, height), (size, size));
+    }
 }

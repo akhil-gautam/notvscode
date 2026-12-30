@@ -84,16 +84,22 @@ chmod 755 "$APP/Contents/Resources/bin/notvscode"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUILD@/$BUILD_NUMBER/g" \
 	"$ROOT/packaging/macos/Info.plist" > "$APP/Contents/Info.plist"
 
-# The icon: the ten iconset sizes from the committed 1024 PNG.
+# The icon: the ten iconset sizes from the committed 1024 PNG; 16 and 32 px have their own
+# simpler drawings.
 ICONSET="$(mktemp -d "$OUT/notvscode.XXXXXX")"
 trap 'rm -rf "$ICONSET"' EXIT
 ICONSET_DIR="$ICONSET/notvscode.iconset"
 mkdir -p "$ICONSET_DIR"
-PNG="$ROOT/assets/icon/notvscode-1024.png"
+icon_png() { # PIXELS NAME
+	if [ -f "$ROOT/assets/icon/notvscode-$1.png" ]; then
+		cp "$ROOT/assets/icon/notvscode-$1.png" "$ICONSET_DIR/$2.png"
+	else
+		sips -z "$1" "$1" "$ROOT/assets/icon/notvscode-1024.png" --out "$ICONSET_DIR/$2.png" >/dev/null
+	fi
+}
 for size in 16 32 128 256 512; do
-	sips -z "$size" "$size" "$PNG" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
-	double=$((size * 2))
-	sips -z "$double" "$double" "$PNG" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
+	icon_png "$size" "icon_${size}x${size}"
+	icon_png "$((size * 2))" "icon_${size}x${size}@2x"
 done
 iconutil -c icns "$ICONSET_DIR" -o "$APP/Contents/Resources/notvscode.icns"
 
