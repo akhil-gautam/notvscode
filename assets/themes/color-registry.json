@@ -1911,16 +1911,28 @@
     "id": "minimap.findMatchHighlight",
     "defaults": {
       "dark": {
-        "ref": "editor.findMatchHighlightBackground"
+        "op": "setAlpha",
+        "args": [
+          {
+            "ref": "editorOverviewRuler.findMatchForeground"
+          },
+          0.8
+        ]
       },
       "light": {
-        "ref": "editor.findMatchHighlightBackground"
+        "op": "setAlpha",
+        "args": [
+          {
+            "ref": "editorOverviewRuler.findMatchForeground"
+          },
+          0.8
+        ]
       },
       "hcDark": {
-        "ref": "editor.findMatchHighlightBackground"
+        "ref": "editor.findMatchHighlightBorder"
       },
       "hcLight": {
-        "ref": "editor.findMatchHighlightBackground"
+        "ref": "editor.findMatchHighlightBorder"
       }
     }
   },

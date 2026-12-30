@@ -150,3 +150,23 @@ fn high_contrast_find_colours_follow_vs_code_1_151_1() {
     assert_eq!(hex_of(d26.find.match_background), "#27678290");
     assert_eq!(hex_of(d26.find.match_highlight), "#27678280");
 }
+
+#[test]
+fn the_minimap_find_marker_uses_the_1_151_1_default() {
+    let hex_of = |c: Hsla| {
+        let c = Rgba::from(c);
+        nv_theme::Rgba {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+        .to_hex()
+    };
+    let mm_find = |t: Theme| {
+        let mm = EditorStyle::from_theme(&t).minimap.expect("minimap");
+        hex_of(mm.find)
+    };
+    assert_eq!(mm_find(Theme::dark_2026()), "#3a94bccc");
+    assert_eq!(mm_find(Theme::light_2026()), "#0069cccc");
+}

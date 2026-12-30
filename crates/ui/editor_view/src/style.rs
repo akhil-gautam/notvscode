@@ -1002,7 +1002,9 @@ mod minimap_colour_tests {
         let style = EditorStyle::from_theme(&Theme::dark_2026());
         let ms = style.minimap.clone().expect("minimap");
         assert!(same(ms.selection, rgba(0x276782dd)));
-        assert!(same(ms.find, rgba(0x27678280)));
+        // VS Code 1.151.1 `minimap.findMatchHighlight`: `editorOverviewRuler.findMatchForeground`
+        // (#3a94bc in Dark 2026) with its alpha set to 0.8.
+        assert!(same(ms.find, rgba(0x3a94bccc)));
         let line = ms.color(SelectionLine, &style);
         assert_eq!(
             (line.h, line.s, line.l),

@@ -129,7 +129,7 @@
  "problemsErrorIcon.foreground": "#e51400",
  "problemsWarningIcon.foreground": "#895503",
  "problemsInfoIcon.foreground": "#0063d3",
- "minimap.findMatchHighlight": "#0069cc1a",
+ "minimap.findMatchHighlight": "#0069cccc",
  "minimap.selectionOccurrenceHighlight": "#0069cc15",
  "minimap.selectionHighlight": "#0069cc40",
  "minimap.infoHighlight": "#0063d3",
