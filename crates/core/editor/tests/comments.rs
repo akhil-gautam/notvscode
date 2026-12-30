@@ -296,3 +296,15 @@ proptest! {
         prop_assert_eq!(ed.text(), text, "{}", marked(&ed));
     }
 }
+
+#[test]
+fn block_comment_start_clamp_keeps_edits_on_their_own_line() {
+    // B-1 pin: tokens on a later row whose start token begins at column 0 would delete
+    // the previous line's break without `.max(s_line.start)`. Expected text from VS Code
+    // 1.143.0's model (`Range` swap + `validateRange` per line): "ab\n--", "a\n*", and
+    // their CRLF forms.
+    assert_eq!(run_in("ab\n<!-->|", Some("html"), COMMENT), "ab\n--|");
+    assert_eq!(run_in("a\n/*/|", Some("rust"), BLOCK), "a\n«*|»");
+    assert_eq!(run_in("ab\r\n<!-->|", Some("html"), COMMENT), "ab\r\n--|");
+    assert_eq!(run_in("a\r\n/*/|", Some("rust"), BLOCK), "a\r\n«*|»");
+}
