@@ -109,7 +109,7 @@ else
 	done
 
 	# Small Rust typing sample (< 2 MiB, below the syntax cap) and idle folder with 5 files.
-	prep_script='head -n 12000 "$1" > "$2" && mkdir -p "$3" && for i in 0 1 2 3 4; do ln -sf "$2" "$3/f$i.rs"; done'
+	prep_script='head -n 12000 "$1" > "$2" && mkdir -p "$3" && for i in 0 1 2 3 4; do sed -n "$((i * 1000 + 1)),$((i * 1000 + 1000))p" "$1" > "$3/f$i.rs"; done'
 	if ! run_capped 120 1024 sh -c "$prep_script" _ "$HUNDRED_K_FILE" "$SMALL_TYPING_FILE" "$IDLE_WS"; then
 		echo "run-all: small typing / idle fixture prep failed" >&2
 		exit 1
@@ -120,7 +120,7 @@ fi
 if [ "$DRY" = "1" ]; then
 	printf 'HOME=%s/home.bench TMPDIR=%s/tmp.bench CARGO_TARGET_DIR=%s NV_PERF_CACHE=%s CRITERION_HOME=%s CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true} NV_PERF_1GB=1 run_capped 1800 6144 env -i ... cargo bench -p nv_perf\n' \
 		"$PERF_WORK" "$PERF_WORK" "$PERF_TARGET" "$NV_PERF_CACHE" "$CRITERION_HOME"
-	printf 'run_capped 120 1024 sh -c "head small syntax sample and link five idle files" _ %s %s %s\n' "$HUNDRED_K_FILE" "$SMALL_TYPING_FILE" "$IDLE_WS"
+	printf 'run_capped 120 1024 sh -c "head small syntax sample and write five idle files" _ %s %s %s\n' "$HUNDRED_K_FILE" "$SMALL_TYPING_FILE" "$IDLE_WS"
 else
 	if ! PERF_ERROR_REPORT="$PERF_WORK/bench-error.json" PERF_SCENARIO=benches \
 		run_capped 1800 6144 env -i "${cargo_envs[@]}" NV_PERF_1GB=1 cargo bench -p nv_perf; then
@@ -133,7 +133,9 @@ fi
 failures=0
 run_probe_launch "$PROBE_BIN" typing "$REPORTS/typing.json" 120 2048 "$SMALL_TYPING_FILE" "$HUNDRED_K_FILE" "" "" "$HZ" || failures=$((failures + 1))
 run_probe_launch "$PROBE_BIN" scroll "$REPORTS/scroll.json" 120 2048 "$MILLION_FILE" "" "" "" "$HZ" || failures=$((failures + 1))
-run_probe_launch "$PROBE_BIN" paint "$REPORTS/paint.json" 120 2048 "$HUNDRED_K_FILE" "" "" "0,0,1400,2000" "$HZ" || failures=$((failures + 1))
+# 8 px rows: 100 of them fit on a laptop's display. The cost is the rows and glyphs, not their size.
+PERF_SETTINGS='{"editor.fontSize": 6, "editor.lineHeight": 8, "editor.minimap.enabled": false}' \
+	run_probe_launch "$PROBE_BIN" paint "$REPORTS/paint.json" 120 2048 "$HUNDRED_K_FILE" "" "" "0,0,1400,2000" "$HZ" || failures=$((failures + 1))
 run_probe_launch "$PROBE_BIN" open-1gb "$REPORTS/open-1gb.json" 180 6144 "$ONE_GB_FILE" "" "" "" "$HZ" || failures=$((failures + 1))
 
 # 5. idle-rss.sh (90 s / 1 GB cap) and cold-start.sh (10 x 30 s / 1 GB caps).

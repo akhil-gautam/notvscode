@@ -332,7 +332,7 @@ mod runtime {
         Report, Scenario, Stats, detect_hz, now_unix_ms, paint_rows_verdict, probe_home_refusal,
         process_start_unix_ms, scroll_verdict, typing_samples_verdict, write_report_file,
     };
-    use gpui::{App, Keystroke, Window, WindowHandle};
+    use gpui::{App, Context, Entity, Keystroke, Window, WindowHandle};
     use nv_shell::panel::PanelView;
     use nv_shell::workbench::Workbench;
     use std::cell::RefCell;
@@ -352,12 +352,26 @@ mod runtime {
     #[derive(Clone)]
     struct Ctx {
         window: WindowHandle<Workbench>,
+        workbench: Entity<Workbench>,
         out: PathBuf,
         scenario: Scenario,
         file: Option<PathBuf>,
         large_file: Option<PathBuf>,
         hz: f64,
         ready: Option<PathBuf>,
+    }
+
+    impl Ctx {
+        /// The workbench from inside a frame callback. gpui has the window checked out there,
+        /// so `WindowHandle::update` on it always fails; the callback's own `window` is used.
+        fn with<R>(
+            &self,
+            window: &mut Window,
+            cx: &mut App,
+            f: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
+        ) -> R {
+            self.workbench.update(cx, |wb, cx| f(wb, window, cx))
+        }
     }
 
     fn finish(out: &Path, report: Report) -> ! {
@@ -423,8 +437,13 @@ mod runtime {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(120.0);
+        let Ok(workbench) = window.update(cx, |_, _, cx| cx.entity()) else {
+            eprintln!("notvscode probe: the window is gone");
+            std::process::exit(3);
+        };
         let ctx = Ctx {
             window: *window,
+            workbench,
             out,
             scenario,
             file: env_path("NOTVSCODE_PROBE_FILE"),
@@ -509,7 +528,7 @@ mod runtime {
         let ctx1 = ctx.clone();
         let first = ctx.window.update(cx, |_, window, _| {
             window.on_next_frame(move |window, cx| {
-                let res = ctx1.window.update(cx, |wb, w, cx| {
+                ctx1.with(window, cx, |wb, w, cx| {
                     let ready = active_doc_info(wb, cx, None)
                         .is_some_and(|(loading, _, view)| !loading && view);
                     if !ready {
@@ -517,9 +536,6 @@ mod runtime {
                     }
                     wb.focus_active_editor(w, cx);
                 });
-                if res.is_err() {
-                    fail(&ctx1, "window closed before cold-start frame 1");
-                }
                 let ctx2 = ctx1.clone();
                 window.on_next_frame(move |_window, cx| {
                     cx.defer(move |cx| {
@@ -535,8 +551,8 @@ mod runtime {
                             .ok()
                             .flatten()
                             .map(|(_, len, _)| len);
-                        let dispatched = ctx2
-                            .window
+                        // Not through the workbench: its key handlers update it themselves.
+                        let dispatched = gpui::AnyWindowHandle::from(ctx2.window)
                             .update(cx, |_, w, cx| w.dispatch_keystroke(key, cx));
                         let after = ctx2
                             .window
@@ -652,27 +668,13 @@ mod runtime {
             (s.phase_idx, s.opened, s.prepared, s.key_idx, p, g)
         };
         if !opened {
-            if ctx
-                .window
-                .update(cx, |wb, w, cx| wb.open_path(path.clone(), w, cx))
-                .is_err()
-            {
-                fail(ctx, "window closed during typing open");
-            }
+            ctx.with(window, cx, |wb, w, cx| wb.open_path(path.clone(), w, cx));
             st.borrow_mut().opened = true;
             schedule_typing(ctx, st, window);
             return;
         }
 
-        let info = match ctx
-            .window
-            .update(cx, |wb, _, cx| active_doc_info(wb, cx, Some(&path)))
-        {
-            Ok(v) => v,
-            Err(_) => {
-                fail(ctx, "window closed during typing");
-            }
-        };
+        let info = ctx.with(window, cx, |wb, _, cx| active_doc_info(wb, cx, Some(&path)));
         let Some((loading, len_now, has_view)) = info else {
             schedule_typing(ctx, st, window);
             return;
@@ -683,7 +685,7 @@ mod runtime {
         }
 
         if !prepared {
-            let prepared_res = ctx.window.update(cx, |wb, w, cx| {
+            let (before_len, syntax_ok) = ctx.with(window, cx, |wb, w, cx| {
                 wb.focus_active_editor(w, cx);
                 let Some(view) = wb.active_view() else {
                     return (0usize, false);
@@ -702,9 +704,6 @@ mod runtime {
                     })
                 })
             });
-            let Ok((before_len, syntax_ok)) = prepared_res else {
-                fail(ctx, "window closed while preparing typing editor");
-            };
             if gated && !syntax_ok {
                 fail(ctx, "syntax not enabled for small typing fixture");
             }
@@ -774,24 +773,34 @@ mod runtime {
             let s = st.borrow();
             s.keys[s.key_idx % s.keys.len()].clone()
         };
+        // gpui runs this callback, then draws and presents the invalidated window, all in one
+        // turn of the main thread. A task spawned now runs right after that turn, so its clock
+        // reads key dispatch, text insertion, layout, paint and present, and not the wait for
+        // the next display refresh. A turn that drew nothing is no sample.
+        let draws = window
+            .frame_duration_snapshot()
+            .draw_duration_histogram
+            .len();
         let t0 = Instant::now();
-        if ctx
-            .window
-            .update(cx, |_, w, cx| w.dispatch_keystroke(key, cx))
-            .is_err()
-        {
-            fail(ctx, "window closed while dispatching typing keystroke");
-        }
-        let st_inner = st.clone();
-        let ctx_inner = ctx.clone();
-        window.on_next_frame(move |window, cx| {
+        window.dispatch_keystroke(key, cx);
+        let st_sample = st.clone();
+        let handle = gpui::AnyWindowHandle::from(ctx.window);
+        cx.spawn(async move |cx| {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            {
-                let mut s = st_inner.borrow_mut();
-                s.samples.push(ms);
-                s.key_idx += 1;
+            let drawn = handle
+                .update(cx, |_, w, _| {
+                    w.frame_duration_snapshot().draw_duration_histogram.len()
+                })
+                .is_ok_and(|now| now > draws);
+            if drawn {
+                st_sample.borrow_mut().samples.push(ms);
             }
-            typing_step(&ctx_inner, st_inner, window, cx);
+        })
+        .detach();
+        let ctx_next = ctx.clone();
+        window.on_next_frame(move |window, cx| {
+            st.borrow_mut().key_idx += 1;
+            typing_step(&ctx_next, st, window, cx);
         });
     }
 
@@ -828,13 +837,7 @@ mod runtime {
         let opened = st.borrow().opened;
         let path = ctx.file.clone().unwrap_or_default();
         if !opened {
-            if ctx
-                .window
-                .update(cx, |wb, w, cx| wb.open_path(path, w, cx))
-                .is_err()
-            {
-                fail(ctx, "window closed during scroll open");
-            }
+            ctx.with(window, cx, |wb, w, cx| wb.open_path(path, w, cx));
             st.borrow_mut().opened = true;
             let st2 = st.clone();
             let ctx2 = ctx.clone();
@@ -843,13 +846,9 @@ mod runtime {
         }
 
         let loaded = ctx
-            .window
-            .update(cx, |wb, _, cx| active_doc_info(wb, cx, Some(&path)))
-            .ok()
-            .flatten()
+            .with(window, cx, |wb, _, cx| active_doc_info(wb, cx, Some(&path)))
             .is_some_and(|(loading, len, _)| !loading && len > 0);
         if !loaded {
-            window.request_animation_frame();
             let st2 = st.clone();
             let ctx2 = ctx.clone();
             window.on_next_frame(move |window, cx| scroll_step(&ctx2, st2, window, cx));
@@ -870,7 +869,7 @@ mod runtime {
         };
 
         if elapsed_ms < SCROLL_DURATION_SECS as f64 * 1000.0 {
-            let scrolled = ctx.window.update(cx, |wb, _, cx| {
+            let scrolled = ctx.with(window, cx, |wb, _, cx| {
                 wb.active_view().map(|view| {
                     view.update(cx, |v, view_cx| {
                         v.update_editor(view_cx, |ed| {
@@ -881,10 +880,9 @@ mod runtime {
                     })
                 })
             });
-            if !matches!(scrolled, Ok(Some(true))) {
+            if scrolled != Some(true) {
                 fail(ctx, "no editor view to scroll");
             }
-            window.request_animation_frame();
             window.refresh();
             let st2 = st.clone();
             let ctx2 = ctx.clone();
@@ -959,13 +957,7 @@ mod runtime {
         };
         let path = ctx.file.clone().unwrap_or_default();
         if !opened {
-            if ctx
-                .window
-                .update(cx, |wb, w, cx| wb.open_path(path, w, cx))
-                .is_err()
-            {
-                fail(ctx, "window closed during paint open");
-            }
+            ctx.with(window, cx, |wb, w, cx| wb.open_path(path, w, cx));
             st.borrow_mut().opened = true;
             let st2 = st.clone();
             let ctx2 = ctx.clone();
@@ -974,10 +966,7 @@ mod runtime {
         }
 
         let loaded = ctx
-            .window
-            .update(cx, |wb, _, cx| active_doc_info(wb, cx, Some(&path)))
-            .ok()
-            .flatten()
+            .with(window, cx, |wb, _, cx| active_doc_info(wb, cx, Some(&path)))
             .is_some_and(|(loading, _, _)| !loading);
         if !loaded {
             let st2 = st.clone();
@@ -987,7 +976,7 @@ mod runtime {
         }
 
         if !prepared {
-            let ok = ctx.window.update(cx, |wb, w, cx| {
+            let ok = ctx.with(window, cx, |wb, w, cx| {
                 wb.focus_active_editor(w, cx);
                 if let Some(view) = wb.active_view() {
                     view.update(cx, |v, view_cx| {
@@ -1002,7 +991,7 @@ mod runtime {
                     false
                 }
             });
-            if !matches!(ok, Ok(true)) {
+            if !ok {
                 fail(ctx, "no editor view for paint");
             }
             st.borrow_mut().prepared = true;
@@ -1013,10 +1002,7 @@ mod runtime {
         }
 
         if frames < PAINT_FRAMES {
-            let _ = ctx.window.update(cx, |_, w, cx| {
-                cx.notify();
-                w.refresh();
-            });
+            window.refresh();
             st.borrow_mut().frames += 1;
             let st2 = st.clone();
             let ctx2 = ctx.clone();
@@ -1024,20 +1010,15 @@ mod runtime {
             return;
         }
 
-        let laid_out = ctx
-            .window
-            .update(cx, |wb, _, cx| {
-                wb.active_view()
-                    .map(|view| {
-                        view.read(cx)
-                            .visible_ranges()
-                            .iter()
-                            .map(|r| (r.end - r.start) as usize)
-                            .sum::<usize>()
-                    })
-                    .unwrap_or(0)
+        let laid_out = ctx.with(window, cx, |wb, _, cx| {
+            wb.active_view().map_or(0, |view| {
+                view.read(cx)
+                    .visible_ranges()
+                    .iter()
+                    .map(|r| (r.end - r.start) as usize)
+                    .sum::<usize>()
             })
-            .unwrap_or(0);
+        });
         if let Err(msg) = paint_rows_verdict(laid_out) {
             fail(ctx, msg);
         }
@@ -1097,13 +1078,7 @@ mod runtime {
         let path = ctx.file.clone().unwrap_or_default();
         if !opened {
             let t0 = Instant::now();
-            if ctx
-                .window
-                .update(cx, |wb, w, cx| wb.open_path(path, w, cx))
-                .is_err()
-            {
-                fail(ctx, "window closed while opening 1 GB file");
-            }
+            ctx.with(window, cx, |wb, w, cx| wb.open_path(path, w, cx));
             {
                 let mut s = st.borrow_mut();
                 s.opened = true;
@@ -1115,7 +1090,7 @@ mod runtime {
             return;
         }
 
-        let info = ctx.window.update(cx, |wb, w, cx| {
+        let info = ctx.with(window, cx, |wb, w, cx| {
             let doc = wb.active_document()?;
             if !path_matches(doc.path.as_deref(), &path) {
                 return None;
@@ -1123,14 +1098,13 @@ mod runtime {
             if doc.large_file_prompt.is_some() {
                 let id = doc.id;
                 wb.open_large_file_anyway(id, w, cx);
-                return Some((true, true, false, false));
+                return Some((true, false));
             }
             let loading = doc.loading;
             let has_text = doc.primary_view().read(cx).editor().rope().len_bytes() > 0;
-            Some((false, loading, has_text, false))
+            Some((loading, has_text))
         });
-        let Ok(Some((_, loading, has_text, _))) = info else {
-            window.request_animation_frame();
+        let Some((loading, has_text)) = info else {
             let st2 = st.clone();
             let ctx2 = ctx.clone();
             window.on_next_frame(move |window, cx| open_1gb_step(&ctx2, st2, window, cx));
@@ -1186,8 +1160,6 @@ mod runtime {
                 },
             );
         }
-
-        window.request_animation_frame();
         let st2 = st.clone();
         let ctx2 = ctx.clone();
         window.on_next_frame(move |window, cx| open_1gb_step(&ctx2, st2, window, cx));

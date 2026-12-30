@@ -82,6 +82,15 @@ echo 1024
 EOF
 chmod +x "$X/fakebin/ps"
 
+# Fake `ioreg`: the screen is locked only while state/locked exists.
+cat > "$X/fakebin/ioreg" <<EOF
+#!/usr/bin/env bash
+[ -f "$X/state/locked" ] && echo '"IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=Yes})'
+exit 0
+EOF
+chmod +x "$X/fakebin/ioreg"
+export PERF_IOREG="$X/fakebin/ioreg"
+
 reset_fake_ps() {
 	rm -f "$X/state/group_rss.txt" "$X/state/sample_seq.txt" "$X/state/sample_idx.txt"
 }
@@ -267,6 +276,19 @@ t_missing_report() {
 	[ -n "$(json_get "$out" error)" ] || return 1
 }
 
+t_locked_screen() {
+	reset_fake_ps
+	rm -f "$X/state/cold_idx" "$X/state/cold_homes"
+	make_app "$X/never" sequence "10"
+	touch "$X/state/locked"
+	local out="$X/locked.json" rc=0
+	PERF_WORK="$X/work-locked" OUT="$out" bash "$PERF/cold-start.sh" "$X/never" 1 >/dev/null 2>&1 || rc=$?
+	rm -f "$X/state/locked"
+	[ "$rc" -eq 3 ] || { echo "expected exit 3 got $rc" >&2; return 1; }
+	case "$(json_get "$out" error)" in "the screen is locked"*) ;; *) return 1 ;; esac
+	[ ! -e "$X/state/cold_homes" ] || { echo "the app was launched" >&2; return 1; }
+}
+
 t_idle_max() {
 	reset_fake_ps
 	make_app "$X/idle-ok" idle-ready
@@ -373,6 +395,7 @@ run_case "run_capped_passes_through_normal_exit" t_normal_exit_passthrough
 run_case "cold_start_median_of_odd" t_cold_odd
 run_case "cold_start_median_of_even" t_cold_even
 run_case "cold_start_missing_report_is_error" t_missing_report
+run_case "a_locked_screen_is_an_error_and_launches_nothing" t_locked_screen
 run_case "idle_rss_takes_the_max_and_converts" t_idle_max
 run_case "idle_rss_times_out_when_never_ready" t_idle_timeout
 run_case "scripts_refuse_bad_perf_work" t_refusals

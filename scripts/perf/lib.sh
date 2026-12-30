@@ -219,6 +219,12 @@ run_capped() (
 	fi
 )
 
+# macOS draws no window while the screen is locked, so a scenario that waits for a frame would
+# only run into its deadline. PERF_IOREG lets the tests answer.
+perf_screen_locked() {
+	${PERF_IOREG:-/usr/sbin/ioreg} -n Root -d1 2>/dev/null | grep -q '"CGSSessionScreenIsLocked"=Yes'
+}
+
 # Fresh HOME/TMPDIR + env -i + minimal PATH launch of a probe scenario through run_capped.
 # Args: bin scenario out secs rss_mb [probe_file] [large_file] [ready_file] [window_bounds] [hz]
 run_probe_launch() (
@@ -232,22 +238,34 @@ run_probe_launch() (
 	hz=${hz:-120}
 
 	if [ "${DRY_RUN:-0}" = "1" ]; then
-		printf 'HOME=%s/home.dry TMPDIR=%s/tmp.dry run_capped %s %s env -i HOME=%s/home.dry TMPDIR=%s/tmp.dry PATH=%s NOTVSCODE_BACKGROUND=1 NOTVSCODE_PROBE=%s NOTVSCODE_PROBE_OUT=%s NOTVSCODE_PROBE_HZ=%s %s\n' \
-			"$PERF_WORK" "$PERF_WORK" "$secs" "$rss_mb" "$PERF_WORK" "$PERF_WORK" "$PERF_MINIMAL_PATH" "$scenario" "$out" "$hz" "$bin"
+		printf 'HOME=%s/home.dry TMPDIR=%s/tmp.dry run_capped %s %s env -i HOME=%s/home.dry CFFIXED_USER_HOME=%s/home.dry TMPDIR=%s/tmp.dry PATH=%s NOTVSCODE_BACKGROUND=1 NOTVSCODE_PROBE=%s NOTVSCODE_PROBE_OUT=%s NOTVSCODE_PROBE_HZ=%s %s\n' \
+			"$PERF_WORK" "$PERF_WORK" "$secs" "$rss_mb" "$PERF_WORK" "$PERF_WORK" "$PERF_WORK" "$PERF_MINIMAL_PATH" "$scenario" "$out" "$hz" "$bin"
 		exit 0
 	fi
 
 	require_perf_work
 	mkdir -p "$(dirname "$out")" || exit 3
 	rm -f -- "$out"
+	if perf_screen_locked; then
+		perf_write_error "$out" "$scenario" "the screen is locked: no window is drawn"
+		exit 3
+	fi
 
 	local home_dir tmp_dir
 	home_dir=$(mktemp -d "$PERF_WORK/home.XXXXXX") || exit 3
 	tmp_dir=$(mktemp -d "$PERF_WORK/tmp.XXXXXX") || { perf_clean_dir "$home_dir" home; exit 3; }
 	trap 'perf_clean_dir "$home_dir" home; perf_clean_dir "$tmp_dir" tmp' EXIT
 
+	# PERF_SETTINGS: the user settings.json this one launch reads.
+	if [ -n "${PERF_SETTINGS:-}" ]; then
+		local user_dir="$home_dir/Library/Application Support/notvscode"
+		mkdir -p "$user_dir" && printf '%s\n' "$PERF_SETTINGS" > "$user_dir/settings.json" || exit 3
+	fi
+
+	# CFFIXED_USER_HOME: AppKit's preferences follow it, not HOME.
 	local envs=(
 		"HOME=$home_dir"
+		"CFFIXED_USER_HOME=$home_dir"
 		"TMPDIR=$tmp_dir"
 		"PATH=$PERF_MINIMAL_PATH"
 		"NOTVSCODE_BACKGROUND=1"

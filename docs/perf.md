@@ -101,8 +101,10 @@ Metrics and what they measure:
   gpui's `Window::dispatch_keystroke` runs `end_input` for the KeyDown dispatch *before*
   `dispatch_input` inserts text (`window.rs` `dispatch_keystroke`), so the profiler's
   `latency_histogram` does not cover text insertion. The probe therefore measures itself:
-  `Instant` taken immediately before `dispatch_keystroke` to the next `on_next_frame` callback
-  (which runs after that frame's draw/present). Text insertion (`len_bytes` growth) is asserted,
+  `Instant` taken immediately before `dispatch_keystroke` until a task that runs right after the
+  same turn's draw and present. That is keystroke to submitted frame, without the wait for the
+  next display refresh (a frame-to-frame clock could never read below 8.3 ms at 120 Hz). A turn
+  that drew nothing is no sample. Text insertion (`len_bytes` growth) is asserted,
   and fewer than 90% recorded samples yields `error: "latency not recorded"` (exit 3).
 - `typing_mid_draw_dropped` (count, pending): profiler `mid_draw_events_dropped` delta in that run.
 - `keystroke_100k_p99_ms` (ms, pending, informational): same measurement on the 100,000-line
@@ -113,11 +115,19 @@ Metrics and what they measure:
 - `paint_100_rows_p99_ms` (ms): 600 forced redraws on the 100,000-line file (`Window::draw`
   p99, an upper bound on `EditorElement` prepaint + paint). Counts rows laid out
   (`visible_ranges()`); below 100 rows is an `error` (a 2000 pt window is constrained by AppKit).
+  The run uses 8 px rows (`editor.fontSize` 6, `editor.lineHeight` 8, no minimap) so that 100
+  rows fit on a laptop's display.
 - `open_1gb_first_window_ms` and `open_1gb_full_ms` (ms): `open_path` then Open Anyway
   (`Workbench::open_large_file_anyway`, since the fixture exceeds the 1024 MB confirmation
   limit). First window is measured from the open command to the presented frame after text
   appears; full is until `Document::loading` is false.
 - `idle_rss_mb` (MB): written by `idle-rss.sh` from `ps -o rss=` samples (max KB / 1024).
+  Five tabs of 1,000 lines each, a terminal and the agent panel. Big source files cost more: a
+  syntax tree is many times its text, about 26 MB for a 670 KB Rust file (five of them: 254 MB,
+  2026-12-30).
+
+A locked screen draws no window, so every scenario but `idle` reports `the screen is locked`
+at once. A window fully covered by others is not drawn either, and runs into its deadline.
 
 ## Perf scripts, isolation and watchdogs (Task 24, audit G-01–G-05)
 

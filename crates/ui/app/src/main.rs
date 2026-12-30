@@ -187,6 +187,7 @@ fn main() {
         cx.set_global(nv_window::WindowEnv {
             bounds_spec: window_bounds_spec,
             background,
+            full_frame_rate: probe_startup.active,
         });
         let mut opened = Vec::new();
         for plan in plans {

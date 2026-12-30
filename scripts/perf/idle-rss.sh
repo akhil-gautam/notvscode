@@ -63,7 +63,7 @@ folder="${NOTVSCODE_PROBE_FILE:-$IW/ws}"
 (
 	PERF_ERROR_REPORT="$internal" PERF_SCENARIO=idle RUN_CAPPED_PID_FILE="$pidfile" \
 		run_capped 90 1024 env -i \
-			"HOME=$home_dir" "TMPDIR=$tmp_dir" "PATH=$PERF_MINIMAL_PATH" \
+			"HOME=$home_dir" "CFFIXED_USER_HOME=$home_dir" "TMPDIR=$tmp_dir" "PATH=$PERF_MINIMAL_PATH" \
 			"NOTVSCODE_BACKGROUND=1" "NOTVSCODE_PROBE=idle" "NOTVSCODE_PROBE_OUT=$internal" \
 			"NOTVSCODE_PROBE_FILE=$folder" "NOTVSCODE_PROBE_READY=$ready" \
 			"$BIN" > "$log" 2>&1
