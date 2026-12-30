@@ -1551,8 +1551,10 @@ impl Workbench {
         .absolute()
     }
 
-    fn render_status_bar(&self, c: &ShellColors, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let fg = hsla_of(c.status_foreground);
+    fn render_status_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let colors =
+            l::StatusColors::resolve(cx.theme(), window.is_window_active(), self.folder.is_some());
+        let fg = hsla_of(colors.foreground);
         let palette = crate::statusbar::StatusPalette::new(fg, cx);
         let model = self.status_entries(cx);
         let (left, right) = (
@@ -1613,7 +1615,11 @@ impl Workbench {
             .h(px(l::STATUS_BAR_HEIGHT))
             .w_full()
             .px(px(inset))
-            .pb(px(l::STATUS_BAR_PADDING_BOTTOM))
+            // On the shell's color the text sits nearer the cards; in a bar of its own, centered.
+            .when(colors.matches_shell, |d| {
+                d.pb(px(l::STATUS_BAR_PADDING_BOTTOM))
+            })
+            .bg(hsla_of(colors.background))
             .flex()
             .items_center()
             .justify_between()
@@ -1702,7 +1708,7 @@ impl Render for Workbench {
         let mut aux = self.aux_drawn().then(|| self.render_aux_card(&c, cx));
         let status = self
             .status_bar_shown()
-            .then(|| self.render_status_bar(&c, cx));
+            .then(|| self.render_status_bar(window, cx));
         let notifications = self.render_notification_layer(window, cx);
         let palette = self.quick.as_ref().map(|q| q.picker.clone());
         let picker = self.render_breadcrumb_picker(window, cx);

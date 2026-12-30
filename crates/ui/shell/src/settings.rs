@@ -468,14 +468,14 @@ fn apply_theme_from_store(cx: &mut App, store: &SettingsStore) {
             set_theme_by_id(cx, nv_theme::DEFAULT_THEME_ID);
         }
         // The file in use, unchanged: not read again.
-        crate::theming::ThemeSource::File(path) if theme_file_unchanged(cx, &path) => {}
-        crate::theming::ThemeSource::File(path) => match nv_theme::load_user_theme(&path) {
+        crate::theming::ThemeSource::File(file) if theme_file_unchanged(cx, &file) => {}
+        crate::theming::ThemeSource::File(file) => match nv_theme::load_theme_file(&file) {
             Ok(theme) => {
-                note_theme_file(cx, &path);
+                note_theme_file(cx, &file);
                 force_theme(cx, Arc::new(theme));
             }
             // The window that is in front says why.
-            Err(err) => tracing::warn!(path = %path.display(), %err, "color theme not loaded"),
+            Err(err) => tracing::warn!(path = %file.path.display(), %err, "color theme not loaded"),
         },
     }
 }
@@ -488,7 +488,7 @@ pub fn user_themes_dir(cx: &App) -> Option<PathBuf> {
 /// The theme file in use, and the watch that reloads it when it is edited.
 #[derive(Default)]
 struct ThemeFile {
-    path: Option<PathBuf>,
+    file: Option<nv_theme::ThemeFile>,
     modified: Option<std::time::SystemTime>,
     watch: Option<SettingsWatch>,
 }
@@ -499,32 +499,32 @@ fn modified_of(path: &Path) -> Option<std::time::SystemTime> {
 }
 
 /// Remember the state of the theme file just read.
-pub(crate) fn note_theme_file(cx: &mut App, path: &Path) {
+pub(crate) fn note_theme_file(cx: &mut App, file: &nv_theme::ThemeFile) {
     let state = cx.default_global::<ThemeFile>();
-    state.path = Some(path.to_path_buf());
-    state.modified = modified_of(path);
+    state.file = Some(file.clone());
+    state.modified = modified_of(&file.path);
 }
 
 /// A built-in theme replaced the file's: it is no longer the one showing.
 pub(crate) fn forget_theme_file(cx: &mut App) {
     if let Some(state) = cx.try_global::<ThemeFile>()
-        && state.path.is_some()
+        && state.file.is_some()
     {
-        cx.global_mut::<ThemeFile>().path = None;
+        cx.global_mut::<ThemeFile>().file = None;
     }
 }
 
 /// The theme file last read.
-pub(crate) fn noted_theme_file(cx: &mut App) -> Option<PathBuf> {
-    cx.default_global::<ThemeFile>().path.clone()
+pub(crate) fn noted_theme_file(cx: &mut App) -> Option<nv_theme::ThemeFile> {
+    cx.default_global::<ThemeFile>().file.clone()
 }
 
 /// The file is the one last read and has not changed since.
-pub(crate) fn theme_file_unchanged(cx: &mut App, path: &Path) -> bool {
+pub(crate) fn theme_file_unchanged(cx: &mut App, file: &nv_theme::ThemeFile) -> bool {
     let state = cx.default_global::<ThemeFile>();
-    state.path.as_deref() == Some(path)
+    state.file.as_ref() == Some(file)
         && state.modified.is_some()
-        && state.modified == modified_of(path)
+        && state.modified == modified_of(&file.path)
 }
 
 /// Watch `path` (the theme file in use) so that editing it reloads the theme; `None` stops.

@@ -536,13 +536,47 @@ pub struct ShellColors {
     pub card_border: Rgba,
     pub activity_bar_background: Rgba,
     pub activity_bar_border: Rgba,
-    pub status_foreground: Rgba,
     /// A title bar or toolbar action that cannot run (`disabledForeground`; VS Code draws
     /// back/forward this way with no history).
     pub disabled_foreground: Rgba,
     /// Selection in a list without keyboard focus (the explorer while the editor has it).
     pub list_selection_background: Rgba,
     pub list_selection_foreground: Rgba,
+}
+
+/// What the status bar is painted with: its background and its text (VS Code 1.151.1
+/// `StatusbarPart.updateStyles`; its top border is not drawn with floating panels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusColors {
+    pub background: Rgba,
+    pub foreground: Rgba,
+    /// The background is the shell's own (`.matches-shell-background`).
+    pub matches_shell: bool,
+}
+
+impl StatusColors {
+    pub fn resolve(theme: &Theme, window_active: bool, folder: bool) -> StatusColors {
+        let shell = ShellColors::resolve(theme, window_active).shell;
+        let (background, foreground) = if folder {
+            ("statusBar.background", "statusBar.foreground")
+        } else {
+            (
+                "statusBar.noFolderBackground",
+                "statusBar.noFolderForeground",
+            )
+        };
+        let inactive = (folder && !window_active)
+            .then(|| theme.color("statusBar.inactiveBackground"))
+            .flatten();
+        let background = inactive
+            .or_else(|| theme.color(background))
+            .unwrap_or(shell);
+        StatusColors {
+            background,
+            foreground: theme.drawn_color(foreground),
+            matches_shell: background == shell,
+        }
+    }
 }
 
 fn first(theme: &Theme, keys: &[&str]) -> Rgba {
@@ -573,7 +607,6 @@ impl ShellColors {
                     "surface.border",
                     "widget.border",
                 ]),
-                status_foreground: f(&["statusBar.foreground"]),
                 disabled_foreground: f(&["disabledForeground"]),
                 list_selection_background: f(&["list.inactiveSelectionBackground"]),
                 list_selection_foreground: f(&[

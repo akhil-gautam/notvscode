@@ -236,8 +236,7 @@ pub(crate) fn input_style(cx: &App) -> TextInputStyle {
 
 impl OutputState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Workbench>) -> OutputState {
-        let style = input_style(cx);
-        let input = cx.new(|cx| TextInput::new(strings::FILTER_PLACEHOLDER, style, cx));
+        let input = crate::theme_ext::themed_input(strings::FILTER_PLACEHOLDER, input_style, cx);
         let changed = cx.subscribe(&input, |wb, input, ev: &TextInputEvent, cx| {
             if *ev == TextInputEvent::Changed {
                 wb.output.filter = input.read(cx).text().to_string();

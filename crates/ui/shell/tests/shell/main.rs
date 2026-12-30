@@ -136,6 +136,7 @@ mod tabs;
 mod terminal;
 mod terminal_actions;
 mod terminal_find;
+mod theme_gallery;
 mod theme_keys;
 mod theme_picker;
 mod timeline_view;

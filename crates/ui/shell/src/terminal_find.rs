@@ -163,8 +163,8 @@ impl Workbench {
         if self.terminals.get(id).is_none_or(|t| t.find.is_some()) {
             return;
         }
-        let style = input_style(cx, &self.find_style(cx));
-        let input = cx.new(|cx| TextInput::new(strings::PLACEHOLDER, style, cx));
+        let style = |cx: &gpui::App| input_style(cx, &FindStyle::from_theme(cx.theme()));
+        let input = crate::theme_ext::themed_input(strings::PLACEHOLDER, style, cx);
         let changed = cx.subscribe(&input, move |wb, input, ev: &TextInputEvent, cx| {
             if *ev == TextInputEvent::Changed {
                 let text = input.read(cx).text().to_string();

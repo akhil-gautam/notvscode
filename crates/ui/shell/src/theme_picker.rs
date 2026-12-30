@@ -18,10 +18,10 @@ use crate::{
 use gpui::{App, Context, Window};
 use nv_palette::{Glyph, ItemButton, QuickPickItem};
 use nv_settings::editor_model::Scope;
-use nv_theme::{BUILTIN_THEMES, Theme, ThemeCategory, UserThemeEntry};
+use nv_theme::{BUILTIN_THEMES, PACKS, Theme, ThemeCategory, ThemeFile, UserThemeEntry, Variant};
 use nv_widgets::busy;
 use nv_workspace::fuzzy;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 /// VS Code's placeholder while `window.autoDetectColorScheme` is off (its default).
 pub const SELECT_THEME_PLACEHOLDER: &str = strings::PLACEHOLDER_DISABLED;
@@ -33,7 +33,7 @@ pub const PREVIEW_DELAY: Duration = Duration::from_millis(200);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeChoice {
     Builtin(&'static str),
-    User { path: PathBuf, label: String },
+    User { file: ThemeFile, label: String },
 }
 
 impl ThemeChoice {
@@ -48,10 +48,10 @@ impl ThemeChoice {
     fn load(&self) -> Option<Arc<Theme>> {
         match self {
             ThemeChoice::Builtin(id) => Theme::builtin(id).map(Arc::new),
-            ThemeChoice::User { path, .. } => match nv_theme::load_user_theme(path) {
+            ThemeChoice::User { file, .. } => match nv_theme::load_theme_file(file) {
                 Ok(theme) => Some(Arc::new(theme)),
                 Err(err) => {
-                    tracing::warn!(path = %path.display(), %err, "theme not previewed");
+                    tracing::warn!(path = %file.path.display(), %err, "theme not previewed");
                     None
                 }
             },
@@ -202,7 +202,7 @@ impl Workbench {
     /// Write `key` to the workspace's `settings.json` when that already sets it, else to the
     /// user's (VS Code's `ConfigurationTarget` rule for theme settings); the default theme
     /// removes the user's setting instead, as VS Code does.
-    fn write_theme_setting(
+    pub(crate) fn write_theme_setting(
         &mut self,
         key: &str,
         value: &str,
@@ -234,7 +234,8 @@ impl Workbench {
 }
 
 /// Theme rows for `query`: light themes, dark themes, then high contrast themes, each sorted
-/// by label and filtered on it, user themes among them; the current theme is focused.
+/// by label and filtered on it, user themes among them; then notvscode's own, day and night.
+/// The current theme is focused.
 pub(crate) fn theme_items(
     query: &str,
     user: &[UserThemeEntry],
@@ -244,6 +245,7 @@ pub(crate) fn theme_items(
     let prepared = fuzzy::prepare_query(query);
     let mut items = Vec::new();
     let mut rows = Vec::new();
+    let mut groups = Vec::new();
     for (category, separator) in [
         (ThemeCategory::Light, strings::LIGHT_THEMES),
         (ThemeCategory::Dark, strings::DARK_THEMES),
@@ -260,7 +262,7 @@ pub(crate) fn theme_items(
                         (
                             u.label.as_str(),
                             ThemeChoice::User {
-                                path: u.path.clone(),
+                                file: u.file(),
                                 label: u.label.clone(),
                             },
                         )
@@ -268,6 +270,20 @@ pub(crate) fn theme_items(
             )
             .collect();
         themes.sort_by_key(|(label, _)| label.to_lowercase());
+        groups.push((separator, themes));
+    }
+    // Ours after VS Code's, in the gallery's order.
+    for (variant, separator) in [
+        (Variant::Day, strings::OUR_DAY_THEMES),
+        (Variant::Night, strings::OUR_NIGHT_THEMES),
+    ] {
+        let themes = PACKS.iter().map(|p| {
+            let id = p.id(variant);
+            (id, ThemeChoice::Builtin(id))
+        });
+        groups.push((separator, themes.collect()));
+    }
+    for (separator, themes) in groups {
         let mut first = true;
         for (label, choice) in themes {
             let Some((_, highlights)) = fuzzy::score_label(label, &prepared.piece) else {

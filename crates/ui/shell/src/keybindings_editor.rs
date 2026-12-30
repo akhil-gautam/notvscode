@@ -222,8 +222,7 @@ impl KeybindingsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let style = input_style(cx);
-        let search = cx.new(|cx| TextInput::new(strings::SEARCH_PLACEHOLDER, style, cx));
+        let search = crate::theme_ext::themed_input(strings::SEARCH_PLACEHOLDER, input_style, cx);
         let changed = cx.subscribe_in(
             &search,
             window,
@@ -898,8 +897,7 @@ impl KeybindingsEditor {
         else {
             return;
         };
-        let style = input_style(cx);
-        let input = cx.new(|cx| TextInput::new("", style, cx));
+        let input = crate::theme_ext::themed_input("", input_style, cx);
         input.update(cx, |i, cx| {
             i.set_text(row.when.clone().unwrap_or_default(), cx)
         });

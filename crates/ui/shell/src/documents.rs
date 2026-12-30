@@ -1630,7 +1630,7 @@ impl Workbench {
 
     /// Where Save As starts: VS Code `defaultFilePath`, the folder of the most recently
     /// active file, else the home folder.
-    fn default_save_dir(&self) -> PathBuf {
+    pub(crate) fn default_save_dir(&self) -> PathBuf {
         self.mru
             .iter()
             .rev()

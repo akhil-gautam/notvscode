@@ -371,6 +371,9 @@ pub struct SettingsEditor {
     drawn: Rc<RefCell<BTreeSet<usize>>>,
     narrow: bool,
     focus: FocusHandle,
+    /// The Themes tab, while it is the one shown.
+    pub(crate) gallery: Option<crate::theme_gallery::Gallery>,
+    _theme_subscription: Subscription,
 }
 
 impl SettingsEditor {
@@ -382,8 +385,7 @@ impl SettingsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let style = input_style(cx);
-        let search = cx.new(|cx| TextInput::new(strings::SEARCH_PLACEHOLDER, style, cx));
+        let search = crate::theme_ext::themed_input(strings::SEARCH_PLACEHOLDER, input_style, cx);
         let subscription = cx.subscribe_in(
             &search,
             window,
@@ -433,9 +435,16 @@ impl SettingsEditor {
             drawn: Rc::new(RefCell::new(BTreeSet::new())),
             narrow: false,
             focus: cx.focus_handle(),
+            gallery: None,
+            _theme_subscription: cx
+                .observe_global::<crate::globals::ThemeGlobal>(|ed, cx| ed.reload_gallery(cx)),
         };
         editor.refresh(true, cx);
         editor
+    }
+
+    pub(crate) fn store(&self) -> &SettingsStore {
+        &self.store
     }
 
     pub fn scope(&self) -> Scope {
@@ -565,6 +574,7 @@ impl SettingsEditor {
             scope
         };
         self.scope = scope;
+        self.gallery = None;
         self.set_query_now(query, cx);
         self.popup = None;
         self.refresh(true, cx);
@@ -591,6 +601,10 @@ impl SettingsEditor {
             self.history.push(query.clone());
         }
         self.history_cursor = None;
+        // A search is for a setting. (The debounce also ends for a text a command put there.)
+        if self.query != query {
+            self.gallery = None;
+        }
         self.query = query;
         self.refresh(true, cx);
     }
@@ -619,6 +633,7 @@ impl SettingsEditor {
             return;
         }
         self.scope = scope;
+        self.gallery = None;
         self.popup = None;
         self.inputs.clear();
         self.errors.clear();
@@ -646,6 +661,7 @@ impl SettingsEditor {
         if self.scope == Scope::Workspace && self.folder.is_none() {
             self.scope = Scope::User;
         }
+        self.reload_gallery(cx);
         self.refresh(false, cx);
     }
 
@@ -743,7 +759,7 @@ impl SettingsEditor {
     }
 
     /// Run `f` on the workbench once this event is handled (the workbench updates the editor).
-    fn act(
+    pub(crate) fn act(
         &self,
         cx: &mut Context<Self>,
         window: &mut Window,
@@ -1616,8 +1632,7 @@ impl SettingsEditor {
             }
             return cell.input.clone();
         }
-        let style = input_style(cx);
-        let input = cx.new(|cx| TextInput::new("", style, cx));
+        let input = crate::theme_ext::themed_input("", input_style, cx);
         input.update(cx, |i, cx| i.set_text(text.clone(), cx));
         let subscription = cx.subscribe_in(
             &input,
@@ -1681,21 +1696,12 @@ impl Render for SettingsEditor {
         let no_results = searching && self.result_count == 0;
         let scope = self.scope;
 
-        let tabs = self.tabs().into_iter().map(|tab| {
-            let checked = tab == scope;
+        let themes_open = self.gallery.is_some();
+        let tab = |id: &'static str, label: &'static str, checked: bool| {
             let (pt, px_, pb) = metrics::TAB_PADDING;
             div()
-                .id(match tab {
-                    Scope::User => "settings-tab-user",
-                    Scope::Workspace => "settings-tab-workspace",
-                })
-                .debug_selector(move || {
-                    match tab {
-                        Scope::User => "settings-tab-user",
-                        Scope::Workspace => "settings-tab-workspace",
-                    }
-                    .to_string()
-                })
+                .id(id)
+                .debug_selector(move || id.to_string())
                 .pt(px(pt))
                 .px(px(px_))
                 .pb(px(pb))
@@ -1709,9 +1715,28 @@ impl Render for SettingsEditor {
                 } else {
                     gpui::transparent_black()
                 })
-                .child(scope_label(tab))
-                .on_click(cx.listener(move |ed, _, _, cx| ed.set_scope(tab, cx)))
-        });
+                .child(label)
+        };
+        let mut tabs: Vec<_> = self
+            .tabs()
+            .into_iter()
+            .map(|to| {
+                let id = match to {
+                    Scope::User => "settings-tab-user",
+                    Scope::Workspace => "settings-tab-workspace",
+                };
+                tab(id, scope_label(to), to == scope && !themes_open)
+                    .on_click(cx.listener(move |ed, _, _, cx| ed.set_scope(to, cx)))
+            })
+            .collect();
+        tabs.push(
+            tab(
+                "settings-tab-themes",
+                crate::theme_gallery::strings::TAB,
+                themes_open,
+            )
+            .on_click(cx.listener(|ed, _, _, cx| ed.show_gallery(cx))),
+        );
 
         let search_box = div()
             .relative()
@@ -1769,6 +1794,23 @@ impl Render for SettingsEditor {
                     .border_color(header_border)
                     .children(tabs),
             );
+
+        if themes_open {
+            return div()
+                .id("settings-editor")
+                .debug_selector(|| "settings-editor".into())
+                .track_focus(&self.focus)
+                .size_full()
+                .max_w(px(metrics::MAX_WIDTH))
+                .mx_auto()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .bg(bg)
+                .text_color(fg)
+                .child(header)
+                .child(self.render_gallery(cx));
+        }
 
         let toc = (!self.narrow && !no_results).then(|| {
             let selected = self.selected_toc.clone();

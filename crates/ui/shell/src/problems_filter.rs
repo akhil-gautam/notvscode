@@ -82,8 +82,7 @@ pub struct ProblemsFilterBox {
 
 impl ProblemsFilterBox {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Workbench>) -> ProblemsFilterBox {
-        let style = input_style(cx);
-        let input = cx.new(|cx| TextInput::new(strings::PLACEHOLDER, style, cx));
+        let input = crate::theme_ext::themed_input(strings::PLACEHOLDER, input_style, cx);
         let changed = cx.subscribe(&input, |wb, input, ev: &TextInputEvent, cx| {
             if *ev == TextInputEvent::Changed {
                 let text = input.read(cx).text();

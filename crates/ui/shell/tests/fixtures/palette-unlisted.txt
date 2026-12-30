@@ -233,6 +233,10 @@ notifications.focusNextToast
 notifications.focusPreviousToast
 notifications.hideToasts
 notifications.toggleList
+notvscode.themes.export
+notvscode.themes.import
+notvscode.themes.open
+notvscode.themes.surprise
 nv.git.answer.0
 nv.git.answer.1
 nv.git.answer.2

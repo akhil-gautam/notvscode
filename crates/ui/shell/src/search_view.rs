@@ -338,10 +338,8 @@ impl Workbench {
         if self.search.is_some() {
             return;
         }
-        let style = input_style(cx);
         let make = |placeholder: &str, cx: &mut Context<Self>| {
-            let placeholder = placeholder.to_string();
-            cx.new(|cx| TextInput::new(placeholder, style, cx))
+            crate::theme_ext::themed_input(placeholder.to_string(), input_style, cx)
         };
         let query = make("Search", cx);
         let replace = make("Replace", cx);

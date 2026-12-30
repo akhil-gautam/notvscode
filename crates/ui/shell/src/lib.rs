@@ -120,6 +120,7 @@ pub mod terminal_actions;
 pub mod terminal_find;
 pub mod terminal_panel;
 pub mod theme_ext;
+pub mod theme_gallery;
 pub mod theme_picker;
 pub mod theming;
 pub mod timeline_view;

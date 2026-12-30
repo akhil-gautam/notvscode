@@ -60,6 +60,14 @@ fn the_picker_groups_light_dark_high_contrast_with_the_bundle_separators(cx: &mu
             "Dark High Contrast",
             "Light High Contrast",
         ]
+        .into_iter()
+        .chain(nv_theme::PACKS.iter().map(|p| p.id(nv_theme::Variant::Day)))
+        .chain(
+            nv_theme::PACKS
+                .iter()
+                .map(|p| p.id(nv_theme::Variant::Night))
+        )
+        .collect::<Vec<_>>()
     );
     let separators: Vec<(usize, &str)> = items
         .iter()
@@ -71,7 +79,9 @@ fn the_picker_groups_light_dark_high_contrast_with_the_bundle_separators(cx: &mu
         [
             (0, "light themes"),
             (6, "dark themes"),
-            (17, "high contrast themes")
+            (17, "high contrast themes"),
+            (19, "notvscode day themes"),
+            (29, "notvscode night themes")
         ]
     );
     assert_eq!(active, Some(8), "Dark 2026 is current");
@@ -245,7 +255,7 @@ fn the_palette_lists_it_as_preferences_color_theme(cx: &mut TestAppContext) {
     assert_eq!(rows(&h, cx).0[0].0, "Preferences: Color Theme");
     cx.simulate_keystrokes(h.any, "enter");
     cx.run_until_parked();
-    assert_eq!(rows(&h, cx).0.len(), 19);
+    assert_eq!(rows(&h, cx).0.len(), 39);
 }
 
 /// A settings.json open and clean in a tab follows the theme picker's write: the buffer

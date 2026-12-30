@@ -1,17 +1,25 @@
 //! VS Code theme model: workbench colors + TextMate token rules, imported from theme JSON.
 mod color;
 mod import;
+mod pack;
 mod registry;
 mod scopes;
 mod semantic;
 mod user;
 
 pub use color::Rgba;
+pub use pack::{
+    FIELDS, PACKS, Pack, Palette, UserPack, Variant, contrast, ink_on, pack_of, palette_of,
+    read_pack, template, theme_json,
+};
 pub use registry::{ColorRegistry, RegistryType};
 pub use scopes::{CAPTURE_COUNT, known_captures, scopes_for_capture};
 pub use semantic::SemanticStyle;
 use std::collections::{HashMap, HashSet};
-pub use user::{UserThemeEntry, list_user_themes, load_user_theme};
+pub use user::{
+    FileContents, ThemeFile, UserThemeEntry, list_user_themes, load_theme_file, load_user_theme,
+    looks_like_theme, read_theme_file, read_theme_text,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeKind {
@@ -245,9 +253,12 @@ fn builtin_theme(id: &str) -> Option<&'static BuiltinTheme> {
         .or_else(|| BUILTIN_THEMES.iter().find(|b| b.label == id))
 }
 
-/// The id (and so the loaded theme's name) of the embedded theme `id` names, by id or label.
+/// The id (and so the loaded theme's name) of the embedded theme `id` names, by id or label:
+/// one of VS Code's, or a half of one of our packs.
 pub fn builtin_theme_id(id: &str) -> Option<&'static str> {
-    builtin_theme(id).map(|b| b.id)
+    builtin_theme(id)
+        .map(|b| b.id)
+        .or_else(|| pack_of(id).map(|(p, v)| p.id(v)))
 }
 
 const fn builtin(
@@ -420,6 +431,9 @@ impl Theme {
     /// The embedded theme whose `workbench.colorTheme` id is `id`. VS Code also accepts a
     /// theme's label (settings written before themes had ids), so labels match too.
     pub fn builtin(id: &str) -> Option<Theme> {
+        if let Some((pack, variant)) = pack_of(id) {
+            return pack::load(pack.id(variant), &pack.palette(variant), variant, None).ok();
+        }
         let b = builtin_theme(id)?;
         let json = embedded(b.file)?;
         match Self::from_json_as(b.id, &json, &embedded, Some(b.kind)) {

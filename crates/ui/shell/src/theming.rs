@@ -15,6 +15,7 @@ use crate::{
 };
 use gpui::{App, Context, Global, WindowAppearance};
 use nv_settings::SettingsStore;
+use nv_theme::ThemeFile;
 use std::path::{Path, PathBuf};
 
 pub const COLOR_THEME: &str = "workbench.colorTheme";
@@ -37,6 +38,8 @@ pub mod strings {
     pub const LIGHT_THEMES: &str = "light themes";
     pub const DARK_THEMES: &str = "dark themes";
     pub const HIGH_CONTRAST_THEMES: &str = "high contrast themes";
+    pub const OUR_DAY_THEMES: &str = "notvscode day themes";
+    pub const OUR_NIGHT_THEMES: &str = "notvscode night themes";
     pub const DETECT_DISABLED: &str = "Detect system color mode disabled. Click to configure.";
     pub const DETECT_ENABLED: &str = "Detect system color mode enabled. Click to configure.";
     pub const TOGGLE_TITLE: &str = "Toggle between Light/Dark Themes";
@@ -165,7 +168,7 @@ pub fn expand_path(value: &str) -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeSource {
     Builtin(&'static str),
-    File(PathBuf),
+    File(ThemeFile),
     /// Names nothing: the default theme is used.
     Missing,
 }
@@ -175,12 +178,15 @@ pub fn source_of(value: &str, user_dir: Option<&Path>) -> ThemeSource {
         return ThemeSource::Builtin(id);
     }
     if looks_like_path(value) {
-        return ThemeSource::File(expand_path(value));
+        return ThemeSource::File(ThemeFile {
+            path: expand_path(value),
+            variant: None,
+        });
     }
     user_dir
         .map(nv_theme::list_user_themes)
         .and_then(|list| list.into_iter().find(|e| e.label == value))
-        .map_or(ThemeSource::Missing, |e| ThemeSource::File(e.path))
+        .map_or(ThemeSource::Missing, |e| ThemeSource::File(e.file()))
 }
 
 impl Workbench {
@@ -203,9 +209,9 @@ impl Workbench {
         // showing, it is still the one named, so the error is shown against it.
         if source == ThemeSource::Missing
             && cx.theme().name == eff.value
-            && let Some(path) = settings::noted_theme_file(cx).filter(|p| p.exists())
+            && let Some(file) = settings::noted_theme_file(cx).filter(|f| f.path.exists())
         {
-            source = ThemeSource::File(path);
+            source = ThemeSource::File(file);
         }
         match source {
             ThemeSource::Builtin(id) => {
@@ -221,26 +227,26 @@ impl Workbench {
                 settings::forget_theme_file(cx);
                 settings::set_theme_by_id(cx, nv_theme::DEFAULT_THEME_ID);
             }
-            ThemeSource::File(path) => {
-                if !force && settings::theme_file_unchanged(cx, &path) {
+            ThemeSource::File(file) => {
+                if !force && settings::theme_file_unchanged(cx, &file) {
                     return;
                 }
-                match nv_theme::load_user_theme(&path) {
+                match nv_theme::load_theme_file(&file) {
                     Ok(theme) => {
                         self.clear_message(&MessageSource::ColorTheme);
-                        settings::watch_theme_file(cx, Some(&path));
-                        settings::note_theme_file(cx, &path);
+                        settings::watch_theme_file(cx, Some(&file.path));
+                        settings::note_theme_file(cx, &file);
                         settings::force_theme(cx, std::sync::Arc::new(theme));
                     }
                     // The theme that was showing stays.
                     Err(err) => {
-                        settings::watch_theme_file(cx, Some(&path));
-                        settings::note_theme_file(cx, &path);
+                        settings::watch_theme_file(cx, Some(&file.path));
+                        settings::note_theme_file(cx, &file);
                         self.show_keyed_error(
                             &MessageSource::ColorTheme,
                             format!(
                                 "Unable to load the color theme '{}': {err}",
-                                crate::folder::tildify(&path)
+                                crate::folder::tildify(&file.path)
                             ),
                         );
                     }
