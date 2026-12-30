@@ -1012,7 +1012,7 @@ impl Workbench {
     /// adds the scheme to the setting.
     fn open_terminal_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some((scheme, _)) = url.split_once(':') else {
-            tracing::warn!(%url, "a terminal link without a scheme");
+            tracing::warn!(kind = "url", "refused a terminal link without a scheme");
             return;
         };
         let scheme = scheme.to_string();
