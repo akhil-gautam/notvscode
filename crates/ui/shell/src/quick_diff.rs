@@ -248,6 +248,12 @@ impl QuickDiffs {
         self.ls_files_tasks_done.clone()
     }
 
+    /// The quick-diff refresh generation (`refresh_seq`, bumped by each suspension). For tests.
+    #[doc(hidden)]
+    pub fn refresh_seq_for_test(&self) -> u64 {
+        self.refresh_seq
+    }
+
     /// Whether `id`'s file has staged changes (a HEAD original beside the index one),
     /// from confirmed originals only: while a refresh or re-read has not confirmed the
     /// original, false rather than the pre-refresh HEAD text's presence.
