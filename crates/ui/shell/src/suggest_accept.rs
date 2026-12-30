@@ -11,9 +11,10 @@ use crate::{
     suggest::{Trigger, WidgetState},
     workbench::Workbench,
 };
-use gpui::{Context, Window};
+use gpui::{Context, Entity, Window};
 use nv_command::Args;
 use nv_editor::snippet::escape;
+use nv_editor_view::EditorView;
 use nv_lsp::Suggestion;
 use nv_lsp::lsp::{self, CompletionOptions, request::ResolveCompletionItem};
 use std::ops::Range;
@@ -152,9 +153,10 @@ fn resolves(provider: Option<&CompletionOptions>) -> bool {
 
 /// Where an accept's additional edits go once the item resolves: the document, the end of
 /// the inserted text, and the text version right after the insertion.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct LateEdits {
     doc: DocId,
+    view: Entity<EditorView>,
     end: usize,
     version: u64,
 }
@@ -211,7 +213,7 @@ impl Workbench {
         let Some(doc) = self.doc(session.doc) else {
             return;
         };
-        let (view, path) = (doc.cursor_view().clone(), doc.path.clone());
+        let (view, path) = (session.view.clone(), doc.path.clone());
         let language = view.read(cx).editor().language().id;
         let replace = self.settings.for_language(language).editor.suggest.replace != alternative;
         let provider = self
@@ -319,6 +321,7 @@ impl Workbench {
         if resolving {
             let late = LateEdits {
                 doc: session.doc,
+                view: session.view.clone(),
                 end,
                 version,
             };
@@ -370,11 +373,11 @@ impl Workbench {
         edits: Option<Vec<lsp::TextEdit>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.doc(late.doc) else {
+        if self.doc(late.doc).is_none() {
             return;
-        };
+        }
         let edits = edits.unwrap_or_default();
-        doc.cursor_view().clone().update(cx, |v, cx| {
+        late.view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 if e.version() != late.version {
                     return;
