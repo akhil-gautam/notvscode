@@ -102,6 +102,9 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.editor.workspaceTrust",
     "workbench.editor.settings2",
     "workbench.editor.keybindings",
+    // Editor tab settings read by ChromeSettings (zen.rs).
+    "workbench.editor.tabSizing",
+    "workbench.editor.wrapTabs",
     // The sticky scroll menu's Breadcrumbs row (context_menus.rs): a command still to come.
     "breadcrumbs.toggle",
     // Save participants (save_actions.rs): settings and a code action kind.
