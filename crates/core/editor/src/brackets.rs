@@ -436,6 +436,17 @@ impl<'t> Machine<'t> {
     }
 }
 
+/// End of the last line read whole when scanning rows from `from`'s row while their line
+/// start is before `to`. `regions` must cover up to here, not `to`: the overhanging last
+/// line's tokens are still scanned and looked up in `regions`.
+fn scanned_line_end(rope: &Rope, from: usize, to: usize) -> usize {
+    let mut row = rope.byte_to_line(from);
+    while row + 1 < rope.len_lines() && rope.line_range(row + 1).start < to {
+        row += 1;
+    }
+    rope.line_range(row).end
+}
+
 /// A line over the render limit has its brackets left out: it is not scanned.
 fn too_long(rope: &Rope, line: &Range<usize>) -> bool {
     let len = line.len();
@@ -758,7 +769,8 @@ pub(crate) fn marks(
             EXACT_LOOKAHEAD
         };
         let to = (at + limit).min(len);
-        let regions = regions_for(&mut syntax, at..to);
+        let region_end = scanned_line_end(rope, at, to).max(at + 1);
+        let regions = regions_for(&mut syntax, at..region_end);
         let mut scanner = Scanner::new(rope, &table, regions.as_ref());
         scanner.scan(
             &mut machine,
@@ -927,10 +939,11 @@ impl PairReader<'_> {
         let rope = self.rope;
         let first = rope.byte_to_line(from);
         let w0 = rope.line_to_byte(first);
+        let region_end = scanned_line_end(rope, w0, to).max(w0 + 1);
         let regions = self
             .syntax
             .as_deref_mut()
-            .and_then(|s| s.bracket_regions(w0..to.max(w0 + 1), self.table.config.angle_parents));
+            .and_then(|s| s.bracket_regions(w0..region_end, self.table.config.angle_parents));
         let mut scanner = Scanner::new(rope, self.table, regions.as_ref());
         let mut out: Vec<Tok> = Vec::new();
         let mut row = first;

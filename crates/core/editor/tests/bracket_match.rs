@@ -170,3 +170,33 @@ fn bracket_commands_stay_inside_the_scan_budget() {
         assert_eq!(ed.text(), one_line);
     }
 }
+
+#[test]
+fn match_bracket_past_pair_step_boundary_skips_strings_starting_after_it() {
+    // `find_close` chunks by 16 KiB on byte offsets, not lines, and `PairReader` scans the
+    // whole overhanging line. Regions used to be read only up to the chunk's `to`, so a
+    // string starting after `to` had its brackets read as code.
+    const PAIR_STEP: usize = 16 * 1024;
+    let after = 1usize;
+    let to = after + PAIR_STEP;
+    let line_start = to - 80;
+    let mut text = String::from("(");
+    while text.len() + 100 < line_start {
+        text.push_str("abcde\n");
+    }
+    for _ in 0..line_start - text.len() - 1 {
+        text.push('a');
+    }
+    text.push('\n');
+    assert_eq!(text.len(), line_start);
+    let mut line = " ".repeat(108) + "\")\"";
+    line.push_str(&" ".repeat(200 - line.len()));
+    assert_eq!(line.len(), 200);
+    text.push_str(&line);
+    text.push('\n');
+    let real_close = text.len();
+    text.push_str(")\n");
+
+    let mut ed = rust(&format!("{text}|"));
+    assert_eq!(ed.match_bracket(0), pair(0..1, real_close..real_close + 1));
+}
