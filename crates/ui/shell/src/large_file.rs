@@ -12,6 +12,8 @@ use crate::globals::AppHandler;
 /// The `neverShowAgain.id` of the notice: its key in the storage (the notice itself has no id,
 /// so two files get two notices).
 pub const NOTICE_ID: &str = "editor.contrib.largeFileOptimizationsWarner";
+/// nls 1150: `FindReplaceController.replaceAll` when `isTooLargeForHeapOperation` (WB 2980024).
+pub const REPLACE_ALL_TOO_LARGE: &str = "The file is too large to perform a replace all operation.";
 pub const FORCE_ENABLE_COMMAND: &str = "_editor.contrib.largeFileOptimizationsWarner.forceEnable";
 pub const NEVER_SHOW_AGAIN_COMMAND: &str =
     "_editor.contrib.largeFileOptimizationsWarner.neverShowAgain";
