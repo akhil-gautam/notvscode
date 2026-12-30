@@ -150,9 +150,9 @@ fn a_right_click_on_the_widget_shows_the_sticky_scroll_menu_and_leaves_the_caret
     let at = first_sticky_line(&h, cx);
     right_click(&h, cx, at);
     let entries = menu(&h, cx).expect("a menu opened");
-    // Checked, the row shows the toggled title ("Sticky Scroll"), as MenuItemAction does.
-    // The Breadcrumbs row (`breadcrumbs.toggle`) joins it when that command is registered.
-    assert_eq!(entries, ["+ Sticky Scroll"], "{entries:?}");
+    // Checked, the rows show their toggled titles ("Breadcrumbs", "Sticky Scroll"), as
+    // MenuItemAction does.
+    assert_eq!(entries, ["+ Breadcrumbs", "+ Sticky Scroll"], "{entries:?}");
     assert!(
         !entries.iter().any(|e| e.starts_with("Cut")),
         "not the editor menu: {entries:?}"
