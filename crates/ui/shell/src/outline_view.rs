@@ -1099,7 +1099,14 @@ impl Workbench {
                     let rows = wb.outline.rows.clone();
                     let look = wb.outline_row_look();
                     range
-                        .filter_map(|ix| Some(wb.render_outline_row(ix, rows.get(ix)?, look, cx)))
+                        .filter_map(|ix| {
+                            Some(crate::parts::list_item(wb.render_outline_row(
+                                ix,
+                                rows.get(ix)?,
+                                look,
+                                cx,
+                            )))
+                        })
                         .collect()
                 },
             ),

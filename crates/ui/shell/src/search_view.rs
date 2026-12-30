@@ -1481,7 +1481,14 @@ impl Workbench {
                 let rows = s.rows();
                 let active = wb.search_results_focused(window);
                 range
-                    .filter_map(|ix| Some(wb.render_search_row(ix, *rows.get(ix)?, active, cx)))
+                    .filter_map(|ix| {
+                        Some(crate::parts::list_item(wb.render_search_row(
+                            ix,
+                            *rows.get(ix)?,
+                            active,
+                            cx,
+                        )))
+                    })
                     .collect()
             }),
         )

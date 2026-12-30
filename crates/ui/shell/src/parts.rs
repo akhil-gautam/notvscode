@@ -32,6 +32,13 @@ pub fn panel_tab_label(label: impl Into<SharedString>, fg: Hsla) -> Div {
         .child(label.into())
 }
 
+/// A `uniform_list` item as wide as the list: the list lays its items out as roots, and a flex
+/// root shrinks to its content and drops its margins. In this column the row stretches, less
+/// its own margins.
+pub fn list_item(row: impl IntoElement) -> Div {
+    div().w_full().flex().flex_col().child(row)
+}
+
 /// VS Code's command center label with no folder open (`workspaceName || "Search"`); with
 /// a folder it names the folder.
 pub const COMMAND_CENTER_LABEL: &str = "Search";

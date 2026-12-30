@@ -198,6 +198,12 @@ fn it_lists_every_open_editor_with_name_and_dimmed_path(cx: &mut TestAppContext)
     show_view(&h, cx);
     assert_eq!(texts(&h, cx), ["main.rs (src)", "top.txt"]);
     assert!(h.bounds(cx, "open-editors-row-0").is_some());
+    h.assert_row_fills(
+        cx,
+        "open-editors-row-1",
+        "open-editors",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
     assert!(h.bounds(cx, "open-editors-row-1").is_some());
     assert!(h.bounds(cx, "open-editors-description-0").is_some());
     assert!(h.bounds(cx, "open-editors-description-1").is_none());

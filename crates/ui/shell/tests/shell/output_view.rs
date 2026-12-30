@@ -104,6 +104,7 @@ fn a_click_above_the_last_line_locks_scrolling_and_the_last_line_unlocks_it(
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
     show_channel(&h, cx, "alpha", &refs);
     assert!(!lock(&h, cx));
+    h.assert_row_fills(cx, "output-line-1", "output-view", 0.);
     h.click(cx, "output-line-1");
     assert!(lock(&h, cx), "a click above the last line locks");
     // A locked view stays where it is when lines arrive.

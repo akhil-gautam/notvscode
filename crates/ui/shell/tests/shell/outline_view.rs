@@ -355,6 +355,12 @@ fn a_click_moves_the_cursor_and_a_double_click_selects_the_symbol(cx: &mut TestA
     let h = open_outline(cx);
     let start = TEXT.find("gamma").unwrap();
     // Row 2 is `gamma`, on the third line.
+    h.assert_row_fills(
+        cx,
+        "outline-row-2",
+        "outline-body",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
     h.click(cx, "outline-label-2");
     assert_eq!(
         selection(&h, cx),

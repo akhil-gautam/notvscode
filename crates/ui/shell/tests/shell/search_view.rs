@@ -252,6 +252,12 @@ fn a_click_on_a_match_previews_it_selected_and_f4_steps(cx: &mut TestAppContext)
     cx.simulate_keystrokes(h.any, "shift-cmd-f");
     cx.run_until_parked();
     search_for(&h, cx, "needle");
+    h.assert_row_fills(
+        cx,
+        "search-row-2",
+        "search-view",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
     h.click(cx, "search-row-2");
     cx.run_until_parked();
     let (name, preview, sel) = h

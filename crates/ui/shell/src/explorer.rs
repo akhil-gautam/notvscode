@@ -745,14 +745,14 @@ impl Workbench {
                     range
                         .filter_map(|ix| {
                             let row = rows.get(ix)?;
-                            Some(wb.render_tree_row(
+                            Some(crate::parts::list_item(wb.render_tree_row(
                                 ix,
                                 row,
                                 selected.as_deref(),
                                 focused,
                                 &colors,
                                 cx,
-                            ))
+                            )))
                         })
                         .collect()
                 },

@@ -726,7 +726,9 @@ impl Workbench {
                 cx.processor(
                     move |wb: &mut Workbench, range: Range<usize>, _window, cx| {
                         range
-                            .filter_map(|ix| wb.render_timeline_row(ix, cx))
+                            .filter_map(|ix| {
+                                Some(crate::parts::list_item(wb.render_timeline_row(ix, cx)?))
+                            })
                             .collect()
                     },
                 ),

@@ -99,6 +99,12 @@ fn find_all_references_lists_the_files_with_the_nearest_expanded_and_selected(
     assert!(h.bounds(cx, "activity-references").is_some());
     assert!(h.bounds(cx, "references-refresh").is_some());
     // A click on a collapsed file expands it.
+    h.assert_row_fills(
+        cx,
+        "references-row-3",
+        "references-view",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
     h.click(cx, "references-row-3");
     let (_, _, rows, selected) = view(&h, cx);
     assert_eq!(rows.len(), 5);

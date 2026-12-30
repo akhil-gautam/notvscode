@@ -137,6 +137,7 @@ fn locations_in_several_files_group_by_file_and_f4_walks_the_editor(cx: &mut Tes
     );
     assert_eq!(selected, Some(1));
     // A click on a file row folds it.
+    h.assert_row_fills(cx, "peek-row-3", "peek-tree", 0.);
     h.click(cx, "peek-row-3");
     let (_, rows, _, _) = peek(&h, cx);
     assert_eq!(rows.len(), 4);

@@ -282,6 +282,24 @@ impl Harness {
         vcx.debug_bounds(selector)
     }
 
+    /// A list row spans its `view`, less `inset` at each side: all of it takes the pointer,
+    /// not only its icon and text.
+    pub fn assert_row_fills(
+        &self,
+        cx: &mut TestAppContext,
+        row: &'static str,
+        view: &'static str,
+        inset: f32,
+    ) {
+        let r = self.bounds(cx, row).expect(row);
+        let v = self.bounds(cx, view).expect(view);
+        assert_eq!(
+            (r.left() - v.left(), v.right() - r.right()),
+            (gpui::px(inset), gpui::px(inset)),
+            "{row} in {view}: {r:?} in {v:?}"
+        );
+    }
+
     /// A left click in the middle of the element tagged `selector`.
     pub fn click(&self, cx: &mut TestAppContext, selector: &'static str) {
         let bounds = self

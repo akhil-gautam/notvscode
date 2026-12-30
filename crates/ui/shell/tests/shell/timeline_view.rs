@@ -297,6 +297,12 @@ fn the_timeline_lists_the_files_commits_newest_first(cx: &mut TestAppContext) {
     let h = open_timeline(cx);
     assert_eq!(labels(&h, cx), ["change a 3", "change a 2", "change a 1"]);
     assert_eq!(message(&h, cx), None);
+    h.assert_row_fills(
+        cx,
+        "timeline-row-0",
+        "timeline-body",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
     assert!(h.bounds(cx, "timeline-row-0").is_some());
     assert!(
         h.bounds(cx, "timeline-description-0").is_some(),

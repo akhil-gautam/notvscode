@@ -37,6 +37,12 @@ fn problems_list_files_and_markers_and_open_them(cx: &mut TestAppContext) {
     assert!(h.bounds(cx, "panel-badge-problems").is_some());
     assert!(h.bounds(cx, "problem-row-1").is_some(), "the tree is drawn");
     // A marker row opens its file at the problem.
+    h.assert_row_fills(
+        cx,
+        "problem-row-2",
+        "problems-view",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
     h.click(cx, "problem-row-2");
     cx.run_until_parked();
     assert_eq!(

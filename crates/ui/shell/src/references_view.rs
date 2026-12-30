@@ -609,7 +609,12 @@ impl Workbench {
                 let rows = view.rows();
                 range
                     .filter_map(|ix| {
-                        Some(wb.render_references_row(ix, *rows.get(ix)?, focused, cx))
+                        Some(crate::parts::list_item(wb.render_references_row(
+                            ix,
+                            *rows.get(ix)?,
+                            focused,
+                            cx,
+                        )))
                     })
                     .collect()
             }),

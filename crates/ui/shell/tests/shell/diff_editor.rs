@@ -76,6 +76,12 @@ fn a_row_opens_its_change_side_by_side(cx: &mut TestAppContext) {
     let h = setup(cx);
     changed_repo(&h, cx);
     // Rows: 0 Staged Changes, 1 c.txt, 2 Changes, 3 a.txt, 4 b.txt, 5 d/e.txt.
+    h.assert_row_fills(
+        cx,
+        "scm-row-3",
+        "scm-view",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
     h.click(cx, "scm-row-3");
     assert_eq!(
         diff(&h, cx),

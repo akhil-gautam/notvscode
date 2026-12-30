@@ -203,6 +203,26 @@ fn open_to_the_side_opens_the_file_in_the_next_group(cx: &mut TestAppContext) {
     assert_eq!(h.title(cx), "b.txt — ws");
 }
 
+/// The whole row is the file's: the blank space right of a short name selects it too.
+#[gpui::test]
+fn a_click_right_of_the_name_selects_the_row(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    h.assert_row_fills(
+        cx,
+        "explorer-row-3",
+        "explorer",
+        nv_shell::layout::LIST_ROW_INSET,
+    );
+    let view = h.bounds(cx, "explorer").unwrap();
+    let row = h.bounds(cx, "explorer-row-3").unwrap(); // b.txt
+    let at = gpui::point(view.right() - gpui::px(12.), row.center().y);
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(selected(&h, cx, &ws).as_deref(), Some("b.txt"));
+}
+
 /// Click the Explorer row of `rel` (relative to the workspace folder).
 fn click_row(h: &Harness, cx: &mut TestAppContext, rel: &str) {
     let rel = rel.to_string();

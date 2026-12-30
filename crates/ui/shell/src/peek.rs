@@ -624,7 +624,14 @@ impl Render for PeekWidget {
                     let rows = this.rows();
                     let focused = this.focus_handle.contains_focused(window, cx);
                     range
-                        .filter_map(|ix| Some(this.render_row(ix, *rows.get(ix)?, focused, cx)))
+                        .filter_map(|ix| {
+                            Some(crate::parts::list_item(this.render_row(
+                                ix,
+                                *rows.get(ix)?,
+                                focused,
+                                cx,
+                            )))
+                        })
                         .collect()
                 },
             ),

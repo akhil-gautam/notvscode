@@ -552,7 +552,14 @@ impl Workbench {
                     rows_in(wb, order, range, cx)
                         .into_iter()
                         .enumerate()
-                        .map(|(i, row)| wb.render_open_editors_row(first + i, row, &colors, cx))
+                        .map(|(i, row)| {
+                            crate::parts::list_item(wb.render_open_editors_row(
+                                first + i,
+                                row,
+                                &colors,
+                                cx,
+                            ))
+                        })
                         .collect()
                 },
             ),

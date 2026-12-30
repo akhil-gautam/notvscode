@@ -592,7 +592,13 @@ impl Workbench {
             cx.processor(
                 move |wb: &mut Workbench, range: Range<usize>, _window, cx| {
                     range
-                        .filter_map(|ix| Some(wb.render_problem_row(ix, rows.get(ix)?.clone(), cx)))
+                        .filter_map(|ix| {
+                            Some(crate::parts::list_item(wb.render_problem_row(
+                                ix,
+                                rows.get(ix)?.clone(),
+                                cx,
+                            )))
+                        })
                         .collect()
                 },
             ),

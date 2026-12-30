@@ -434,7 +434,13 @@ impl Workbench {
             cx.processor(|wb: &mut Workbench, range: Range<usize>, _window, cx| {
                 let rows = wb.scm_rows();
                 range
-                    .filter_map(|ix| Some(wb.render_scm_row(ix, *rows.get(ix)?, cx)))
+                    .filter_map(|ix| {
+                        Some(crate::parts::list_item(wb.render_scm_row(
+                            ix,
+                            *rows.get(ix)?,
+                            cx,
+                        )))
+                    })
                     .collect()
             }),
         )
