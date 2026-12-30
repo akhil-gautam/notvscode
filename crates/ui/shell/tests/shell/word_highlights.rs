@@ -361,3 +361,42 @@ fn closing_a_view_drops_its_shown_word_highlight_cache_handle(cx: &mut TestAppCo
         "the shown word highlight cache kept a closed EditorView alive"
     );
 }
+
+#[gpui::test]
+fn css_word_highlight_uses_the_language_word_pattern_for_hyphenated_names(cx: &mut TestAppContext) {
+    // Fake server serves only `rust`, so CSS gets the textual whole-word scan: its word
+    // must come from CSS `wordPattern` (`-` is a word character there, unlike in
+    // `editor.wordSeparators`).
+    let h = setup(cx, &[]);
+    let src = "margin-top: 1px;\nborder: margin-top;\n";
+    let p = h.file("a.css", src);
+    h.open(cx, &p);
+    cursor_at(&h, cx, 2);
+    rest(&h, cx, "the textual highlights", |m| !m.is_empty());
+    let second = src.rfind("margin-top").unwrap();
+    assert_eq!(
+        marked(&h, cx),
+        [
+            (0..10, WordHighlight::Text),
+            (second..second + 10, WordHighlight::Text)
+        ]
+    );
+}
+
+#[gpui::test]
+fn c_word_highlight_uses_the_language_word_pattern_with_dollar(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let src = "foo$bar = 1;\nint foo$bar;\n";
+    let p = h.file("a.c", src);
+    h.open(cx, &p);
+    cursor_at(&h, cx, 1);
+    rest(&h, cx, "the textual highlights", |m| !m.is_empty());
+    let second = src.rfind("foo$bar").unwrap();
+    assert_eq!(
+        marked(&h, cx),
+        [
+            (0..7, WordHighlight::Text),
+            (second..second + 7, WordHighlight::Text)
+        ]
+    );
+}

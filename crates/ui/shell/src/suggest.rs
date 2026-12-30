@@ -440,13 +440,13 @@ fn word_window(rope: &nv_text::Rope, offset: usize) -> (usize, std::borrow::Cow<
     (start, rope.slice(start..end))
 }
 
-/// The start of the word the cursor ends (`getWordUntilPosition`), else the cursor.
+/// The start of the word the cursor is in or ends (`getWordUntilPosition`'s `startColumn`),
+/// else the cursor.
 fn word_start(editor: &Editor, offset: usize) -> usize {
     let rope = editor.rope();
     let (base, text) = word_window(&rope, offset);
     let col = offset.saturating_sub(base).min(text.len());
-    nv_editor::words::word_at(&text, col, &editor.options.word_separators)
-        .filter(|w| w.start < col)
+    nv_editor::word_definition::word_at(&text, col, editor.language().id)
         .map_or(offset, |w| base + w.start)
 }
 
@@ -455,7 +455,7 @@ fn word_range(editor: &Editor, offset: usize) -> Range<usize> {
     let rope = editor.rope();
     let (base, text) = word_window(&rope, offset);
     let col = offset.saturating_sub(base).min(text.len());
-    nv_editor::words::word_at(&text, col, &editor.options.word_separators)
+    nv_editor::word_definition::word_at(&text, col, editor.language().id)
         .map_or(offset..offset, |w| base + w.start..base + w.end)
 }
 
@@ -1404,5 +1404,37 @@ fn snippet_suggestion(c: &SnippetCompletion, line_start: usize) -> Suggestion {
         text: c.body.clone(),
         is_snippet: true,
         resolved: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nv_editor::{Editor, EditorOptions};
+    use nv_text::Buffer;
+
+    fn editor_in(src: &str, lang: &str) -> Editor {
+        let language = nv_syntax::LanguageRegistry::builtin().by_id(lang).unwrap();
+        Editor::new(Buffer::new(src), Some(language), EditorOptions::default())
+    }
+
+    #[test]
+    fn completion_ranges_use_the_language_word_pattern() {
+        // CSS `-` is part of a word in CSS's `wordPattern` (not in `wordSeparators`).
+        let css = editor_in("margin-top: 1px;\n", "css");
+        assert_eq!(super::word_range(&css, 2), 0..10);
+        assert_eq!(super::word_start(&css, 9), 0);
+        assert_eq!(super::word_start(&css, 10), 0);
+        assert_eq!(super::word_start(&css, 2), 0);
+        // Shared helper used by rename's fallback and hover's range fallback.
+        assert_eq!(crate::definition::word_at(&css, 2), Some(0..10));
+
+        // `$` is a word character in C and JS `wordPattern`s, a separator in `wordSeparators`.
+        let js = editor_in("const foo$bar = 1;\n", "javascript");
+        assert_eq!(super::word_range(&js, 8), 6..13);
+        assert_eq!(super::word_start(&js, 8), 6);
+        assert_eq!(
+            super::word_range(&editor_in("foo$bar = 1;\n", "c"), 3),
+            0..7
+        );
     }
 }
