@@ -95,9 +95,9 @@ fn write_claude_config_uses_0600_and_cleans_up_on_drop() {
     }
 
     // Secrets never appear in argv.
-    let args = cfg.claude_args();
+    let args = cfg.claude_args().unwrap();
     assert_eq!(args[0], "--mcp-config");
-    assert_eq!(args[1], path.to_string_lossy());
+    assert_eq!(args[1], path.to_str().unwrap());
     for arg in &args {
         assert!(!arg.contains("super-secret-env"));
         assert!(!arg.contains("super-secret-hdr"));

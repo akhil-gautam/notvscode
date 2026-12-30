@@ -200,7 +200,15 @@ impl Bridge {
                             }
                         };
                         if let Some(f) = &mcp_file {
-                            args.extend(f.claude_args());
+                            match f.claude_args() {
+                                Ok(extra) => args.extend(extra),
+                                Err(e) => {
+                                    responder.respond(Err(RpcError::internal(format!(
+                                        "cannot pass --mcp-config to Claude Code: {e}"
+                                    ))));
+                                    return;
+                                }
+                            }
                         }
                         let result =
                             self.start(&id, &args, &req.cwd, mcp_file)
@@ -232,7 +240,15 @@ impl Bridge {
                             }
                         };
                         if let Some(f) = &mcp_file {
-                            args.extend(f.claude_args());
+                            match f.claude_args() {
+                                Ok(extra) => args.extend(extra),
+                                Err(e) => {
+                                    responder.respond(Err(RpcError::internal(format!(
+                                        "cannot pass --mcp-config to Claude Code: {e}"
+                                    ))));
+                                    return;
+                                }
+                            }
                         }
                         let result =
                             self.start(&id, &args, &req.cwd, mcp_file)

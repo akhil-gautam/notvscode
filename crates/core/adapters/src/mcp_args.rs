@@ -86,11 +86,16 @@ impl McpConfigFile {
         &self.path
     }
 
-    pub fn claude_args(&self) -> Vec<String> {
-        vec![
-            "--mcp-config".to_string(),
-            self.path.to_string_lossy().into_owned(),
-        ]
+    /// `--mcp-config <path>`. Refuses a path that is not valid UTF-8 rather than handing
+    /// Claude a `U+FFFD` path whose MCP servers would never load.
+    pub fn claude_args(&self) -> io::Result<Vec<String>> {
+        let path = self.path.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the --mcp-config file path is not valid UTF-8",
+            )
+        })?;
+        Ok(vec!["--mcp-config".to_string(), path.to_string()])
     }
 
     /// Explicitly remove the secrets file now (idempotent; also called by [`Drop`]).
@@ -126,6 +131,12 @@ pub fn write_claude_config_in(
     dir: &Path,
     servers: &[McpServer],
 ) -> io::Result<Option<McpConfigFile>> {
+    if dir.to_str().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the --mcp-config directory path is not valid UTF-8",
+        ));
+    }
     let Some(json) = claude_config_json(servers) else {
         return Ok(None);
     };
@@ -486,4 +497,25 @@ pub fn toml_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_args_never_hands_over_a_lossy_path() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(OsString::from_vec(b"/nonexistent/mcp-\xff.json".to_vec()));
+        let cfg = McpConfigFile { path: path.clone() };
+        let err = cfg
+            .claude_args()
+            .expect_err("non-UTF-8 path must be refused");
+        assert!(
+            err.to_string().contains("--mcp-config") && err.to_string().contains("not valid UTF-8"),
+            "unclear refusal message: {err}"
+        );
+    }
 }
