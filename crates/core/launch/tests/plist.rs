@@ -454,7 +454,7 @@ fn document_kinds_are_vscodes_names() {
     }
 }
 
-/// T6-07: the committed placeholder icon is a 1024x1024 PNG.
+/// T6-07: the committed icon (`assets/icon/icon.py` renders it) is a 1024x1024 PNG.
 #[test]
 fn icon_is_1024_square_png() {
     let path =
