@@ -903,3 +903,123 @@ fn apply_edit_edits_never_overtake_the_file_operations_they_follow(cx: &mut Test
     assert!(text_of(&h, cx, &created).is_none());
     assert!(text_of(&h, cx, &renamed).is_none());
 }
+
+/// Start `edit` without waiting for it; the slot holds its result once it is done.
+fn start_edit(
+    h: &Harness,
+    cx: &mut TestAppContext,
+    edit: &WorkspaceEdit,
+) -> std::rc::Rc<std::cell::RefCell<Option<Result<(), String>>>> {
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.apply_workspace_edit(
+                edit,
+                Box::new(move |_, result, _, _| *out.borrow_mut() = Some(result)),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    slot
+}
+
+/// Run one task step at a time until `done`.
+fn step_until(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    let mut steps = 0;
+    while !done(cx) {
+        assert!(cx.executor().tick(), "{what}: nothing left to run");
+        steps += 1;
+        assert!(steps < 100_000, "{what}");
+    }
+}
+
+fn type_into(h: &Harness, cx: &mut TestAppContext, path: &Path, text: &str) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let id = wb.doc_for_any_path(path).expect("a document");
+            let view = wb.doc(id).unwrap().primary_view().clone();
+            view.update(cx, |v, cx| {
+                v.update_editor(cx, |ed| {
+                    let edits = nv_lsp::text_edits(&ed.rope(), &[insert(text)]);
+                    ed.apply_edits(&edits).unwrap();
+                })
+            });
+        })
+        .unwrap();
+}
+
+/// The loaded files of a rename change in one turn, with no gap for typing between them.
+#[gpui::test]
+fn text_edits_of_several_files_land_in_one_turn(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let files: Vec<PathBuf> = (0..4)
+        .map(|i| h.file(&format!("f{i}.rs"), "old\n"))
+        .collect();
+    for f in &files {
+        h.open(cx, f);
+    }
+    ready(&h, cx);
+    let edit = operations(files.iter().map(|f| edit_of(f, "new ")).collect());
+    let slot = start_edit(&h, cx, &edit);
+    let changed = |cx: &mut TestAppContext| {
+        files
+            .iter()
+            .filter(|f| text_of(&h, cx, f).as_deref() == Some("new old\n"))
+            .count()
+    };
+    step_until(cx, "the first change", |cx| changed(cx) > 0);
+    assert_eq!(changed(cx), 4, "all files changed in the same turn");
+    until(cx, "the edit", |_| slot.borrow().is_some());
+    assert_eq!(slot.borrow_mut().take(), Some(Ok(())));
+}
+
+/// Text typed while the file is on its way to the Trash has nowhere else to live: the tab
+/// stays, with the text.
+#[gpui::test]
+fn text_typed_while_a_delete_runs_is_kept(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "disk\n");
+    h.open(cx, &a);
+    ready(&h, cx);
+    let slot = start_edit(&h, cx, &operations(vec![delete_op(&a, false)]));
+    step_until(cx, "the delete", |_| !a.exists());
+    assert!(has_document(&h, cx, &a), "its tab is closed a turn later");
+    type_into(&h, cx, &a, "typed ");
+    until(cx, "the edit", |_| slot.borrow().is_some());
+    assert_eq!(slot.borrow_mut().take(), Some(Ok(())));
+    assert_eq!(text_of(&h, cx, &a).as_deref(), Some("typed disk\n"));
+    assert!(dirty(&h, cx, &a));
+}
+
+/// The document a rename replaces is closed before the disk work, while it is known to have
+/// no unsaved text: nothing can be typed into it and then thrown away.
+#[gpui::test]
+fn a_replaced_document_takes_no_text_while_the_rename_runs(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let a = h.file("a.rs", "a\n");
+    let b = h.file("b.rs", "b\n");
+    h.open(cx, &b);
+    h.open(cx, &a);
+    ready(&h, cx);
+    let overwrite = DocumentChangeOperation::Op(ResourceOp::Rename(RenameFile {
+        old_uri: nv_lsp::path_to_uri(&a),
+        new_uri: nv_lsp::path_to_uri(&b),
+        options: Some(nv_lsp::lsp::RenameFileOptions {
+            overwrite: Some(true),
+            ignore_if_exists: None,
+        }),
+        annotation_id: None,
+    }));
+    let slot = start_edit(&h, cx, &operations(vec![overwrite]));
+    step_until(cx, "the rename", |_| !a.exists());
+    assert!(!has_document(&h, cx, &b), "the replaced document is closed");
+    until(cx, "the edit", |_| slot.borrow().is_some());
+    assert_eq!(slot.borrow_mut().take(), Some(Ok(())));
+    assert_eq!(text_of(&h, cx, &b).as_deref(), Some("a\n"));
+}

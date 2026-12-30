@@ -489,8 +489,8 @@ impl Workbench {
         Ok(TextStep::Applied)
     }
 
-    /// Dirty documents under `to` that a rename from `from` onto `to` would replace, and
-    /// refuses the rename when any of them has unsaved changes.
+    /// The documents under `to` that a rename of `from` onto it replaces. An error when one
+    /// has unsaved changes.
     fn check_rename_replaces(
         &self,
         from: &Path,
@@ -518,6 +518,10 @@ impl Workbench {
         }
         Ok(replaced)
     }
+}
+
+fn text_version(d: &crate::documents::Document, cx: &App) -> u64 {
+    d.primary_view().read(cx).editor().alternative_version()
 }
 
 /// One workspace-edit file operation's disk work runs on a background thread, and this
@@ -583,14 +587,16 @@ async fn run_file_op(
                 return Ok(());
             }
             let (from_ui, to_ui, key_ui) = (from.to_path_buf(), to.to_path_buf(), from_key.clone());
-            let prep = update_workbench(this, cx, move |wb, _, cx| {
-                let replaced = wb.check_rename_replaces(&from_ui, &to_ui, to_exists, cx)?;
-                let pending = wb.begin_move(&from_ui, &key_ui);
-                Ok::<_, String>((replaced, pending))
+            let pending = update_workbench(this, cx, move |wb, _, cx| {
+                // Closed now, while they are known to have no unsaved text: text typed into
+                // them during the disk work would have no file to go to.
+                for id in wb.check_rename_replaces(&from_ui, &to_ui, to_exists, cx)? {
+                    wb.forget_document(id);
+                }
+                Ok::<_, String>(wb.begin_move(&from_ui, &key_ui))
             })
             .await
             .ok_or(CLOSED)??;
-            let (replaced, pending) = prep;
             let (from_mv, to_mv, to_dir) =
                 (from.clone(), to.clone(), to.parent().map(Path::to_path_buf));
             let (before, moved) = cx
@@ -598,6 +604,10 @@ async fn run_file_op(
                 .spawn(async move {
                     let before = crate::explorer_ops::stamp_documents(pending);
                     let result = (|| -> Result<(), String> {
+                        // Made since the first look: not the server's to replace.
+                        if !to_exists && to_mv.exists() {
+                            return Err(format!("{} already exists", to_mv.display()));
+                        }
                         if let Some(dir) = to_dir {
                             std::fs::create_dir_all(&dir)
                                 .map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -613,9 +623,6 @@ async fn run_file_op(
             let from_key_end = from_key.clone();
             update_workbench(this, cx, move |wb, window, cx| match moved {
                 Ok(()) => {
-                    for id in replaced {
-                        wb.forget_document(id);
-                    }
                     wb.repoint_documents(&from_end, &from_key_end, &to_end, &before, window, cx);
                     wb.on_disk_changes(&[from_end.clone(), to_end], false, window, cx);
                     Ok(())
@@ -659,14 +666,20 @@ async fn run_file_op(
             }
             // The user may have typed since `check_edit` (the edit waited for loads).
             let (path_ck, prior_ck) = (path.to_path_buf(), prior.to_vec());
-            let workspace = update_workbench(this, cx, move |wb, _, cx| {
+            let (workspace, checked) = update_workbench(this, cx, move |wb, _, cx| {
                 wb.check_delete_keeps_unsaved(&path_ck, Some(&prior_ck), cx)?;
-                Ok::<PathBuf, String>(
-                    wb.folder
-                        .clone()
-                        .or_else(|| path_ck.parent().map(Path::to_path_buf))
-                        .unwrap_or_default(),
-                )
+                let workspace = wb
+                    .folder
+                    .clone()
+                    .or_else(|| path_ck.parent().map(Path::to_path_buf))
+                    .unwrap_or_default();
+                let checked: HashMap<DocId, u64> = wb
+                    .documents
+                    .iter()
+                    .filter(|d| d.path.as_deref().is_some_and(|p| p.starts_with(&path_ck)))
+                    .map(|d| (d.id, text_version(d, cx)))
+                    .collect();
+                Ok::<_, String>((workspace, checked))
             })
             .await
             .ok_or(CLOSED)??;
@@ -678,10 +691,12 @@ async fn run_file_op(
                 .await?;
             let path_done = path.to_path_buf();
             update_workbench(this, cx, move |wb, window, cx| {
+                // Text typed since the check has no file to go to: its tab stays.
                 let gone: Vec<DocId> = wb
                     .documents
                     .iter()
                     .filter(|d| d.path.as_deref().is_some_and(|p| p.starts_with(&path_done)))
+                    .filter(|d| !d.is_dirty(cx) || checked.get(&d.id) == Some(&text_version(d, cx)))
                     .map(|d| d.id)
                     .collect();
                 for id in gone {

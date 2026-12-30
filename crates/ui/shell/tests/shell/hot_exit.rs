@@ -2052,3 +2052,33 @@ fn text_typed_during_a_shutdown_backup_is_not_lost_when_the_window_closes(cx: &m
         "every keystroke survived: saved={saved:?} backup={backed:?}"
     );
 }
+
+/// A document that was clean when the shutdown began is looked at again too.
+#[gpui::test]
+fn text_typed_into_a_clean_document_during_a_shutdown_backup_is_not_lost(cx: &mut TestAppContext) {
+    let (h, root) = with_backups(cx);
+    cx.update(|cx| nv_shell::hot_exit::slow_backups_for_tests(cx, Duration::from_millis(600)));
+    let a = h.file("a.txt", "a\n");
+    let b = h.file("b.txt", "b\n");
+    h.open(cx, &a);
+    cx.simulate_input(h.any, "x");
+    h.open(cx, &b);
+    let go = shutdown(&h, cx, ShutdownReason::Quit);
+    assert!(!go.get(), "the slow backup is still pending");
+    cx.simulate_input(h.any, "y");
+    wait(cx, 700);
+    if !go.get() && cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Save");
+        settle(cx);
+    }
+    let store = BackupStore::new(root);
+    let backed = store
+        .read(&backup_id(&h, cx), &BackupKey::File(b.clone()))
+        .map(|(_, text)| text);
+    let saved = std::fs::read_to_string(&b).unwrap();
+    assert!(go.get(), "the shutdown went on");
+    assert!(
+        saved == "yb\n" || backed.as_deref() == Some("yb\n"),
+        "saved={saved:?} backup={backed:?}"
+    );
+}

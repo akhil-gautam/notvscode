@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+/// `text` with the `user:password@` of every URL in it replaced: for logs.
 pub(crate) fn redact_url_userinfo(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -38,21 +39,7 @@ pub(crate) fn redact_url_userinfo(text: &str) -> String {
             .find(|(_, c)| {
                 matches!(
                     c,
-                    '/' | '?'
-                        | '#'
-                        | '\\'
-                        | ' '
-                        | '\t'
-                        | '\n'
-                        | '\r'
-                        | '\''
-                        | '"'
-                        | '<'
-                        | '>'
-                        | '('
-                        | ')'
-                        | '['
-                        | ']'
+                    '/' | '?' | '#' | '\\' | ' ' | '\t' | '\n' | '\r' | '"' | '<' | '>'
                 )
             })
             .map(|(i, _)| i)
@@ -324,6 +311,12 @@ mod tests {
             "scp syntax is not a URL authority"
         );
         assert_eq!(redact_url_userinfo("plain text"), "plain text");
+        // `( ) '` are legal in a password, and an IPv6 host has brackets.
+        for url in ["https://u:p(a)s's@example.com/r", "https://u:pass@[::1]/r"] {
+            let out = redact_url_userinfo(url);
+            assert!(out.starts_with("https://<redacted>@"), "{out}");
+            assert!(!out.contains("s's") && !out.contains("pass"), "{out}");
+        }
         assert_eq!(
             redact_url_userinfo("https://example.com/org/repo.git"),
             "https://example.com/org/repo.git"

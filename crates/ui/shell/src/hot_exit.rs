@@ -775,26 +775,18 @@ impl Workbench {
                         wb.hot_exit.owned.insert(located.clone());
                         wb.retire_stale_backups(id, &store, &located);
                     }
-                    // Text typed after a snapshot is not in that backup: a dirty document
-                    // counts as backed up only while it is clean or still at the version
-                    // written. Checked right before `proceed` so nothing can slip between.
-                    let remaining: Vec<DocId> = dirty
+                    // Text typed after a snapshot is not in that backup, and a document
+                    // clean then may be dirty now: every dirty document has to be at the
+                    // version written. Checked in the turn that runs `proceed`.
+                    let remaining: Vec<DocId> = wb
+                        .documents
                         .iter()
-                        .copied()
-                        .filter(|id| {
-                            wb.doc(*id).is_some_and(|d| {
-                                if !d.is_dirty(cx) {
-                                    return false;
-                                }
-                                match backed_versions.get(id) {
-                                    Some(v) => {
-                                        d.primary_view().read(cx).editor().alternative_version()
-                                            != *v
-                                    }
-                                    None => true,
-                                }
-                            })
+                        .filter(|d| d.is_dirty(cx))
+                        .filter(|d| {
+                            let version = d.primary_view().read(cx).editor().alternative_version();
+                            backed_versions.get(&d.id) != Some(&version)
                         })
+                        .map(|d| d.id)
                         .collect();
                     if remaining.is_empty() {
                         if let Some(p) = proceed.borrow_mut().take() {
