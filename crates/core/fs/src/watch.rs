@@ -45,15 +45,43 @@ impl Watcher {
         debounce: Duration,
         on_batch: impl Fn(WatchBatch) + Send + 'static,
     ) -> Result<Self, WatchError> {
+        if !dir.is_dir() {
+            return Err(WatchError {
+                path: dir.to_path_buf(),
+                source: notify::Error::path_not_found().add_path(dir.to_path_buf()),
+            });
+        }
+        Self::start(dir, recursive, debounce, on_batch)
+    }
+
+    /// Watch `path` itself, non-recursively, never opening a recursive stream on its
+    /// parent directory. A file yields only events for that path (siblings and folders
+    /// beside it are never delivered); a folder yields only itself and direct entries
+    /// (VS Code `fileService.createWatcher(resource, { recursive: false })`).
+    pub fn path(
+        path: &Path,
+        debounce: Duration,
+        on_batch: impl Fn(WatchBatch) + Send + 'static,
+    ) -> Result<Self, WatchError> {
+        if !path.exists() {
+            return Err(WatchError {
+                path: path.to_path_buf(),
+                source: notify::Error::path_not_found().add_path(path.to_path_buf()),
+            });
+        }
+        Self::start(path, false, debounce, on_batch)
+    }
+
+    fn start(
+        path: &Path,
+        recursive: bool,
+        debounce: Duration,
+        on_batch: impl Fn(WatchBatch) + Send + 'static,
+    ) -> Result<Self, WatchError> {
         let err = |source| WatchError {
-            path: dir.to_path_buf(),
+            path: path.to_path_buf(),
             source,
         };
-        if !dir.is_dir() {
-            return Err(err(
-                notify::Error::path_not_found().add_path(dir.to_path_buf())
-            ));
-        }
         let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
         let mut inner = notify::recommended_watcher(move |ev| {
             let _ = tx.send(ev);
@@ -64,10 +92,10 @@ impl Watcher {
         } else {
             RecursiveMode::NonRecursive
         };
-        inner.watch(dir, mode).map_err(err)?;
+        inner.watch(path, mode).map_err(err)?;
         let root = Root {
-            given: dir.to_path_buf(),
-            canonical: dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()),
+            given: path.to_path_buf(),
+            canonical: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
             recursive,
         };
         std::thread::Builder::new()
@@ -97,6 +125,9 @@ impl Root {
         // FSEvents streams are recursive; a non-recursive watch keeps direct children.
         if !self.recursive && rel.components().count() > 1 {
             return None;
+        }
+        if rel.as_os_str().is_empty() {
+            return Some(self.given.clone());
         }
         Some(self.given.join(rel))
     }
@@ -312,5 +343,65 @@ mod tests {
             batch.map(|b| b.paths),
             Ok(vec![PathBuf::from("/ws/second")])
         );
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    #[test]
+    fn watching_a_file_reports_only_that_file_not_siblings_or_descendants() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("target.txt");
+        let sibling = d.path().join("sibling.txt");
+        std::fs::write(&target, "one\n").unwrap();
+        std::fs::write(&sibling, "sib\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _w = Watcher::path(&target, Duration::from_millis(60), move |b| {
+            let _ = tx.send(b);
+        })
+        .unwrap();
+
+        std::fs::write(&sibling, "changed sibling\n").unwrap();
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        std::fs::write(d.path().join("sub/deep.txt"), "deep\n").unwrap();
+        assert!(
+            rx.recv_timeout(Duration::from_millis(500)).is_err(),
+            "sibling or subdirectory activity produced a batch on a file watch"
+        );
+
+        std::fs::write(&target, "two\n").unwrap();
+        let batch = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("target write reported");
+        assert_eq!(batch.paths, vec![target.clone()], "{batch:?}");
+
+        // Atomic save (temp + rename over the file) and delete are still reported.
+        let tmp = d.path().join("target.txt.tmp");
+        std::fs::write(&tmp, "three\n").unwrap();
+        std::fs::rename(&tmp, &target).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut reported_rename = false;
+        while Instant::now() < deadline {
+            if let Ok(b) = rx.recv_timeout(Duration::from_millis(300)) {
+                assert_eq!(b.paths, vec![target.clone()], "{b:?}");
+                reported_rename = true;
+                break;
+            }
+        }
+        assert!(reported_rename, "atomic replace of target not reported");
+
+        std::fs::remove_file(&target).unwrap();
+        let mut reported_delete = false;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(b) = rx.recv_timeout(Duration::from_millis(300)) {
+                assert!(b.paths.contains(&target), "{b:?}");
+                reported_delete = true;
+                break;
+            }
+        }
+        assert!(reported_delete, "delete of target not reported");
     }
 }

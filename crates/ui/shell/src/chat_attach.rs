@@ -260,10 +260,10 @@ use futures::StreamExt;
 use nv_fs::watch::{WatchBatch, Watcher};
 use std::collections::{HashMap, HashSet};
 
-/// Non-recursive per-attachment watchers, deduplicated by parent directory (VS Code 1.143.0
+/// Non-recursive watchers on each distinct attached path itself (VS Code 1.143.0
 /// `ChatAttachmentModel._watchAttachment`, `workbench.desktop.main.js` offset 10356272:
 /// `fileService.createWatcher(t, { recursive: !1, excludes: [] })`). Covers files outside the
-/// open workspace folder and folderless windows.
+/// open workspace folder and folderless windows without watching a whole parent tree.
 #[derive(Default)]
 pub(crate) struct AttachmentWatchers {
     watchers: HashMap<PathBuf, Watcher>,
@@ -283,7 +283,7 @@ impl Workbench {
             .read(cx)
             .attachments()
             .iter()
-            .filter_map(|a| a.file_path()?.parent().map(Path::to_path_buf))
+            .filter_map(|a| a.file_path().map(Path::to_path_buf))
             .collect();
         self.attachment_watchers
             .watchers
@@ -311,24 +311,19 @@ impl Workbench {
                 tx
             }
         };
-        for dir in desired {
-            if self.attachment_watchers.watchers.contains_key(&dir) {
+        for path in desired {
+            if self.attachment_watchers.watchers.contains_key(&path) {
                 continue;
             }
             let tx = tx.clone();
-            match Watcher::new(
-                &dir,
-                false,
-                crate::lsp_files::WATCH_DEBOUNCE,
-                move |batch| {
-                    let _ = tx.unbounded_send(batch);
-                },
-            ) {
+            match Watcher::path(&path, crate::lsp_files::WATCH_DEBOUNCE, move |batch| {
+                let _ = tx.unbounded_send(batch);
+            }) {
                 Ok(w) => {
-                    self.attachment_watchers.watchers.insert(dir, w);
+                    self.attachment_watchers.watchers.insert(path, w);
                 }
                 Err(err) => {
-                    tracing::info!(%err, "chat attachment parent dir is not watched");
+                    tracing::info!(%err, "chat attachment path is not watched");
                 }
             }
         }
@@ -337,6 +332,11 @@ impl Workbench {
     /// Drop chat attachment pills whose file or folder was deleted on disk (m-8 / m-2; VS Code
     /// `ChatAttachmentModel._watchAttachment`, 1.143.0 `workbench.desktop.main.js` offset
     /// 10356272).
+    #[doc(hidden)]
+    pub fn attachment_watcher_count_for_test(&self) -> usize {
+        self.attachment_watchers.watchers.len()
+    }
+
     pub(crate) fn chat_files_changed(
         &mut self,
         paths: &[PathBuf],
