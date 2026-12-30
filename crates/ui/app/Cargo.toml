@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "notvscode"
 path = "src/main.rs"
 
+[features]
+# The in-app measuring scenarios (`NOTVSCODE_PROBE`, docs/perf.md). Never in the installed app.
+probe = ["gpui/profiler"]
+
 [dependencies]
 async-channel.workspace = true
 gpui.workspace = true
@@ -25,11 +29,14 @@ nv_settings.workspace = true
 nv_lsp.workspace = true
 nv_shell.workspace = true
 nv_workspace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 nv_acp.workspace = true
+nv_perf.workspace = true
 tempfile.workspace = true
 
 [lints]

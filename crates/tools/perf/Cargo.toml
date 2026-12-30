@@ -16,6 +16,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+nv_display.workspace = true
+nv_editor.workspace = true
+nv_editor_view.workspace = true
+nv_fs.workspace = true
 nv_syntax.workspace = true
 nv_text.workspace = true
 tempfile.workspace = true

@@ -33,6 +33,7 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 proptest = "1"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 ropey = { version = "2.0.0-beta.1", default-features = false, features = ["simd", "metric_lines_lf_cr", "metric_chars", "metric_utf16"] }
 nucleo-matcher = "0.3"
 notify = "8"
@@ -79,6 +80,7 @@ nv_agent_host = { path = "crates/core/agent_host" }
 nv_agents = { path = "crates/core/agents" }
 nv_chat = { path = "crates/core/chat" }
 nv_command = { path = "crates/core/command" }
+nv_perf = { path = "crates/tools/perf" }
 nv_display = { path = "crates/core/display" }
 nv_editor = { path = "crates/core/editor" }
 nv_fs = { path = "crates/core/fs" }
@@ -159,6 +161,12 @@ tree-sitter-bash = { opt-level = 3 }
 tree-sitter-xml = { opt-level = 3 }
 tree-sitter-html = { opt-level = 3 }
 tree-sitter-css = { opt-level = 3 }
+
+# Benches measure our code, not link-time optimisation across all of gpui, which costs a full
+# second release build on disk.
+[profile.bench]
+debug = false
+lto = false
 
 [profile.release]
 debug = "limited"
