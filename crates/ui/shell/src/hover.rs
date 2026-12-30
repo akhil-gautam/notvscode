@@ -322,12 +322,15 @@ impl Workbench {
         self.hover.epoch += 1;
         let epoch = self.hover.epoch;
         let delay = Duration::from_millis(settings.delay);
+        let view_id = view.entity_id();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             update_workbench(&this, cx, move |wb, window, cx| {
                 if wb.hover.epoch == epoch {
                     wb.hover.pending = None;
-                    wb.hover_compute(id, view, offset, window, cx);
+                    if let Some(view) = wb.doc(id).and_then(|d| d.view_by_id(view_id)).cloned() {
+                        wb.hover_compute(id, view, offset, window, cx);
+                    }
                 }
             })
             .await;
@@ -390,6 +393,7 @@ impl Workbench {
             }
             _ => None,
         };
+        let view_id = view.entity_id();
         self.hover.task = Some(cx.spawn_in(window, async move |this, cx| {
             let reply: Option<Hover> = match request {
                 Some(r) => match r.await {
@@ -404,12 +408,10 @@ impl Workbench {
                 None => None,
             };
             update_workbench(&this, cx, move |wb, _, cx| {
-                if wb.hover.epoch != epoch
-                    || wb.doc(id).is_none_or(|d| {
-                        d.view_by_id(view.entity_id()).is_none()
-                            || view.read(cx).editor().version() != version
-                    })
-                {
+                let Some(view) = wb.doc(id).and_then(|d| d.view_by_id(view_id)).cloned() else {
+                    return;
+                };
+                if wb.hover.epoch != epoch || view.read(cx).editor().version() != version {
                     return;
                 }
                 wb.hover_show(id, view, offset, markers, link, reply, cx);

@@ -306,3 +306,54 @@ fn c09_sticky_scroll_focus_ignores_typing_paste_delete_and_ime(cx: &mut TestAppC
         "typing works after leaving sticky focus"
     );
 }
+
+#[gpui::test]
+fn edit_menu_undo_and_redo_fall_back_to_the_editor_when_sticky_scroll_is_focused(
+    cx: &mut TestAppContext,
+) {
+    use nv_shell::menus::RunCommand;
+
+    let h = setup(cx);
+    user_settings(cx, &h, INDENTATION);
+    let p = h.file("a.txt", SCOPES);
+    h.open(cx, &p);
+    let original = h.text(cx);
+    cx.simulate_input(h.any, "z");
+    cx.run_until_parked();
+    let edited = h.text(cx);
+    assert_ne!(edited, original);
+
+    scroll_to(&h, cx, 3.0);
+    dispatch(&h, cx, "editor.action.focusStickyScroll");
+    assert!(h.context_true(cx, "stickyScrollFocused"));
+    assert!(!h.context_true(cx, "editorTextFocus"));
+
+    let menu = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update(|cx| cx.dispatch_action(&RunCommand(id)));
+        cx.run_until_parked();
+        cx.update(|cx| cx.refresh_windows());
+        cx.run_until_parked();
+    };
+    menu("undo", cx);
+    assert_eq!(
+        h.text(cx),
+        original,
+        "Edit > Undo fell back to the editor and undid"
+    );
+    assert!(
+        !h.context_true(cx, "stickyScrollFocused"),
+        "editor took focus"
+    );
+    assert!(
+        h.context_true(cx, "editorTextFocus"),
+        "editor has text focus"
+    );
+
+    menu("redo", cx);
+    assert_eq!(
+        h.text(cx),
+        edited,
+        "Edit > Redo redid in the focused editor"
+    );
+    assert!(h.context_true(cx, "editorTextFocus"));
+}

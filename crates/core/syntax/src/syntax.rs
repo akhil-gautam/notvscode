@@ -975,7 +975,127 @@ fn highlight_tree(
             found.push((s, e, m.pattern_index, *id));
         }
     }
+    extra_node_spans(
+        rope,
+        tree.root_node(),
+        language.config.id,
+        &range,
+        &mut found,
+    );
     paint(found)
+}
+
+/// Sub-token captures a tree-sitter query cannot express: `#undef`'s name sits in an opaque
+/// `preproc_arg` and a JS/TS regex's `\}` escape sits in one `regex_pattern` leaf. Both are
+/// narrower than the surrounding capture, so `paint` lets them overwrite it.
+fn extra_node_spans(
+    rope: &Rope,
+    root: tree_sitter::Node<'_>,
+    lang_id: &str,
+    range: &Range<usize>,
+    found: &mut Vec<(usize, usize, usize, HighlightId)>,
+) -> usize {
+    let is_c = matches!(lang_id, "c" | "cpp");
+    let is_js = matches!(
+        lang_id,
+        "javascript" | "javascriptreact" | "typescript" | "typescriptreact"
+    );
+    if !is_c && !is_js {
+        return 0;
+    }
+    let pp_id = crate::highlight_id_for_capture("function.preprocessor");
+    let esc_id = crate::highlight_id_for_capture("string.regexp.escape");
+    let mut visited = 0;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        visited += 1;
+        if is_c && node.kind() == "preproc_call" {
+            if let Some(pp_id) = pp_id
+                && let (Some(dir), Some(arg)) = (
+                    node.child_by_field_name("directive"),
+                    node.child_by_field_name("argument"),
+                )
+                && rope.slice(dir.byte_range()).trim() == "#undef"
+            {
+                let ar = arg.byte_range();
+                let text = rope.slice(ar.clone());
+                let trimmed = text.trim_start();
+                let lead = text.len() - trimmed.len();
+                let tok_len = trimmed
+                    .find(|c: char| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(trimmed.len());
+                if tok_len > 0 {
+                    let s = (ar.start + lead).max(range.start);
+                    let e = (ar.start + lead + tok_len).min(range.end);
+                    if s < e {
+                        found.push((s, e, 0, pp_id));
+                    }
+                }
+            }
+        } else if is_js
+            && node.kind() == "regex"
+            && let Some(esc_id) = esc_id
+            && let Some(pat) = node.child_by_field_name("pattern")
+        {
+            let pr = pat.byte_range();
+            let text = rope.slice(pr.clone());
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'\\' {
+                    if bytes[i + 1] == b'}' {
+                        let s = (pr.start + i).max(range.start);
+                        let e = (pr.start + i + 2).min(range.end);
+                        if s < e {
+                            found.push((s, e, 0, esc_id));
+                        }
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        // Straight to the first child in the range: a file's root can have 100,000.
+        let mut cursor = node.walk();
+        let mut more = cursor.goto_first_child_for_byte(range.start).is_some();
+        while more && cursor.node().start_byte() < range.end {
+            if cursor.node().is_named() {
+                stack.push(cursor.node());
+            }
+            more = cursor.goto_next_sibling();
+        }
+    }
+    visited
+}
+
+#[cfg(test)]
+mod extra_node_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_nodes_in_the_range_are_visited() {
+        let line = "#undef NAME//c\n";
+        let text = line.repeat(20_000);
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_c::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(&text, None).unwrap();
+        let at = 10_000 * line.len();
+        let mut found = Vec::new();
+        let visited = extra_node_spans(
+            &Rope::from_str(&text),
+            tree.root_node(),
+            "c",
+            &(at..at + 2 * line.len()),
+            &mut found,
+        );
+        assert!(visited < 20, "{visited} nodes visited for two lines");
+        let mut names: Vec<&str> = found.iter().map(|f| &text[f.0..f.1]).collect();
+        names.dedup();
+        assert_eq!((found.len(), names), (2, vec!["NAME"]));
+    }
 }
 
 /// Resolve overlapping captures by painting: widest first, and for equal spans the highest

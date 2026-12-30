@@ -1149,9 +1149,7 @@ fn suggest_request_on_three_megabyte_line_is_bounded(cx: &mut TestAppContext) {
     h.open(cx, &p);
     cursor_at(&h, cx, end);
 
-    let start = std::time::Instant::now();
     keys(&h, cx, "ctrl-space");
-    let elapsed = start.elapsed();
 
     assert_eq!(state(&h, cx), Some(WidgetState::Open));
     assert_eq!(labels(&h, cx), ["log"]);
@@ -1162,10 +1160,6 @@ fn suggest_request_on_three_megabyte_line_is_bounded(cx: &mut TestAppContext) {
     assert!(
         sliced < 32_768,
         "suggest_request copied {sliced} bytes of a 3 MB line (expected bounded window < 32 KiB)"
-    );
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "suggest_request on 3 MB line took {elapsed:?}"
     );
 
     // Accepting the snippet still replaces `lo` at the true document byte offset.

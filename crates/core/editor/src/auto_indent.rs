@@ -1519,3 +1519,29 @@ pub(crate) fn paste_reindent(ed: &mut Editor, range: Range<usize>) -> Result<(),
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod processed_slice_tests {
+    use super::processed_slice;
+    use crate::EditorOptions;
+    use crate::testing::editor_with;
+
+    #[test]
+    fn brackets_inside_a_string_are_stripped_even_when_slice_starts_or_ends_inside_it() {
+        let src = "let s = \"[a](b)\" + (1);\n";
+        let mut ed = editor_with(&format!("{src}|"), Some("rust"), EditorOptions::default());
+        let q0 = src.find('"').unwrap();
+        let line_end = src.len() - 1;
+        // Starts mid-string: string brackets stripped, code `(1)` after string kept.
+        let out = processed_slice(&mut ed, q0 + 1..line_end);
+        assert!(out.contains("(1)"), "{out}");
+        assert!(
+            !out[..out.find('"').unwrap()].contains(['(', '[', ']', ')']),
+            "{out}"
+        );
+        // Ends mid-string right after `(` inside string: that `(` is stripped.
+        let paren = src.find('(').unwrap();
+        let out = processed_slice(&mut ed, 0..paren + 1);
+        assert!(!out.contains('('), "{out}");
+    }
+}

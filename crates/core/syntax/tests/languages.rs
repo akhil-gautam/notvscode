@@ -1708,3 +1708,62 @@ fn ruby_files_resolve_and_report_its_abi() {
     assert_eq!(first("#!ruby"), None, "the bundle wants a path after `#!`");
     assert_eq!(first("#!/usr/bin/rubyx"), None);
 }
+
+/// VS Code 1.143.0's C and C++ grammars scope the names in `#ifdef`, `#ifndef`, `#undef` and
+/// `defined(...)` `entity.name.function.preprocessor` (#569CD6 in both dark themes), like
+/// `#define` names (bundle tokenizer run: entity.name.function.preprocessor.c / .cpp).
+#[test]
+fn c_and_cpp_conditional_and_undef_macro_names_match_vs_code() {
+    let src = "#ifndef GUARD_H\n#endif\n#ifdef lower_x\n#endif\n#undef UNDEF_NAME\n#if defined(COND_A) && defined lower_y\n#endif\n";
+    for lang in ["c", "cpp"] {
+        let spans = names(src, lang);
+        for text in ["GUARD_H", "lower_x", "UNDEF_NAME", "COND_A", "lower_y"] {
+            assert_eq!(
+                names_of(&spans, text).next(),
+                Some("function.preprocessor"),
+                "{lang} {text}: {spans:?}"
+            );
+        }
+        colour_golden(
+            lang,
+            src,
+            &[
+                ("GUARD_H", "#569CD6", "#569CD6"),
+                ("lower_x", "#569CD6", "#569CD6"),
+                ("UNDEF_NAME", "#569CD6", "#569CD6"),
+                ("COND_A", "#569CD6", "#569CD6"),
+                ("lower_y", "#569CD6", "#569CD6"),
+            ],
+            &[],
+        );
+    }
+}
+
+/// VS Code 1.143.0's JavaScript and TypeScript grammars scope regex flags (`ms`, `g`, `s`)
+/// `keyword.other` (#569CD6 Dark Modern, #FF7B72 Dark 2026) and `\}` inside a regex
+/// `constant.character.escape.backslash.regexp` inside `string.regexp` (#D7BA7D / #7EE787),
+/// while the pattern itself is `string.regexp` (#D16969 / #A5D6FF).
+#[test]
+fn js_and_ts_regex_flags_and_escape_match_vs_code() {
+    let src = "const a = /foo/ms;\nconst b = /\\}/g;\nconst c = /[a\\}]}/s;\n";
+    for lang in [
+        "javascript",
+        "typescript",
+        "javascriptreact",
+        "typescriptreact",
+    ] {
+        colour_golden(
+            lang,
+            src,
+            &[
+                ("foo", "#D16969", "#A5D6FF"),
+                ("ms", "#569CD6", "#FF7B72"),
+                ("\\}", "#D7BA7D", "#7EE787"),
+                ("g", "#569CD6", "#FF7B72"),
+                ("\\}", "#D7BA7D", "#7EE787"),
+                ("s", "#569CD6", "#FF7B72"),
+            ],
+            &[],
+        );
+    }
+}

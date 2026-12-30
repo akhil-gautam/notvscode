@@ -848,3 +848,31 @@ fn dollar_brace_in_jsx_text_is_a_dollar_and_a_brace() {
     let mut ed = lang("typescriptreact", "const a = <b>${p}</b>, `${(q)}`;\n");
     assert_eq!(colours(&mut ed), "{0 }0 (0 )0");
 }
+
+#[test]
+fn unclosed_opener_stays_unexpected_when_string_after_lookahead_to_has_closer() {
+    // Window has `(` on line 0 and no real closer. Lookahead's first chunk ends mid-line at
+    // `w1 + EXACT_LOOKAHEAD`; the line continues past it with a string containing `)`.
+    let head = "(\n";
+    let w1 = head.len();
+    let to = w1 + EXACT_LOOKAHEAD;
+    let line_start = to - 80;
+    let mut text = String::from(head);
+    while text.len() + 100 < line_start {
+        text.push_str("abcde\n");
+    }
+    for _ in 0..line_start - text.len() - 1 {
+        text.push(' ');
+    }
+    text.push('\n');
+    assert_eq!(text.len(), line_start);
+    let mut line = " ".repeat(108) + "\")\"";
+    line.push_str(&" ".repeat(200 - line.len()));
+    text.push_str(&line);
+    text.push('\n');
+
+    let mut ed = raw("rust", &text);
+    let marks = ed.bracket_marks(0..1, false);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].class, BracketClass::Unexpected);
+}

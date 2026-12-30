@@ -157,15 +157,16 @@ fn references_params(
     }
 }
 
-/// The word at `offset` (VS Code `getWordAtPosition`: containing it, or ending there).
+/// The word at `offset` under the language's `wordPattern` (VS Code `model.getWordAtPosition`,
+/// `getWordAtText`: containing it or touching its end).
 pub(crate) fn word_at(editor: &nv_editor::Editor, offset: usize) -> Option<Range<usize>> {
     let rope = editor.rope();
     let row = rope.byte_to_line(offset);
     let start = rope.line_to_byte(row);
-    let w = nv_editor::words::word_at(
+    let w = nv_editor::word_definition::word_at(
         &rope.line_text(row),
-        offset - start,
-        &editor.options.word_separators,
+        offset.saturating_sub(start),
+        editor.language().id,
     )?;
     Some(start + w.start..start + w.end)
 }
