@@ -1645,7 +1645,6 @@ pub fn bracket_match_in_line(
 pub fn line_inline(
     line: &DisplayLine,
     editor: &Editor,
-    semantic: &[SemanticToken],
     brackets: &[BracketMark],
     link: Option<&Range<usize>>,
     matched: &[BracketHighlight],
@@ -1667,7 +1666,7 @@ pub fn line_inline(
         }
     });
     inline.extend(bracket_match_in_line(line, matched));
-    inline.extend(semantic_in_line(line, semantic));
+    inline.extend(semantic_in_line(line, &editor.semantic_tokens()));
     inline.extend(brackets_in_line(line, brackets));
     inline.extend(line.control_spans().map(|r| (r, InlineStyle::Control)));
     if let Some(r) = marked_in_line(line, link) {
@@ -2214,7 +2213,6 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     &line_inline(
                         l,
                         editor,
-                        editor.semantic_tokens(),
                         &state.brackets,
                         state.link.as_ref(),
                         if state.bracket_match_foreground {

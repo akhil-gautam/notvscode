@@ -284,7 +284,7 @@ pub fn build_sticky(
                 } else {
                     Vec::new()
                 };
-                let inline = line_inline(l, editor, editor.semantic_tokens(), &brackets, None, &[]);
+                let inline = line_inline(l, editor, &brackets, None, &[]);
                 (l.text.clone(), runs_with(l, None, &inline))
             }
             None => (String::new(), Vec::new()),

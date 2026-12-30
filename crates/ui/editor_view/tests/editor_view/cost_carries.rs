@@ -458,3 +458,66 @@ fn c07_x_for_index_finds_rows_by_binary_search_with_skipped_numbers(cx: &mut Tes
         pairs.len() + 1
     );
 }
+
+#[test]
+fn c04_split_plans_draw_the_same_shared_tokens_and_diagnostics() {
+    let text: String = (0..60)
+        .map(|i| format!("fn f{i}(x) {{ let v = x + 1; }}\n"))
+        .collect();
+    let mut a = plain_editor(&text);
+    let mut b = a.sibling();
+    let len = a.rope().len_bytes();
+    a.set_semantic_tokens(vec![
+        nv_editor::SemanticToken {
+            range: 3..5,
+            style: 1,
+        },
+        nv_editor::SemanticToken {
+            range: len - 20..len - 10,
+            style: 1,
+        },
+    ]);
+    a.set_diagnostics(&[
+        Diagnostic {
+            range: 10..15,
+            severity: Severity::Error,
+            unnecessary: false,
+            deprecated: false,
+        },
+        Diagnostic {
+            range: 12..20,
+            severity: Severity::Warning,
+            unnecessary: true,
+            deprecated: false,
+        },
+    ]);
+    let lines_a = a.display_lines(0..40);
+    let lines_b = b.display_lines(0..40);
+    let m = Metrics {
+        line_height: 18.0,
+        height: 400.0,
+        ..M
+    };
+    let pa = build_plan(&a, &lines_a, &m, &MonoMeasure(7.2), &ViewState::default());
+    let pb = build_plan(&b, &lines_b, &m, &MonoMeasure(7.2), &ViewState::default());
+    assert!(!pa.squiggles.is_empty(), "squiggles drawn");
+    assert!(pa.snapshot().contains("$1"), "semantic style runs drawn");
+    assert_eq!(pa.snapshot(), pb.snapshot(), "both splits draw the same");
+
+    // An edit in a moves them for b's drawn plan too.
+    a.apply_edits(&[insert_at(0, "z ")]).unwrap();
+    b.catch_up();
+    let la = a.display_lines(0..40);
+    let lb = b.display_lines(0..40);
+    let pa2 = build_plan(&a, &la, &m, &MonoMeasure(7.2), &ViewState::default());
+    let pb2 = build_plan(&b, &lb, &m, &MonoMeasure(7.2), &ViewState::default());
+    assert_eq!(pa2.squiggles, pb2.squiggles);
+    assert_eq!(pa2.snapshot(), pb2.snapshot());
+}
+
+fn insert_at(at: usize, s: &str) -> nv_editor::TextEdit {
+    nv_editor::TextEdit {
+        range: at..at,
+        new_text: s.to_string(),
+    }
+}

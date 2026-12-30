@@ -330,7 +330,8 @@ pub fn overview_items(
             push(o.selection_highlight, 0, Lane::Center, r);
         }
     }
-    for d in editor.diagnostics() {
+    let diagnostics = editor.diagnostics();
+    for d in diagnostics.iter() {
         let (colour, z) = match d.squiggle {
             Some(Squiggle::Error) => (o.error, 30),
             Some(Squiggle::Warning) => (o.warning, 20),

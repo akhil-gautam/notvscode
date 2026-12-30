@@ -532,18 +532,26 @@ impl Workbench {
                 continue;
             }
             let markers = lsp.diagnostics.markers(path);
+            // Decorations are one shared array per document: convert and decorate once,
+            // then only ask the other views to repaint from the shared store.
+            let rope = doc.primary_view().read(cx).editor().rope().clone();
+            let diagnostics: Vec<nv_editor::Diagnostic> = markers
+                .iter()
+                .map(|m| nv_editor::Diagnostic {
+                    range: nv_lsp::to_byte_range(&rope, &m.range),
+                    severity: severity(m.severity),
+                    unnecessary: m.unnecessary,
+                    deprecated: m.deprecated,
+                })
+                .collect();
+            let mut set = false;
             doc.for_each_view(cx, |v, cx| {
-                let rope = v.editor().rope().clone();
-                let diagnostics: Vec<nv_editor::Diagnostic> = markers
-                    .iter()
-                    .map(|m| nv_editor::Diagnostic {
-                        range: nv_lsp::to_byte_range(&rope, &m.range),
-                        severity: severity(m.severity),
-                        unnecessary: m.unnecessary,
-                        deprecated: m.deprecated,
-                    })
-                    .collect();
-                v.set_diagnostics(&diagnostics, cx);
+                if !set {
+                    set = true;
+                    v.set_diagnostics(&diagnostics, cx);
+                } else {
+                    cx.notify();
+                }
             });
         }
     }

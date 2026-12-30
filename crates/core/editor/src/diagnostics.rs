@@ -1,8 +1,7 @@
 //! Diagnostic decorations: where squiggles go, kept in place while the text is edited until
 //! the server sends new ones (VS Code's `MarkerDecorations`).
 use crate::{Editor, words};
-use nv_text::{Assoc, ChangeSet};
-use std::ops::Range;
+use std::{cell::Ref, ops::Range};
 
 /// VS Code's `MarkerSeverity`, lowest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,9 +72,7 @@ impl Editor {
         let mut decorations: Vec<DiagnosticDecoration> =
             diagnostics.iter().map(|d| self.decoration_for(d)).collect();
         decorations.sort_by_key(|d| (d.range.start, d.z));
-        self.diag_max_end = max_end_tree(&decorations);
-        self.diagnostics = decorations;
-        self.diagnostics_generation += 1;
+        self.marks.set_diagnostics(decorations);
     }
 
     /// Visit the decorations overlapping the closed byte interval `[lo, hi]` in
@@ -87,7 +84,8 @@ impl Editor {
         hi: usize,
         mut visit: impl FnMut(&DiagnosticDecoration),
     ) {
-        if self.diagnostics.is_empty() || hi < lo || self.diag_max_end.is_empty() {
+        let data = self.marks.data();
+        if data.diagnostics.is_empty() || hi < lo || data.diag_max_end.is_empty() {
             return;
         }
         fn walk(
@@ -110,25 +108,26 @@ impl Editor {
             walk(2 * node, (nlo, mid), (lo, hi), decos, max_end, visit);
             walk(2 * node + 1, (mid, nhi), (lo, hi), decos, max_end, visit);
         }
-        let cap = self.diag_max_end.len() / 2;
+        let cap = data.diag_max_end.len() / 2;
         walk(
             1,
             (0, cap),
             (lo, hi),
-            &self.diagnostics,
-            &self.diag_max_end,
+            &data.diagnostics,
+            &data.diag_max_end,
             &mut visit,
         );
     }
 
-    /// Changes whenever [`Editor::set_diagnostics`] runs, so views know to redraw.
+    /// Changes whenever [`Editor::set_diagnostics`] runs on any split, so views know to
+    /// redraw.
     pub fn diagnostics_generation(&self) -> u64 {
-        self.diagnostics_generation
+        self.marks.diag_gen()
     }
 
-    /// The diagnostic decorations in text order.
-    pub fn diagnostics(&self) -> &[DiagnosticDecoration] {
-        &self.diagnostics
+    /// The diagnostic decorations in text order (shared by the document's splits).
+    pub fn diagnostics(&self) -> Ref<'_, [DiagnosticDecoration]> {
+        self.marks.diagnostics()
     }
 
     /// VS Code `MarkerDecorations._createDecorationRange` and `_createDecorationOption`.
@@ -203,19 +202,9 @@ impl Editor {
             z,
         }
     }
-
-    /// Move the decorations with an edit; they never grow when typing at their edges.
-    pub(crate) fn map_diagnostics(&mut self, changes: &ChangeSet) {
-        for d in &mut self.diagnostics {
-            let start = changes.map(d.range.start, Assoc::After);
-            let end = changes.map(d.range.end, Assoc::Before).max(start);
-            d.range = start..end;
-        }
-        self.diag_max_end = max_end_tree(&self.diagnostics);
-    }
 }
 
-fn max_end_tree(decorations: &[DiagnosticDecoration]) -> Vec<usize> {
+pub(crate) fn max_end_tree(decorations: &[DiagnosticDecoration]) -> Vec<usize> {
     let cap = decorations.len().next_power_of_two().max(1);
     let mut tree = vec![0; cap * 2];
     for (i, d) in decorations.iter().enumerate() {

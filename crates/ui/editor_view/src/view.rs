@@ -695,6 +695,23 @@ impl EditorView {
         palette: Vec<crate::style::SemanticPaint>,
         cx: &mut Context<Self>,
     ) {
+        self.apply_semantic_palette(palette);
+        self.editor.set_semantic_tokens(tokens);
+        cx.notify();
+    }
+
+    /// Repaint shared semantic tokens with a new (or this view's) palette: the tokens
+    /// themselves live on the document and are already visible to every split.
+    pub fn set_semantic_palette(
+        &mut self,
+        palette: Vec<crate::style::SemanticPaint>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_semantic_palette(palette);
+        cx.notify();
+    }
+
+    fn apply_semantic_palette(&mut self, palette: Vec<crate::style::SemanticPaint>) {
         if palette != self.semantic_palette {
             // A shaped row keyed by a style number would keep the number's old paint.
             self.semantic_palette = palette;
@@ -702,8 +719,6 @@ impl EditorView {
             self.minimap_cache.clear();
             self.cache.clear();
         }
-        self.editor.set_semantic_tokens(tokens);
-        cx.notify();
     }
 
     /// What this view shows of its text beyond the editor's state: the paints its semantic

@@ -295,9 +295,13 @@ impl Workbench {
             }
         }
         state.keys = keys;
+        // The token array is shared by the document's splits: store it once and give the
+        // other views only their paint palette (no per-view token copies).
+        let mut tokens = Some(tokens);
         for view in views {
-            view.update(cx, |v, cx| {
-                v.set_semantic_tokens(tokens.clone(), palette.clone(), cx)
+            view.update(cx, |v, cx| match tokens.take() {
+                Some(t) => v.set_semantic_tokens(t, palette.clone(), cx),
+                None => v.set_semantic_palette(palette.clone(), cx),
             });
         }
     }
@@ -378,10 +382,18 @@ impl Workbench {
                 .iter()
                 .map(|k| paint(&theme, &legend, *k, &language))
                 .collect();
-            // The tokens stay where the edits moved them; only their paints change.
-            doc.for_each_view(cx, |v, cx| {
-                let tokens = v.editor().semantic_tokens().to_vec();
-                v.set_semantic_tokens(tokens, palette.clone(), cx);
+            // The tokens stay where the edits moved them; only their paints change. One
+            // shared array: move it into the slot once and restyle the views' palettes.
+            let tokens = doc
+                .primary_view()
+                .read(cx)
+                .editor()
+                .semantic_tokens()
+                .to_vec();
+            let mut tokens = Some(tokens);
+            doc.for_each_view(cx, |v, cx| match tokens.take() {
+                Some(t) => v.set_semantic_tokens(t, palette.clone(), cx),
+                None => v.set_semantic_palette(palette.clone(), cx),
             });
         }
     }
@@ -392,8 +404,14 @@ impl Workbench {
             return;
         }
         if let Some(doc) = self.doc(id) {
+            let mut cleared = false;
             doc.for_each_view(cx, |v, cx| {
-                v.set_semantic_tokens(Vec::new(), Vec::new(), cx)
+                if !cleared {
+                    cleared = true;
+                    v.set_semantic_tokens(Vec::new(), Vec::new(), cx);
+                } else {
+                    v.set_semantic_palette(Vec::new(), cx);
+                }
             });
         }
     }
