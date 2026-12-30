@@ -1447,16 +1447,20 @@ impl EditorView {
             return done;
         }
         // While the sticky widget has the focus it takes no text edits (VS Code's text
-        // focus is off then); its own five commands already ran above.
-        if self.sticky.focused.is_some()
-            && nv_editor::find_command(id).is_some_and(|cmd| {
+        // focus is off then); its own five commands already ran above. Undo and redo are
+        // `MultiCommand`s whose fallback focuses the active editor and runs on it.
+        if self.sticky.focused.is_some() {
+            if matches!(id, "undo" | "redo") {
+                self.sticky.focused = None;
+                cx.notify();
+            } else if nv_editor::find_command(id).is_some_and(|cmd| {
                 matches!(
                     cmd.kind,
                     nv_editor::CommandKind::Edit | nv_editor::CommandKind::History
                 )
-            })
-        {
-            return true;
+            }) {
+                return true;
+            }
         }
         // A simple widget has no find contribution: its keys do nothing there.
         if self.style.simple.is_some() && nv_editor::find::FIND_COMMANDS.contains(&id) {
