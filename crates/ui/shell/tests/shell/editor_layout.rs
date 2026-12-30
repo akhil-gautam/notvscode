@@ -745,6 +745,112 @@ fn expand_gives_the_active_group_the_room_and_toggle_widths_reverts_it(cx: &mut 
 }
 
 #[gpui::test]
+fn even_editor_widths_has_the_vs_151_1_cmd_k_equal_binding(cx: &mut TestAppContext) {
+    use nv_keymap::{
+        Resolution,
+        editor_model::{Show, Sort},
+    };
+
+    let h = setup(cx);
+    columns(&h, cx, &["a.txt", "b.txt"]);
+
+    let rows = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.keybindings_model(cx).rows(
+                "workbench.action.evenEditorWidths",
+                Sort::Alphabetical,
+                Show::All,
+            )
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label(), "View: Reset Editor Group Sizes");
+    assert_eq!(rows[0].key.as_deref(), Some("cmd+k ="));
+    assert_eq!(
+        rows[0].when.as_deref(),
+        Some("editorPartMultipleEditorGroups")
+    );
+
+    let defaults: serde_json::Value = serde_json::from_str(&nv_jsonc::strip_comments(
+        nv_keymap::Keymap::default_macos_json(),
+    ))
+    .unwrap();
+    let with_chord: Vec<_> = defaults
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["key"].as_str() == Some("cmd+k ="))
+        .collect();
+    assert_eq!(with_chord.len(), 1, "only this default uses cmd+k =");
+
+    let cmd_k = nv_keymap::parse_key_sequence("cmd+k").unwrap();
+    let eq = nv_keymap::parse_key_sequence("=").unwrap().remove(0);
+    assert!(h.context_true(cx, "editorPartMultipleEditorGroups"));
+    let multi_ctx = h.context(cx);
+    let r = h
+        .window
+        .update(cx, |_, _, cx| {
+            cx.global::<nv_shell::KeymapGlobal>()
+                .keymap
+                .resolve(&cmd_k, &eq, &multi_ctx)
+        })
+        .unwrap();
+    assert!(
+        matches!(r, Resolution::Match { ref command, .. } if command == "workbench.action.evenEditorWidths"),
+        "cmd+k then = resolves to evenEditorWidths with multiple groups: {r:?}"
+    );
+
+    keys(&h, cx, "cmd-shift-p");
+    cx.simulate_input(h.any, "reset editor group sizes");
+    let (label, binding) = h
+        .window
+        .update(cx, |wb, _, cx| {
+            let p = wb.quick.as_ref().unwrap().picker.read(cx);
+            let i = p.active().unwrap();
+            (p.items()[i].label.clone(), p.items()[i].keybinding.clone())
+        })
+        .unwrap();
+    assert_eq!(label, "View: Reset Editor Group Sizes");
+    assert_eq!(binding.as_deref(), Some("⌘K ="));
+    keys(&h, cx, "escape");
+
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.groups.drag_sash(&[], 0, 150.);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    keys(&h, cx, "cmd-k =");
+    let w = extent(&h, cx).0;
+    near(
+        rect(&h, cx, 0).unwrap().w,
+        w / 2.,
+        "left half after cmd+k =",
+    );
+    near(
+        rect(&h, cx, 1).unwrap().w,
+        w / 2.,
+        "right half after cmd+k =",
+    );
+
+    let mut one_group = h.context(cx);
+    one_group.set_bool("editorPartMultipleEditorGroups", false);
+    let r = h
+        .window
+        .update(cx, |_, _, cx| {
+            cx.global::<nv_shell::KeymapGlobal>()
+                .keymap
+                .resolve(&cmd_k, &eq, &one_group)
+        })
+        .unwrap();
+    assert!(
+        !matches!(r, Resolution::Match { ref command, .. } if command == "workbench.action.evenEditorWidths"),
+        "when clause gates the binding on one group: {r:?}"
+    );
+}
+
+#[gpui::test]
 fn maximize_editor_hide_sidebar_hides_both_side_bars_and_maximizes(cx: &mut TestAppContext) {
     let h = setup(cx);
     run(&h, cx, "workbench.action.maximizeEditorHideSidebar");
