@@ -543,7 +543,7 @@ pub struct ShellColors {
 fn first(theme: &Theme, keys: &[&str]) -> Rgba {
     keys.iter()
         .find_map(|k| theme.color(k))
-        .unwrap_or(Rgba::rgb(0xff, 0x00, 0xff))
+        .unwrap_or_else(|| theme.drawn_color(keys[keys.len() - 1]))
 }
 
 impl ShellColors {

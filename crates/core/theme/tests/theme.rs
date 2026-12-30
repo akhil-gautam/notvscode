@@ -406,3 +406,34 @@ fn legacy_color_theme_names_map_like_vs_codes_migration() {
         assert_eq!(Theme::builtin(stored).unwrap().name, id, "{stored}");
     }
 }
+
+#[test]
+fn an_unset_colour_draws_as_css_does() {
+    let clear = |c: Rgba| c.a == 0.;
+    let abyss = Theme::builtin("Abyss").unwrap();
+    assert!(abyss.color("widget.border").is_none());
+    assert!(clear(abyss.drawn_color("widget.border")));
+    assert!(abyss.color("sideBar.foreground").is_none());
+    assert_eq!(
+        Some(abyss.drawn_color("sideBar.foreground")),
+        abyss.color("foreground")
+    );
+    assert_eq!(
+        Some(abyss.drawn_color("editor.background")),
+        abyss.color("editor.background")
+    );
+    assert_eq!(
+        abyss.drawn_color("editor.backgruond"),
+        Rgba::rgb(0xff, 0x00, 0xff)
+    );
+    // The one theme type whose lists have no selection fill still shows the selection.
+    let hc = Theme::builtin("Default High Contrast").unwrap();
+    assert!(clear(hc.drawn_color("toolbar.hoverBackground")));
+    let outline = hc.color("contrastActiveBorder").unwrap();
+    for key in [
+        "list.activeSelectionBackground",
+        "list.inactiveSelectionBackground",
+    ] {
+        assert_eq!(hc.drawn_color(key), Rgba { a: 0.35, ..outline });
+    }
+}

@@ -734,8 +734,7 @@ pub fn hsla(c: nv_theme::Rgba) -> Hsla {
 
 impl EditorStyle {
     pub fn from_theme(theme: &Theme) -> Self {
-        let magenta = nv_theme::Rgba::rgb(0xff, 0x00, 0xff);
-        let color = |key: &str| hsla(theme.color_or(key, magenta));
+        let color = |key: &str| hsla(theme.drawn_color(key));
         let foreground = color("editor.foreground");
         let background = color("editor.background");
         Self {
@@ -763,7 +762,7 @@ impl EditorStyle {
                 .map(hsla)
                 .unwrap_or_else(|| {
                     // `.transparent(.4)`: the alpha scaled and rounded to a byte.
-                    let c = theme.color_or("editorLineNumber.foreground", magenta);
+                    let c = theme.drawn_color("editorLineNumber.foreground");
                     let a = (f64::from(c.a) * 0.4 * 255.0).round() / 255.0;
                     hsla(nv_theme::Rgba { a: a as f32, ..c })
                 }),
@@ -858,10 +857,7 @@ impl EditorStyle {
             render_whitespace: nv_settings::RenderWhitespace::Selection,
             whitespace: color("editorWhitespace.foreground"),
             highlights: HighlightStyle::from_theme(theme),
-            overview: OverviewStyle::from_theme(
-                theme,
-                theme.color_or("editor.background", magenta),
-            ),
+            overview: OverviewStyle::from_theme(theme, theme.drawn_color("editor.background")),
         }
     }
 
