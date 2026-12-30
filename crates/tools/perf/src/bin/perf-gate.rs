@@ -1,4 +1,5 @@
 use nv_perf::baseline::{Baselines, Run, compare, update};
+use nv_perf::collect::{from_criterion, from_probe};
 use nv_perf::fixture::{
     FIXTURE_VERSION, ensure_million_lines, ensure_one_gb, prune_old_versions, write_lines,
 };
@@ -7,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: perf-gate <subcommand> [options]\nsubcommands:\n  check --baselines <file> --run <file> [--targets]\n  update --baselines <file> --run <file> [--only a,b]\n  merge --out <file> <run.json>...\n  fixtures --dir <dir> [--small] [--prune]";
+const USAGE: &str = "usage: perf-gate <subcommand> [options]\nsubcommands:\n  check --baselines <file> --run <file> [--targets]\n  update --baselines <file> --run <file> [--only a,b]\n  merge --out <file> <run.json>...\n  fixtures --dir <dir> [--small] [--prune]\n  collect --criterion <dir> [--probe <dir>] --out <file>";
 
 struct CliError(String);
 
@@ -206,6 +207,42 @@ fn cmd_fixtures(args: &[String]) -> CliResult<u8> {
     Ok(0)
 }
 
+fn cmd_collect(args: &[String]) -> CliResult<u8> {
+    let mut criterion = None;
+    let mut probe = None;
+    let mut out = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--criterion" => {
+                criterion = Some(arg_value("--criterion", args.get(i + 1))?);
+                i += 2;
+            }
+            "--probe" => {
+                probe = Some(arg_value("--probe", args.get(i + 1))?);
+                i += 2;
+            }
+            "--out" => {
+                out = Some(arg_value("--out", args.get(i + 1))?);
+                i += 2;
+            }
+            other => return Err(CliError(format!("unknown argument `{other}`"))),
+        }
+    }
+    let criterion = criterion.ok_or_else(|| CliError("--criterion is required".into()))?;
+    let out = out.ok_or_else(|| CliError("--out is required".into()))?;
+    let mut run =
+        from_criterion(&criterion).map_err(|e| CliError(format!("collect criterion: {e}")))?;
+    if let Some(probe_dir) = probe {
+        let probe_run =
+            from_probe(&probe_dir).map_err(|e| CliError(format!("collect probe: {e}")))?;
+        run.merge(probe_run);
+    }
+    write_text_atomic(&out, &run.to_json())
+        .map_err(|e| CliError(format!("write {}: {e}", out.display())))?;
+    Ok(0)
+}
+
 fn run() -> CliResult<u8> {
     let mut args = std::env::args().skip(1);
     let Some(sub) = args.next() else {
@@ -217,6 +254,7 @@ fn run() -> CliResult<u8> {
         "update" => cmd_update(&rest),
         "merge" => cmd_merge(&rest),
         "fixtures" => cmd_fixtures(&rest),
+        "collect" => cmd_collect(&rest),
         other => Err(CliError(format!("unknown subcommand `{other}`\n{USAGE}"))),
     }
 }

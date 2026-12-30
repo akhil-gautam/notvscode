@@ -35,3 +35,34 @@ limit so a streamed document is large from its first frame):
 - Heap-operation features (Replace All, Format on models above 256 MiB) are not yet guarded
   by `heap_large` in this codebase; Replace All on a multi-hundred-megabyte file is not
   blocked here yet.
+
+## Criterion benches and `perf-gate collect` (Task 22)
+
+Benches live in `crates/tools/perf/benches/` and measure real work: syntax fixtures are under
+`MAX_PARSE_BYTES` (2 MiB), with `highlight_viewport_after_edit` under `SYNC_PARSE_MAX_BYTES`
+(1 MiB, in-place parse) and `highlight_viewport_after_edit_bg` above 1 MiB (background parse,
+with `wait_idle` inside the timed region). Every syntax setup asserts `disabled().is_none()`
+and non-empty highlights; plan setups assert 100 rows are planned; find setups and iterations
+assert `MATCHES_LIMIT` (19,999) matches. Fixture text never goes through the test DSL.
+`buffer/insert_1m` times 1M `Rope::insert` calls per sample (`BatchSize::PerIteration`);
+`buffer/edit_100k_break` times 100k `Buffer::edit` calls with `UndoGroup::Break` per sample.
+
+Find and 1 GB load benches skip (printing why) unless `NV_PERF_CACHE` is set, and load benches
+also require `NV_PERF_1GB=1` and cap RSS/time via `run_capped` in `run-all.sh`.
+
+`perf-gate collect --criterion <dir> [--probe <dir>] --out <file>` reads
+`<dir>/<group>/<bench>/new/estimates.json` (`median.point_estimate` in ns) and probe `*.json`
+reports. A mapped bench with a missing or malformed `estimates.json`, a probe report with an
+`error`, or an unreadable directory exits 2 with the path on stderr. Unmapped bench directories
+are ignored. Probe metrics overwrite criterion metrics of the same name on merge.
+
+Metric names emitted by benches (`perf/baselines.json`):
+
+- `buffer/insert_1m` -> `insert_1m_ms` (ms); `buffer/edit_100k_break` -> `edit_100k_ms` (ms, pending).
+- `syntax/highlight_viewport_after_edit` -> `highlight_viewport_after_edit_us` (us);
+  `syntax/highlight_viewport_after_edit_bg` -> `highlight_viewport_after_edit_bg_us` (us, pending);
+  `syntax/highlight_wide_root_array` -> `highlight_wide_root_array_us` (us).
+- `plan/plan_100_rows` -> `plan_100_rows_us` (us).
+- `load/stream_first_window_1gb` -> `open_1gb_first_window_ms` (ms);
+  `load/load_1gb` -> `open_1gb_full_ms` (ms, informational, whole-file path).
+- `find/find_1m_lines` -> `find_1m_lines_ms` (ms).

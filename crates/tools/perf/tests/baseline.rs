@@ -451,7 +451,7 @@ fn committed_baselines_file_has_spec_targets_and_is_canonical() {
         raw,
         "committed baselines use canonical formatting"
     );
-    assert_eq!(base.metrics.len(), 13);
+    assert_eq!(base.metrics.len(), 17);
     for m in base.metrics.values() {
         assert_eq!(m.value, None);
         assert!(!m.gated);
