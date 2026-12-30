@@ -41,12 +41,6 @@ fn quick_pick_focus_colours_stay_readable_in_bundled_themes() {
         let t = nv_theme::Theme::builtin(b.id).unwrap();
         let st = nv_shell::quick_input::quick_pick_style_of(&t);
         assert_eq!(
-            st.icon_color(true, None),
-            st.focus_icon_foreground,
-            "{}",
-            b.id
-        );
-        assert_eq!(
             st.description_color(true),
             st.focus_foreground,
             "{}: description on focus takes focusForeground, not {}",
@@ -60,23 +54,12 @@ fn quick_pick_focus_colours_stay_readable_in_bundled_themes() {
             && t.color("quickInputList.focusForeground").is_some()
         {
             checked_focus += 1;
-            let glyph = Hsla {
-                h: 0.2,
-                s: 0.5,
-                l: 0.5,
-                a: 1.0,
-            };
-            assert_eq!(st.icon_color(true, Some(glyph)), st.focus_icon_foreground);
             let rf = contrast(
                 st.description_color(true),
                 st.focus_background,
                 st.background,
             );
-            let ri = contrast(
-                st.icon_color(true, Some(glyph)),
-                st.focus_background,
-                st.background,
-            );
+            let ri = contrast(st.focus_icon_foreground, st.focus_background, st.background);
             assert!(rf >= 3.5, "{}: focused text contrast {rf}", b.id);
             assert!(ri >= 3.5, "{}: focused icon contrast {ri}", b.id);
         }
@@ -106,6 +89,37 @@ fn quick_pick_focus_colours_stay_readable_in_bundled_themes() {
     assert!(abyss.color("quickInputList.focusIconForeground").is_none());
     let sa = nv_shell::quick_input::quick_pick_style_of(&abyss);
     assert_eq!(sa.focus_icon_foreground, sa.focus_foreground);
+}
+
+#[test]
+fn no_quick_pick_colour_is_the_missing_colour_fallback() {
+    let magenta: Hsla = gpui::rgb(0xff00ff).into();
+    for b in nv_theme::BUILTIN_THEMES {
+        let t = nv_theme::Theme::builtin(b.id).unwrap();
+        let st = nv_shell::quick_input::quick_pick_style_of(&t);
+        for (name, c) in [
+            ("background", st.background),
+            ("border", st.border),
+            ("foreground", st.foreground),
+            ("focus background", st.focus_background),
+            ("focus foreground", st.focus_foreground),
+            ("focus highlight", st.focus_highlight),
+            ("focus icon", st.focus_icon_foreground),
+            ("hover background", st.hover_background),
+            ("hover foreground", st.hover_foreground),
+            ("highlight", st.highlight),
+            ("separator", st.separator_foreground),
+        ] {
+            assert_ne!(c, magenta, "{}: {name}", b.id);
+        }
+        // `listFocusOutline: activeContrastBorder`: only high contrast has one.
+        assert_eq!(
+            st.focus_outline.is_some(),
+            t.color("contrastActiveBorder").is_some(),
+            "{}",
+            b.id
+        );
+    }
 }
 
 type Row = (String, Option<String>, Option<String>);

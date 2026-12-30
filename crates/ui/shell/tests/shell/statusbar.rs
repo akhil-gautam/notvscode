@@ -87,6 +87,15 @@ fn first_status_item_x_follows_1_151_1_inline_inset(cx: &mut TestAppContext) {
     assert_pos(cx, 4.0);
     set(cx, "{}");
     assert_pos(cx, 12.0);
+
+    // `.modern-ui-compact`: the edge labels' side padding goes from 6 to 4.
+    let width = |cx: &mut TestAppContext| {
+        let b = h.bounds(cx, "status-left-0").expect("first item");
+        b.size.width.as_f32()
+    };
+    let normal = width(cx);
+    set(cx, r#"{"window.density.layout": "compact"}"#);
+    assert_eq!(width(cx), normal - 4.0);
 }
 
 #[test]

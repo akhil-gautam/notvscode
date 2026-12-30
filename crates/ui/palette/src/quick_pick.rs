@@ -150,6 +150,8 @@ pub struct QuickPickStyle {
     pub focus_foreground: Hsla,
     pub focus_highlight: Hsla,
     pub focus_icon_foreground: Hsla,
+    /// `contrastActiveBorder`: the focused row's outline, in the high contrast themes.
+    pub focus_outline: Option<Hsla>,
     /// `list.hoverBackground` / `.hoverForeground`.
     pub hover_background: Hsla,
     pub hover_foreground: Hsla,
@@ -164,15 +166,18 @@ pub struct QuickPickStyle {
 }
 
 impl QuickPickStyle {
-    /// The row icon's colour: on a focused row `quickInputList.focusIconForeground` (with
-    /// `focusForeground` behind it, `var(--vscode-quickInputList-focusIconForeground, inherit)`
-    /// of VS Code 1.151.1's `.quick-input-list-icon` rule), else the glyph's own or `foreground`.
-    pub fn icon_color(&self, focused: bool, glyph: Option<Hsla>) -> Hsla {
-        if focused {
-            self.focus_icon_foreground
-        } else {
-            glyph.unwrap_or(self.foreground)
+    /// The row icon's colour: on a focused row `quickInputList.focusIconForeground` (VS Code
+    /// 1.151.1's `.quick-input-list-icon` rule) unless the glyph keeps its own, else the
+    /// glyph's own or the row's text colour.
+    pub fn icon_color(&self, focused: bool, glyph: &Glyph) -> Hsla {
+        if focused && !glyph.keeps_color {
+            return self.focus_icon_foreground;
         }
+        glyph.color.unwrap_or(if focused {
+            self.focus_foreground
+        } else {
+            self.foreground
+        })
     }
 
     /// The row description's text colour: a focused row inherits its text colour in VS Code
@@ -200,6 +205,9 @@ pub struct Glyph {
     pub size: f32,
     /// `None` uses the row's text color.
     pub color: Option<Hsla>,
+    /// Keeps `color` on the focused row: a file icon and a `$(symbol)` in the label are not a
+    /// `.quick-input-list-icon`, which alone takes `quickInputList.focusIconForeground`.
+    pub keeps_color: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -630,6 +638,7 @@ impl QuickPick {
             .overflow_hidden()
             .whitespace_nowrap()
             .children(item.icon.clone().map(|g| {
+                let icon_color = st.icon_color(focused, &g);
                 div()
                     .flex_none()
                     .w(px(ICON_WIDTH))
@@ -638,7 +647,7 @@ impl QuickPick {
                     .justify_center()
                     .font_family(g.font_family)
                     .text_size(px(g.size))
-                    .text_color(st.icon_color(focused, g.color))
+                    .text_color(icon_color)
                     .child(g.character.to_string())
             }))
             .child(
@@ -787,6 +796,18 @@ impl QuickPick {
                 d.hover(move |s| s.bg(st.hover_background).text_color(st.hover_foreground))
             })
             .child(entry)
+            // `outline: 1px solid; outline-offset: -1px`.
+            .when_some(st.focus_outline.filter(|_| focused), |d, c| {
+                d.relative().child(
+                    div()
+                        .debug_selector(move || format!("palette-row-{row}-outline"))
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(ROW_RADIUS))
+                        .border_1()
+                        .border_color(c),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_active(Some(row), cx);
                 this.accept(cx);

@@ -1460,7 +1460,15 @@ impl Workbench {
             model.visible(crate::statusbar::Align::Right),
         );
         let (m, p) = (l::STATUS_ITEM_MARGIN, l::STATUS_ITEM_PADDING);
-        let edge = l::STATUS_EDGE_LABEL_PADDING;
+        let modern_ui_compact = self
+            .settings
+            .value("window.density.layout")
+            .is_some_and(|v| v.as_str() == Some("compact"));
+        let edge = if modern_ui_compact {
+            l::tokens::SPACING_4
+        } else {
+            l::STATUS_EDGE_LABEL_PADDING
+        };
         let left_items: Vec<AnyElement> = left
             .iter()
             .enumerate()
@@ -1494,10 +1502,6 @@ impl Workbench {
             .value("workbench.activityBar.compact")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let modern_ui_compact = self
-            .settings
-            .value("window.density.layout")
-            .is_some_and(|v| v.as_str() == Some("compact"));
         let inset = l::status_bar_inline_inset(
             activity_bar_compact,
             modern_ui_compact,
