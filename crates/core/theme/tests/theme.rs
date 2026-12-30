@@ -48,6 +48,35 @@ fn light_modern_loads() {
 }
 
 #[test]
+fn light_modern_has_the_vs_code_1_151_1_focus_colours() {
+    let t = Theme::light_modern();
+    let hex = |k: &str| t.color(k).map(|c| c.to_hex());
+    assert_eq!(
+        hex("quickInputList.focusBackground").as_deref(),
+        Some("#005fb8")
+    );
+    assert_eq!(
+        hex("quickInputList.focusForeground").as_deref(),
+        Some("#ffffff")
+    );
+    assert_eq!(
+        hex("quickInputList.focusHighlightForeground").as_deref(),
+        Some("#ffffff")
+    );
+    assert_eq!(
+        hex("quickInputList.focusIconForeground").as_deref(),
+        Some("#ffffff")
+    );
+    // Light 2026 overrides these keys itself, so its own focus colours are unchanged.
+    let l26 = Theme::light_2026();
+    assert_eq!(
+        l26.color("quickInputList.focusBackground")
+            .map(|c| c.to_hex()),
+        Some("#0069cc".to_string())
+    );
+}
+
+#[test]
 fn color_or_fallback() {
     let t = Theme::dark_modern();
     let fb = Rgba::rgb(1, 2, 3);

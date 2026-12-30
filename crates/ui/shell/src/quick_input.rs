@@ -1,7 +1,12 @@
 //! The workbench's quick input: one [`QuickPick`] at a time under the title bar, driven by
 //! what it is picking ([`QuickKind`]). Focus returns to the active editor when it closes,
 //! like VS Code; `inQuickOpen` is set while it is open.
-use crate::{folder, globals::ThemeExt, theme_ext::color, workbench::Workbench};
+use crate::{
+    folder,
+    globals::ThemeExt,
+    theme_ext::{color, hsla_of},
+    workbench::Workbench,
+};
 use gpui::{App, Context, Entity, Focusable, Subscription, Window, prelude::*};
 use nv_icon_theme::{IconTheme, SETI_FONT_FAMILY};
 use nv_palette::{
@@ -119,14 +124,23 @@ pub struct QuickInput {
 }
 
 pub fn quick_pick_style(cx: &App) -> QuickPickStyle {
-    let t = cx.theme();
+    quick_pick_style_of(cx.theme())
+}
+
+/// [`quick_pick_style`] for a given theme (every `QuickPick` shares this style).
+pub fn quick_pick_style_of(t: &nv_theme::Theme) -> QuickPickStyle {
+    let focus_foreground = color(t, "quickInputList.focusForeground");
     QuickPickStyle {
         background: color(t, "quickInput.background"),
         border: color(t, "widget.border"),
         foreground: color(t, "quickInput.foreground"),
         description: color(t, "quickInput.foreground"),
         focus_background: color(t, "quickInputList.focusBackground"),
-        focus_foreground: color(t, "quickInputList.focusForeground"),
+        focus_foreground,
+        focus_icon_foreground: t
+            .color("quickInputList.focusIconForeground")
+            .map(hsla_of)
+            .unwrap_or(focus_foreground),
         hover_background: color(t, "list.hoverBackground"),
         hover_foreground: color(t, "list.hoverForeground"),
         highlight: color(t, "list.highlightForeground"),

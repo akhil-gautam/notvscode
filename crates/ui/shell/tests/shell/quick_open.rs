@@ -2,8 +2,111 @@
 //! Go to Line (Ctrl+G) and Go to Symbol (Shift+Cmd+O) with preview and cancel.
 use crate::support;
 
-use gpui::TestAppContext;
+use gpui::{Hsla, Rgba, TestAppContext};
 use support::{Harness, setup};
+
+fn luminance(c: Rgba) -> f32 {
+    let ch = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+}
+
+fn alpha_over(fg: Rgba, bg: Rgba) -> Rgba {
+    Rgba {
+        r: fg.r * fg.a + bg.r * (1. - fg.a),
+        g: fg.g * fg.a + bg.g * (1. - fg.a),
+        b: fg.b * fg.a + bg.b * (1. - fg.a),
+        a: 1.,
+    }
+}
+
+/// WCAG contrast of `fg` on `bg`, both composited over `base` for any alpha.
+fn contrast(fg: Hsla, bg: Hsla, base: Hsla) -> f32 {
+    let (fg, bg, base) = (Rgba::from(fg), Rgba::from(bg), Rgba::from(base));
+    let bg = if bg.a < 1. { alpha_over(bg, base) } else { bg };
+    let fg = if fg.a < 1. { alpha_over(fg, bg) } else { fg };
+    let (l1, l2) = (luminance(fg), luminance(bg));
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
+#[test]
+fn quick_pick_focus_colours_stay_readable_in_bundled_themes() {
+    let mut checked_focus = 0;
+    for b in nv_theme::BUILTIN_THEMES {
+        let t = nv_theme::Theme::builtin(b.id).unwrap();
+        let st = nv_shell::quick_input::quick_pick_style_of(&t);
+        assert_eq!(
+            st.icon_color(true, None),
+            st.focus_icon_foreground,
+            "{}",
+            b.id
+        );
+        assert_eq!(
+            st.description_color(true),
+            st.focus_foreground,
+            "{}: description on focus takes focusForeground, not {}",
+            b.id,
+            "quickInput.foreground"
+        );
+        assert_eq!(st.description_opacity(true), 1.0, "{}", b.id);
+        // Where VS Code has a focus background and foreground (all but the two HC themes,
+        // whose registry defaults are null), text and icon stay at >= 3.5:1 on the focus fill.
+        if t.color("quickInputList.focusBackground").is_some()
+            && t.color("quickInputList.focusForeground").is_some()
+        {
+            checked_focus += 1;
+            let glyph = Hsla {
+                h: 0.2,
+                s: 0.5,
+                l: 0.5,
+                a: 1.0,
+            };
+            assert_eq!(st.icon_color(true, Some(glyph)), st.focus_icon_foreground);
+            let rf = contrast(
+                st.description_color(true),
+                st.focus_background,
+                st.background,
+            );
+            let ri = contrast(
+                st.icon_color(true, Some(glyph)),
+                st.focus_background,
+                st.background,
+            );
+            assert!(rf >= 3.5, "{}: focused text contrast {rf}", b.id);
+            assert!(ri >= 3.5, "{}: focused icon contrast {ri}", b.id);
+        }
+    }
+    assert_eq!(checked_focus, 17, "17 non-HC themes checked");
+
+    let lm = nv_theme::Theme::light_modern();
+    let st = nv_shell::quick_input::quick_pick_style_of(&lm);
+    let to_hex = |c: Hsla| {
+        let c = Rgba::from(c);
+        nv_theme::Rgba {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+        .to_hex()
+    };
+    assert_eq!(to_hex(st.focus_background), "#005fb8");
+    assert_eq!(to_hex(st.focus_foreground), "#ffffff");
+    assert_eq!(to_hex(st.focus_highlight), "#ffffff");
+    assert_eq!(to_hex(st.focus_icon_foreground), "#ffffff");
+    assert!(contrast(st.focus_highlight, st.focus_background, st.background) >= 4.5);
+
+    // A theme without quickInputList.focusIconForeground falls back to focusForeground.
+    let abyss = nv_theme::Theme::builtin("Abyss").unwrap();
+    assert!(abyss.color("quickInputList.focusIconForeground").is_none());
+    let sa = nv_shell::quick_input::quick_pick_style_of(&abyss);
+    assert_eq!(sa.focus_icon_foreground, sa.focus_foreground);
+}
 
 type Row = (String, Option<String>, Option<String>);
 
