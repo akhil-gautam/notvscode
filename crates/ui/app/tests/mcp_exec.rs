@@ -163,10 +163,10 @@ fn run_with_deadline_within(cmd: &mut Command, deadline_limit: Duration) -> Outp
 
 /// Isolated `HOME` and `TMPDIR` inside a tempdir (never `/tmp`, never real `HOME`), plus the
 /// `NOTVSCODE_WINDOW_BOUNDS` fuse so a regressed dispatch cannot claim an instance, forward to a
-/// running one, or create logs.
+/// running one, or create logs. Inherits the rest of the environment so cargo's forced test
+/// fuses (`NV_TEST_NO_REAL_*`) stay armed in the child rather than `env_clear` dropping them.
 fn configure_isolated_shim(cmd: &mut Command, home: &Path, tmp: &Path, with_fuse: bool) {
-    cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
+    cmd.env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
         .env("TMPDIR", tmp)
         .env(nv_shell::window::BACKGROUND_ENV, "1");

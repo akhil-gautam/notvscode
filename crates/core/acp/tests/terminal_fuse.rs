@@ -27,8 +27,9 @@ use std::{
 };
 
 /// A temp dir with marker scripts `bin/claude`, `bin/codex`, `bin/helper` (no agent, not on
-/// the allowlist) and `usr/local/bin/codex`; each writes `ran-<dir>-<name>` next to `bin`
-/// when it runs.
+/// the allowlist), `usr/local/bin/codex`, and `shadow/sleep` and `shadow/sh` shadow markers;
+/// each writes `ran-<dir>-<name>` next to `bin` when it runs. The shadow markers prove a
+/// bare `sleep` or `sh` never resolves through a non-system `PATH`.
 struct Markers {
     dir: tempfile::TempDir,
 }
@@ -41,6 +42,8 @@ impl Markers {
             ("bin", "claude"),
             ("bin", "codex"),
             ("bin", "helper"),
+            ("shadow", "sleep"),
+            ("shadow", "sh"),
             ("usr/local/bin", "codex"),
         ] {
             let d = root.join(sub);
@@ -213,13 +216,13 @@ fn armed_a_request_whose_environment_is_off_the_allowlist_is_refused() {
 }
 
 /// Armed, a bare name is looked up in `/bin` and `/usr/bin` only (review I1), not on the
-/// terminals' own `PATH`: here that is the markers' dir alone, which holds none of the
-/// allowlisted programs, so a bare `sleep` or `sh` is found only because the fuse's fixed
-/// environment says where.
+/// terminals' own `PATH`: here that is the markers' dir, which plants shadow `sleep` and
+/// `sh` markers, so a bare `sleep` or `sh` runs from `/bin` or `/usr/bin` only if the fuse's
+/// fixed environment is used — otherwise the markers stamp `ran-bin-sleep` / `ran-bin-sh`.
 #[test]
 fn armed_a_bare_name_is_found_only_in_bin_and_usr_bin() {
     let m = Markers::new();
-    let t = Terminals::with_path(m.root().join("bin").display().to_string());
+    let t = Terminals::with_path(m.root().join("shadow").display().to_string());
     for req in [
         CreateTerminalRequest::new("s", "sleep").args(vec!["0".into()]),
         CreateTerminalRequest::new("s", "sleep 0 && sh -c 'sleep 0'"),

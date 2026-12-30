@@ -49,3 +49,8 @@ fn a_path_outside_the_temp_dir_is_refused_and_left_alone() {
     assert!(file.exists());
     assert!(fake_trash_location(&file).is_none());
 }
+
+#[test]
+fn fuse_is_armed_even_without_the_cargo_env_var() {
+    assert!(trash_fuse_armed());
+}

@@ -25,9 +25,32 @@ pub const NO_REAL_TRASH_VAR: &str = "NV_TEST_NO_REAL_TRASH";
 static DIVERTED: Mutex<Option<HashMap<PathBuf, PathBuf>>> = Mutex::new(None);
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-/// The fuse is armed: [`NO_REAL_TRASH_VAR`] is exactly `1`.
+/// The fuse is armed: [`NO_REAL_TRASH_VAR`] is exactly `1`, or the variable is unset and
+/// this process is a test executable run directly from a `target*` `deps` directory (so
+/// cargo's config `[env]` never armed it). An explicit `=0` still disarms it.
 pub fn trash_fuse_armed() -> bool {
-    arms(std::env::var_os(NO_REAL_TRASH_VAR).as_deref())
+    match std::env::var_os(NO_REAL_TRASH_VAR) {
+        Some(v) => arms(Some(&v)),
+        None => running_test_binary_from_deps(),
+    }
+}
+
+fn running_test_binary_from_deps() -> bool {
+    std::env::current_exe()
+        .ok()
+        .is_some_and(|exe| in_test_deps_dir(&exe))
+}
+
+fn in_test_deps_dir(exe: &Path) -> bool {
+    let in_deps = exe
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == "deps");
+    let under_target = exe.ancestors().skip(2).any(|dir| {
+        dir.file_name()
+            .is_some_and(|n| n.to_string_lossy().contains("target"))
+    });
+    in_deps && under_target
 }
 
 fn arms(value: Option<&std::ffi::OsStr>) -> bool {
@@ -109,6 +132,25 @@ mod tests {
             assert!(!arms(Some(OsStr::new(value))), "{value:?} armed the fuse");
         }
         assert!(!arms(None));
+    }
+
+    #[test]
+    fn direct_test_binary_paths_are_recognised() {
+        for p in [
+            "/w/target/debug/deps/shell-0123456789abcdef",
+            "/w/targets/lane/debug/deps/acp-0123456789abcdef",
+            "/w/p7-target/release/deps/workspace-0123456789abcdef",
+        ] {
+            assert!(in_test_deps_dir(Path::new(p)), "{p}");
+        }
+        for p in [
+            "/w/target/debug/notvscode",
+            "/Applications/notvscode.app/Contents/MacOS/notvscode",
+            "/tmp/deps/shell-1",
+            "/w/target/debug/build/dep-build-script",
+        ] {
+            assert!(!in_test_deps_dir(Path::new(p)), "{p}");
+        }
     }
 
     #[test]
