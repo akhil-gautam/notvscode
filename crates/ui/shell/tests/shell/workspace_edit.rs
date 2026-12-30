@@ -811,3 +811,95 @@ fn unsaved_changes_the_edit_itself_makes_do_not_block_a_delete(cx: &mut TestAppC
     );
     assert!(!has_document(&h, cx, &a));
 }
+
+#[gpui::test]
+fn apply_edit_file_operations_run_off_the_ui_thread(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let old = h.file("old.rs", "body\n");
+    let renamed = h.dir.join("renamed.rs");
+    h.open(cx, &old);
+    ready(&h, cx);
+
+    // Rename followed by an edit at the new path: while the rename's disk work has landed
+    // but its UI turn has not run yet, neither the document's path nor the following edit
+    // may have moved on (`tick()` runs one task step at a time).
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    let edit = operations(vec![rename_op(&old, &renamed), edit_of(&renamed, "after ")]);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.apply_workspace_edit(
+                &edit,
+                Box::new(move |_, result, _, _| *out.borrow_mut() = Some(result)),
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+
+    let mut spins = 0;
+    while old.exists() && cx.executor().tick() {
+        spins += 1;
+        assert!(spins < 100_000, "rename disk work ran");
+    }
+    assert!(!old.exists(), "the disk rename happened");
+    assert!(renamed.exists());
+    h.window
+        .update(cx, |wb, _, cx| {
+            assert!(
+                wb.doc_for_any_path(&old).is_some(),
+                "document still at its old path: the UI turn of the rename has not run"
+            );
+            let id = wb.doc_for_any_path(&old).unwrap();
+            assert_eq!(
+                wb.doc(id).unwrap().primary_view().read(cx).editor().text(),
+                "body\n",
+                "the following edit did not overtake the file operation"
+            );
+        })
+        .unwrap();
+
+    until(cx, "the workspace edit to finish", |_| {
+        slot.borrow().is_some()
+    });
+    assert_eq!(slot.borrow_mut().take(), Some(Ok(())));
+    assert!(text_of(&h, cx, &old).is_none());
+    assert_eq!(text_of(&h, cx, &renamed).as_deref(), Some("after body\n"));
+    assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "body\n");
+}
+
+#[gpui::test]
+fn apply_edit_edits_never_overtake_the_file_operations_they_follow(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let other = h.file("other.rs", "two\n");
+    h.open(cx, &other);
+    ready(&h, cx);
+    let dir_a = h.dir.join("dir_a");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    let created = dir_a.join("made.rs");
+    let renamed = h.dir.join("renamed.rs");
+    let again = h.dir.join("again.rs");
+
+    let edit = operations(vec![
+        DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+            uri: nv_lsp::path_to_uri(&created),
+            options: None,
+            annotation_id: None,
+        })),
+        edit_of(&created, "hello"),
+        rename_op(&created, &renamed),
+        edit_of(&renamed, " world"),
+        rename_op(&renamed, &again),
+        delete_op(&other, false),
+    ]);
+    assert_eq!(apply_edit(&h, cx, &edit), Ok(()));
+    assert!(!created.exists() && !renamed.exists() && !other.exists());
+    // Text edits to an opened file are in-memory (dirty); renames move the file on disk and
+    // carry the dirty document along. If an edit overtook a rename it would have landed in
+    // a fresh document or been lost.
+    assert_eq!(std::fs::read_to_string(&again).unwrap(), "");
+    assert_eq!(text_of(&h, cx, &again).as_deref(), Some(" worldhello"));
+    assert!(dirty(&h, cx, &again));
+    assert!(text_of(&h, cx, &created).is_none());
+    assert!(text_of(&h, cx, &renamed).is_none());
+}
