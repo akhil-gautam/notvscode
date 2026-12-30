@@ -1102,6 +1102,26 @@ impl DisplayMap {
             .collect()
     }
 
+    /// For each of `rows` (clamped to the document), a hash of what [`DisplayMap::column_runs`]
+    /// reads of it besides the highlights: rows with the same hash paint the same columns.
+    pub fn column_texts(&self, rope: &Rope, rows: Range<u32>, columns: u32) -> Vec<u64> {
+        use std::hash::{Hash, Hasher};
+        let end = rows.end.min(self.row_count(rope));
+        let (mut buffer_row, mut wrap_index) = self.locate(rope, rows.start);
+        (rows.start..end.max(rows.start))
+            .map(|_| {
+                let (range, indent, _) = self.segment(rope, buffer_row, wrap_index);
+                let tab = self.break_col(rope, buffer_row, wrap_index);
+                (buffer_row, wrap_index) = self.step(rope, buffer_row, wrap_index);
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                self.columns_of(rope, range, (indent, tab), columns, |_, column, ch| {
+                    (column, ch).hash(&mut hash);
+                });
+                hash.finish()
+            })
+            .collect()
+    }
+
     /// Calls `f(byte offset, visual column, char)` for each char of the piece of a line at
     /// `range` (starting at column `from`) that starts before column `columns` (and within the
     /// render limit), and returns the byte offset after the last one.

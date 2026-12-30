@@ -85,6 +85,13 @@ impl Workbench {
             .unwrap_or(true)
     }
 
+    /// Whether `doc` has a breadcrumbs bar: they are on, and it is an editor of a file. VS Code
+    /// asks the file service for a provider of the editor's scheme (`BreadcrumbsWidget.update`),
+    /// and `untitled:`, the Welcome page and the settings editors have none.
+    pub(crate) fn breadcrumbs_shown(&self, doc: &Document) -> bool {
+        self.breadcrumbs_enabled() && (doc.file().is_some() || doc.virtual_name.is_some())
+    }
+
     /// Apply `breadcrumbs.enabled`: the bar's space is decided at render; when it hides,
     /// close an open picker and give the focus back to the editor if the bar had it.
     pub(crate) fn breadcrumbs_settings_applied(
@@ -180,6 +187,7 @@ impl Workbench {
             .get(group)
             .and_then(|g| g.active_doc())
             .and_then(|id| self.doc(id))
+            .filter(|doc| self.breadcrumbs_shown(doc))
         else {
             return;
         };
@@ -195,12 +203,14 @@ impl Workbench {
     }
 
     fn refresh_breadcrumbs_with(&mut self, rebuild: bool, cx: &mut Context<Self>) {
-        if !self.breadcrumbs_enabled() {
-            self.breadcrumb_debounce = None;
-            if !self.breadcrumb_symbols.is_empty() {
-                self.breadcrumb_symbols.clear();
+        let enabled = self.breadcrumbs_enabled();
+        if !enabled {
+            self.breadcrumb_symbols.clear();
+            // The Outline follows the same pauses.
+            if !self.outline_shown() {
+                self.breadcrumb_debounce = None;
+                return;
             }
-            return;
         }
         let visible: Vec<DocId> = self
             .groups
@@ -255,7 +265,9 @@ impl Workbench {
             if let Some(version) = version {
                 stale.push((id, version));
             }
-            self.breadcrumb_symbols.insert(id, path);
+            if enabled {
+                self.breadcrumb_symbols.insert(id, path);
+            }
             let current = view.read(cx).editor().version();
             self.outline_request_if_needed(id, current, rebuild, cx);
         }

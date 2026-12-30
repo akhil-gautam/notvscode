@@ -274,6 +274,18 @@ impl Editor {
         self.sticky_epoch += 1;
     }
 
+    /// Puts back the scope trees of the syntax tree before this one, for
+    /// [`Editor::sticky_state_stale`] only: no buffer has the version they get.
+    pub(crate) fn keep_old_sticky_models(
+        &mut self,
+        models: Vec<(StickyModel, u64, Arc<Vec<StickyNode>>)>,
+    ) {
+        self.sticky_models = models
+            .into_iter()
+            .map(|(kind, _, nodes)| (kind, u64::MAX, nodes))
+            .collect();
+    }
+
     /// Changes whenever the scope trees were dropped, besides the text's version: with the
     /// scroll position and viewport, what the stuck lines depend on.
     pub fn sticky_epoch(&self) -> u64 {

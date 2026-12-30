@@ -1239,3 +1239,17 @@ fn c11_toggle_to_on_keybinding_and_when_clause(cx: &mut TestAppContext) {
         "when clause blocks it when on"
     );
 }
+
+#[gpui::test]
+fn only_an_editor_of_a_file_has_breadcrumbs(cx: &mut TestAppContext) {
+    // 1.143.0 hides them unless the file service has a provider for the editor's scheme
+    // (`BreadcrumbsWidget.update`): not for `untitled:`, nor for the Welcome page.
+    let h = setup(cx);
+    workspace(&h, cx);
+    assert!(h.bounds(cx, "breadcrumbs").is_some());
+    h.window
+        .update(cx, |wb, window, cx| wb.new_untitled(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(h.bounds(cx, "breadcrumbs").is_none(), "untitled");
+}

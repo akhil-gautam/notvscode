@@ -38,6 +38,12 @@ impl Editor {
             .column_runs(&self.rope(), rows, &highlights, columns)
     }
 
+    /// A hash of each of `rows`' text within its first `columns`: with the highlights, all
+    /// that [`Editor::column_runs`] depends on.
+    pub fn column_texts(&self, rows: Range<u32>, columns: u32) -> Vec<u64> {
+        self.display_map.column_texts(&self.rope(), rows, columns)
+    }
+
     pub fn display_row_count(&self) -> u32 {
         self.display_map.row_count(&self.rope())
     }

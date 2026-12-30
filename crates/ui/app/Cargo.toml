@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 # The in-app measuring scenarios (`NOTVSCODE_PROBE`, docs/perf.md). Never in the installed app.
-probe = ["gpui/profiler"]
+probe = ["gpui/profiler", "dep:objc2", "dep:raw-window-handle"]
 
 [dependencies]
 async-channel.workspace = true
@@ -33,6 +33,10 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
 
 [dev-dependencies]
 nv_acp.workspace = true

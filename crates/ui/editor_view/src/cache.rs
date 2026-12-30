@@ -113,7 +113,22 @@ pub struct MinimapRowsKey {
 pub struct MinimapRows {
     key: Option<MinimapRowsKey>,
     rows: HashMap<u32, Rc<[ColumnRun]>>,
+    /// A hash of each kept row's text ([`MinimapRows::rows_after_edits`]).
+    texts: HashMap<u32, u64>,
     built: usize,
+}
+
+/// Where [`MinimapRows::rows_after_edits`] reads rows.
+pub trait MinimapSource {
+    fn runs(&mut self, rows: Range<u32>) -> Vec<ColumnRuns>;
+    /// A hash of what each row's runs depend on besides its colours.
+    fn texts(&mut self, rows: Range<u32>) -> Vec<u64>;
+}
+
+/// The runs of numbers that follow one another in `rows` (ascending).
+fn contiguous(rows: &[u32]) -> impl Iterator<Item = Range<u32>> {
+    rows.chunk_by(|a, b| *b == a + 1)
+        .filter_map(|c| Some(*c.first()?..c.last()? + 1))
 }
 
 impl MinimapRows {
@@ -213,9 +228,63 @@ impl MinimapRows {
             .collect()
     }
 
+    /// [`MinimapRows::rows_of`] that keeps rows across edits: when only the text's version
+    /// changed, a row whose text some kept row had keeps that row's runs, wherever the edit
+    /// moved it. Its colours are then as old as those runs, so the owner clears this once the
+    /// text rests. Rows of one text in different colours are built, not guessed.
+    pub fn rows_after_edits(
+        &mut self,
+        key: MinimapRowsKey,
+        rows: &[u32],
+        source: &mut impl MinimapSource,
+    ) -> Vec<Rc<[ColumnRun]>> {
+        let edited = self.key.is_some_and(|old| {
+            old != key
+                && MinimapRowsKey {
+                    version: key.version,
+                    ..old
+                } == key
+        });
+        if edited {
+            let mut by_text: HashMap<u64, Option<Rc<[ColumnRun]>>> = HashMap::new();
+            for (row, runs) in self.rows.drain() {
+                if let Some(text) = self.texts.get(&row) {
+                    by_text
+                        .entry(*text)
+                        .and_modify(|r| *r = r.take().filter(|r| *r == runs))
+                        .or_insert(Some(runs));
+                }
+            }
+            self.texts.clear();
+            for range in contiguous(rows) {
+                for (row, text) in range.clone().zip(source.texts(range)) {
+                    self.texts.insert(row, text);
+                    if let Some(Some(runs)) = by_text.get(&text) {
+                        self.rows.insert(row, runs.clone());
+                    }
+                }
+            }
+            self.key = Some(key);
+        } else if self.key != Some(key) {
+            self.texts.clear();
+        }
+        let out = self.rows_of(key, rows, |rows| source.runs(rows));
+        let new: Vec<u32> = rows
+            .iter()
+            .copied()
+            .filter(|r| !self.texts.contains_key(r))
+            .collect();
+        for range in contiguous(&new) {
+            self.texts.extend(range.clone().zip(source.texts(range)));
+        }
+        self.texts.retain(|r, _| self.rows.contains_key(r));
+        out
+    }
+
     pub fn clear(&mut self) {
         self.key = None;
         self.rows.clear();
+        self.texts.clear();
     }
 
     /// Rows built so far.

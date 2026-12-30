@@ -627,6 +627,22 @@ impl IntoElement for EditorElement {
     }
 }
 
+/// The editor's rows as the minimap reads them.
+struct MinimapText<'a> {
+    editor: &'a mut nv_editor::Editor,
+    columns: u32,
+}
+
+impl crate::cache::MinimapSource for MinimapText<'_> {
+    fn runs(&mut self, rows: std::ops::Range<u32>) -> Vec<nv_display::ColumnRuns> {
+        self.editor.column_runs(rows, self.columns)
+    }
+
+    fn texts(&mut self, rows: std::ops::Range<u32>) -> Vec<u64> {
+        self.editor.column_texts(rows, self.columns)
+    }
+}
+
 impl Element for EditorElement {
     type RequestLayoutState = ();
     type PrepaintState = Prepaint;
@@ -1062,8 +1078,8 @@ impl Element for EditorElement {
                 })
                 .collect();
 
-            // A blink or a repaint reuses the last frame's minimap rows; a scroll builds only
-            // the rows it brings in and an edit builds them all again.
+            // A blink or a repaint reuses the last frame's minimap rows; a scroll or an edit
+            // builds only the rows it brings in or changes.
             let minimap_visible = view.minimap_visible();
             let minimap_key = plan
                 .minimap
@@ -1092,20 +1108,19 @@ impl Element for EditorElement {
                         columns: k.columns,
                         display: k.display,
                     };
-                    let editor = &mut view.editor;
-                    match (k.sampled, plan.minimap) {
+                    let shown: Vec<u32> = match (k.sampled, plan.minimap) {
                         // A sampled minimap shows every n-th display row.
                         (true, Some(mm)) => {
-                            let shown: Vec<u32> =
-                                k.rows.clone().map(|r| mm.display_row(r, total)).collect();
-                            Rc::new(view.minimap_rows.rows_of(rows_key, &shown, |rows| {
-                                editor.column_runs(rows, k.columns)
-                            }))
+                            k.rows.clone().map(|r| mm.display_row(r, total)).collect()
                         }
-                        _ => Rc::new(view.minimap_rows.rows(rows_key, k.rows.clone(), |rows| {
-                            editor.column_runs(rows, k.columns)
-                        })),
-                    }
+                        _ => k.rows.clone().collect(),
+                    };
+                    let mut source = MinimapText {
+                        editor: &mut view.editor,
+                        columns: k.columns,
+                    };
+                    let rows = &mut view.minimap_rows;
+                    Rc::new(rows.rows_after_edits(rows_key, &shown, &mut source))
                 }
                 _ => Rc::default(),
             };

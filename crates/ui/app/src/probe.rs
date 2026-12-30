@@ -329,8 +329,9 @@ pub fn start_if_requested(window: &WindowHandle<Workbench>, cx: &mut App) {
 #[cfg(feature = "probe")]
 mod runtime {
     use super::{
-        Report, Scenario, Stats, detect_hz, now_unix_ms, paint_rows_verdict, probe_home_refusal,
-        process_start_unix_ms, scroll_verdict, typing_samples_verdict, write_report_file,
+        Report, Scenario, Stats, detect_hz, dropped_frames, now_unix_ms, paint_rows_verdict,
+        probe_home_refusal, process_start_unix_ms, scroll_verdict, typing_samples_verdict,
+        write_report_file,
     };
     use gpui::{App, Context, Entity, Keystroke, Window, WindowHandle};
     use nv_shell::panel::PanelView;
@@ -341,7 +342,7 @@ mod runtime {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    const TYPING_KEYS: usize = 2_000;
+    const TYPING_KEYS: usize = 1_000;
     const SYNTAX_FILE_LIMIT: u64 = 2 * 1024 * 1024;
     const SCROLL_DURATION_SECS: u64 = 10;
     const PAINT_FRAMES: usize = 600;
@@ -437,6 +438,11 @@ mod runtime {
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(120.0);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = window.update(cx, |_, window, _| keep_above_other_apps(window));
+            stay_awake();
+        }
         let Ok(workbench) = window.update(cx, |_, _, cx| cx.entity()) else {
             eprintln!("notvscode probe: the window is gone");
             std::process::exit(3);
@@ -476,6 +482,52 @@ mod runtime {
         }
     }
 
+    /// A covered window gets no frames, so the measured one stays above the user's apps. The app
+    /// is never activated, so their keyboard stays where it is (a gpui pop-up panel takes it).
+    #[cfg(target_os = "macos")]
+    fn keep_above_other_apps(window: &Window) {
+        use objc2::{msg_send, runtime::AnyObject};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        const FLOATING_LEVEL: isize = 3; // NSFloatingWindowLevel
+        const EVERY_SPACE: usize = 1 | 256; // canJoinAllSpaces, fullScreenAuxiliary
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return;
+        };
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        // SAFETY: gpui's live view, on the main thread; `window` answers its NSWindow or nil.
+        unsafe {
+            let native: *mut AnyObject = msg_send![view, window];
+            if !native.is_null() {
+                let _: () = msg_send![native, setLevel: FLOATING_LEVEL];
+                let _: () = msg_send![native, setCollectionBehavior: EVERY_SPACE];
+                let _: () = msg_send![native, orderFrontRegardless];
+            }
+        }
+    }
+
+    /// macOS slows an app that is not the active one (App Nap), which the app a user types in
+    /// never is. Held until the process exits.
+    #[cfg(target_os = "macos")]
+    fn stay_awake() {
+        use objc2::{class, msg_send, runtime::AnyObject};
+        const USER_INITIATED_LATENCY_CRITICAL: u64 = 0x00FF_FFFF | 0xFF_0000_0000;
+        // SAFETY: Foundation calls with the types it declares; the token is retained for good.
+        unsafe {
+            let reason: *mut AnyObject =
+                msg_send![class!(NSString), stringWithUTF8String: c"measuring".as_ptr()];
+            let process: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
+            let token: *mut AnyObject = msg_send![
+                process,
+                beginActivityWithOptions: USER_INITIATED_LATENCY_CRITICAL,
+                reason: reason
+            ];
+            let _: *mut AnyObject = msg_send![token, retain];
+        }
+    }
+
     fn schedule_deadline(cx: &App, ctx: &Ctx, secs: u64) {
         let out = ctx.out.clone();
         let name = ctx.scenario.name().to_string();
@@ -488,7 +540,9 @@ mod runtime {
                 Report {
                     scenario: name,
                     metrics: BTreeMap::new(),
-                    error: Some(format!("probe deadline exceeded after {secs}s")),
+                    error: Some(format!(
+                        "probe deadline exceeded after {secs}s (a window that is hidden or on another space gets no frames)"
+                    )),
                 },
             );
         });
@@ -529,68 +583,71 @@ mod runtime {
         let first = ctx.window.update(cx, |_, window, _| {
             window.on_next_frame(move |window, cx| {
                 ctx1.with(window, cx, |wb, w, cx| {
-                    let ready = active_doc_info(wb, cx, None)
-                        .is_some_and(|(loading, _, view)| !loading && view);
-                    if !ready {
-                        wb.new_untitled(w, cx);
-                    }
-                    wb.focus_active_editor(w, cx);
+                    // The app opens on the Welcome page, which takes no text.
+                    wb.new_untitled(w, cx);
                 });
-                let ctx2 = ctx1.clone();
-                window.on_next_frame(move |_window, cx| {
-                    cx.defer(move |cx| {
-                        let key = match Keystroke::parse("x") {
-                            Ok(k) => k,
-                            Err(_) => {
-                                fail(&ctx2, "not editable");
-                            }
-                        };
-                        let before = ctx2
-                            .window
-                            .update(cx, |wb, _, cx| active_doc_info(wb, cx, None))
-                            .ok()
-                            .flatten()
-                            .map(|(_, len, _)| len);
-                        // Not through the workbench: its key handlers update it themselves.
-                        let dispatched = gpui::AnyWindowHandle::from(ctx2.window)
-                            .update(cx, |_, w, cx| w.dispatch_keystroke(key, cx));
-                        let after = ctx2
-                            .window
-                            .update(cx, |wb, _, cx| active_doc_info(wb, cx, None))
-                            .ok()
-                            .flatten()
-                            .map(|(_, len, _)| len);
-                        if !matches!(dispatched, Ok(true))
-                            || before.is_none()
-                            || after.is_none()
-                            || after <= before
-                        {
-                            fail(&ctx2, "not editable");
-                        }
-                        let Some(start) = process_start_unix_ms() else {
-                            fail(&ctx2, "process start time unavailable");
-                        };
-                        let cold_ms = now_unix_ms() - start;
-                        if !cold_ms.is_finite() || cold_ms < 0.0 {
-                            fail(&ctx2, "negative or invalid cold_start_ms");
-                        }
-                        let mut metrics = BTreeMap::new();
-                        metrics.insert("cold_start_ms".to_string(), (cold_ms, "ms".to_string()));
-                        finish(
-                            &ctx2.out,
-                            Report {
-                                scenario: ctx2.scenario.name().to_string(),
-                                metrics,
-                                error: None,
-                            },
-                        );
-                    });
-                });
+                cold_start_key(ctx1, window);
             });
         });
         if first.is_err() {
             fail(ctx, "window closed before cold-start scheduling");
         }
+    }
+
+    /// Presses a key on every frame until one lands in the open file: the app has started when
+    /// the user can type, not when a window shows. The scenario's deadline ends the wait.
+    fn cold_start_key(ctx: Ctx, window: &Window) {
+        window.on_next_frame(move |_, cx| {
+            cx.defer(move |cx| {
+                let text_len = |cx: &mut App| {
+                    ctx.window
+                        .update(cx, |wb, _, cx| active_doc_info(wb, cx, None))
+                        .ok()
+                        .flatten()
+                        .map(|(_, len, _)| len)
+                };
+                let Ok(key) = Keystroke::parse("x") else {
+                    fail(&ctx, "cannot parse the cold-start keystroke");
+                };
+                let before = text_len(cx);
+                // Not through the workbench: its key handlers update it themselves.
+                let handle = gpui::AnyWindowHandle::from(ctx.window);
+                let _ = handle.update(cx, |_, w, cx| w.dispatch_keystroke(key, cx));
+                let landed = matches!((before, text_len(cx)), (Some(b), Some(a)) if a > b);
+                if !landed {
+                    let next = ctx.clone();
+                    if handle
+                        .update(cx, |_, w, _| {
+                            cold_start_key(next, w);
+                            // A frame comes only when there is something to draw.
+                            w.refresh();
+                        })
+                        .is_err()
+                    {
+                        fail(&ctx, "window closed before the first key landed");
+                    }
+                    return;
+                }
+                let Some(start) = process_start_unix_ms() else {
+                    fail(&ctx, "process start time unavailable");
+                };
+                let cold_ms = now_unix_ms() - start;
+                if !cold_ms.is_finite() || cold_ms < 0.0 {
+                    fail(&ctx, "negative or invalid cold_start_ms");
+                }
+                finish(
+                    &ctx.out,
+                    Report {
+                        scenario: ctx.scenario.name().to_string(),
+                        metrics: BTreeMap::from([(
+                            "cold_start_ms".to_string(),
+                            (cold_ms, "ms".to_string()),
+                        )]),
+                        error: None,
+                    },
+                );
+            });
+        });
     }
 
     struct TypingShared {
@@ -797,18 +854,39 @@ mod runtime {
             }
         })
         .detach();
+        // A key every second frame: with one in every frame the display's queue fills up and the
+        // turn also waits for a refresh.
         let ctx_next = ctx.clone();
-        window.on_next_frame(move |window, cx| {
-            st.borrow_mut().key_idx += 1;
-            typing_step(&ctx_next, st, window, cx);
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                st.borrow_mut().key_idx += 1;
+                typing_step(&ctx_next, st, window, cx);
+            });
         });
     }
 
     struct ScrollShared {
         opened: bool,
         start: Option<Instant>,
-        last_cb: Option<Instant>,
+        /// When the last scrolled frame was presented.
+        last_present: Option<Instant>,
+        /// Between presented frames, in ms. gpui's own histogram of these skips a window that
+        /// is not the active one, and the measured window never is.
         intervals: Vec<f64>,
+        /// The draws before the scrolling began (the file opening), which are not measured.
+        draws_before: Option<gpui::FrameDurationSnapshot>,
+    }
+
+    /// The p99 of the window's draws since `before`, in ms; `None` without any.
+    fn draw_p99_since(
+        window: &Window,
+        before: Option<&gpui::FrameDurationSnapshot>,
+    ) -> Option<f64> {
+        let mut draws = window.frame_duration_snapshot().draw_duration_histogram;
+        if let Some(before) = before {
+            draws.subtract(&before.draw_duration_histogram).ok()?;
+        }
+        (!draws.is_empty()).then(|| draws.value_at_quantile(0.99) as f64 / 1e6)
     }
 
     fn start_scroll(ctx: &Ctx, cx: &mut App) {
@@ -818,8 +896,9 @@ mod runtime {
         let state = Rc::new(RefCell::new(ScrollShared {
             opened: false,
             start: None,
-            last_cb: None,
+            last_present: None,
             intervals: Vec::new(),
+            draws_before: None,
         }));
         let ctx2 = ctx.clone();
         if ctx
@@ -858,13 +937,10 @@ mod runtime {
         let now = Instant::now();
         let elapsed_ms = {
             let mut s = st.borrow_mut();
-            let start = *s.start.get_or_insert(now);
-            if let Some(prev) = s.last_cb.replace(now)
-                && s.intervals.len() < 120
-            {
-                s.intervals
-                    .push(now.duration_since(prev).as_secs_f64() * 1000.0);
+            if s.start.is_none() {
+                s.draws_before = Some(window.frame_duration_snapshot());
             }
+            let start = *s.start.get_or_insert(now);
             now.duration_since(start).as_secs_f64() * 1000.0
         };
 
@@ -884,26 +960,33 @@ mod runtime {
                 fail(ctx, "no editor view to scroll");
             }
             window.refresh();
+            // Runs right after this turn of the main thread, which draws and presents.
+            let st_present = st.clone();
+            cx.spawn(async move |_| {
+                let now = Instant::now();
+                let mut s = st_present.borrow_mut();
+                if let Some(prev) = s.last_present.replace(now) {
+                    s.intervals
+                        .push(now.duration_since(prev).as_secs_f64() * 1000.0);
+                }
+            })
+            .detach();
             let st2 = st.clone();
             let ctx2 = ctx.clone();
             window.on_next_frame(move |window, cx| scroll_step(&ctx2, st2, window, cx));
             return;
         }
 
-        let snap = window.frame_duration_snapshot();
-        if snap.present_interval_histogram.is_empty() || snap.draw_duration_histogram.is_empty() {
-            fail(ctx, "no scroll frame samples recorded");
-        }
         let intervals = st.borrow().intervals.clone();
+        let draw_p99_ms = draw_p99_since(window, st.borrow().draws_before.as_ref());
+        let (Some(draw_p99_ms), false) = (draw_p99_ms, intervals.is_empty()) else {
+            fail(ctx, "no scroll frame samples recorded");
+        };
         let measured_hz = detect_hz(&intervals).unwrap_or(0.0);
         if let Err(msg) = scroll_verdict(measured_hz, ctx.hz) {
             fail(ctx, msg);
         }
-        let threshold_ns = (1.5 * 1e9 / ctx.hz).max(1.0) as u64;
-        let dropped = snap
-            .present_interval_histogram
-            .count_between(threshold_ns, u64::MAX);
-        let draw_p99_ms = snap.draw_duration_histogram.value_at_quantile(0.99) as f64 / 1e6;
+        let dropped = dropped_frames(&intervals, ctx.hz);
         let mut metrics = BTreeMap::new();
         metrics.insert(
             "scroll_1m_dropped_frames".to_string(),
@@ -927,6 +1010,8 @@ mod runtime {
         opened: bool,
         prepared: bool,
         frames: usize,
+        /// The draws before the measured ones (the file opening).
+        draws_before: Option<gpui::FrameDurationSnapshot>,
     }
 
     fn start_paint(ctx: &Ctx, cx: &mut App) {
@@ -937,6 +1022,7 @@ mod runtime {
             opened: false,
             prepared: false,
             frames: 0,
+            draws_before: None,
         }));
         let ctx2 = ctx.clone();
         if ctx
@@ -1002,6 +1088,9 @@ mod runtime {
         }
 
         if frames < PAINT_FRAMES {
+            if frames == 0 {
+                st.borrow_mut().draws_before = Some(window.frame_duration_snapshot());
+            }
             window.refresh();
             st.borrow_mut().frames += 1;
             let st2 = st.clone();
@@ -1022,11 +1111,9 @@ mod runtime {
         if let Err(msg) = paint_rows_verdict(laid_out) {
             fail(ctx, msg);
         }
-        let snap = window.frame_duration_snapshot();
-        if snap.draw_duration_histogram.is_empty() {
+        let Some(p99_ms) = draw_p99_since(window, st.borrow().draws_before.as_ref()) else {
             fail(ctx, "no draw duration samples for paint");
-        }
-        let p99_ms = snap.draw_duration_histogram.value_at_quantile(0.99) as f64 / 1e6;
+        };
         let mut metrics = BTreeMap::new();
         metrics.insert(
             "paint_100_rows_p99_ms".to_string(),

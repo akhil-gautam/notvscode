@@ -4,7 +4,7 @@ use nv_editor::testing::{editor_with, type_into};
 use nv_editor::{Editor, EditorOptions};
 use std::time::{Duration, Instant};
 
-/// About 1.2 MiB of Rust (over the 1 MiB that parses in place, under every large-file limit).
+/// About 1.2 MiB of Rust (over what parses in place, under every large-file limit).
 fn big_source() -> String {
     "fn f(a: u32) -> u32 { let x = [1, 2, 3]; if a > 2 { return a; } x[0] }\n".repeat(17_500)
 }
@@ -181,4 +181,50 @@ fn poll_syntax_finishes_parked_injection_layers_within_bounded_polls() {
         "later fence 2 coloured"
     );
     assert!(!has_kw(slow_kw), "parked slow layer has no injected tree");
+}
+
+#[test]
+fn a_new_tree_leaves_the_last_outline_and_scopes_until_they_are_asked_for() {
+    let src = big_source();
+    let mut ed = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    ed.set_viewport_rows(40);
+    idle(&mut ed);
+    let model = nv_settings::StickyModel::Outline;
+    assert!(!ed.document_symbols().is_empty());
+    ed.sticky_model(model);
+    let builds = ed.sticky_model_builds();
+    let outline = ed.last_document_symbols_build();
+
+    type_into(&mut ed, "x");
+    idle(&mut ed);
+
+    // Rebuilding either walks the whole file: not in the frame the tree arrives in.
+    let (symbols, fresh) = ed.last_document_symbols().expect("the old outline");
+    assert!(!symbols.is_empty() && !fresh, "kept, and known to be old");
+    ed.sticky_state_stale(model, 5);
+    assert_eq!(
+        ed.sticky_model_builds(),
+        builds,
+        "a stale read builds nothing"
+    );
+    // Asked for the current ones, both are built from the new tree.
+    ed.document_symbols();
+    assert!(ed.last_document_symbols().is_some_and(|(_, fresh)| fresh));
+    assert_ne!(ed.last_document_symbols_build(), outline);
+    ed.sticky_model(model);
+    assert_eq!(ed.sticky_model_builds(), builds + 1);
+}
+
+#[test]
+fn an_outline_built_before_the_first_tree_is_not_kept() {
+    let src = big_source();
+    let mut ed = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    assert!(ed.document_symbols().is_empty());
+    let before = ed.last_document_symbols_build();
+    idle(&mut ed);
+    // Nothing worth showing meanwhile: the breadcrumbs build it at once.
+    assert!(ed.last_document_symbols().is_none());
+    assert!(!ed.document_symbols().is_empty());
+    // The text did not change, the outline did.
+    assert_ne!(ed.last_document_symbols_build(), before);
 }

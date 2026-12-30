@@ -151,3 +151,35 @@ fn replacing_the_editor_with_a_big_text_polls_for_its_tree(cx: &mut TestAppConte
         "the replaced editor's rows are coloured"
     );
 }
+
+#[gpui::test]
+fn a_finished_parse_rebuilds_the_sticky_scopes_after_the_pause_not_at_once(
+    cx: &mut TestAppContext,
+) {
+    let src = big_source();
+    let editor = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    let (view, cx) = open(cx, editor);
+    tick_until_idle(&view, cx);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    frame(cx);
+    let builds =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.editor().sticky_model_builds());
+    let before = builds(cx);
+    assert!(before > 0);
+    view.update(cx, |v, cx| {
+        v.update_editor(cx, |ed| type_into(ed, "x"));
+    });
+    // The tree arrives with the clock 16 ms on: the frame that shows it builds no scopes.
+    let end = Instant::now() + Duration::from_secs(60);
+    while view.read_with(cx, |v, _| v.editor().syntax_parsing()) {
+        assert!(Instant::now() < end, "the parse did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        view.update(cx, |v, cx| v.poll_syntax_now(cx));
+    }
+    frame(cx);
+    assert_eq!(builds(cx), before, "rebuilt in the frame of the new tree");
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    frame(cx);
+    assert_eq!(builds(cx), before + 1, "rebuilt once the text rests");
+}

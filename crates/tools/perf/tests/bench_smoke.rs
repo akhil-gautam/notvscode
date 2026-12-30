@@ -24,7 +24,7 @@ fn insert_helpers_insert_requested_count() {
 
 #[test]
 fn sync_syntax_fixture_under_sync_cap_and_highlights_real_work() {
-    let target = 700_000;
+    let target = 200_000;
     let text = support::rust_capped_text(target, 11);
     assert!(text.len() >= target);
     assert!(text.len() < SYNC_PARSE_MAX_BYTES, "{}", text.len());
@@ -82,7 +82,7 @@ fn find_setup_reaches_limit_and_finds_after_clear() {
 #[test]
 fn bench_setups_do_not_panic() {
     let _ =
-        support::setup_syntax_bench("rust", support::rust_capped_text(500_000, 21), Some(false));
+        support::setup_syntax_bench("rust", support::rust_capped_text(100_000, 21), Some(false));
     let mut p = support::setup_plan_bench(1_000);
     let _ = p.step();
     let mut ed = support::setup_find_bench(support::rust_lines_text(10_000, 3), " ");

@@ -2926,6 +2926,10 @@ impl Workbench {
             EditorEvent::Scrolled => {
                 return self.scrolled(id, window, cx);
             }
+            EditorEvent::SyntaxParsed => {
+                self.refresh_breadcrumbs(cx);
+                return cx.notify();
+            }
             EditorEvent::InlineHover { item, offset, .. } => {
                 if self.git_blame_hover(id, from, item, offset, window, cx) {
                     return;

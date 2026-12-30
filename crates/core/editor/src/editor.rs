@@ -178,6 +178,18 @@ fn language_info(language: Option<&Language>) -> LanguageInfo {
         .unwrap_or(PLAIN_TEXT)
 }
 
+/// An outline [`Editor::document_symbols`] built.
+struct BuiltSymbols {
+    /// The buffer version it was built for.
+    version: u64,
+    /// False once a newer tree arrived.
+    current: bool,
+    /// There was a tree to build it from: a big file has none until its first parse is done.
+    parsed: bool,
+    build: u64,
+    list: Vec<nv_syntax::Symbol>,
+}
+
 pub struct Editor {
     /// The text, shared with the sibling editors of the same file (one per group).
     shared: SharedBuffer,
@@ -229,8 +241,9 @@ pub struct Editor {
     /// The last matching-bracket and selection highlight lists.
     pub(crate) highlight_cache: crate::highlights::HighlightCache,
     pub(crate) find: crate::find::FindModel,
-    /// Document symbols and the buffer version they were computed for.
-    symbols: Option<(u64, Vec<nv_syntax::Symbol>)>,
+    /// Document symbols and what they were computed for.
+    symbols: Option<BuiltSymbols>,
+    symbol_builds: u64,
     /// The edits since the last [`Editor::take_changes`], when someone keeps a copy of the
     /// text in step (a language server).
     tracked: Option<Vec<ChangeSet>>,
@@ -409,6 +422,7 @@ impl Editor {
             selection_start: None,
             find: Default::default(),
             symbols: None,
+            symbol_builds: 0,
             tracked: None,
             pasted: None,
             marks,
@@ -698,8 +712,9 @@ impl Editor {
 
     /// Takes in the tree a finished background parse produced and starts the next one if
     /// edits arrived meanwhile. True when the tree changed or deferred injection layers need
-    /// another frame: what was derived from the old one (outline, bracket colours, sticky
-    /// lines) is dropped and the view repaints.
+    /// another frame: the bracket colours and highlights derived from the old one are dropped,
+    /// its outline and sticky scopes are kept as out of date ([`Editor::last_document_symbols`],
+    /// [`Editor::sticky_state_stale`]: building either walks the file), and the view repaints.
     pub fn poll_syntax(&mut self) -> bool {
         let seen = self.syntax_seen;
         let mut generation = seen;
@@ -712,7 +727,14 @@ impl Editor {
         // A result taken in by a row build or a highlight query counts too.
         let changed = generation != seen || layers_pending;
         if changed {
+            let symbols = self.symbols.take().filter(|s| s.parsed);
+            let scopes = std::mem::take(&mut self.sticky_models);
             self.syntax_followed();
+            self.symbols = symbols.map(|s| BuiltSymbols {
+                current: false,
+                ..s
+            });
+            self.keep_old_sticky_models(scopes);
         }
         changed
     }
@@ -923,29 +945,41 @@ impl Editor {
     /// Outline symbols (breadcrumbs, Go to Symbol), recomputed once per buffer version.
     pub fn document_symbols(&mut self) -> &[nv_syntax::Symbol] {
         let version = self.version();
-        if self.symbols.as_ref().is_none_or(|(v, _)| *v != version) {
-            let symbols = self
+        if !self.last_document_symbols().is_some_and(|(_, fresh)| fresh) {
+            let list = self
                 .syntax
                 .borrow_mut()
                 .as_mut()
                 .map(nv_syntax::document_symbols)
                 .unwrap_or_default();
-            self.symbols = Some((version, symbols));
+            self.symbol_builds += 1;
+            self.symbols = Some(BuiltSymbols {
+                version,
+                current: true,
+                parsed: self
+                    .syntax
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|s| s.tree().is_some()),
+                build: self.symbol_builds,
+                list,
+            });
         }
-        self.symbols.as_ref().map_or(&[], |(_, s)| s)
+        self.symbols.as_ref().map_or(&[], |s| &s.list)
     }
 
     /// The last outline [`Editor::document_symbols`] built, and whether it is for the
     /// current text: callers that must not walk the tree on every keystroke (the
     /// breadcrumbs) use it while the text changes and refresh after a pause.
     pub fn last_document_symbols(&self) -> Option<(&[nv_syntax::Symbol], bool)> {
-        let (version, symbols) = self.symbols.as_ref()?;
-        Some((symbols, *version == self.version()))
+        let s = self.symbols.as_ref()?;
+        Some((&s.list, s.current && s.version == self.version()))
     }
 
-    /// The buffer version [`Editor::last_document_symbols`] was built for.
-    pub fn last_document_symbols_version(&self) -> Option<u64> {
-        self.symbols.as_ref().map(|(v, _)| *v)
+    /// Which build [`Editor::last_document_symbols`] is: another number, another list. The text's
+    /// version does not say it, as a background parse changes the outline of the same text.
+    pub fn last_document_symbols_build(&self) -> Option<u64> {
+        self.symbols.as_ref().map(|s| s.build)
     }
 
     // ---- viewport -------------------------------------------------------------------------

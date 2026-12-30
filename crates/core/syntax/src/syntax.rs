@@ -17,8 +17,9 @@ use tree_sitter::{
 /// Files above this size get no syntax tree.
 pub const MAX_PARSE_BYTES: usize = 2 * 1024 * 1024;
 /// Texts of at least this many bytes parse on a background thread; smaller ones parse in
-/// place (with [`PARSE_TIMEOUT`]). A first guess that the perf harness (7E) tunes.
-pub const SYNC_PARSE_MAX_BYTES: usize = 1024 * 1024;
+/// place (with [`PARSE_TIMEOUT`]). Measured (7E): reparsing a flat Rust file after one key costs
+/// about 7.5 ms per MiB, so 256 KiB keeps it near 2 ms of the 8 ms a keystroke may take.
+pub const SYNC_PARSE_MAX_BYTES: usize = 256 * 1024;
 /// A background parse that runs longer than this is abandoned like a timed-out sync one.
 pub const ASYNC_PARSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A parse that runs longer than this is abandoned and highlighting is disabled until an

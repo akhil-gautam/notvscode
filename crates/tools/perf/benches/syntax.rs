@@ -12,7 +12,7 @@ fn bench(c: &mut Criterion) {
         .warm_up_time(Duration::from_secs(2))
         .measurement_time(Duration::from_secs(10));
 
-    let sync_text = support::rust_capped_text(700_000, 11);
+    let sync_text = support::rust_capped_text(200_000, 11);
     assert!(sync_text.len() < SYNC_PARSE_MAX_BYTES);
     let mut sync_bench = support::setup_syntax_bench("rust", sync_text, Some(false));
     group.bench_function("highlight_viewport_after_edit", |b| {

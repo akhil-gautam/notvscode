@@ -148,6 +148,7 @@ struct Collapse {
 struct Model {
     doc: DocId,
     source: Source,
+    /// The server symbols' text version, or the build of the syntax outline.
     version: u64,
     /// Bumped when the symbols were replaced (a version of the same source can be rebuilt).
     generation: u64,
@@ -428,12 +429,17 @@ impl Workbench {
         });
     }
 
+    /// The Outline pane is there and open.
+    pub(crate) fn outline_shown(&self) -> bool {
+        !self.panes.is_collapsed(OUTLINE) && self.panes.is_visible(OUTLINE)
+    }
+
     /// Bring the view in line with the active editor: pick its model (the server's symbols,
     /// else the syntax outline), and build the rows when anything they depend on changed.
     /// `rebuild` is the end of a typing pause: the syntax outline is walked again.
     pub(crate) fn outline_sync(&mut self, rebuild: bool, cx: &mut Context<Self>) {
         self.outline_load_state(cx);
-        if self.panes.is_collapsed(OUTLINE) || !self.panes.is_visible(OUTLINE) {
+        if !self.outline_shown() {
             self.outline.rows_key = None;
             return;
         }
@@ -470,7 +476,7 @@ impl Workbench {
                 if fresh || rebuild {
                     e.document_symbols();
                 }
-                let built = e.last_document_symbols_version();
+                let built = e.last_document_symbols_build();
                 // Copied only when the outline was rebuilt: not on every cursor move.
                 let symbols = built.map(|b| {
                     if held_syntax == Some(b) {
