@@ -319,10 +319,10 @@ impl Workbench {
             }
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(doc) = wb.doc(id) else { return };
-                if wb.word_highlight.epoch != epoch
-                    || doc.view_by_id(view.entity_id()).is_none()
-                    || view.read(cx).editor().version() != version
-                {
+                let Some(view) = doc.view_by_id(from).cloned() else {
+                    return;
+                };
+                if wb.word_highlight.epoch != epoch || view.read(cx).editor().version() != version {
                     return;
                 }
                 let highlights = match reply {
@@ -356,6 +356,37 @@ impl Workbench {
             ranges,
         });
         cx.notify();
+    }
+
+    /// Document `id` is closed (forgotten): drop its shown highlights and pending run without
+    /// touching the outgoing view, so its handle is not kept alive by this state.
+    pub(crate) fn word_highlight_closed(&mut self, id: DocId) {
+        if self
+            .word_highlight
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.doc == id)
+        {
+            self.word_highlight.shown = None;
+            self.word_highlight.task = None;
+            self.word_highlight.epoch += 1;
+            self.word_highlight.running = false;
+        }
+    }
+
+    /// One of a document's views was pruned: drop highlights shown on that view.
+    pub(crate) fn word_highlight_view_pruned(&mut self, view: gpui::EntityId) {
+        if self
+            .word_highlight
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.view.entity_id() == view)
+        {
+            self.word_highlight.shown = None;
+            self.word_highlight.task = None;
+            self.word_highlight.epoch += 1;
+            self.word_highlight.running = false;
+        }
     }
 
     /// `_stopAll`: clear the highlights and drop any run.

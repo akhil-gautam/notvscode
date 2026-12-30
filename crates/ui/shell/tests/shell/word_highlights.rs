@@ -285,3 +285,79 @@ fn has_word_highlights_holds_only_in_the_editor_that_shows_them(cx: &mut TestApp
         "the other editor's highlights"
     );
 }
+
+#[gpui::test]
+fn closing_with_a_word_highlight_request_in_flight_releases_the_view(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--never-answer", "textDocument/documentHighlight"]);
+    let p = h.file("a.rs", "alpha beta alpha\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 0);
+    let id = h
+        .window
+        .update(cx, |wb, window, cx| {
+            let id = wb.active_document().unwrap().id;
+            wb.trigger_word_highlight(window, cx);
+            id
+        })
+        .unwrap();
+    until(cx, "the documentHighlight request", |cx| {
+        support::fake::server_log(&h, cx)
+            .iter()
+            .any(|l| l.contains("documentHighlight"))
+    });
+    cx.run_until_parked();
+    let weak = h
+        .window
+        .update(cx, |wb, _, _| {
+            wb.doc(id).unwrap().primary_view().downgrade()
+        })
+        .unwrap();
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.action.closeActiveEditor",
+                &nv_shell::groups::target_args(0, id),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        weak.upgrade().is_none(),
+        "the word highlight task kept a closed EditorView alive"
+    );
+}
+
+#[gpui::test]
+fn closing_a_view_drops_its_shown_word_highlight_cache_handle(cx: &mut TestAppContext) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "apple apple\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    cursor_at(&h, cx, 0);
+    rest(&h, cx, "the word highlights", |m| !m.is_empty());
+    let (id, weak) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let d = wb.active_document().unwrap();
+            (d.id, d.primary_view().downgrade())
+        })
+        .unwrap();
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.action.closeActiveEditor",
+                &nv_shell::groups::target_args(0, id),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        weak.upgrade().is_none(),
+        "the shown word highlight cache kept a closed EditorView alive"
+    );
+}

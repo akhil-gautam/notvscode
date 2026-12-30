@@ -1081,6 +1081,7 @@ impl Workbench {
             let still_shown = self.doc(doc).and_then(|d| d.view_by_id(view)).is_some();
             if !still_shown {
                 self.hover.view_pruned(view);
+                self.word_highlight_view_pruned(view);
             }
         }
         if promoted {
@@ -1455,6 +1456,7 @@ impl Workbench {
             && !self.groups.is_open(id)
         {
             self.lsp_closed(id);
+            self.word_highlight_closed(id);
             self.git_blame_closed(id);
             self.quick_diffs.closed(id);
             self.discard_backup_of_closed(id);

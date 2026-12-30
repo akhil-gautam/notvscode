@@ -513,3 +513,68 @@ fn closing_one_split_drops_the_hovers_held_on_its_view(cx: &mut TestAppContext) 
         "hover no longer holds the view"
     );
 }
+
+fn close_active(h: &Harness, cx: &mut TestAppContext, id: u64) {
+    h.window
+        .update(cx, |_, window, cx| {
+            nv_shell::globals::dispatch_command(
+                "workbench.action.closeActiveEditor",
+                &nv_shell::groups::target_args(0, id),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn closing_during_the_hover_delay_releases_the_view_before_the_timer_fires(
+    cx: &mut TestAppContext,
+) {
+    let h = setup(cx, &[]);
+    let p = h.file("a.rs", "alpha beta alpha\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    hover_at(&h, cx, 0);
+    let (id, weak) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let d = wb.active_document().unwrap();
+            (d.id, d.primary_view().downgrade())
+        })
+        .unwrap();
+    close_active(&h, cx, id);
+    assert!(
+        weak.upgrade().is_none(),
+        "the hover delay task kept a closed EditorView alive"
+    );
+}
+
+#[gpui::test]
+fn closing_with_a_hover_request_in_flight_releases_the_view(cx: &mut TestAppContext) {
+    let h = setup(cx, &["--never-answer", "textDocument/hover"]);
+    let p = h.file("a.rs", "alpha beta alpha\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    hover_at(&h, cx, 0);
+    wait(cx, 300);
+    until(cx, "the hover request", |cx| {
+        server_log(&h, cx)
+            .iter()
+            .any(|l| l.contains("hover") && !l.contains("Provider"))
+    });
+    cx.run_until_parked();
+    let (id, weak) = h
+        .window
+        .update(cx, |wb, _, _| {
+            let d = wb.active_document().unwrap();
+            (d.id, d.primary_view().downgrade())
+        })
+        .unwrap();
+    close_active(&h, cx, id);
+    assert!(
+        weak.upgrade().is_none(),
+        "the hover request task kept a closed EditorView alive"
+    );
+}
