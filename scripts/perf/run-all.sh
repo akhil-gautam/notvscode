@@ -134,7 +134,7 @@ failures=0
 run_probe_launch "$PROBE_BIN" typing "$REPORTS/typing.json" 120 2048 "$SMALL_TYPING_FILE" "$HUNDRED_K_FILE" "" "" "$HZ" || failures=$((failures + 1))
 run_probe_launch "$PROBE_BIN" scroll "$REPORTS/scroll.json" 120 2048 "$MILLION_FILE" "" "" "" "$HZ" || failures=$((failures + 1))
 # 8 px rows: 100 of them fit on a laptop's display. The cost is the rows and glyphs, not their size.
-PERF_SETTINGS='{"editor.fontSize": 6, "editor.lineHeight": 8, "editor.minimap.enabled": false}' \
+PERF_SETTINGS='{"editor.fontSize": 6, "editor.lineHeight": 8, "editor.minimap.enabled": false, "breadcrumbs.enabled": false, "workbench.statusBar.visible": false}' \
 	run_probe_launch "$PROBE_BIN" paint "$REPORTS/paint.json" 120 2048 "$HUNDRED_K_FILE" "" "" "0,0,1400,2000" "$HZ" || failures=$((failures + 1))
 run_probe_launch "$PROBE_BIN" open-1gb "$REPORTS/open-1gb.json" 180 6144 "$ONE_GB_FILE" "" "" "" "$HZ" || failures=$((failures + 1))
 
