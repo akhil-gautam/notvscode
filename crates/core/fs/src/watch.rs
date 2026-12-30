@@ -366,10 +366,16 @@ mod file_tests {
         std::fs::write(&sibling, "changed sibling\n").unwrap();
         std::fs::create_dir(d.path().join("sub")).unwrap();
         std::fs::write(d.path().join("sub/deep.txt"), "deep\n").unwrap();
-        assert!(
-            rx.recv_timeout(Duration::from_millis(500)).is_err(),
-            "sibling or subdirectory activity produced a batch on a file watch"
-        );
+        // Under load macOS can still deliver the target's own creation, from just before the
+        // watch began; nothing else may be reported.
+        let quiet = Instant::now() + Duration::from_millis(500);
+        while let Ok(b) = rx.recv_timeout(quiet.saturating_duration_since(Instant::now())) {
+            assert_eq!(
+                b.paths,
+                vec![target.clone()],
+                "sibling or subdirectory activity was reported on a file watch: {b:?}"
+            );
+        }
 
         std::fs::write(&target, "two\n").unwrap();
         let batch = rx
