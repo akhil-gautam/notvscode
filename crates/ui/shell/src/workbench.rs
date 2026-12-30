@@ -68,6 +68,8 @@ pub struct Workbench {
     pub(crate) sidebar_seen: crate::layout::SideBarPosition,
     /// Alt is down (the editor title's split button shows its alternate action).
     pub(crate) alt_held: bool,
+    /// Test gate for the next streamed open: pre-armed pause handle given to its reader.
+    pub(crate) stream_pause_arm: Option<nv_fs::stream::StreamPauseHandle>,
     /// Whether the side bar's and the panel's "..." have no rows, by registry size
     /// (`usize::MAX` before the first scan).
     pub(crate) overflow_cache: std::cell::Cell<(usize, bool, bool)>,
@@ -620,6 +622,7 @@ impl Workbench {
             sidebar_position,
             sidebar_seen: sidebar_position,
             alt_held: false,
+            stream_pause_arm: None,
             overflow_cache: std::cell::Cell::new((usize::MAX, false, false)),
             chrome_bounds: Default::default(),
             panel_view: Default::default(),
@@ -956,15 +959,21 @@ impl Workbench {
         // The active editor's pane id (`activeEditor`) and its resource's scheme, for the commands
         // that act on "the active file". A pane has no file resource.
         if let Some(d) = self.active_document() {
-            let editor = match (&d.pane, &d.diff) {
-                (Some(p), _) => match p.kind {
-                    crate::documents::PaneKind::WorkspaceTrust => "workbench.editor.workspaceTrust",
-                    crate::documents::PaneKind::Settings => "workbench.editor.settings2",
-                    crate::documents::PaneKind::Keybindings => "workbench.editor.keybindings",
-                    crate::documents::PaneKind::Welcome => "gettingStartedPage",
-                },
-                (None, Some(_)) => "workbench.editors.textDiffEditor",
-                (None, None) => "workbench.editors.files.textFileEditor",
+            let editor = if d.large_file_prompt.is_some() {
+                crate::large_file_confirmation::ERROR_EDITOR_PANE_ID
+            } else {
+                match (&d.pane, &d.diff) {
+                    (Some(p), _) => match p.kind {
+                        crate::documents::PaneKind::WorkspaceTrust => {
+                            "workbench.editor.workspaceTrust"
+                        }
+                        crate::documents::PaneKind::Settings => "workbench.editor.settings2",
+                        crate::documents::PaneKind::Keybindings => "workbench.editor.keybindings",
+                        crate::documents::PaneKind::Welcome => "gettingStartedPage",
+                    },
+                    (None, Some(_)) => "workbench.editors.textDiffEditor",
+                    (None, None) => "workbench.editors.files.textFileEditor",
+                }
             };
             view.set("activeEditor", editor);
             if d.pane.is_none() {

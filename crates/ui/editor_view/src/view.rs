@@ -754,6 +754,48 @@ impl EditorView {
         self.swap_editor(editor, cx);
     }
 
+    /// Replaces the editor for a streamed head without announcing an edit or a large-file
+    /// notice: the document is still loading (`Document::loading`).
+    pub fn set_stream_head(&mut self, editor: Editor, cx: &mut Context<Self>) {
+        self.editor = editor;
+        self.overview_cache = None;
+        self.whitespace_cache.clear();
+        self.row_text_cache.clear();
+        self.sticky_cache.clear();
+        self.minimap_cache.clear();
+        self.fold_press = None;
+        self.dnd = None;
+        self.sync_folding_options();
+        self.sync_display_options();
+        self.inline_items.clear();
+        self.inline_hover = None;
+        self.zone_views.clear();
+        self.zone_arrows.clear();
+        self.lens.clear();
+        self.link = None;
+        self.link_hover = None;
+        self.message = None;
+        self.cache.clear();
+        self.forget_rows();
+        self.highlight = Default::default();
+        self.marked = None;
+        self.autoscroll = None;
+        self.start_syntax_poll(cx);
+        cx.notify();
+    }
+
+    /// Appends a streamed tail batch to the shared model and follows it, keeping scroll,
+    /// selection and find state. Emits no `EditorEvent`: this is not a user edit of a
+    /// loaded document.
+    pub fn append_stream(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        if self.editor.append_stream_to_buffer(text).is_ok() {
+            self.catch_up(cx);
+        }
+    }
+
     /// [`Self::set_editor`], handing back the editor that was shown (with its text, undo
     /// stack and selections) so it can be shown again later: the SCM input keeps one per
     /// repository, as VS Code keeps one text model.

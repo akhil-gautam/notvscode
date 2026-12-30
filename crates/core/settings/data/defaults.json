@@ -246,6 +246,7 @@
 "workbench.editor.preventPinnedEditorClose":"keyboardAndMouse",
 "workbench.editor.restoreEditors":true,
 "workbench.editor.restoreViewState":true,
+"workbench.editorLargeFileConfirmation":1024,
 "workbench.iconTheme":"vs-seti",
 "workbench.preferredDarkColorTheme":"Dark 2026",
 "workbench.preferredHighContrastColorTheme":"Default High Contrast",

@@ -320,6 +320,9 @@ impl Workbench {
         if self.backup_store(cx).is_none() {
             return;
         }
+        if self.doc(id).is_none_or(|d| d.loading) {
+            return;
+        }
         let files = &self.settings.settings().files;
         let delay = match self.doc(id) {
             Some(d) => backup_schedule_delay(
@@ -429,6 +432,9 @@ impl Workbench {
         let store = self.backup_store(cx)?;
         let key = self.backup_key(id)?;
         let doc = self.doc(id)?;
+        if doc.loading {
+            return None;
+        }
         let editor = doc.primary_view().read(cx).editor();
         let meta = BackupMeta {
             resource: match &key {
@@ -1026,11 +1032,12 @@ impl Workbench {
     fn open_restored_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.groups.active_index();
         let active = self.groups.active_group().active_doc();
-        let id = self.start_open_at(
+        let id = self.start_open_at_opts(
             path,
             nv_workspace::OpenMode::Pinned,
             true,
             (None, false),
+            false,
             window,
             cx,
         );

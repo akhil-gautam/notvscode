@@ -335,6 +335,25 @@ impl Buffer {
         self.history.break_group();
     }
 
+    /// Appends `text` to the end without an undo step or a change of the clean/dirty
+    /// version: for a streamed file arriving into a read-only loading document. The
+    /// version and change log advance as for any edit so sibling editors `catch_up`.
+    pub fn append_stream(&mut self, text: &str) -> Result<(), TextError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let at = self.rope.len_bytes();
+        let cs = ChangeSet::from_edits(at, &[(at..at, text)]);
+        let mut next = self.rope.clone();
+        cs.apply(&mut next)?;
+        self.rope = next;
+        self.markers.remap(&cs);
+        self.markers.clip(&self.rope);
+        self.version += 1;
+        self.log_change(cs);
+        Ok(())
+    }
+
     /// `None` when there is nothing to undo, or when the undo step cannot be applied (logged;
     /// buffer and history are left unchanged).
     pub fn undo(&mut self) -> Option<Selections> {

@@ -1016,6 +1016,7 @@ impl Workbench {
 }
 
 /// [`nv_fs::ReadOptions`] a background load owns.
+#[derive(Clone)]
 pub(crate) struct OwnedRead {
     explicit: Option<&'static str>,
     configured: String,
@@ -1024,15 +1025,33 @@ pub(crate) struct OwnedRead {
 }
 
 impl OwnedRead {
-    /// Reads `path` the way these options say.
-    pub(crate) fn load(&self, path: &Path) -> Result<nv_fs::Loaded, nv_fs::FsError> {
-        let options = nv_fs::ReadOptions {
+    pub(crate) fn options(&self) -> nv_fs::ReadOptions<'_> {
+        nv_fs::ReadOptions {
             explicit: self.explicit,
             configured: &self.configured,
             auto_guess: self.auto_guess,
             candidates: &self.candidates,
-        };
-        nv_fs::load_with(path, &options, &mut |_| {})
+        }
+    }
+
+    /// Reads `path` the way these options say.
+    pub(crate) fn load(&self, path: &Path) -> Result<nv_fs::Loaded, nv_fs::FsError> {
+        nv_fs::load_with(path, &self.options(), &mut |_| {})
+    }
+
+    /// Opens `path` streaming when its resolved encoding allows it (`nv_fs::stream`).
+    pub(crate) fn load_streaming(
+        &self,
+        path: &Path,
+        first_window: usize,
+        pause: Option<nv_fs::stream::StreamPauseHandle>,
+    ) -> Result<nv_fs::stream::Streamed, nv_fs::FsError> {
+        match pause {
+            Some(p) => {
+                nv_fs::stream::load_streaming_with_pause(path, &self.options(), first_window, p)
+            }
+            None => nv_fs::stream::load_streaming(path, &self.options(), first_window),
+        }
     }
 }
 

@@ -70,7 +70,13 @@ MUST_HAVE = [
     ("workbench.startupEditor", "welcomePage"),
     ("security.workspace.trust.startupPrompt", "never"),
     ("files.autoSave", "off"),
+    ("workbench.editorLargeFileConfirmation", 1024),
 ]
+
+# Defaults computed by bundle helper functions the AST evaluator does not run:
+# `default: FBe(this.environmentService.remoteAuthority)/dc.MB` (WB ~6630158). On local
+# macOS desktop `remoteAuthority` is undefined, so `FBe` is `1024*dc.MB` (WB ~1066544).
+KNOWN_RUNTIME_DEFAULTS = {"workbench.editorLargeFileConfirmation": 1024}
 
 IMPLICIT_DEFAULTS = {"boolean": False, "integer": 0, "number": 0, "string": "", "array": [],
                      "object": {}, "null": None}
@@ -473,7 +479,10 @@ class Gen:
         else:
             out["type"] = "mixed"
         unresolved = False
-        if "default" in members:
+        if key in KNOWN_RUNTIME_DEFAULTS:
+            out["default"] = KNOWN_RUNTIME_DEFAULTS[key]
+            unresolved = False
+        elif "default" in members:
             d = get("default")
             if isinstance(d, tuple):
                 unresolved = True

@@ -571,6 +571,15 @@ impl Workbench {
             .detach();
         }
         for id in moved {
+            if self.doc(id).is_some_and(|d| d.stream.is_some()) {
+                // A rename mid-stream cancels the old stream and reads the new path; never
+                // apply the old path's remaining batches to the renamed document.
+                let current = self.doc(id).and_then(|d| d.path.clone());
+                self.cancel_stream(id);
+                if let Some(current) = current {
+                    self.spawn_open_load(id, current, false, window, cx);
+                }
+            }
             self.refresh_name(id, cx);
             self.redetect_language(id, cx);
             // The servers know the document by its path: the old URI closes and the new

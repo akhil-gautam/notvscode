@@ -447,6 +447,10 @@ fn a_file_over_the_sync_limit_is_never_sent_to_the_server(cx: &mut TestAppContex
     ready(&h, cx);
     h.open(cx, &big);
     until(cx, "the big file to load", |cx| {
+        // Files above STREAM_THRESHOLD (20 MiB) stream in timer-driven turns, so advance the
+        // test clock while waiting for the whole file.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
         h.window
             .update(cx, |wb, _, _| {
                 wb.active_document().is_some_and(|d| !d.loading)

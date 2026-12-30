@@ -1222,10 +1222,16 @@ impl Workbench {
                         .then(|| self.render_tabs(gi, cx)),
                 )
                 .child(self.render_breadcrumbs(gi, doc, cx))
-                .child(match (&doc.diff, &doc.pane) {
-                    (_, Some(pane)) => body.child(pane.view.clone()),
-                    (Some(diff), None) => body.child(diff.editor.clone()),
-                    (None, None) => {
+                .child(match (&doc.large_file_prompt, &doc.diff, &doc.pane) {
+                    (Some(prompt), _, _) => body.child(self.render_large_file_placeholder(
+                        doc.id,
+                        prompt.size,
+                        &prompt.focus,
+                        cx,
+                    )),
+                    (None, _, Some(pane)) => body.child(pane.view.clone()),
+                    (None, Some(diff), None) => body.child(diff.editor.clone()),
+                    (None, None, None) => {
                         body.child(doc.view_in(group.id).unwrap_or(doc.primary_view()).clone())
                     }
                 }),

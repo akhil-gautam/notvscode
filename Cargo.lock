@@ -3961,6 +3961,7 @@ dependencies = [
  "encoding_rs",
  "libc",
  "notify",
+ "nv_editor",
  "nv_text",
  "tempfile",
  "thiserror 2.0.21",

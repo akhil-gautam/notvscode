@@ -195,6 +195,13 @@ impl Workbench {
                         // Deleted by an earlier operation, or never there: the check says so.
                         None => continue,
                     };
+                    if self.doc(id).is_some_and(|d| d.large_file_prompt.is_some()) {
+                        let name = self.doc(id).map(|d| d.file_name()).unwrap_or_default();
+                        self.close_opened(&opened, window, cx);
+                        return Err(format!(
+                            "'{name}' is very large and is waiting for confirmation to open"
+                        ));
+                    }
                     if self.doc(id).is_some_and(|d| d.loading) && !waiting.contains(&id) {
                         waiting.push(id);
                     }
@@ -464,6 +471,12 @@ impl Workbench {
                             return Err(format!("{}: cannot open the file", file.path.display()));
                         }
                     };
+                    if self.doc(id).is_some_and(|d| d.large_file_prompt.is_some()) {
+                        return Err(format!(
+                            "{}: awaiting large-file confirmation",
+                            file.path.display()
+                        ));
+                    }
                     if self.doc(id).is_some_and(|d| d.loading) {
                         return Ok(Progress::Wait {
                             next: at,
