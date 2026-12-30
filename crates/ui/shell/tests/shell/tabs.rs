@@ -339,8 +339,8 @@ fn wrap_tabs_wraps_fit_tabs_into_rows_with_capped_width(cx: &mut TestAppContext)
 
     set_tab_settings(&h, cx, r#"{"workbench.editor.wrapTabs":true}"#);
     let mut tops = Vec::new();
-    for i in 0..6 {
-        let b = h.bounds(cx, TAB_SELECTORS[i]).unwrap();
+    for sel in &TAB_SELECTORS {
+        let b = h.bounds(cx, sel).unwrap();
         assert!(b.size.width.as_f32() <= 400.5 && b.size.width.as_f32() >= 120. - 0.5);
         tops.push(b.top().as_f32());
     }
@@ -351,8 +351,8 @@ fn wrap_tabs_wraps_fit_tabs_into_rows_with_capped_width(cx: &mut TestAppContext)
     assert!(h.bounds(cx, "tab-strip").unwrap().size.height.as_f32() >= 2. * 32. - 1.);
     assert!(one_row_height < 2. * 32.);
     let strip = h.bounds(cx, "tab-strip").unwrap();
-    for i in 0..6 {
-        let b = h.bounds(cx, TAB_SELECTORS[i]).unwrap();
+    for (i, sel) in TAB_SELECTORS.iter().enumerate() {
+        let b = h.bounds(cx, sel).unwrap();
         assert!(
             b.right() <= strip.right() + gpui::px(1.),
             "wrapped tab {i} stays inside the strip horizontally: {b:?} vs {strip:?}"
