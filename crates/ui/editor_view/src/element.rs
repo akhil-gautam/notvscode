@@ -784,7 +784,7 @@ impl Element for EditorElement {
                                 let m = plan::marked_in_line(&line, marked.as_ref());
                                 let mut inline = plan::line_inline(
                                     &line,
-                                    view.editor.diagnostics(),
+                                    &view.editor,
                                     view.editor.semantic_tokens(),
                                     &brackets,
                                     key.link.as_ref(),

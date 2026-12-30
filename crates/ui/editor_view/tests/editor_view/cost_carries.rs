@@ -1,0 +1,263 @@
+//! Carry cost bounds (7E c3d): per-row and per-frame work stays proportional to what is
+//! visible, and drawn results are the same. No timing asserts.
+use nv_editor::{Diagnostic, Editor, EditorOptions, Severity};
+use nv_editor_view::EditorStyle;
+use nv_editor_view::overview::{build_overview_with, layout_cursors_at};
+use nv_editor_view::plan::{
+    Decorations, LineKind, Metrics, MonoMeasure, QuickDiffKind, QuickDiffMark, ViewState,
+    build_plan, scroll_height, visible_rows,
+};
+use nv_text::{Buffer, SelRange, Selections};
+use nv_theme::Theme;
+use std::rc::Rc;
+
+const M: Metrics = Metrics {
+    line_height: 18.0,
+    digit_width: 7.2,
+    width: 500.0,
+    height: 180.0,
+    cursor_width: 2.0,
+    minimap_width: 0.0,
+    minimap_left: false,
+    folding: true,
+    glyph_margin: true,
+    line_numbers: true,
+    line_decorations: 10.0,
+};
+
+fn plain_editor(text: &str) -> Editor {
+    Editor::new(Buffer::new(text), None, EditorOptions::default())
+}
+
+fn diag(range: std::ops::Range<usize>, severity: Severity) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity,
+        unnecessary: false,
+        deprecated: false,
+    }
+}
+
+#[test]
+fn c01_diagnostic_work_is_bounded_and_above_reaching_overlapping_ones_draw() {
+    let text: String = (0..40_000).map(|i| format!("word {i} body\n")).collect();
+    let mut all = plain_editor(&text);
+    all.set_scroll_row(20_000.0);
+    let rope = all.rope();
+    let b = |line: usize| rope.line_to_byte(line);
+
+    let mut diags: Vec<Diagnostic> = Vec::new();
+    // Far above the viewport (lines 0..20,000), most of them plain errors.
+    for i in 0..20_000 {
+        let s = b(i);
+        diags.push(diag(s..s + 6, Severity::Error));
+    }
+    // Far below the viewport (lines 21,000..31,000).
+    for i in 21_000..31_000 {
+        let s = b(i);
+        diags.push(diag(s..s + 6, Severity::Warning));
+    }
+    // Two long overlapping diagnostics starting far above and reaching into the
+    // viewport, and two overlapping ones on one visible row.
+    let mut long1_faded = diag(b(100)..b(20_005), Severity::Warning);
+    long1_faded.unnecessary = true;
+    let mut long2_struck = diag(b(500)..b(20_008), Severity::Warning);
+    long2_struck.deprecated = true;
+    let mut local1 = diag(b(20_003) + 1..b(20_003) + 9, Severity::Error);
+    local1.deprecated = true;
+    let local2 = diag(b(20_003) + 3..b(20_003) + 11, Severity::Error);
+    diags.extend([
+        long1_faded,
+        long2_struck,
+        local1,
+        local2,
+        diag(b(20_001)..b(20_002), Severity::Info),
+        diag(b(20_000)..b(20_004), Severity::Error),
+    ]);
+    all.set_diagnostics(&diags);
+
+    // An editor holding only the diagnostics that can touch the viewport's lines.
+    let mut near = plain_editor(&text);
+    near.set_scroll_row(20_000.0);
+    let relevant: Vec<Diagnostic> = diags
+        .iter()
+        .filter(|d| d.range.end >= b(20_000) && d.range.start <= b(20_012))
+        .cloned()
+        .collect();
+    near.set_diagnostics(&relevant);
+
+    let rows = visible_rows(all.scroll_row(), &M, all.display_row_count());
+    let lines_all = all.display_lines(rows.clone());
+    let lines_near = near.display_lines(rows);
+    let before = all.diagnostic_checks();
+    let p_all = build_plan(
+        &all,
+        &lines_all,
+        &M,
+        &MonoMeasure(7.2),
+        &ViewState::default(),
+    );
+    let checks_used = all.diagnostic_checks() - before;
+    let p_near = build_plan(
+        &near,
+        &lines_near,
+        &M,
+        &MonoMeasure(7.2),
+        &ViewState::default(),
+    );
+
+    assert!(
+        checks_used < 2_000,
+        "frame examined {checks_used} diagnostics"
+    );
+    assert_eq!(p_all.squiggles, p_near.squiggles, "squiggles match");
+    assert_eq!(
+        p_all.snapshot(),
+        p_near.snapshot(),
+        "drawn rows and overlays match"
+    );
+    assert!(!p_all.squiggles.is_empty(), "squiggles are drawn");
+    let snap = p_all.snapshot();
+    assert!(snap.contains('~'), "faded inline style drawn");
+    assert!(snap.contains('/'), "struck inline style drawn");
+}
+
+#[test]
+fn c02_quick_diff_work_is_bounded_and_visible_marks_and_lines_match() {
+    let text: String = (0..30_000).map(|_| "abc def\n".to_string()).collect();
+    let mut ed = plain_editor(&text);
+    ed.set_scroll_row(2.0);
+
+    let mut marks = vec![
+        QuickDiffMark {
+            kind: QuickDiffKind::Modified,
+            rows: 0..4,
+            secondary: false,
+        },
+        QuickDiffMark {
+            kind: QuickDiffKind::Deleted,
+            rows: 5..6,
+            secondary: false,
+        },
+        QuickDiffMark {
+            kind: QuickDiffKind::Added,
+            rows: 6..10,
+            secondary: true,
+        },
+    ];
+    for i in 0..8_000u32 {
+        let r = 200 + 3 * i;
+        marks.push(QuickDiffMark {
+            kind: if i % 2 == 0 {
+                QuickDiffKind::Added
+            } else {
+                QuickDiffKind::Modified
+            },
+            rows: r..r + 1,
+            secondary: i % 3 == 0,
+        });
+    }
+    let mut lines: Vec<(std::ops::Range<u32>, LineKind)> = vec![
+        (0..2, LineKind::Padding),
+        (3..7, LineKind::Inserted),
+        (8..9, LineKind::Removed),
+    ];
+    for i in 0..6_000u32 {
+        let r = 300 + 5 * i;
+        lines.push((r..r + 4, LineKind::Inserted));
+    }
+
+    let decorations = Rc::new(Decorations {
+        marks,
+        lines,
+        ..Decorations::default()
+    });
+    let state = ViewState {
+        decorations: decorations.clone(),
+        ..ViewState::default()
+    };
+    let rows = visible_rows(ed.scroll_row(), &M, ed.display_row_count());
+    let dl = ed.display_lines(rows);
+    let before = ed.decoration_checks();
+    let p_all = build_plan(&ed, &dl, &M, &MonoMeasure(7.2), &state);
+    let used = ed.decoration_checks() - before;
+
+    let first_row = dl.iter().find_map(|l| l.buffer_row).unwrap_or(0);
+    let last_row = dl.iter().filter_map(|l| l.buffer_row).max().unwrap_or(0);
+    let near = Decorations {
+        marks: decorations
+            .marks
+            .iter()
+            .filter(|m| m.rows.end > first_row && m.rows.start <= last_row)
+            .cloned()
+            .collect(),
+        lines: decorations
+            .lines
+            .iter()
+            .filter(|(r, _)| r.end > first_row && r.start <= last_row)
+            .cloned()
+            .collect(),
+        ..Decorations::default()
+    };
+    let state_near = ViewState {
+        decorations: Rc::new(near),
+        ..state.clone()
+    };
+    let p_near = build_plan(&ed, &dl, &M, &MonoMeasure(7.2), &state_near);
+
+    assert!(used < 500, "frame examined {used} decoration ranges");
+    assert_eq!(p_all.rects, p_near.rects, "drawn rects match");
+    let snap = p_all.snapshot();
+    assert!(snap.contains("QuickDiff"), "quick diff marks drawn");
+    assert!(snap.contains("Line("), "line backgrounds drawn");
+}
+
+#[test]
+fn c10_multi_cursor_overview_builds_without_a_sort_and_draws_the_same() {
+    let text: String = (0..200).map(|i| format!("line {i} text\n")).collect();
+    let mut ed = plain_editor(&text);
+    let offsets: Vec<usize> = (0..40)
+        .map(|i| ed.rope().line_to_byte(10 + i * 3))
+        .collect();
+    let ranges: Vec<SelRange> = offsets.iter().map(|&o| SelRange::cursor(o)).collect();
+    ed.set_selections(Selections::from_ranges(ranges, 7));
+
+    let style = EditorStyle::from_theme(&Theme::dark_modern());
+    let state = ViewState::default();
+    let before = ed.overview_cursor_sorts();
+    for _ in 0..5 {
+        let p = build_overview_with(&ed, &state, &M, &style, None).expect("ruler");
+        assert!(!p.cursors.is_empty(), "cursors drawn");
+    }
+    let sorts = ed.overview_cursor_sorts() - before;
+    assert_eq!(sorts, 0, "no per-frame sort for already ordered selections");
+
+    // The drawn cursor marks equal the reference sorted list's layout.
+    let primary = ed.selections().primary_index();
+    let mut at: Vec<(usize, u32, u32)> = ed
+        .selections()
+        .ranges()
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let c = if i == primary {
+                style.overview.cursor_primary
+            } else {
+                style.overview.cursor_secondary
+            };
+            (r.head, ed.display_row(r.head), c.unwrap_or(0))
+        })
+        .collect();
+    at.sort_by_key(|&(head, ..)| head);
+    let rows: Vec<(u32, u32)> = at.iter().map(|&(_, row, c)| (row, c)).collect();
+    let m_height = M.height;
+    let expected = layout_cursors_at(
+        &rows,
+        &|row| ed.layout_row(row) * M.line_height,
+        scroll_height(&ed, &M, state.max_line_width),
+        m_height,
+        1.0,
+    );
+    let plan = build_overview_with(&ed, &state, &M, &style, None).expect("ruler");
+    assert_eq!(plan.cursors, expected);
+}

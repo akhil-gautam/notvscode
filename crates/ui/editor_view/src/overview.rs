@@ -404,21 +404,40 @@ pub fn build_overview_with(
             layout_cursors_at(&one, &line_top, total, height, ratio)
         } else {
             let primary = sels.primary_index();
-            let mut at: Vec<(usize, u32, u32)> = sels
-                .ranges()
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    let colour = if i == primary {
-                        style.overview.cursor_primary
-                    } else {
-                        style.overview.cursor_secondary
-                    };
-                    (r.head, editor.display_row(r.head), colour.unwrap_or(0))
-                })
-                .collect();
-            at.sort_by_key(|&(head, ..)| head);
-            let rows: Vec<(u32, u32)> = at.iter().map(|&(_, row, c)| (row, c)).collect();
+            let ranges = sels.ranges();
+            let heads_ordered = ranges.windows(2).all(|w| w[0].head <= w[1].head);
+            let rows: Vec<(u32, u32)> = if heads_ordered {
+                ranges
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        let colour = if i == primary {
+                            style.overview.cursor_primary
+                        } else {
+                            style.overview.cursor_secondary
+                        };
+                        (editor.display_row(r.head), colour.unwrap_or(0))
+                    })
+                    .collect()
+            } else {
+                let mut at: Vec<(usize, u32, u32)> = ranges
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        let colour = if i == primary {
+                            style.overview.cursor_primary
+                        } else {
+                            style.overview.cursor_secondary
+                        };
+                        (r.head, editor.display_row(r.head), colour.unwrap_or(0))
+                    })
+                    .collect();
+                editor
+                    .overview_cursor_sorts_counter()
+                    .set(editor.overview_cursor_sorts() + 1);
+                at.sort_by_key(|&(head, ..)| head);
+                at.iter().map(|&(_, row, c)| (row, c)).collect()
+            };
             layout_cursors_at(&rows, &line_top, total, height, ratio)
         }
     };

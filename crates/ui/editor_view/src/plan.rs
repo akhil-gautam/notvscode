@@ -1644,13 +1644,28 @@ pub fn bracket_match_in_line(
 /// the part of `link` on `line`.
 pub fn line_inline(
     line: &DisplayLine,
-    decorations: &[DiagnosticDecoration],
+    editor: &Editor,
     semantic: &[SemanticToken],
     brackets: &[BracketMark],
     link: Option<&Range<usize>>,
     matched: &[BracketHighlight],
 ) -> Vec<(Range<usize>, InlineStyle)> {
-    let mut inline = inline_in_line(line, decorations);
+    let start = line.buffer_start;
+    let end = start + line.buffer_len;
+    let checks = editor.diagnostic_checks_counter();
+    let mut inline = Vec::new();
+    editor.for_each_diagnostic_near(start, end, |d| {
+        checks.set(checks.get() + 1);
+        let Some(style) = d.inline else { return };
+        if d.range.end <= start || d.range.start >= end {
+            return;
+        }
+        let a = line.text_index(d.range.start.max(start) - start);
+        let b = line.text_index(d.range.end.min(end) - start);
+        if a < b {
+            inline.push((a..b, style));
+        }
+    });
     inline.extend(bracket_match_in_line(line, matched));
     inline.extend(semantic_in_line(line, semantic));
     inline.extend(brackets_in_line(line, brackets));
@@ -2198,7 +2213,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
                     marked_in_line(l, state.marked.as_ref()),
                     &line_inline(
                         l,
-                        editor.diagnostics(),
+                        editor,
                         editor.semantic_tokens(),
                         &state.brackets,
                         state.link.as_ref(),
@@ -2233,37 +2248,57 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     let mut rects = Vec::new();
     let decorations = &state.decorations;
     let gutter = m.gutter(line_count);
+    // The buffer rows of what shows on screen: line and quick-diff decorations outside it
+    // draw nothing, so their ranges are skipped by binary search.
+    let mut visible_buf: (Option<u32>, Option<u32>) = (None, None);
+    for l in lines.iter().filter(|l| in_view(l.row)) {
+        if let Some(r) = l.buffer_row {
+            visible_buf.0 = Some(visible_buf.0.map_or(r, |b: u32| b.min(r)));
+            visible_buf.1 = Some(visible_buf.1.map_or(r, |b: u32| b.max(r)));
+        }
+    }
     // A diff pane's line backgrounds, under everything (the margin's `gutter-insert` and the
     // content's `line-insert` make one band).
-    for (range, kind) in &decorations.lines {
-        for l in lines.iter().filter(|l| in_view(l.row)) {
-            if l.buffer_row.is_some_and(|r| range.contains(&r)) {
-                let x = if *kind == LineKind::Padding {
-                    text_x
-                } else {
-                    0.0
-                };
-                // Cut at the view's edges: a row scrolled partly out must not paint over
-                // what is above or below the editor.
-                let (top, bottom) = (
-                    y_of(l.row).max(0.0),
-                    (y_of(l.row) + m.line_height).min(m.height),
-                );
-                rects.push(Rect::new(
-                    RectKind::Line(*kind),
-                    x,
-                    top,
-                    (content_right - x).max(0.0),
-                    (bottom - top).max(0.0),
-                ));
-                if decorations.signs && *kind != LineKind::Padding {
+    if let (Some(first_buf), Some(last_buf)) = visible_buf {
+        let begin = decorations
+            .lines
+            .partition_point(|(range, _)| range.end <= first_buf);
+        for (range, kind) in decorations.lines[begin..]
+            .iter()
+            .take_while(|(range, _)| range.start <= last_buf)
+        {
+            editor
+                .decoration_checks_counter()
+                .set(editor.decoration_checks() + 1);
+            for l in lines.iter().filter(|l| in_view(l.row)) {
+                if l.buffer_row.is_some_and(|r| range.contains(&r)) {
+                    let x = if *kind == LineKind::Padding {
+                        text_x
+                    } else {
+                        0.0
+                    };
+                    // Cut at the view's edges: a row scrolled partly out must not paint over
+                    // what is above or below the editor.
+                    let (top, bottom) = (
+                        y_of(l.row).max(0.0),
+                        (y_of(l.row) + m.line_height).min(m.height),
+                    );
                     rects.push(Rect::new(
-                        RectKind::Sign(*kind),
-                        gutter.decorations_left,
-                        y_of(l.row),
-                        gutter.decorations_width,
-                        m.line_height,
+                        RectKind::Line(*kind),
+                        x,
+                        top,
+                        (content_right - x).max(0.0),
+                        (bottom - top).max(0.0),
                     ));
+                    if decorations.signs && *kind != LineKind::Padding {
+                        rects.push(Rect::new(
+                            RectKind::Sign(*kind),
+                            gutter.decorations_left,
+                            y_of(l.row),
+                            gutter.decorations_width,
+                            m.line_height,
+                        ));
+                    }
                 }
             }
         }
@@ -2594,31 +2629,38 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     }
     // Quick diff marks, a row at a time like VS Code's line decorations.
     let mark_x = gutter.decorations_left + QUICK_DIFF_LEFT;
-    let first_row = lines.iter().find_map(|l| l.buffer_row).unwrap_or(0);
-    let begin = decorations
-        .marks
-        .partition_point(|mark| mark.rows.end <= first_row);
-    for mark in &decorations.marks[begin..] {
-        let kind = RectKind::QuickDiff {
-            kind: mark.kind,
-            secondary: mark.secondary,
-        };
-        for l in lines.iter().filter(|l| in_view(l.row)) {
-            if !l.buffer_row.is_some_and(|r| mark.rows.contains(&r)) {
-                continue;
+    if let (Some(first_buf), Some(last_buf)) = visible_buf {
+        let begin = decorations
+            .marks
+            .partition_point(|mark| mark.rows.end <= first_buf);
+        for mark in decorations.marks[begin..]
+            .iter()
+            .take_while(|mark| mark.rows.start <= last_buf)
+        {
+            editor
+                .decoration_checks_counter()
+                .set(editor.decoration_checks() + 1);
+            let kind = RectKind::QuickDiff {
+                kind: mark.kind,
+                secondary: mark.secondary,
+            };
+            for l in lines.iter().filter(|l| in_view(l.row)) {
+                if !l.buffer_row.is_some_and(|r| mark.rows.contains(&r)) {
+                    continue;
+                }
+                let y = y_of(l.row);
+                rects.push(if mark.kind == QuickDiffKind::Deleted {
+                    Rect::new(
+                        kind,
+                        mark_x,
+                        y + m.line_height - QUICK_DIFF_DELETED_HEIGHT / 2.0,
+                        QUICK_DIFF_DELETED_WIDTH,
+                        QUICK_DIFF_DELETED_HEIGHT,
+                    )
+                } else {
+                    Rect::new(kind, mark_x, y, QUICK_DIFF_WIDTH, m.line_height)
+                });
             }
-            let y = y_of(l.row);
-            rects.push(if mark.kind == QuickDiffKind::Deleted {
-                Rect::new(
-                    kind,
-                    mark_x,
-                    y + m.line_height - QUICK_DIFF_DELETED_HEIGHT / 2.0,
-                    QUICK_DIFF_DELETED_WIDTH,
-                    QUICK_DIFF_DELETED_HEIGHT,
-                )
-            } else {
-                Rect::new(kind, mark_x, y, QUICK_DIFF_WIDTH, m.line_height)
-            });
         }
     }
     // Snippet placeholders: `.snippet-placeholder { min-width: 2px }`.
@@ -2711,15 +2753,9 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     }
     // The text area in text coordinates, so a mark costs by what shows of it.
     let visible_x = (scroll_x, scroll_x + (m.width - text_x).max(0.0));
-    let squiggles = squiggles(
-        editor.diagnostics(),
-        lines,
-        &ends,
-        m,
-        measure,
-        visible_x,
-        |row| in_view(row).then(|| y_of(row)),
-    )
+    let squiggles = squiggles(editor, lines, &ends, m, measure, visible_x, |row| {
+        in_view(row).then(|| y_of(row))
+    })
     .into_iter()
     .map(|s| SquiggleMark {
         x: origin_x + s.x,
@@ -2988,7 +3024,7 @@ impl SquiggleMark {
 /// a typical half-width char grows to one, centred), x from the text start, sorted by
 /// z-index. `row_y` is a row's top, `None` when it is out of view.
 fn squiggles(
-    decorations: &[DiagnosticDecoration],
+    editor: &Editor,
     lines: &[&DisplayLine],
     ends: &[usize],
     m: &Metrics,
@@ -3000,10 +3036,14 @@ fn squiggles(
         return Vec::new();
     };
     let first = first.buffer_start;
-    let upto = decorations.partition_point(|d| d.range.start <= last);
+    let checks = editor.diagnostic_checks_counter();
     let mut marks: Vec<(u8, SquiggleMark)> = Vec::new();
-    for d in decorations[..upto].iter().filter(|d| d.range.end >= first) {
-        let Some(kind) = d.squiggle else { continue };
+    editor.for_each_diagnostic_near(first, last, |d| {
+        checks.set(checks.get() + 1);
+        if d.range.end < first || d.range.start > last {
+            return;
+        }
+        let Some(kind) = d.squiggle else { return };
         for (ix, l) in lines.iter().enumerate() {
             let (start, end) = (l.buffer_start, ends[ix]);
             let Some(y) = row_y(l.row) else { continue };
@@ -3040,7 +3080,7 @@ fn squiggles(
                 },
             ));
         }
-    }
+    });
     marks.sort_by_key(|(z, _)| *z);
     marks.into_iter().map(|(_, s)| s).collect()
 }

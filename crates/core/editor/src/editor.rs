@@ -237,8 +237,14 @@ pub struct Editor {
     /// Where the last paste put its text (see [`Editor::take_pasted`]).
     pub(crate) pasted: Option<Range<usize>>,
     pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticDecoration>,
+    /// Segment tree of `diagnostics`' max `range.end` (sorted by `range.start`), for
+    /// interval queries bounded by what overlaps the queried byte range.
+    pub(crate) diag_max_end: Vec<usize>,
     /// Bumped by [`Editor::set_diagnostics`] (edits bump the version instead).
     pub(crate) diagnostics_generation: u64,
+    pub(crate) diagnostic_checks: std::cell::Cell<u64>,
+    pub(crate) decoration_checks: std::cell::Cell<u64>,
+    pub(crate) overview_cursor_sorts: std::cell::Cell<u64>,
     pub(crate) semantic_tokens: Vec<crate::semantic::SemanticToken>,
     pub(crate) semantic_generation: u64,
     pub(crate) zones: Vec<crate::zones::Zone>,
@@ -405,7 +411,11 @@ impl Editor {
             tracked: None,
             pasted: None,
             diagnostics: Vec::new(),
+            diag_max_end: Vec::new(),
             diagnostics_generation: 0,
+            diagnostic_checks: std::cell::Cell::new(0),
+            decoration_checks: std::cell::Cell::new(0),
+            overview_cursor_sorts: std::cell::Cell::new(0),
             semantic_tokens: Vec::new(),
             semantic_generation: 0,
             zones: Vec::new(),
@@ -497,6 +507,36 @@ impl Editor {
     pub fn shares_buffer_with(&self, other: &Editor) -> bool {
         self.shared.ptr_eq(&other.shared)
     }
+    /// Diagnostic decorations examined by inline and squiggle queries (tests count it).
+    pub fn diagnostic_checks(&self) -> u64 {
+        self.diagnostic_checks.get()
+    }
+
+    /// Quick-diff marks and line ranges examined when building a frame (tests count it).
+    pub fn decoration_checks(&self) -> u64 {
+        self.decoration_checks.get()
+    }
+
+    /// Times a frame's overview cursor list was sorted (tests count it).
+    pub fn overview_cursor_sorts(&self) -> u64 {
+        self.overview_cursor_sorts.get()
+    }
+
+    #[doc(hidden)]
+    pub fn diagnostic_checks_counter(&self) -> &std::cell::Cell<u64> {
+        &self.diagnostic_checks
+    }
+
+    #[doc(hidden)]
+    pub fn decoration_checks_counter(&self) -> &std::cell::Cell<u64> {
+        &self.decoration_checks
+    }
+
+    #[doc(hidden)]
+    pub fn overview_cursor_sorts_counter(&self) -> &std::cell::Cell<u64> {
+        &self.overview_cursor_sorts
+    }
+
     pub fn selections(&self) -> &Selections {
         &self.selections
     }
@@ -1511,6 +1551,7 @@ impl Editor {
         other.set_large_file(self.large_file);
         other.heap_large = self.heap_large;
         other.diagnostics = self.diagnostics.clone();
+        other.diag_max_end = self.diag_max_end.clone();
         other.diagnostics_generation = self.diagnostics_generation;
         other.semantic_tokens = self.semantic_tokens.clone();
         other.semantic_generation = self.semantic_generation;

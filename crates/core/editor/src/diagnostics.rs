@@ -73,8 +73,52 @@ impl Editor {
         let mut decorations: Vec<DiagnosticDecoration> =
             diagnostics.iter().map(|d| self.decoration_for(d)).collect();
         decorations.sort_by_key(|d| (d.range.start, d.z));
+        self.diag_max_end = max_end_tree(&decorations);
         self.diagnostics = decorations;
         self.diagnostics_generation += 1;
+    }
+
+    /// Visit the decorations overlapping the closed byte interval `[lo, hi]` in
+    /// [`Self::diagnostics`] order. Prunes by the segment's max end and its smallest start,
+    /// so work follows the intervals near the window, not everything starting above it.
+    pub fn for_each_diagnostic_near(
+        &self,
+        lo: usize,
+        hi: usize,
+        mut visit: impl FnMut(&DiagnosticDecoration),
+    ) {
+        if self.diagnostics.is_empty() || hi < lo || self.diag_max_end.is_empty() {
+            return;
+        }
+        fn walk(
+            node: usize,
+            (nlo, nhi): (usize, usize),
+            (lo, hi): (usize, usize),
+            decos: &[DiagnosticDecoration],
+            max_end: &[usize],
+            visit: &mut dyn FnMut(&DiagnosticDecoration),
+        ) {
+            let Some(first) = decos.get(nlo) else { return };
+            if max_end[node] < lo || first.range.start > hi {
+                return;
+            }
+            if nhi - nlo == 1 {
+                visit(first);
+                return;
+            }
+            let mid = nlo + (nhi - nlo) / 2;
+            walk(2 * node, (nlo, mid), (lo, hi), decos, max_end, visit);
+            walk(2 * node + 1, (mid, nhi), (lo, hi), decos, max_end, visit);
+        }
+        let cap = self.diag_max_end.len() / 2;
+        walk(
+            1,
+            (0, cap),
+            (lo, hi),
+            &self.diagnostics,
+            &self.diag_max_end,
+            &mut visit,
+        );
     }
 
     /// Changes whenever [`Editor::set_diagnostics`] runs, so views know to redraw.
@@ -167,5 +211,18 @@ impl Editor {
             let end = changes.map(d.range.end, Assoc::Before).max(start);
             d.range = start..end;
         }
+        self.diag_max_end = max_end_tree(&self.diagnostics);
     }
+}
+
+fn max_end_tree(decorations: &[DiagnosticDecoration]) -> Vec<usize> {
+    let cap = decorations.len().next_power_of_two().max(1);
+    let mut tree = vec![0; cap * 2];
+    for (i, d) in decorations.iter().enumerate() {
+        tree[cap + i] = d.range.end;
+    }
+    for i in (1..cap).rev() {
+        tree[i] = tree[2 * i].max(tree[2 * i + 1]);
+    }
+    tree
 }
