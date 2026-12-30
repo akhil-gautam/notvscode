@@ -114,6 +114,8 @@ struct ReplaceAll {
     untitled: HashMap<PathBuf, DocId>,
     with: String,
     preserve_case: bool,
+    /// The results shown were capped (`limitHit`): not every match of the files was listed.
+    limit_hit: bool,
 }
 
 /// What a replace did.
@@ -690,19 +692,18 @@ impl Workbench {
         if s.results.is_empty() {
             return;
         }
+        let limit_hit = s.summary.is_some_and(|s| s.limit_hit);
         let job = ReplaceAll {
             query,
             files: s.results.clone(),
             untitled: s.untitled.clone(),
             with: s.replace.read(cx).text().to_string(),
             preserve_case: s.preserve_case,
+            limit_hit,
         };
         let (question, _) = replace_messages(s.match_count(), s.results.len(), &job.with);
         // VS Code replaces only the results shown when the limit was hit: say so.
-        let detail = s
-            .summary
-            .is_some_and(|s| s.limit_hit)
-            .then_some(LIMIT_HIT_MESSAGE);
+        let detail = limit_hit.then_some(LIMIT_HIT_MESSAGE);
         let answer = window.prompt(
             PromptLevel::Info,
             &question,
@@ -768,7 +769,14 @@ impl Workbench {
             s.results_query = None;
             s.summary = None;
             s.selected = None;
-            s.notice = Some(replace_messages(done.replaced, done.files, &job.with).1);
+            let message = replace_messages(done.replaced, done.files, &job.with).1;
+            // A capped result set left matches of the files unlisted and unreplaced: never
+            // show a bare "Replaced ..." that reads as the whole file done.
+            s.notice = Some(if job.limit_hit && done.failed.is_none() {
+                format!("{message} {LIMIT_HIT_MESSAGE}")
+            } else {
+                message
+            });
             s.error = done.failed;
         }
         if searched_again {
@@ -822,6 +830,7 @@ impl Workbench {
             untitled: s.untitled.clone(),
             with: s.replace.read(cx).text().to_string(),
             preserve_case: s.preserve_case,
+            limit_hit: s.summary.is_some_and(|s| s.limit_hit),
         };
         let generation = s.results_gen;
         let Some((done, disk)) = self.replace_in_open_documents(&job, cx) else {
@@ -1980,6 +1989,7 @@ mod tests {
             untitled: HashMap::new(),
             with: "bar".into(),
             preserve_case: false,
+            limit_hit: false,
         };
         // Someone else rewrites the file after it was read.
         let rewrite = || std::fs::write(&path, "foo here, and a longer line\n").unwrap();
