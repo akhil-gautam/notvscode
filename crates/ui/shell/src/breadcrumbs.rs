@@ -1,7 +1,7 @@
-//! Breadcrumbs under the tabs, as VS Code draws them with its defaults (`filePath: on`,
-//! `symbolPath: on`; the settings are not read): the file's folders relative to the open
-//! folder (or its whole path outside it), the file with its icon, then the symbols around
-//! the cursor with their icons, separated by `chevron-right`. Each item opens the
+//! Breadcrumbs under the tabs, as VS Code draws them (`breadcrumbs.enabled` decides whether
+//! the bar shows; `filePath: on`, `symbolPath: on` defaults): the file's folders relative to
+//! the open folder (or its whole path outside it), the file with its icon, then the symbols
+//! around the cursor with their icons, separated by `chevron-right`. Each item opens the
 //! breadcrumb picker ([`crate::breadcrumb_picker`]).
 use crate::{
     documents::{DocId, Document},
@@ -12,8 +12,8 @@ use crate::{
     workbench::Workbench,
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, MouseButton, MouseUpEvent, ScrollHandle, div, prelude::*, px,
-    relative,
+    AnyElement, ClickEvent, Context, Focusable, MouseButton, MouseUpEvent, ScrollHandle, Window,
+    div, prelude::*, px, relative,
 };
 use nv_icons::{Icon, icon};
 use nv_syntax::SymbolKind;
@@ -77,6 +77,117 @@ pub(crate) struct CrumbScroll {
 }
 
 impl Workbench {
+    /// `breadcrumbs.enabled` (`true` by default, VS Code's schema default).
+    pub(crate) fn breadcrumbs_enabled(&self) -> bool {
+        self.settings
+            .value("breadcrumbs.enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+
+    /// Apply `breadcrumbs.enabled`: the bar's space is decided at render; when it hides,
+    /// close an open picker and give the focus back to the editor if the bar had it.
+    pub(crate) fn breadcrumbs_settings_applied(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let enabled = self.breadcrumbs_enabled();
+        let was = self.breadcrumbs_was_enabled;
+        self.breadcrumbs_was_enabled = enabled;
+        if !enabled {
+            self.breadcrumb_debounce = None;
+            if !self.breadcrumb_symbols.is_empty() {
+                self.breadcrumb_symbols.clear();
+            }
+            let focus_in_bar =
+                self.picker_focused || self.picker_focus.contains_focused(window, cx);
+            if self.breadcrumb_picker.is_some() {
+                self.close_breadcrumb_picker(false, window, cx);
+            }
+            if focus_in_bar {
+                self.focus_editor_from_breadcrumbs(window, cx);
+            }
+        } else if !was {
+            self.refresh_breadcrumbs(cx);
+        }
+    }
+
+    fn focus_editor_from_breadcrumbs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            let handle = view.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+    }
+
+    /// `breadcrumbs.toggle`: flip `breadcrumbs.enabled` (`IsEnabled.updateValue(!i)`).
+    pub(crate) fn toggle_breadcrumbs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.breadcrumbs_enabled();
+        if self
+            .write_setting_where_defined(
+                "breadcrumbs.enabled",
+                serde_json::Value::Bool(!on),
+                window,
+                cx,
+            )
+            .is_err()
+        {
+            return;
+        }
+        cx.notify();
+    }
+
+    /// `breadcrumbs.toggleToOn`: turn `breadcrumbs.enabled` on if off, then focus and pick
+    /// the last breadcrumb after VS Code's 50 ms (`Kuo` with `Payload_Pick`).
+    pub(crate) fn toggle_breadcrumbs_to_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.breadcrumbs_enabled() {
+            self.focus_and_pick_last_crumb(window, cx);
+            return;
+        }
+        if self
+            .write_setting_where_defined(
+                "breadcrumbs.enabled",
+                serde_json::Value::Bool(true),
+                window,
+                cx,
+            )
+            .is_err()
+        {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            crate::documents::update_workbench(&this, cx, |wb, window, cx| {
+                if wb.breadcrumbs_enabled() {
+                    wb.focus_and_pick_last_crumb(window, cx);
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn focus_and_pick_last_crumb(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.breadcrumbs_enabled() {
+            return;
+        }
+        let group = self.groups.active_index();
+        let Some(doc) = self
+            .groups
+            .groups()
+            .get(group)
+            .and_then(|g| g.active_doc())
+            .and_then(|id| self.doc(id))
+        else {
+            return;
+        };
+        if let Some(last) = self.crumbs(doc).len().checked_sub(1) {
+            self.open_breadcrumb_picker(group, last, None, window, cx);
+        }
+    }
+
     /// The symbols around each visible editor's cursor, outermost first. After an edit the
     /// last outline is used and a fresh one is built once typing pauses.
     pub(crate) fn refresh_breadcrumbs(&mut self, cx: &mut Context<Self>) {
@@ -84,6 +195,13 @@ impl Workbench {
     }
 
     fn refresh_breadcrumbs_with(&mut self, rebuild: bool, cx: &mut Context<Self>) {
+        if !self.breadcrumbs_enabled() {
+            self.breadcrumb_debounce = None;
+            if !self.breadcrumb_symbols.is_empty() {
+                self.breadcrumb_symbols.clear();
+            }
+            return;
+        }
         let visible: Vec<DocId> = self
             .groups
             .groups()

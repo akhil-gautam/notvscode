@@ -1352,6 +1352,9 @@ impl Workbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.breadcrumbs_enabled() {
+            return None;
+        }
         let p = self.breadcrumb_picker.as_ref()?;
         let t = cx.theme();
         let bg = color(t, "breadcrumbPicker.background");

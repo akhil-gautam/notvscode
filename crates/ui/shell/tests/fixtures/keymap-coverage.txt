@@ -1,13 +1,14 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 439 implemented, 565 deferred
-# when keys: 152 implemented, 284 deferred
+# commands: 440 implemented, 564 deferred
+# when keys: 153 implemented, 283 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
 implemented acceptSelectedSuggestion
 implemented actions.find
 implemented actions.findWithSelection
+implemented breadcrumbs.toggleToOn
 implemented cancelRenameInput
 implemented cancelSelection
 implemented chatEditing.acceptAllFiles
@@ -462,7 +463,6 @@ deferred breadcrumbs.revealFocused
 deferred breadcrumbs.revealFocusedFromTreeAside
 deferred breadcrumbs.selectEditor
 deferred breadcrumbs.selectFocused
-deferred breadcrumbs.toggleToOn
 deferred breakpointWidget.action.acceptInput
 deferred cancelLinkedEditingInput
 deferred chat.action.focus
@@ -1026,6 +1026,7 @@ when-implemented chatSessionHasActiveRequest
 when-implemented chatSessionOptionsValid
 when-implemented chatSessionRequestInProgress
 when-implemented codeActionMenuVisible
+when-implemented config.breadcrumbs.enabled
 when-implemented editorColumnSelection
 when-implemented editorFocus
 when-implemented editorHasCodeActionsProvider
@@ -1236,7 +1237,6 @@ when-deferred commentsFilterFocus
 when-deferred comparingMovedCode
 when-deferred config.agents.voice.enabled
 when-deferred config.agents.voice.showButton
-when-deferred config.breadcrumbs.enabled
 when-deferred config.chat.agent.enabled
 when-deferred config.chat.requestQueuing.defaultAction
 when-deferred config.dictation.showButton

@@ -92,6 +92,20 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::part_position::register(reg);
     crate::overflow_menus::register(reg);
     crate::outline_view::register_outline_commands(reg);
+    register_on_workbench(
+        reg,
+        "breadcrumbs.toggle",
+        "Toggle Breadcrumbs",
+        Some("View"),
+        |wb, window, cx| wb.toggle_breadcrumbs(window, cx),
+    );
+    register_on_workbench(
+        reg,
+        "breadcrumbs.toggleToOn",
+        "breadcrumbs.toggleToOn",
+        None,
+        |wb, window, cx| wb.toggle_breadcrumbs_to_on(window, cx),
+    );
     crate::focus_views::register_focus_view_commands(reg);
     crate::timeline_view::register_timeline_commands(reg);
     reg.register(
