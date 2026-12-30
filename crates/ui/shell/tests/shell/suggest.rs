@@ -1149,9 +1149,9 @@ fn suggest_request_on_three_megabyte_line_is_bounded(cx: &mut TestAppContext) {
     h.open(cx, &p);
     cursor_at(&h, cx, end);
 
-    let start = std::time::Instant::now();
+    let start = cx.executor().now();
     keys(&h, cx, "ctrl-space");
-    let elapsed = start.elapsed();
+    let elapsed = cx.executor().now().saturating_duration_since(start);
 
     assert_eq!(state(&h, cx), Some(WidgetState::Open));
     assert_eq!(labels(&h, cx), ["log"]);
