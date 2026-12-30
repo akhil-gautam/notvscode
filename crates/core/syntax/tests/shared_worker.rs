@@ -131,6 +131,7 @@ fn a_big_tree_is_freed_off_the_ui_thread() {
     let _turn = turn();
     let rope = Rope::from_str(&text(300));
     let mut s = SyntaxState::new(rust(), &rope);
+    assert!(s.wait_idle(Duration::from_secs(60)));
     assert!(s.tree().is_some());
     let before = trees_dropped_off_thread();
     // Closing the document.
@@ -145,6 +146,7 @@ fn a_tree_a_discontinuity_leaves_behind_is_freed_off_the_ui_thread() {
     let _turn = turn();
     let rope = Rope::from_str(&text(300));
     let mut s = SyntaxState::new(rust(), &rope);
+    assert!(s.wait_idle(Duration::from_secs(60)));
     assert!(s.tree().is_some());
     // Changes made to some other text: the state cannot follow them.
     let mut other = Buffer::new("tiny");

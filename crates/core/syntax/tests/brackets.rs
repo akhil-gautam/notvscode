@@ -169,6 +169,7 @@ fn a_closer_is_found_from_its_opener_through_the_tree() {
 fn a_closer_is_found_in_constant_time_for_a_huge_array() {
     let src = format!("[{}0]", "1,".repeat(300_000));
     let mut s = state(&src, "json");
+    assert!(s.wait_idle(std::time::Duration::from_secs(60)));
     let json: &[(&str, &str)] = &[("{", "}"), ("[", "]")];
     let t = std::time::Instant::now();
     assert_eq!(s.has_closer(0, json), Some(true));
