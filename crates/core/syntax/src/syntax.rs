@@ -994,23 +994,21 @@ fn extra_node_spans(
     lang_id: &str,
     range: &Range<usize>,
     found: &mut Vec<(usize, usize, usize, HighlightId)>,
-) {
+) -> usize {
     let is_c = matches!(lang_id, "c" | "cpp");
     let is_js = matches!(
         lang_id,
         "javascript" | "javascriptreact" | "typescript" | "typescriptreact"
     );
     if !is_c && !is_js {
-        return;
+        return 0;
     }
     let pp_id = crate::highlight_id_for_capture("function.preprocessor");
     let esc_id = crate::highlight_id_for_capture("string.regexp.escape");
+    let mut visited = 0;
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        let nr = node.byte_range();
-        if nr.end <= range.start || nr.start >= range.end {
-            continue;
-        }
+        visited += 1;
         if is_c && node.kind() == "preproc_call" {
             if let Some(pp_id) = pp_id
                 && let (Some(dir), Some(arg)) = (
@@ -1023,7 +1021,9 @@ fn extra_node_spans(
                 let text = rope.slice(ar.clone());
                 let trimmed = text.trim_start();
                 let lead = text.len() - trimmed.len();
-                let tok_len = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+                let tok_len = trimmed
+                    .find(|c: char| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(trimmed.len());
                 if tok_len > 0 {
                     let s = (ar.start + lead).max(range.start);
                     let e = (ar.start + lead + tok_len).min(range.end);
@@ -1056,8 +1056,45 @@ fn extra_node_spans(
                 }
             }
         }
+        // Straight to the first child in the range: a file's root can have 100,000.
         let mut cursor = node.walk();
-        stack.extend(node.named_children(&mut cursor));
+        let mut more = cursor.goto_first_child_for_byte(range.start).is_some();
+        while more && cursor.node().start_byte() < range.end {
+            if cursor.node().is_named() {
+                stack.push(cursor.node());
+            }
+            more = cursor.goto_next_sibling();
+        }
+    }
+    visited
+}
+
+#[cfg(test)]
+mod extra_node_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_nodes_in_the_range_are_visited() {
+        let line = "#undef NAME//c\n";
+        let text = line.repeat(20_000);
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_c::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(&text, None).unwrap();
+        let at = 10_000 * line.len();
+        let mut found = Vec::new();
+        let visited = extra_node_spans(
+            &Rope::from_str(&text),
+            tree.root_node(),
+            "c",
+            &(at..at + 2 * line.len()),
+            &mut found,
+        );
+        assert!(visited < 20, "{visited} nodes visited for two lines");
+        let mut names: Vec<&str> = found.iter().map(|f| &text[f.0..f.1]).collect();
+        names.dedup();
+        assert_eq!((found.len(), names), (2, vec!["NAME"]));
     }
 }
 

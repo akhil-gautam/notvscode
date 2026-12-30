@@ -438,13 +438,19 @@ impl<'t> Machine<'t> {
 
 /// End of the last line read whole when scanning rows from `from`'s row while their line
 /// start is before `to`. `regions` must cover up to here, not `to`: the overhanging last
-/// line's tokens are still scanned and looked up in `regions`.
+/// line's tokens are still scanned and looked up in `regions`. A line too long to be scanned
+/// adds nothing.
 fn scanned_line_end(rope: &Rope, from: usize, to: usize) -> usize {
     let mut row = rope.byte_to_line(from);
     while row + 1 < rope.len_lines() && rope.line_range(row + 1).start < to {
         row += 1;
     }
-    rope.line_range(row).end
+    let line = rope.line_range(row);
+    if too_long(rope, &line) {
+        to
+    } else {
+        line.end.max(to)
+    }
 }
 
 /// A line over the render limit has its brackets left out: it is not scanned.
