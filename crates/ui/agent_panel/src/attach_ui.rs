@@ -124,17 +124,23 @@ impl AgentPanel {
     /// Drop File, Folder, and Selection pills whose file or folder was deleted on disk, as
     /// VS Code's `ChatAttachmentModel._watchAttachment` does (1.143.0
     /// `workbench.desktop.main.js` offset 10356898: `r.contains(t, 2)` -> `updateContext`).
+    /// A rescan infers deletions from missing paths; it never drops a pill for a document
+    /// that is still open with unsaved changes (a file never written to disk never had a
+    /// DELETED event).
     pub fn drop_deleted_attachments(
         &mut self,
         paths: &[PathBuf],
         rescan: bool,
+        unsaved: &[PathBuf],
         cx: &mut Context<Self>,
     ) {
         if self.attachments.is_empty() || (!rescan && paths.is_empty()) {
             return;
         }
         let changed = self.attachments.retain(|a| match a.file_path() {
-            Some(p) if rescan || paths.iter().any(|c| path_matches_change(p, c)) => p.exists(),
+            Some(p) if rescan || paths.iter().any(|c| path_matches_change(p, c)) => {
+                (rescan && unsaved.iter().any(|u| path_matches_change(p, u))) || p.exists()
+            }
             _ => true,
         });
         if changed {

@@ -150,6 +150,14 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
             };
             remaining -= end - at;
             scanned_until = end;
+            if rel != Path::new("core/workspace/tests/trash_guard.rs")
+                && code[at..end].contains("env_clear(")
+            {
+                out.push(
+                    "`env_clear(` in a `#[cfg(test)]` module (it drops the fuse's variable)"
+                        .to_string(),
+                );
+            }
             out.extend(terminal_violations(rel, &code[at..end], false));
         }
     }
@@ -190,6 +198,12 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
                 ));
             }
         }
+    }
+    if is_test
+        && rel != Path::new("core/workspace/tests/trash_guard.rs")
+        && code.contains("env_clear(")
+    {
+        out.push("`env_clear(` in a test (it drops the fuse's variable)".to_string());
     }
     if !is_test || rel == Path::new(LIVE) {
         return out;
@@ -454,9 +468,12 @@ fn terminal_requests(code: &str) -> Vec<Read> {
         };
         let commands = command.and_then(|c| resolve(c, code, start, 0));
         let args = args.map_or(Some(Vec::new()), |a| resolve_list(a, code, start));
-        let env = env.map_or(Some(Vec::new()), |e| {
+        let mut env = env.map_or(Some(Vec::new()), |e| {
             resolve_env(e, code, start, form == Form::Json)
         });
+        if form == Form::Create {
+            apply_post_env(&mut env, code, start, end);
+        }
         match (commands, args, env) {
             (Some(commands), Some(args), Some(env)) => out.extend(
                 commands
@@ -467,6 +484,97 @@ fn terminal_requests(code: &str) -> Vec<Read> {
         }
     }
     out
+}
+
+/// `let mut r = CreateTerminalRequest::new(…); r.env = …; r.env.push(…)` sets variables after
+/// construction too: apply those statements (after the builder chain, in code order) to the
+/// request's `env`, or mark it unreadable when a statement's list or entry cannot be read.
+fn apply_post_env(env: &mut Option<Vec<(String, String)>>, code: &str, start: usize, end: usize) {
+    let Some(var) = bound_var_before(code, start) else {
+        return;
+    };
+    enum Op<'a> {
+        Assign(&'a str),
+        Push(&'a str),
+        Extend(&'a str),
+    }
+    let b = code.as_bytes();
+    let pat = format!("{var}.env");
+    let mut ops: Vec<(usize, Op<'_>)> = Vec::new();
+    for (at, _) in code.match_indices(&pat) {
+        if at < end {
+            continue;
+        }
+        if at > 0 && is_ident_byte(b[at - 1]) {
+            continue;
+        }
+        let after_at = at + pat.len();
+        let rest = code[after_at..].trim_start();
+        if let Some(after_eq) = rest.strip_prefix('=').filter(|r| !r.starts_with('=')) {
+            let trimmed = after_eq.trim_start();
+            let val_from = code.len() - trimmed.len();
+            if let Some(stmt_end) = statement_end(b, val_from) {
+                let expr = code[val_from..stmt_end].trim().trim_end_matches(';').trim();
+                ops.push((at, Op::Assign(expr)));
+            }
+        } else if let Some(call) = rest.strip_prefix('.') {
+            for (name, push) in [("push(", true), ("extend(", false)] {
+                if let Some(inner) = call.strip_prefix(name) {
+                    let open = code.len() - inner.len() - 1;
+                    let from_inner = open + 1;
+                    if let Some(close) = closing(b, from_inner) {
+                        let expr = code[from_inner..close - 1].trim();
+                        ops.push((
+                            at,
+                            if push {
+                                Op::Push(expr)
+                            } else {
+                                Op::Extend(expr)
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    ops.sort_by_key(|(at, _)| *at);
+    for (_, op) in ops {
+        match op {
+            Op::Assign(expr) => *env = resolve_env(expr, code, start, false),
+            Op::Push(expr) => {
+                let wrapped = format!("vec![{expr}]");
+                let one = resolve_env(&wrapped, code, start, false);
+                match (env.as_mut(), one) {
+                    (Some(cur), Some(one)) => cur.extend(one),
+                    _ => *env = None,
+                }
+            }
+            Op::Extend(expr) => {
+                let more = resolve_env(expr, code, start, false);
+                match (env.as_mut(), more) {
+                    (Some(cur), Some(more)) => cur.extend(more),
+                    _ => *env = None,
+                }
+            }
+        }
+    }
+}
+
+/// For a request starting at `start` in `let mut name = CreateTerminalRequest…`, the bound
+/// variable name (`None` when the expression is not bound to a simple identifier).
+fn bound_var_before(code: &str, start: usize) -> Option<&str> {
+    let rest = code[..start].trim_end().strip_suffix('=')?;
+    if rest.ends_with(['=', '!', '<', '>']) {
+        return None;
+    }
+    let rest = rest.trim_end();
+    let from = rest
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_alphanumeric() && c != '_')
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let name = &rest[from..];
+    (!name.is_empty()).then_some(name)
 }
 
 /// The value of `key` in the request `span`: `"key": …` in JSON, `key: …` in a Rust struct.
@@ -1559,4 +1667,48 @@ fn every_test_in_live_rs_is_ignored() {
     assert!(v.iter().any(|v| v.contains("not `#[ignore]`")), "{v:?}");
     let v = live("#[ignore]\n#[test]\nfn a() {}\n#[test]\n// #[ignore]\nfn b() {}");
     assert!(v.iter().any(|v| v.contains("not `#[ignore]`")), "{v:?}");
+}
+
+#[test]
+fn a_planted_post_construction_env_or_env_clear_is_caught() {
+    let t = |text| plant("core/x/tests/x.rs", text, true);
+    for planted in [
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); r.env = vec![EnvVariable::new("BASH_ENV", "/x")];"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); r.env.push(EnvVariable::new("BASH_ENV", "/x"));"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo $GREETING"); r.env.push(EnvVariable::new("PATH", "/tmp"));"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi").args(vec!["a".into()]); r.env.push(EnvVariable::new("PATH", "/tmp"));"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); r.env = vars;"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); r.env.push(v);"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); r.env.extend(vec![EnvVariable::new("BASH_ENV", "/x")]);"#,
+        r#"std::process::Command::new("/bin/sh").env_clear();"#,
+    ] {
+        assert!(!t(planted).is_empty(), "{planted}");
+    }
+    for harmless in [
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); r.env = vec![EnvVariable::new("GREETING", "hi")];"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); r.env.push(EnvVariable::new("GREETING", "hi"));"#,
+        r#"let mut r = CreateTerminalRequest::new("s", "echo hi"); let other = 1; other_env(r);"#,
+        r#"let mut a = 1; let mut b = 2; a.env_other = 2; b = 3;"#,
+    ] {
+        assert!(t(harmless).is_empty(), "{harmless}: {:?}", t(harmless));
+    }
+    assert!(
+        plant(
+            "core/x/src/terminals.rs",
+            "let mut cmd = Command::new(\"/bin/sh\"); cmd.env_clear().envs(env);",
+            false,
+        )
+        .is_empty(),
+        "src non-test confined spawn is allowed"
+    );
+    assert!(
+        !plant(
+            "core/x/src/lib.rs",
+            r#"#[cfg(test)]
+mod t { #[test] fn x() { Command::new("sh").env_clear(); } }"#,
+            false,
+        )
+        .is_empty(),
+        "cfg(test) module env_clear is caught"
+    );
 }

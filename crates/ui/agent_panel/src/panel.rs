@@ -584,8 +584,8 @@ impl AgentPanel {
             self.isolate = false;
             self.preparing = None;
             // Every chat, not only the one shown: no agent keeps working in a window that
-            // lost Workspace Trust (pre-audit T10-05).
-            self.stop_session();
+            // lost Workspace Trust (pre-audit T10-05). Edits still awaiting review survive.
+            self.stop_foreground_session_keeping_review();
             self.stop_background(cx);
         }
         cx.notify();
@@ -606,8 +606,9 @@ impl AgentPanel {
         if self.detects_worktrees {
             self.detect_worktrees(cx);
         }
-        // Every chat stops: none keeps editing the folder the window left (T10-05).
-        self.stop_session();
+        // Every chat stops: none keeps editing the folder the window left (T10-05). A chat
+        // with edits to review is kept (parked by `clear_thread`) with its review intact.
+        self.stop_foreground_session_keeping_review();
         self.stop_background(cx);
         self.clear_thread(cx);
     }
@@ -1295,6 +1296,21 @@ impl AgentPanel {
     /// Turn a closed session back into its thread, dropping the pump.
     fn stop_session(&mut self) {
         self.current.stop();
+    }
+
+    /// Shut the foreground agent down without dropping its pending Keep / Undo review:
+    /// the closed session keeps the review (as `set_agent` keeps it).
+    fn stop_foreground_session_keeping_review(&mut self) {
+        if self.current.has_pending_review() {
+            if let Some(s) = self.session_mut() {
+                s.shutdown();
+            }
+            self.current.pump = None;
+            self.current.ticker = None;
+            self.sync_review_guards();
+        } else {
+            self.stop_session();
+        }
     }
 
     pub(crate) fn stop_current(&mut self) {

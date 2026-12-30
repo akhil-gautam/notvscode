@@ -1337,3 +1337,73 @@ fn format_on_save_modifications_waits_for_index_text_during_refresh(cx: &mut Tes
     assert_eq!(ranges.len(), 1, "{ranges:?}");
     assert!(ranges[0].contains(r#""line":2"#), "{ranges:?}");
 }
+
+/// Calling `refresh_scm` while its `git status` is still running takes the `refresh_again`
+/// branch: it must re-suspend quick-diff index text (bump `refresh_seq` so `ls-files` answers
+/// from before it cannot unlock index text) rather than only queueing a second status.
+#[gpui::test]
+fn refresh_scm_during_a_running_status_re_suspends_index_text(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\ntwo\nthree\n");
+    commit_all(&h.dir, "first");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    let id = doc_id(&h, cx);
+    pause(cx);
+    step_until(&h, cx, "initial index text cached", |h, cx| {
+        snapshot_ready(h, cx, id)
+            && index_text_of(h, cx, id).as_deref() == Some("one\ntwo\nthree\n")
+    });
+    assert!(!index_pending(&h, cx, id));
+
+    // K1: an index write before the status refresh.
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n",
+    );
+
+    // Two calls in one synchronous main-thread turn: no executor task can run between them,
+    // so the first status is provably still running at the second call.
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.refresh_scm(window, cx);
+            assert!(wb.scm_refreshing_for_test(), "status #1 started");
+            let seq1 = wb.quick_diffs.refresh_seq_for_test();
+            wb.refresh_scm(window, cx);
+            assert!(
+                wb.scm_refreshing_for_test(),
+                "the second call did not queue a status instead of starting one now"
+            );
+            assert!(
+                wb.quick_diffs.refresh_seq_for_test() > seq1,
+                "refresh_scm during a running status did not re-suspend quick-diff index text"
+            );
+            assert!(wb.quick_diffs.index_pending_for_test(id));
+            assert_eq!(wb.quick_diffs.index_text_for_test(id), None);
+        })
+        .unwrap();
+
+    // K2 lands while status #1 (and then the queued refresh) runs: once they settle, only
+    // K2's index text is handed out and the pending gate lifts.
+    apply_index_patch(
+        &h,
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n TWO\n-three\n+THREE\n",
+    );
+    step_until(
+        &h,
+        cx,
+        "the queued status and quick diff to settle",
+        |h, cx| {
+            !h.window
+                .update(cx, |wb, _, _| wb.scm_refreshing_for_test())
+                .unwrap()
+                && !index_pending(h, cx, id)
+                && index_text_of(h, cx, id).as_deref() == Some("one\nTWO\nTHREE\n")
+        },
+    );
+    assert_eq!(
+        index_text_of(&h, cx, id).as_deref(),
+        Some("one\nTWO\nTHREE\n")
+    );
+}

@@ -386,6 +386,60 @@ fn deleting_a_file_drops_its_selection_and_file_pills(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rescan_keeps_a_never_saved_documents_pill_and_still_drops_a_deleted_files(
+    cx: &mut TestAppContext,
+) {
+    let h = support::setup_chat(cx, |_| support::steps(json!([])));
+    let gone = h.file("gone.txt", "saved\n");
+    let never = h.dir.join("never_saved.txt");
+    h.open(cx, &gone);
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_paths(vec![never.clone()], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "draft\n");
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": never }),
+    );
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": gone }),
+    );
+    assert_eq!(attachments(&h, cx).len(), 2);
+    assert!(
+        h.window
+            .update(cx, |wb, _, cx| {
+                wb.documents.iter().any(|d| {
+                    d.path.as_ref() == Some(&never) && (d.new_file || d.has_unsaved_edits(cx))
+                })
+            })
+            .unwrap(),
+        "precondition: never_saved.txt is open and unsaved"
+    );
+
+    fs::remove_file(&gone).unwrap();
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.on_disk_changes(&[], true, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        attachments(&h, cx),
+        [Attachment::File { path: never }],
+        "a rescan must keep the unsaved document's pill and drop the deleted file's pill"
+    );
+}
+
+#[gpui::test]
 fn watching_each_attached_file_drops_out_of_folder_and_folderless_pills_and_keeps_live_ones_on_rescan(
     cx: &mut TestAppContext,
 ) {
@@ -395,6 +449,7 @@ fn watching_each_attached_file_drops_out_of_folder_and_folderless_pills_and_keep
     let outside = tempfile::tempdir().unwrap();
     let outside_del = outside.path().join("outside_del.txt");
     let outside_keep = outside.path().join("outside_keep.txt");
+    let outside2 = tempfile::tempdir().unwrap();
     fs::write(&outside_del, "bye\n").unwrap();
     fs::write(&outside_keep, "stay\n").unwrap();
 
@@ -448,6 +503,13 @@ fn watching_each_attached_file_drops_out_of_folder_and_folderless_pills_and_keep
         }],
         "only the deleted out-of-folder file pill should drop"
     );
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.attachment_watcher_count_for_test())
+            .unwrap(),
+        1,
+        "dropped pill's watcher was released"
+    );
 
     // Folderless window: close the folder, attach another file, delete it on disk, and
     // confirm the per-attachment watcher drops its pill without any workspace watcher.
@@ -455,7 +517,7 @@ fn watching_each_attached_file_drops_out_of_folder_and_folderless_pills_and_keep
         .update(cx, |wb, window, cx| wb.close_folder(window, cx))
         .unwrap();
     cx.run_until_parked();
-    let solo = outside.path().join("folderless.txt");
+    let solo = outside2.path().join("folderless.txt");
     fs::write(&solo, "solo\n").unwrap();
     dispatch(
         &h,
@@ -482,4 +544,76 @@ fn watching_each_attached_file_drops_out_of_folder_and_folderless_pills_and_keep
         std::thread::sleep(Duration::from_millis(25));
         cx.run_until_parked();
     }
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.attachment_watcher_count_for_test())
+            .unwrap(),
+        1,
+        "folderless drop released only its watcher; outside_keep's remains"
+    );
+    h.panel(cx).update(cx, |p, cx| p.remove_attachment(0, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.attachment_watcher_count_for_test())
+            .unwrap(),
+        0,
+        "removing the final pill released the last watcher"
+    );
+}
+
+#[gpui::test]
+fn attachment_watchers_are_released_when_pills_are_removed_or_sent(cx: &mut TestAppContext) {
+    let h = support::setup_chat(cx, |_| {
+        support::steps(json!([{"do": "text", "text": "ok"}]))
+    });
+    let outside = tempfile::tempdir().unwrap();
+    let f = outside.path().join("a.txt");
+    fs::write(&f, "hello\n").unwrap();
+    let count = |cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| wb.attachment_watcher_count_for_test())
+            .unwrap()
+    };
+
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": f }),
+    );
+    assert_eq!(attachments(&h, cx).len(), 1);
+    assert_eq!(count(cx), 1, "one attachment watch for one pill");
+
+    h.panel(cx).update(cx, |p, cx| p.remove_attachment(0, cx));
+    cx.run_until_parked();
+    assert!(attachments(&h, cx).is_empty());
+    assert_eq!(
+        count(cx),
+        0,
+        "removing the last pill did not release its watch"
+    );
+
+    dispatch(
+        &h,
+        cx,
+        "workbench.action.chat.attachFile",
+        json!({ "path": f }),
+    );
+    assert_eq!(count(cx), 1, "re-attaching re-creates the watch");
+    h.panel(cx).update(cx, |p, cx| {
+        p.input()
+            .update(cx, |i, cx| i.set_text("send with pill", cx));
+        p.submit(cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        attachments(&h, cx).is_empty(),
+        "submit did not take the pills"
+    );
+    assert_eq!(
+        count(cx),
+        0,
+        "submit without an immediate ContextChanged left the watcher behind"
+    );
 }

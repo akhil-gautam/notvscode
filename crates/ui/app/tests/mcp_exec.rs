@@ -65,40 +65,85 @@ fn entry(args: &[String], key: &str) -> (String, Vec<String>) {
     (command.expect("a command"), list)
 }
 
-/// Spawn `cmd` with a hard deadline: if the shim ever falls through into the GUI app, kill the
-/// child pid and panic instead of hanging the test runner.
+/// Spawn `cmd` with a hard deadline in its own process group: if the shim ever falls through
+/// into the GUI app, kill the group (so what it started dies too) and panic with what the
+/// readers captured so far, never joining past a bounded grace when a stray pipe holder stays.
 fn run_with_deadline(cmd: &mut Command) -> Output {
+    run_with_deadline_within(cmd, SHIM_DEADLINE)
+}
+
+fn reader_output(
+    handle: std::thread::JoinHandle<()>,
+    buf: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    grace: Duration,
+) -> Vec<u8> {
+    let started = Instant::now();
+    while !handle.is_finished() && started.elapsed() < grace {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    }
+    buf.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn run_with_deadline_within(cmd: &mut Command, deadline_limit: Duration) -> Output {
+    use std::os::unix::process::CommandExt;
+    use std::sync::{Arc, Mutex};
+
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .expect("the shim process starts");
     let mut stdout_pipe = child.stdout.take().unwrap();
     let mut stderr_pipe = child.stderr.take().unwrap();
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let (out_buf_w, err_buf_w) = (Arc::clone(&out_buf), Arc::clone(&err_buf));
     let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = stdout_pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            out_buf_w
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(&chunk[..n]);
+        }
     });
     let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = stderr_pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            err_buf_w
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(&chunk[..n]);
+        }
     });
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if started.elapsed() > SHIM_DEADLINE {
+        if started.elapsed() > deadline_limit {
             let pid = child.id();
+            // SAFETY: `process_group(0)` made `pid` the leader of a new process group of
+            // processes we started; `pid` is not reaped yet, so it still names that group.
+            unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
             let _ = child.kill();
             let _ = child.wait();
-            let stdout = out_reader.join().unwrap_or_default();
-            let stderr = err_reader.join().unwrap_or_default();
+            let grace = Duration::from_secs(1);
+            let stdout = reader_output(out_reader, &out_buf, grace);
+            let stderr = reader_output(err_reader, &err_buf, grace);
             panic!(
-                "shim child {pid} did not exit within {SHIM_DEADLINE:?} \
+                "shim child {pid} did not exit within {deadline_limit:?} \
                  (stdout={:?}, stderr={:?})",
                 String::from_utf8_lossy(&stdout),
                 String::from_utf8_lossy(&stderr),
@@ -106,8 +151,9 @@ fn run_with_deadline(cmd: &mut Command) -> Output {
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
+    let grace = Duration::from_secs(2);
+    let stdout = reader_output(out_reader, &out_buf, grace);
+    let stderr = reader_output(err_reader, &err_buf, grace);
     Output {
         status,
         stdout,
@@ -117,10 +163,10 @@ fn run_with_deadline(cmd: &mut Command) -> Output {
 
 /// Isolated `HOME` and `TMPDIR` inside a tempdir (never `/tmp`, never real `HOME`), plus the
 /// `NOTVSCODE_WINDOW_BOUNDS` fuse so a regressed dispatch cannot claim an instance, forward to a
-/// running one, or create logs.
+/// running one, or create logs. Inherits the rest of the environment so cargo's forced test
+/// fuses (`NV_TEST_NO_REAL_*`) stay armed in the child rather than `env_clear` dropping them.
 fn configure_isolated_shim(cmd: &mut Command, home: &Path, tmp: &Path, with_fuse: bool) {
-    cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
+    cmd.env("PATH", "/usr/bin:/bin")
         .env("HOME", home)
         .env("TMPDIR", tmp)
         .env(nv_shell::window::BACKGROUND_ENV, "1");
@@ -415,10 +461,12 @@ fn shim_runs_before_cli_parse_instance_claim_and_log_setup() {
 
     // Case 2: a running test instance holds HOME's user data folder — if claim_instance ran
     // first, the shim would forward its args to that instance instead of execing printenv.
+    // Give the child this test process's own `TMPDIR`: a long HOME puts the socket in
+    // `temp_dir()`, and sharing `TMPDIR` keeps the test's socket and the child's dial target
+    // the same path (the listener's `serve` sends on `tx` before `reply.done()`, so the child
+    // can only exit after the request has been queued).
     let home_live = dir.path().join("home-live");
-    let tmp_live = dir.path().join("tmp-live");
     std::fs::create_dir_all(&home_live).unwrap();
-    std::fs::create_dir_all(&tmp_live).unwrap();
     let user_data = home_live.join("Library/Application Support/notvscode");
     let mut first = match claim(&user_data, env!("CARGO_PKG_VERSION"), &Request::default()) {
         Ok(Claim::Primary(instance)) => instance,
@@ -431,17 +479,100 @@ fn shim_runs_before_cli_parse_instance_claim_and_log_setup() {
         reply.done();
     });
 
+    let sock = nv_workspace::instance::socket_path(&user_data, env!("CARGO_PKG_VERSION"));
+    assert!(sock.exists(), "listener socket must exist at {sock:?}");
+    assert!(
+        sock.starts_with(&user_data) || sock.parent() == Some(std::env::temp_dir().as_path()),
+        "unexpected socket location {sock:?}"
+    );
     let mut cmd = Command::new(&command);
     cmd.args(&argv);
-    configure_isolated_shim(&mut cmd, &home_live, &tmp_live, false);
+    configure_isolated_shim(&mut cmd, &home_live, &std::env::temp_dir(), false);
     let out = run_with_deadline(&mut cmd);
-    assert_exact(&out, "exact-mcp-payload\n");
     assert!(
         requests.try_recv().is_err(),
         "shim must never forward --exec-mcp-server to a running instance"
     );
+    assert_exact(&out, "exact-mcp-payload\n");
     assert!(
         !home_live.join("Library/Logs").exists(),
         "shim must not create Library/Logs under HOME"
     );
+}
+
+/// Timeout on the test helper: a grandchild that shares no pipes (it closed stdout/stderr)
+/// must still die when the shim times out — its group is ours (`process_group(0)`), while an
+/// unrelated process of ours outside that group must survive.
+#[test]
+fn timeout_kills_only_the_timed_out_childs_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("grandchild.pid");
+    let mut sentinel = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg("sleep 30 >/dev/null 2>&1 & echo $! > \"$1\"; sleep 30")
+        .arg("sh")
+        .arg(&pid_file);
+    let started = Instant::now();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_with_deadline_within(&mut cmd, Duration::from_millis(500))
+    }));
+    let elapsed = started.elapsed();
+
+    // Clean up our own sentinel before asserting.
+    let sentinel_alive = sentinel.try_wait().unwrap().is_none();
+    let _ = sentinel.kill();
+    let _ = sentinel.wait();
+
+    let gpid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap_or_default()
+        .trim()
+        .parse()
+        .expect("grandchild pid recorded");
+    assert!(result.is_err(), "the deadline did not panic");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "deadline path took too long: {elapsed:?}"
+    );
+    assert!(sentinel_alive, "an unrelated process was killed");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        // SAFETY: signal 0 only tests existence of the grandchild pid we started.
+        let alive = unsafe { libc::kill(gpid, 0) } == 0;
+        if !alive {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "grandchild {gpid} survived the process-group kill"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A grandchild holding the stdout/stderr pipes open past the deadline must not make the
+/// reader joins hang past the deadline.
+#[test]
+fn timeout_does_not_block_on_readers_while_grandchildren_hold_pipes() {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg("printf 'before-hang\\n'; sleep 4 & sleep 4");
+    let started = Instant::now();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_with_deadline_within(&mut cmd, Duration::from_millis(300))
+    }));
+    let elapsed = started.elapsed();
+    assert!(result.is_err(), "the deadline did not panic");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "reader joins blocked past the deadline: {elapsed:?}"
+    );
+    let payload = result.unwrap_err();
+    let msg = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(msg.contains("before-hang"), "lost partial stdout: {msg}");
 }

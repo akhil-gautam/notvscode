@@ -44,11 +44,34 @@ pub fn refuses_real_agent(binary: &Path) -> bool {
     armed() && (!binary.is_absolute() || !is_under_any(binary, &[std::env::temp_dir()]))
 }
 
-/// The fuse is armed in this process: [`NO_REAL_AGENTS_VAR`] is exactly `1` and the live
-/// tests have not lifted it. `nv_agents`' terminal fuse checks the same condition.
+/// The fuse is armed in this process and the live tests have not lifted it: when
+/// [`NO_REAL_AGENTS_VAR`] is set it must be exactly `1`; when it is unset (a test binary run
+/// directly, outside cargo's `[env]`) the fuse is armed if this process's executable is in a
+/// `target*` `deps` directory. `nv_agents`' terminal fuse checks the same condition.
 pub fn armed() -> bool {
     !LIVE.load(std::sync::atomic::Ordering::Relaxed)
-        && arms(std::env::var_os(NO_REAL_AGENTS_VAR).as_deref())
+        && match std::env::var_os(NO_REAL_AGENTS_VAR) {
+            Some(v) => arms(Some(&v)),
+            None => running_test_binary_from_deps(),
+        }
+}
+
+fn running_test_binary_from_deps() -> bool {
+    std::env::current_exe()
+        .ok()
+        .is_some_and(|exe| in_test_deps_dir(&exe))
+}
+
+fn in_test_deps_dir(exe: &Path) -> bool {
+    let in_deps = exe
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == "deps");
+    let under_target = exe.ancestors().skip(2).any(|dir| {
+        dir.file_name()
+            .is_some_and(|n| n.to_string_lossy().contains("target"))
+    });
+    in_deps && under_target
 }
 
 /// `value` of [`NO_REAL_AGENTS_VAR`] arms the fuse: only the exact value `1` does, so `0` (or
@@ -97,6 +120,11 @@ mod tests {
     }
 
     #[test]
+    fn armed_in_a_cargo_or_test_binary() {
+        assert!(armed());
+    }
+
+    #[test]
     fn only_the_exact_value_1_arms_the_fuse() {
         use std::ffi::OsStr;
         assert!(arms(Some(OsStr::new("1"))));
@@ -104,6 +132,18 @@ mod tests {
             assert!(!arms(Some(OsStr::new(value))), "{value:?} armed the fuse");
         }
         assert!(!arms(None));
+    }
+
+    #[test]
+    fn direct_test_binary_paths_are_recognised() {
+        assert!(in_test_deps_dir(Path::new(
+            "/w/targets/lane/debug/deps/nv_shell_env-0123456789abcdef"
+        )));
+        assert!(in_test_deps_dir(Path::new(
+            "/w/p7-target/debug/deps/agents-0123456789abcdef"
+        )));
+        assert!(!in_test_deps_dir(Path::new("/w/target/debug/notvscode")));
+        assert!(!in_test_deps_dir(Path::new("/usr/local/bin/something")));
     }
 
     #[test]

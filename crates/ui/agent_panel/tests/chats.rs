@@ -691,6 +691,86 @@ fn leaving_an_idle_chat_with_edits_to_review_keeps_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn losing_trust_keeps_the_foreground_pending_review(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[("alpha", writes(&file, "ONE\n", 0))]),
+    );
+    send(&mut h, "alpha");
+    h.until("the edit is reviewable", |p, _| {
+        !p.is_busy()
+            && p.session()
+                .is_some_and(|s| s.review().pending().count() == 1)
+    });
+
+    h.panel.update(&mut h.cx, |p, cx| p.set_trusted(false, cx));
+    h.cx.run_until_parked();
+    assert_eq!(
+        h.read(|p, _| p.live_sessions()),
+        0,
+        "agent still runs untrusted"
+    );
+    assert_eq!(
+        pending(&mut h),
+        1,
+        "losing trust dropped the foreground chat's pending review"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\n");
+}
+
+#[gpui::test]
+fn changing_cwd_keeps_the_foreground_pending_review(cx: &mut TestAppContext) {
+    let mut h = setup(cx, Script::default());
+    let file = h.read(|p, _| p.cwd().join("notes.txt"));
+    std::fs::write(&file, "one\n").unwrap();
+    h.launcher.scripts.borrow_mut().insert(
+        "fake".into(),
+        turns(&[("alpha", writes(&file, "ONE\n", 0))]),
+    );
+    send(&mut h, "alpha");
+    h.until("the edit is reviewable", |p, _| {
+        !p.is_busy()
+            && p.session()
+                .is_some_and(|s| s.review().pending().count() == 1)
+    });
+    let a = thread_id(&mut h);
+
+    let other = h.dir.path().join("other-folder");
+    std::fs::create_dir_all(&other).unwrap();
+    let other = other.canonicalize().unwrap();
+    h.panel
+        .update(&mut h.cx, |p, cx| p.set_cwd(other.clone(), cx));
+    h.cx.run_until_parked();
+
+    assert_eq!(
+        h.read(|p, _| p.cwd().to_path_buf()),
+        other,
+        "folder did not change"
+    );
+    assert_ne!(thread_id(&mut h), a, "the new folder reuses the old chat");
+    assert_eq!(
+        h.read(|p, _| p.live_sessions()),
+        0,
+        "an agent runs in the old folder"
+    );
+    open(&mut h, &a);
+    assert_eq!(
+        thread_id(&mut h),
+        a,
+        "the review chat could not be opened again"
+    );
+    assert_eq!(
+        pending(&mut h),
+        1,
+        "changing cwd dropped the foreground chat's pending review"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\n");
+}
+
+#[gpui::test]
 fn kept_chats_do_not_count_against_the_running_cap(cx: &mut TestAppContext) {
     let mut h = setup(cx, Script::default());
     let dir = h.read(|p, _| p.cwd().to_path_buf());

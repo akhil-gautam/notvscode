@@ -900,3 +900,34 @@ fn bash_tool_title_shows_the_command_not_just_its_description() {
     let fields = nv_adapters::claude::tool_title("Bash", &serde_json::json!({}));
     assert_eq!(fields, "Bash");
 }
+
+#[cfg(unix)]
+#[test]
+fn session_new_with_a_non_utf8_mcp_config_dir_fails_before_starting_claude() {
+    use nv_acp::schema::v1::{McpServer, McpServerStdio};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bad_dir = dir.path().join(OsStr::from_bytes(b"mcp-\xff"));
+    let fake = FakeClaude::default();
+    let mut client =
+        Client::stopping(claude::start_in(Arc::new(fake.clone()), Some(bad_dir.clone())).unwrap());
+    client.wait(client.acp.initialize()).unwrap();
+
+    let mcp = vec![McpServer::Stdio(McpServerStdio::new(
+        "fs",
+        "/usr/bin/printenv",
+    ))];
+    let err = client
+        .wait(client.acp.new_session_with(Path::new("/work/demo"), mcp))
+        .expect_err("a non-UTF-8 --mcp-config path must not be handed to Claude lossily");
+    assert!(
+        err.message.contains("--mcp-config") && err.message.contains("not valid UTF-8"),
+        "unclear error for non-UTF-8 config path: {err}"
+    );
+    assert!(
+        fake.seen.lock().unwrap().launches.is_empty(),
+        "Claude was started with a lossy --mcp-config path"
+    );
+}

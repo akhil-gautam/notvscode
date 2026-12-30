@@ -5,6 +5,8 @@
 //! - a manifest other than nv_workspace's that depends on `trash`;
 //! - any source but the fuse and its test naming the fuse's variable (a lift: set, removed,
 //!   overridden for a child);
+//! - a test using `env_clear(` (which drops the fuse's variable from a spawned child without
+//!   naming it);
 //! - a test calling `move_to_trash` in a file that makes no temp dir.
 use std::path::{Path, PathBuf};
 
@@ -17,6 +19,37 @@ const REAL_TRASH: &[&str] = &[
     "trashItem",
     "NSFileManager",
     "recycleURLs",
+    "/usr/bin/trash",
+    "\"trash\"",
+    "osascript",
+    "\"Finder\"",
+    "NSWorkspace",
+    "FSMoveObjectToTrash",
+    "::trash as",
+    "::trash::",
+    "crate trash",
+];
+
+/// Narrow string false positives (`"trash"` icon/codicon names and the Shell Command
+/// installer's `osascript` elevation): each pattern is allowed only in these files.
+const REAL_TRASH_ALLOW: &[(&str, &[&str])] = &[
+    (
+        "\"trash\"",
+        &[
+            "ui/agent_panel/src/codicon.rs",
+            "ui/icons/src/lib.rs",
+            "core/chat/src/transcript.rs",
+        ],
+    ),
+    (
+        "osascript",
+        &[
+            "core/launch/src/install.rs",
+            "core/launch/tests/install.rs",
+            "ui/shell/src/shell_command.rs",
+            "ui/shell/tests/shell/shell_command.rs",
+        ],
+    ),
 ];
 
 /// The one file that may call the real Trash.
@@ -48,13 +81,22 @@ fn violations(rel: &Path, text: &str, is_test: bool) -> Vec<String> {
     let mut out = Vec::new();
     if !is(TRASH_HOME) {
         for p in REAL_TRASH.iter().filter(|p| code.contains(**p)) {
-            out.push(format!("`{p}` (only {TRASH_HOME} may reach the Trash)"));
+            let allowed = REAL_TRASH_ALLOW
+                .iter()
+                .find(|(pat, _)| pat == p)
+                .is_some_and(|(_, files)| files.iter().any(|f| is(f)));
+            if !allowed {
+                out.push(format!("`{p}` (only {TRASH_HOME} may reach the Trash)"));
+            }
         }
     }
     if !FUSE_HOMES.iter().any(|h| is(h)) {
         for p in FUSE_NAMES.iter().filter(|p| code.contains(**p)) {
             out.push(format!("`{p}` (nothing may lift the Trash fuse)"));
         }
+    }
+    if is_test && !is("core/agents/tests/guard.rs") && code.contains("env_clear(") {
+        out.push("`env_clear(` in a test (it drops the fuse's variable)".to_string());
     }
     if is_test && code.contains("move_to_trash(") && !code.contains("tempdir") {
         out.push("`move_to_trash(` in a test that makes no temp dir".to_string());
@@ -179,6 +221,16 @@ fn a_planted_real_trash_call_is_caught_outside_ops_rs() {
         "let fm = NSFileManager::defaultManager();",
         "ws.recycleURLs(urls)",
         "::trash::delete(p)",
+        "use ::trash as t;",
+        "use ::trash as trash2;",
+        "extern crate trash as t;",
+        "let t = Command::new(\"/usr/bin/trash\").arg(p);",
+        "let t = Command::new(\"trash\").arg(p);",
+        "let t = Command::new(\"osascript\").arg(\"-e\");",
+        "let t = Command::new(\"/usr/bin/osascript\");",
+        r#"tell application "Finder" to delete f"#,
+        "NSWorkspace.sharedWorkspace().recycleURLs(u)",
+        "FSMoveObjectToTrash(src, dst)",
     ] {
         assert!(
             !plant("ui/shell/src/x.rs", planted, false).is_empty(),
@@ -296,4 +348,48 @@ fn a_planted_trash_dependency_is_caught() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn planted_allowlisted_false_positives_are_only_allowed_in_their_own_files() {
+    for (file, code) in [
+        (
+            "core/launch/src/install.rs",
+            r#"Command::new("/usr/bin/osascript")"#,
+        ),
+        (
+            "core/launch/tests/install.rs",
+            r#"let s = "osascript -e 'x'";"#,
+        ),
+        ("ui/shell/src/shell_command.rs", r#"let s = "'osascript'";"#),
+        (
+            "ui/shell/tests/shell/shell_command.rs",
+            r#"let s = "'osascript'";"#,
+        ),
+        ("ui/agent_panel/src/codicon.rs", r#"TRASH = "trash""#),
+        ("ui/icons/src/lib.rs", r#"Trash = "trash""#),
+        (
+            "core/chat/src/transcript.rs",
+            r#"ToolKind::Delete => "trash","#,
+        ),
+    ] {
+        assert!(plant(file, code, false).is_empty(), "{file}: {code}");
+    }
+    for code in [
+        r#"Command::new("/usr/bin/osascript")"#,
+        r#"let t = "trash";"#,
+        r#"Command::new("trash")"#,
+    ] {
+        assert!(
+            !plant("ui/shell/tests/shell/other.rs", code, true).is_empty(),
+            "not allowlisted outside its file: {code}"
+        );
+    }
+}
+
+#[test]
+fn a_test_with_env_clear_is_caught() {
+    let code = r#"Command::new(env!("CARGO_BIN_EXE_notvscode")).env_clear()"#;
+    assert!(!plant("ui/shell/tests/shell/x.rs", code, true).is_empty());
+    assert!(plant("ui/shell/src/x.rs", code, false).is_empty());
 }
