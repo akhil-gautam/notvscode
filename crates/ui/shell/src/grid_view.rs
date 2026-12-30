@@ -180,7 +180,7 @@ impl Workbench {
                     .top(px(rect.y))
                     .w(px(rect.w))
                     .h(px(rect.h))
-                    .child(self.render_group(gi, cx))
+                    .child(self.render_group(gi, rect.w, cx))
                     .when(left, |d| d.child(border_line(true, border, gi)))
                     .when(top, |d| d.child(border_line(false, border, gi))),
             );

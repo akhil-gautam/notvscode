@@ -112,6 +112,8 @@ pub struct ZenState {
 #[derive(Clone, Debug)]
 pub(crate) struct ChromeSettings {
     pub show_tabs: ShowTabs,
+    pub tab_sizing_fit: bool,
+    pub wrap_tabs: bool,
     pub centered_auto_resize: bool,
     pub centered_fixed_width: bool,
     pub zen: ZenSettings,
@@ -127,6 +129,13 @@ impl ChromeSettings {
         };
         ChromeSettings {
             show_tabs: ShowTabs::parse(settings.value("workbench.editor.showTabs").as_ref()),
+            tab_sizing_fit: settings
+                .value("workbench.editor.tabSizing")
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .unwrap_or("fit")
+                == "fit",
+            wrap_tabs: flag("workbench.editor.wrapTabs", false),
             centered_auto_resize: flag("workbench.editor.centeredLayoutAutoResize", true),
             centered_fixed_width: flag("workbench.editor.centeredLayoutFixedWidth", false),
             zen: ZenSettings::read(settings),

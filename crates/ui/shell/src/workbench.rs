@@ -1026,6 +1026,15 @@ impl Workbench {
         self.tab_scroll.len()
     }
 
+    #[doc(hidden)]
+    pub fn tab_scroll_max_x(&self, gi: usize) -> f32 {
+        self.groups
+            .groups()
+            .get(gi)
+            .and_then(|g| self.tab_scroll.get(&g.id))
+            .map_or(0., |s| s.max_offset().x.as_f32())
+    }
+
     /// Scroll the active group's tab strip so its active tab is visible, and forget the
     /// scroll positions of groups that closed.
     pub(crate) fn reveal_active_tab(&mut self) {

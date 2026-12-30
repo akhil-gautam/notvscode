@@ -110,6 +110,256 @@ fn the_close_button_sits_where_vs_code_draws_it(cx: &mut TestAppContext) {
     assert_eq!(tab.left().as_f32(), 353.);
 }
 
+fn open_pinned(h: &support::Harness, cx: &mut TestAppContext, name: &str) {
+    let path = h.file(name, "hello\n");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_path_with(path, nv_workspace::OpenMode::Pinned, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn set_tab_settings(h: &support::Harness, cx: &mut TestAppContext, json: &str) {
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.settings.set_user(Some(json)).unwrap();
+            wb.apply_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+const TAB_SELECTORS: [&str; 6] = ["tab-0", "tab-1", "tab-2", "tab-3", "tab-4", "tab-5"];
+
+fn tab_w(h: &support::Harness, cx: &mut TestAppContext, ix: usize) -> f32 {
+    h.bounds(cx, TAB_SELECTORS[ix])
+        .unwrap_or_else(|| panic!("tab-{ix} is drawn"))
+        .size
+        .width
+        .as_f32()
+}
+
+fn tab_order(h: &support::Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, _| {
+            wb.groups.groups()[0]
+                .tabs()
+                .iter()
+                .map(|t| wb.doc(t.doc).unwrap().file_name())
+                .collect()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn fit_tabs_cap_long_names_and_keep_natural_or_minimum_width(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    assert_eq!(nv_shell::parts::fit_tab_limits(600.), (120., 400.));
+    assert_eq!(nv_shell::parts::fit_tab_limits(80.), (80., 80.));
+
+    let spec = nv_settings::schema::get("workbench.editor.tabSizing").unwrap();
+    assert_eq!(
+        spec.enum_descriptions[0],
+        "Size tabs to fit their editor labels, up to a maximum width of 400 pixels."
+    );
+
+    let long_name = format!("{}.txt", "very-long-file-name-".repeat(10));
+    open_pinned(&h, cx, &long_name);
+    open_pinned(&h, cx, "medium-length-label-123.txt");
+    open_pinned(&h, cx, "b.txt");
+    assert_eq!(h.tabs(cx), 3);
+
+    let long_w = tab_w(&h, cx, 0);
+    assert!(
+        (long_w - 400.).abs() < 0.5,
+        "long tab is 400px, got {long_w}"
+    );
+    let short_w = tab_w(&h, cx, 2);
+    assert!(
+        (120. - 0.5..200.).contains(&short_w),
+        "short tab width {short_w}"
+    );
+
+    let fit_medium = tab_w(&h, cx, 1);
+    assert!(
+        fit_medium > 120. && fit_medium < 400.,
+        "medium width {fit_medium}"
+    );
+    set_tab_settings(&h, cx, r#"{"workbench.editor.tabSizing":"shrink"}"#);
+    let natural_medium = tab_w(&h, cx, 1);
+    set_tab_settings(&h, cx, r#"{"workbench.editor.tabSizing":"fit"}"#);
+    assert!(
+        (fit_medium - natural_medium).abs() < 0.5,
+        "fit keeps the natural width: {fit_medium} vs {natural_medium}"
+    );
+
+    let long_tab = h.bounds(cx, "tab-0").unwrap();
+    let label = h.bounds(cx, "tab-label-0").unwrap();
+    assert!(label.size.width.as_f32() < long_w - 30.);
+    assert!(label.right() <= long_tab.right());
+    let close = h.bounds(cx, "tab-close-0").unwrap();
+    assert!(close.left() >= long_tab.left() && close.right() <= long_tab.right());
+
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.activate(0, 0, window, cx);
+            wb.focus_active_editor(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_input(h.any, "x");
+    cx.run_until_parked();
+    let dirty = h
+        .window
+        .update(cx, |wb, _, cx| {
+            wb.groups.groups()[0]
+                .tabs()
+                .first()
+                .and_then(|t| wb.doc(t.doc))
+                .is_some_and(|d| d.is_dirty(cx))
+        })
+        .unwrap();
+    assert!(dirty, "long tab is dirty");
+    let dot = h.bounds(cx, "tab-dirty-glyph-0").unwrap();
+    assert!(dot.left() >= long_tab.left() && dot.right() <= long_tab.right());
+
+    let long_id = h
+        .window
+        .update(cx, |wb, _, _| wb.groups.groups()[0].tabs()[0].doc)
+        .unwrap();
+    assert_eq!(
+        h.window
+            .update(cx, |wb, _, _| wb.tab_hover_title(long_id))
+            .unwrap(),
+        Some(long_id_path(&h, &long_name))
+    );
+
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(label.center(), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    drop(vcx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(700));
+    cx.run_until_parked();
+    assert!(
+        h.bounds(cx, "reason-tip").is_some(),
+        "tooltip opens on hover"
+    );
+
+    let away = h.bounds(cx, "editor-text").unwrap().center();
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    drop(vcx);
+    h.click(cx, "tab-close-0");
+    if cx.pending_prompt().is_some() {
+        cx.simulate_prompt_answer("Don't Save");
+    }
+    cx.run_until_parked();
+    assert_eq!(h.tabs(cx), 2, "the long tab's close button closed it");
+}
+
+fn long_id_path(h: &support::Harness, name: &str) -> String {
+    h.dir.join(name).display().to_string()
+}
+
+#[gpui::test]
+fn fit_tabs_scroll_overflow_and_drop_use_capped_widths(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let names: Vec<String> = (0..5)
+        .map(|i| format!("tab-{i}-{}", "n".repeat(90) + ".txt"))
+        .collect();
+    for n in &names {
+        open_pinned(&h, cx, n);
+    }
+    let strip = h.bounds(cx, "tab-strip").unwrap();
+    for i in 0..5 {
+        assert!((tab_w(&h, cx, i) - 400.).abs() < 0.5);
+    }
+    let inner_right = strip.right().as_f32() - 56.;
+    let max_x = h
+        .window
+        .update(cx, |wb, _, _| wb.tab_scroll_max_x(0))
+        .unwrap();
+    assert!(
+        max_x > 500.,
+        "strip overflows and scrolls: max_offset {max_x}"
+    );
+    assert!(
+        (max_x + (inner_right - strip.left().as_f32()) - 2000.).abs() < 2.,
+        "overflow scroll extent is 5 * 400px wide: max_offset {max_x}, inner width {}",
+        inner_right - strip.left().as_f32()
+    );
+
+    // The active last tab was scrolled into view inside the tabs viewport.
+    let last = h.bounds(cx, "tab-4").unwrap();
+    assert!(
+        last.left().as_f32() >= strip.left().as_f32() - 1.
+            && last.right().as_f32() <= inner_right + 1.,
+        "active tab visible in {strip:?}: {last:?}"
+    );
+
+    h.window
+        .update(cx, |wb, window, cx| wb.activate(0, 0, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let t0 = h.bounds(cx, "tab-0").unwrap();
+    let t2 = h.bounds(cx, "tab-2").unwrap();
+    assert!((t0.left() - strip.left()).abs() < gpui::px(2.));
+    let from = gpui::point(t2.left() + gpui::px(30.), t2.center().y);
+    let to = gpui::point(t0.left() + gpui::px(300.), t0.center().y);
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    vcx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    drop(vcx);
+    cx.run_until_parked();
+    assert_eq!(
+        tab_order(&h, cx),
+        vec![
+            names[0].clone(),
+            names[2].clone(),
+            names[1].clone(),
+            names[3].clone(),
+            names[4].clone(),
+        ]
+    );
+}
+
+#[gpui::test]
+fn wrap_tabs_wraps_fit_tabs_into_rows_with_capped_width(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    for i in 0..6 {
+        open_pinned(&h, cx, &format!("wrap-{i}-{}.txt", "x".repeat(90)));
+    }
+    assert!(tab_w(&h, cx, 0) <= 400.5);
+    let one_row_height = h.bounds(cx, "tab-strip").unwrap().size.height.as_f32();
+
+    set_tab_settings(&h, cx, r#"{"workbench.editor.wrapTabs":true}"#);
+    let mut tops = Vec::new();
+    for i in 0..6 {
+        let b = h.bounds(cx, TAB_SELECTORS[i]).unwrap();
+        assert!(b.size.width.as_f32() <= 400.5 && b.size.width.as_f32() >= 120. - 0.5);
+        tops.push(b.top().as_f32());
+    }
+    assert!(
+        tops.iter().any(|&t| t > tops[0] + 20.),
+        "wrapped tabs start new rows: {tops:?}"
+    );
+    assert!(h.bounds(cx, "tab-strip").unwrap().size.height.as_f32() >= 2. * 32. - 1.);
+    assert!(one_row_height < 2. * 32.);
+    let strip = h.bounds(cx, "tab-strip").unwrap();
+    for i in 0..6 {
+        let b = h.bounds(cx, TAB_SELECTORS[i]).unwrap();
+        assert!(
+            b.right() <= strip.right() + gpui::px(1.),
+            "wrapped tab {i} stays inside the strip horizontally: {b:?} vs {strip:?}"
+        );
+    }
+}
+
 #[test]
 fn corner_masks_follow_the_card_radius() {
     let b = Bounds::new(point(px(352.), px(35.)), size(px(788.), px(833.)));

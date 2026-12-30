@@ -42,6 +42,16 @@ fn tab_key(doc: DocId) -> SharedString {
 
 /// How a tab is drawn, from VS Code 1.139's connected modern tabs
 /// (`.modern-ui-tabs.monaco-workbench` and `.modern-ui-connected-editor-tabs`).
+/// `(min_width, max_width)` of a `fit` tab given `--tab-sizing-fit-available-width`
+/// (1.151.1 `.tab.sizing-fit`, CSS byte 301039).
+pub fn fit_tab_limits(available_width: f32) -> (f32, f32) {
+    let available = available_width.max(0.);
+    (
+        l::TAB_FIT_MIN_WIDTH.min(available),
+        l::TAB_FIT_MAX_WIDTH.min(available),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabStyle {
     /// `None`: the tab strip shows through.
@@ -806,6 +816,24 @@ impl Workbench {
             )
     }
 
+    /// A tab's hover text: its full path (`getHoverTitle` calls `getTitle(2)` = `longTitle`
+    /// = `getUriLabel`, 1.151.1 JS byte 7555814 and 4118474) plus the decoration's words.
+    pub fn tab_hover_title(&self, id: DocId) -> Option<String> {
+        let doc = self.doc(id)?;
+        if let Some(title) = self
+            .decoration_entry(id)
+            .as_ref()
+            .and_then(|e| e.title.clone())
+        {
+            return Some(title);
+        }
+        Some(
+            doc.path
+                .as_ref()
+                .map_or_else(|| doc.file_name(), |p| p.display().to_string()),
+        )
+    }
+
     /// The style of tab `ix` of group `gi`: its colours follow whether it is the group's
     /// active tab and whether the group is the active one, and nothing else (not keyboard
     /// focus, not the window being active).
@@ -827,9 +855,17 @@ impl Workbench {
     /// strip-coloured with no separators (`--modern-ui-editor-tab-border: transparent`).
     /// Each has the file icon, the label (italic for a preview tab, with its folder when
     /// two tabs share a name) and a close button (● when dirty); click to activate,
-    /// double-click to keep, drag to reorder or move to another group. The strip scrolls
-    /// horizontally when the tabs overflow. Then the editor actions.
-    fn render_tabs(&self, gi: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// double-click to keep, drag to reorder or move to another group. With `fit` sizing a
+    /// tab is at most 400px wide (1.151.1 `.tab.sizing-fit`, CSS byte 301039), its label
+    /// ellipsizes (`text-overflow: ellipsis`, CSS bytes 108621 and 2048366) and close button,
+    /// dirty dot and badges stay visible; the strip scrolls horizontally or wraps over rows
+    /// when `workbench.editor.wrapTabs` is on (`updateFitTabMaxWidth`, JS byte 7593717).
+    fn render_tabs(
+        &self,
+        gi: usize,
+        group_width: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.theme();
         let strip = color(t, "editorGroupHeader.tabsBackground");
         let group = &self.groups.groups()[gi];
@@ -839,7 +875,16 @@ impl Workbench {
         let n_tabs = group.tabs().len();
         let single =
             (self.tabs_mode() == crate::tab_modes::ShowTabs::Single).then(|| group.active_index());
+        let fit = self.chrome.tab_sizing_fit && single.is_none();
+        let wrap = self.chrome.wrap_tabs && single.is_none();
+        let available = {
+            let buttons = if self.groups.is_maximized() { 3. } else { 2. };
+            let toolbar_w = buttons * l::TOOLBAR_BUTTON + (buttons + 1.) * l::TOOLBAR_GAP;
+            (group_width - toolbar_w).max(0.)
+        };
+        let (min_w, max_w) = fit_tab_limits(available);
         let descriptions = self.tab_descriptions(gi);
+        let weak_wb = cx.entity().downgrade();
         let tabs: Vec<_> = group
             .tabs()
             .iter()
@@ -877,7 +922,6 @@ impl Workbench {
                     .map(|key| color(t, key));
                 // The strike-through always applies; the colour and badge follow their settings.
                 let strike = entry.as_ref().is_some_and(|e| e.rendered.strikethrough);
-                let has_tip = entry.as_ref().is_some_and(|e| e.title.is_some());
                 let dragged = DraggedTab {
                     doc: id,
                     group: gi,
@@ -914,7 +958,8 @@ impl Workbench {
                         .group(tab_key(id))
                         .relative()
                         .flex_none()
-                        .h_full()
+                        .h(px(l::TAB_HEIGHT))
+                        .when(fit, |d| d.min_w(px(min_w)).max_w(px(max_w)))
                         .pl(px(l::TAB_PADDING_LEFT))
                         .flex()
                         .items_center()
@@ -949,7 +994,16 @@ impl Workbench {
                         })
                         .child(
                             div()
-                                .flex_none()
+                                .debug_selector(move || match gi {
+                                    0 => format!("tab-label-{ix}"),
+                                    g => format!("tab-{g}-label-{ix}"),
+                                })
+                                .flex_grow_1()
+                                .flex_shrink_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .when(tab.preview, |d| d.italic())
                                 .when(strike, |d| d.line_through())
                                 .when_some(name_color, |d, c| d.text_color(c))
@@ -982,15 +1036,15 @@ impl Workbench {
                                 )
                             },
                         )
-                        .when(has_tip, |d| {
-                            let entry = entry.clone();
-                            d.tooltip(move |_, cx| {
-                                let tip = entry
-                                    .as_ref()
-                                    .and_then(|e| e.title.clone())
+                        .tooltip({
+                            let weak_wb = weak_wb.clone();
+                            move |_, cx| {
+                                let tip = weak_wb
+                                    .upgrade()
+                                    .and_then(|wb| wb.read(cx).tab_hover_title(id))
                                     .unwrap_or_default();
                                 cx.new(|_| crate::code_actions::ReasonTip(tip)).into()
-                            })
+                            }
                         })
                         .when(!description.is_empty(), |d| {
                             d.child(
@@ -999,7 +1053,11 @@ impl Workbench {
                                         0 => format!("tab-description-{ix}"),
                                         g => format!("tab-description-{g}-{ix}"),
                                     })
-                                    .flex_none()
+                                    .flex_shrink_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .ml(px(l::TAB_DESCRIPTION_GAP))
                                     .text_size(px(l::TAB_DESCRIPTION_FONT))
                                     .opacity(l::TAB_DESCRIPTION_OPACITY)
@@ -1064,7 +1122,8 @@ impl Workbench {
                 g => format!("tab-strip-{g}"),
             })
             .flex_none()
-            .h(px(l::TAB_HEIGHT))
+            .when(wrap, |d| d.min_h(px(l::TAB_HEIGHT)))
+            .when(!wrap, |d| d.h(px(l::TAB_HEIGHT)))
             .w_full()
             .flex()
             .flex_row()
@@ -1084,10 +1143,11 @@ impl Workbench {
                     .id(("tabs", group.id.0 as usize))
                     .flex_1()
                     .min_w_0()
-                    .h_full()
                     .flex()
-                    .overflow_x_scroll()
-                    .track_scroll(&scroll)
+                    .when(wrap, |d| d.h_auto().flex_wrap())
+                    .when(!wrap, |d| {
+                        d.h_full().overflow_x_scroll().track_scroll(&scroll)
+                    })
                     .children(tabs)
                     .on_drag_move(
                         cx.listener(move |wb, ev: &DragMoveEvent<DraggedTab>, _, cx| {
@@ -1177,7 +1237,12 @@ impl Workbench {
 
     /// One editor group: tabs, breadcrumbs and the active editor, or nothing when empty.
     /// Dropping a tab on the editor moves it into this group.
-    pub(crate) fn render_group(&self, gi: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_group(
+        &self,
+        gi: usize,
+        group_width: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.theme();
         let group = &self.groups.groups()[gi];
         let doc = group.active_doc().and_then(|id| self.doc(id));
@@ -1219,7 +1284,7 @@ impl Workbench {
                 // `none` draws no tab row (`workbench.editor.showTabs`).
                 .children(
                     (self.tabs_mode() != crate::tab_modes::ShowTabs::None)
-                        .then(|| self.render_tabs(gi, cx)),
+                        .then(|| self.render_tabs(gi, group_width, cx)),
                 )
                 .children(
                     self.breadcrumbs_shown(doc)
