@@ -239,6 +239,13 @@ impl AgentPanel {
 impl Render for AgentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        self.sync_sessions(cx);
+        let sessions = self.sessions_shown().then(|| self.render_sessions(cx));
+        // The list beside the chat is the history.
+        let page = match self.page {
+            Page::History if sessions.is_some() => Page::Chat,
+            page => page,
+        };
         self.drawn_permission.borrow_mut().take();
         match self.session().map(|s| s.permissions().len()) {
             Some(n) => self
@@ -247,7 +254,7 @@ impl Render for AgentPanel {
                 .retain(|(p, _), _| *p < n),
             None => self.confirmation_scrolls.borrow_mut().clear(),
         }
-        let (body, input) = match self.page {
+        let (body, input) = match page {
             Page::Chat => (
                 self.render_transcript(cx),
                 Some(self.render_input_part(window, cx)),
@@ -262,12 +269,24 @@ impl Render for AgentPanel {
             .capture_key_down(cx.listener(Self::menu_key))
             .size_full()
             .flex()
-            .flex_col()
+            .when(self.sessions.on_left, |d| d.flex_row_reverse())
             .font_family(FONT_FAMILY)
             .text_size(px(m::FONT_SIZE))
             .line_height(px(m::LINE_HEIGHT))
             .text_color(c.foreground)
-            .child(body)
-            .children(input)
+            .child(
+                div().flex_1().min_w_0().h_full().child(
+                    div()
+                        .debug_selector(|| "chat-column".into())
+                        .size_full()
+                        .when(page == Page::Chat, |d| d.max_w(px(m::CHAT_MAX_WIDTH)))
+                        .mx_auto()
+                        .flex()
+                        .flex_col()
+                        .child(body)
+                        .children(input),
+                ),
+            )
+            .children(sessions)
     }
 }

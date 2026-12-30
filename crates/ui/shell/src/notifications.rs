@@ -441,7 +441,7 @@ impl Workbench {
             }
             _ => {
                 if std::mem::take(&mut self.notif.refocus_editor) {
-                    self.focus_active_editor(window, cx);
+                    self.focus_main_part(window, cx);
                 }
             }
         }
@@ -681,7 +681,7 @@ impl Workbench {
             cx.notify();
         }
         if std::mem::take(&mut self.notif.refocus_editor) {
-            cx.defer_in(window, |wb, window, cx| wb.focus_active_editor(window, cx));
+            cx.defer_in(window, |wb, window, cx| wb.focus_main_part(window, cx));
         }
     }
 
@@ -757,7 +757,7 @@ impl Workbench {
         self.notif.center_visible = false;
         self.notif.page_pending = None;
         if std::mem::take(&mut self.notif.focused).is_some() {
-            self.focus_active_editor(window, cx);
+            self.focus_main_part(window, cx);
         }
         cx.notify();
     }
@@ -767,7 +767,7 @@ impl Workbench {
         self.notif.hover.clear();
         self.rearm_toast_timer(cx);
         if std::mem::take(&mut self.notif.focused).is_some() {
-            self.focus_active_editor(window, cx);
+            self.focus_main_part(window, cx);
         }
         cx.notify();
     }

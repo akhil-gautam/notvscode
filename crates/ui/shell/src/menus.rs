@@ -445,6 +445,7 @@ impl crate::Workbench {
     pub(crate) fn write_part_context(&self, ctx: &mut ContextKeys) {
         ctx.set_bool("sideBarVisible", self.sidebar_visible);
         ctx.set_bool("auxiliaryBarVisible", self.aux_visible);
+        ctx.set_bool("auxiliaryBarMaximized", self.aux_maximized());
         ctx.set_bool("panelVisible", self.panel_visible);
         ctx.set_bool("statusBarVisible", self.status_bar_shown());
         ctx.set("panelPosition", self.panel_position.as_str());

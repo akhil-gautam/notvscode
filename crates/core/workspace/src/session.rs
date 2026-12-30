@@ -105,6 +105,17 @@ pub struct LayoutSession {
     /// Zen Mode's exit information while the window is in Zen Mode (`ZEN_MODE_EXIT_INFO`):
     /// a window reopened in Zen Mode still knows what leaving it must bring back.
     pub zen: Option<ZenSession>,
+    /// What to bring back when the maximized secondary side bar is restored; `None` while it
+    /// is not maximized (`AUXILIARYBAR_LAST_NON_MAXIMIZED_VISIBILITY`).
+    pub aux_maximized: Option<AuxMaximized>,
+}
+
+/// The parts that showed before the secondary side bar was maximized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AuxMaximized {
+    pub sidebar_visible: bool,
+    pub panel_visible: bool,
 }
 
 /// What entering Zen Mode changed (the bundle's `ZEN_MODE_EXIT_INFO`).

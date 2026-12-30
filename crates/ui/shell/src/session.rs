@@ -94,6 +94,7 @@ fn default_layout() -> LayoutSession {
         centered: Some(false),
         aux_visible: true,
         zen: None,
+        aux_maximized: None,
     }
 }
 
@@ -329,6 +330,7 @@ impl Workbench {
             panel_maximized: self.panel_maximized,
             aux_visible: self.aux_visible,
             zen: self.zen_exit_info().map(|exit| exit.to_session()),
+            aux_maximized: self.aux_maximized,
         }
     }
 
@@ -351,6 +353,7 @@ impl Workbench {
         }
         self.panel_maximized = layout.panel_maximized;
         self.aux_visible = layout.aux_visible;
+        self.aux_maximized = layout.aux_maximized;
         // The sizes and positions of 7C-T9b; a session from before them has none of these.
         let finite = |v: Option<f32>| v.filter(|v| v.is_finite() && *v >= 0.0);
         for (part, saved) in [
@@ -412,11 +415,17 @@ impl Workbench {
             }
         }
         let empty = self.groups.groups().iter().all(|g| g.tabs().is_empty());
+        // The restored tabs are not the user opening an editor: a maximized chat stays so.
+        let maximized = self.aux_maximized.take();
         if restore_editors && empty {
             self.restore_groups(&ws, window, cx);
         }
         // Hot exit: the unsaved text comes back, dirty.
         self.restore_backups(window, cx);
+        self.aux_maximized = maximized;
+        if maximized.is_some() {
+            self.focus_main_part(window, cx);
+        }
         self.sync_editor_state(window, cx);
         cx.notify();
     }

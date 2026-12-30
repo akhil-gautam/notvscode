@@ -1483,6 +1483,8 @@ impl Workbench {
     /// Focus the active group's editor (the workbench itself when the group is empty),
     /// reveal its tab, and refresh the title and status bar.
     pub fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An editor opened or activated is to be seen (`onDidActivateGroup`).
+        self.leave_aux_maximized(cx);
         self.sync_views(window, cx);
         self.rename_views_changed(cx);
         if let Some(path) = self.active_document().and_then(|d| d.path.clone()) {

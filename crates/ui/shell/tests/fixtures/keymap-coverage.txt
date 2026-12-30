@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 441 implemented, 564 deferred
-# when keys: 153 implemented, 283 deferred
+# commands: 442 implemented, 563 deferred
+# when keys: 154 implemented, 282 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -379,6 +379,7 @@ implemented workbench.action.quickOpenSelectPrevious
 implemented workbench.action.quit
 implemented workbench.action.remote.showMenu
 implemented workbench.action.reopenClosedEditor
+implemented workbench.action.restoreAuxiliaryBar
 implemented workbench.action.search.toggleQueryDetails
 implemented workbench.action.selectTheme
 implemented workbench.action.showAllEditors
@@ -944,7 +945,6 @@ deferred workbench.action.quickOpenView
 deferred workbench.action.quickchat.toggle
 deferred workbench.action.reloadWindow
 deferred workbench.action.replaceInFiles
-deferred workbench.action.restoreAuxiliaryBar
 deferred workbench.action.showHover
 deferred workbench.action.speech.stopReadAloud
 deferred workbench.action.splitEditorInGroup
@@ -1011,6 +1011,7 @@ when-implemented acceptSuggestionOnEnter
 when-implemented activeEditor
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
+when-implemented auxiliaryBarMaximized
 when-implemented canNavigateBack
 when-implemented canNavigateForward
 when-implemented cancellableOperation
@@ -1187,7 +1188,6 @@ when-deferred agentsVoiceInitiatedHere
 when-deferred agentsVoiceWidgetFocused
 when-deferred aiSettingResultsAvailable
 when-deferred atEndOfWord
-when-deferred auxiliaryBarMaximized
 when-deferred bannerFocused
 when-deferred breadcrumbsActive
 when-deferred breadcrumbsPossible

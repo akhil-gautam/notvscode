@@ -319,6 +319,7 @@ impl Workbench {
             if how == Arrange::Maximize && self.groups.active_doc().is_none() {
                 return;
             }
+            self.leave_aux_maximized(cx);
             self.hide_sidebar(w, cx);
             self.set_aux_visible(false, w, cx);
         }

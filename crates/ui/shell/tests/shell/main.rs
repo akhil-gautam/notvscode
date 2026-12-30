@@ -3,6 +3,7 @@
 mod support;
 
 mod activity_bar;
+mod aux_maximize;
 mod brackets;
 mod breadcrumbs;
 mod busy_app;

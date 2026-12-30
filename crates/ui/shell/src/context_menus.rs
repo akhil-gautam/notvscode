@@ -2397,10 +2397,10 @@ impl Workbench {
         let input = open.input.as_ref().and_then(|i| i.upgrade());
         if had_focus {
             match (open.restore, open.return_focus) {
-                (Restore::ActiveEditor, _) | (_, None) => self.focus_active_editor(window, cx),
+                (Restore::ActiveEditor, _) | (_, None) => self.focus_main_part(window, cx),
                 // The input the menu was about may be gone: never focus its dead handle.
                 (Restore::Previous, _) if open.input.is_some() && input.is_none() => {
-                    self.focus_active_editor(window, cx)
+                    self.focus_main_part(window, cx)
                 }
                 (Restore::Previous, Some(handle)) => window.focus(&handle, cx),
             }

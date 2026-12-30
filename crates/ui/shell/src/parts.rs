@@ -1442,14 +1442,20 @@ impl Workbench {
             color(t, "icon.foreground"),
             color(t, "toolbar.hoverBackground"),
         );
+        let maximized = self.aux_maximized();
         let chat_button = |id, glyph, command: &'static str| {
             crate::chat::title_button(id, glyph, fg, hover)
                 .on_click(cx.listener(move |wb, _, window, cx| wb.run_command(command, window, cx)))
         };
         div()
             .debug_selector(|| "aux-card".into())
-            .flex_none()
-            .w(px(self.eff_sizes.aux))
+            .map(|d| {
+                if maximized {
+                    d.flex_1().min_w_0()
+                } else {
+                    d.flex_none().w(px(self.eff_sizes.aux))
+                }
+            })
             .h_full()
             .flex()
             .flex_col()
@@ -1480,7 +1486,31 @@ impl Workbench {
                         crate::chat::HISTORY_GLYPH,
                         "workbench.action.chat.history",
                     ))
-                    .child(toolbar_button("aux-maximize", Icon::ScreenFull, fg, hover))
+                    .child(
+                        toolbar_button("aux-maximize", Icon::ScreenFull, fg, hover)
+                            // `.action-label.checked`
+                            .when(maximized, |d| {
+                                d.bg(color(t, "inputOption.activeBackground"))
+                                    .border_1()
+                                    .border_color(color(t, "inputOption.activeBorder"))
+                            })
+                            .tooltip(move |_, cx| {
+                                let tip = if maximized {
+                                    crate::aux_maximize::RESTORE_TITLE
+                                } else {
+                                    crate::aux_maximize::MAXIMIZE_TITLE
+                                };
+                                cx.new(|_| crate::code_actions::ReasonTip(tip.into()))
+                                    .into()
+                            })
+                            .on_click(cx.listener(|wb, _, window, cx| {
+                                wb.run_command(
+                                    "workbench.action.toggleMaximizedAuxiliaryBar",
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
                     .child(
                         toolbar_button("aux-close", Icon::Close, fg, hover).on_click(cx.listener(
                             |wb, _, window, cx| {
@@ -1610,7 +1640,9 @@ impl Render for Workbench {
         // One frame passed: the editor views painted from here on are the visible ones.
         nv_editor_view::frame_clock::advance_frame(window, cx);
         self.sync_context_menu(window, cx);
+        self.sync_aux_maximized(cx);
         self.sync_part_sizes(window);
+        self.sync_chat_room(window, cx);
         self.sync_notifications(window, cx);
         let c = self.shell_colors(window, cx);
         let banner = self.render_restricted_banner(cx);
@@ -1639,7 +1671,7 @@ impl Render for Workbench {
             SideBarPosition::Left => sidebar_sash.left(px(sidebar_edge + grow)),
             SideBarPosition::Right => sidebar_sash.right(px(sidebar_edge + grow)),
         };
-        let aux_sash = self.aux_drawn().then(|| {
+        let aux_sash = (self.aux_drawn() && !self.aux_maximized()).then(|| {
             let strip = self
                 .render_part_sash(Part::AuxBar, SashAxis::Vertical, window, cx)
                 .top_0()
@@ -1698,7 +1730,8 @@ impl Render for Workbench {
             }
         }
         let middle = middle.children(panel_sash);
-        let mut middle = Some(middle);
+        // The maximized secondary side bar has the editor's room.
+        let mut middle = (!self.aux_maximized()).then_some(middle);
         let mut row = div()
             .flex_1()
             .min_h_0()

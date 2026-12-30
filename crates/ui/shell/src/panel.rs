@@ -300,7 +300,7 @@ impl Workbench {
             && self.quick.is_none()
             && self.context_menu.is_none()
         {
-            self.focus_active_editor(window, cx);
+            self.focus_main_part(window, cx);
         }
     }
 
@@ -309,6 +309,9 @@ impl Workbench {
     /// keyboard or the chat's context keys); showing it from the toggle focuses its chat
     /// input (`openViewContainer(2, id, focus)`).
     pub fn set_aux_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !visible {
+            self.leave_aux_maximized(cx);
+        }
         self.aux_visible = visible;
         if visible {
             let input = self.agent_panel.read(cx).input().focus_handle(cx);

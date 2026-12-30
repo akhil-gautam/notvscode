@@ -54,6 +54,8 @@ codicons! {
     HISTORY = "history", 0xEA82;
     INFO = "info", 0xEA74;
     KEBAB_VERTICAL = "kebab-vertical", 0xEB10;
+    LAYOUT_SIDEBAR_LEFT = "layout-sidebar-left", 0xEBF3;
+    LAYOUT_SIDEBAR_RIGHT = "layout-sidebar-right", 0xEBF4;
     LIGHTBULB = "lightbulb", 0xEA61;
     LOADING = "loading", 0xEB19;
     MENTION = "mention", 0xEB1F;

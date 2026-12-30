@@ -1113,3 +1113,36 @@ fn the_same_thread_id_in_two_different_stores_is_not_blocked(cx: &mut TestAppCon
         "other store's chat still starts"
     );
 }
+
+#[gpui::test]
+fn with_room_the_sessions_are_listed_beside_the_chat(cx: &mut TestAppContext) {
+    let (mut h, _store) = with_store(cx);
+    h.panel.update(&mut h.cx, |p, cx| {
+        p.set_room(900., false);
+        cx.notify();
+    });
+    assert!(h.bounds("chat-sessions").is_some());
+    assert!(h.bounds("chat-history-row-0").is_none(), "none yet");
+    send(&mut h, "First question");
+    h.until("the first turn ends", |p, _| {
+        !p.is_busy() && said(p) == "answer"
+    });
+    h.until("the chat is listed", |p, _| {
+        p.history()
+            .is_some_and(|l| l.len() == 1 && l[0].title == "First question")
+    });
+    let first = h.read(|p, _| p.thread().id.clone());
+    // New Session, then back through the list, without leaving the chat page.
+    h.click("chat-sessions-new");
+    assert_ne!(h.read(|p, _| p.thread().id.clone()), first);
+    assert!(h.bounds("chat-input-part").is_some());
+    h.click("chat-history-row-0");
+    assert_eq!(h.read(|p, _| p.thread().id.clone()), first);
+    assert_eq!(h.read(|p, _| p.page()), Page::Chat);
+    // Too narrow for both: the chat alone.
+    h.panel.update(&mut h.cx, |p, cx| {
+        p.set_room(599., false);
+        cx.notify();
+    });
+    assert!(h.bounds("chat-sessions").is_none());
+}

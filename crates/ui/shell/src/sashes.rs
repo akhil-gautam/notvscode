@@ -148,6 +148,24 @@ impl Workbench {
         self.eff_sizes = eff;
     }
 
+    /// Tell the chat how wide it is drawn: with room it shows its sessions beside it, at the
+    /// window's outer edge.
+    pub(crate) fn sync_chat_room(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let width = if !self.aux_drawn() {
+            0.0
+        } else if self.aux_maximized() {
+            let left = self.left_card_width();
+            let gap = if left > 0.0 { CARD_MARGIN } else { 0.0 };
+            self.row_extent(window).0 - 2.0 * CARD_MARGIN - left - gap
+        } else {
+            self.eff_sizes.aux
+        };
+        let on_left = self.sidebar_position == SideBarPosition::Right;
+        // Without the card's border.
+        self.agent_panel
+            .update(cx, |p, _| p.set_room(width - 2.0, on_left));
+    }
+
     /// A drag of a part's sash: the pointer is at `ev`'s position inside the card row `ev.bounds`.
     pub(crate) fn sash_drag(
         &mut self,

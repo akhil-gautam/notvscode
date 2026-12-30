@@ -100,6 +100,8 @@ pub struct Workbench {
     pub diff_side_by_side: Option<bool>,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
     pub aux_visible: bool,
+    /// What showed before the secondary side bar was maximized; `None` while it is not.
+    pub(crate) aux_maximized: Option<nv_workspace::session::AuxMaximized>,
     /// Centered Layout as asked for (`MAIN_EDITOR_CENTERED`); [`Workbench::is_centered`] is
     /// the flag after the auto-resize rule.
     pub(crate) centered: bool,
@@ -639,6 +641,7 @@ impl Workbench {
             git_blame: Default::default(),
             diff_side_by_side: None,
             aux_visible: true,
+            aux_maximized: None,
             centered: false,
             centered_layout: Default::default(),
             // The window may already be full screen (a restored one, or a second workbench).

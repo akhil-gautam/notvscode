@@ -15,6 +15,7 @@ mod panel;
 pub mod pickers;
 mod response;
 mod review;
+mod sessions;
 pub mod slash;
 pub mod todo;
 mod view;

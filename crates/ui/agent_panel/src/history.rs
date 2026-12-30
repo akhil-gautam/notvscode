@@ -76,8 +76,13 @@ fn start_of_today() -> u64 {
 }
 
 impl AgentPanel {
-    /// `workbench.action.chat.history`: list past chats; run again, back to the chat.
+    /// `workbench.action.chat.history`: list past chats; run again, back to the chat. With
+    /// room for them beside the chat it shows or hides them there.
     pub fn show_history(&mut self, cx: &mut Context<Self>) {
+        if self.sessions_fit() {
+            self.toggle_sessions(cx);
+            return;
+        }
         if self.page == crate::panel::Page::History {
             self.page = crate::panel::Page::Chat;
             cx.notify();

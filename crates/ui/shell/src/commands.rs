@@ -49,6 +49,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::path_commands::register_path_commands(reg);
     crate::search_view::register_search_commands(reg);
     crate::panel::register_panel_commands(reg);
+    crate::aux_maximize::register(reg);
     crate::output_view::register_output_commands(reg);
     crate::problems_filter::register_problems_commands(reg);
     crate::terminal_find::register_terminal_find_commands(reg);

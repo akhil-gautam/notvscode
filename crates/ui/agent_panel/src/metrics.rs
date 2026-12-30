@@ -33,6 +33,16 @@ pub const CONTROL_HEIGHT: f32 = 22.;
 pub const COMPACT_ICON: f32 = 12.;
 /// `codiconFontSize`.
 pub const ICON: f32 = 16.;
+/// `.interactive-session { max-width: 950px; margin: auto }`.
+pub const CHAT_MAX_WIDTH: f32 = 950.;
+/// `SESSIONS_SIDEBAR_DEFAULT_WIDTH`, and `SESSIONS_SIDEBAR_VIEW_MIN_WIDTH`: the room it takes
+/// for the list to show beside the chat (300 px each).
+pub const SESSIONS_WIDTH: f32 = 300.;
+pub const SESSIONS_VIEW_MIN_WIDTH: f32 = 600.;
+/// A picker's menu scrolls past this height (ours).
+pub const MENU_MAX_HEIGHT: f32 = 320.;
+/// The list's title row and its New Session button (measured in 1.151.1).
+pub const SESSIONS_ROW_HEIGHT: f32 = 26.;
 /// `.rendered-markdown p { margin: 0 0 16px }`.
 pub const PARAGRAPH_GAP: f32 = 16.;
 /// The welcome view: a 40 px icon 24 px above a 13 px semibold title.

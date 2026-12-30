@@ -263,6 +263,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Zen Mode hides the secondary side bar, which un-maximizes it: leaving Zen Mode finds
+        // the parts from before.
+        self.leave_aux_maximized(cx);
         let settings = ZenSettings::read(&self.settings);
         let focused = self.focused_part(window, cx).unwrap_or(FocusPart::Editor);
         // `r = !mainWindowFullscreen && zenMode.fullScreen`, also for a restore (where it is

@@ -357,6 +357,8 @@ pub struct AgentPanel {
     pub(crate) menu: Option<OpenMenu>,
     /// The history page's list (`None` until loaded).
     pub(crate) history: Option<Vec<ThreadSummary>>,
+    /// The sessions list beside the chat.
+    pub(crate) sessions: crate::sessions::Sessions,
     /// The next message's attachments (the pills in the input).
     pub(crate) attachments: AttachmentSet,
     /// The `#` / `@` picker, while open.
@@ -483,6 +485,7 @@ impl AgentPanel {
             hunks_open: HashSet::new(),
             menu: None,
             history: None,
+            sessions: Default::default(),
             attachments: AttachmentSet::default(),
             mention_state: None,
             mention_dismissed: None,

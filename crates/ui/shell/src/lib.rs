@@ -1,5 +1,6 @@
 //! App shell: globals, keystroke interception, command dispatch, Workbench layout.
 pub mod activity_bar;
+mod aux_maximize;
 pub mod branch_picker;
 pub mod breadcrumb_picker;
 pub mod breadcrumbs;
@@ -157,12 +158,13 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 229] = [
+pub const CONTEXT_KEYS: [&str; 230] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
     "sideBarFocus",
     "auxiliaryBarFocus",
+    "auxiliaryBarMaximized",
     "openEditorsVisible",
     "openEditorsFocus",
     "workbench.explorer.openEditorsView.active",
