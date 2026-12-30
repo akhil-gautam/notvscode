@@ -10,6 +10,9 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // Report files in the measuring mode's tests.
+    "scroll.json",
+    "typing.json",
     // Large-file confirmation placeholder (large_file_confirmation.rs): its setting key,
     // its two local Action ids (not registered commands) and the ErrorEditor pane id.
     "workbench.editorLargeFileConfirmation",

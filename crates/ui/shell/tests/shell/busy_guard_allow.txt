@@ -5,3 +5,4 @@
 widgets/src/busy.rs | cx.update_window(window, |_, window, cx| update(window, cx)) | the busy primitive itself: try_update_window reports the failed try_borrow as Busy, nothing is lost
 widgets/src/busy.rs | match cx.update_window(nowhere, |_, _, _| ()) { | the busy primitive itself: try_update_app's probe on a window id that never exists
 widgets/src/busy.rs | _ => Ok(cx.update(update)), | the busy primitive itself: runs only after the probe found the app free, on the same thread with no await between
+app/src/probe.rs | .update(cx, |_, w, _| { | the measuring mode only reads the draw count here: a busy app loses one keystroke sample, and trying later could count another draw
