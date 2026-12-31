@@ -999,6 +999,9 @@ impl Render for QuickPick {
             .id("command-palette")
             .debug_selector(|| "command-palette".into())
             .on_key_down(cx.listener(Self::on_key_down))
+            // What is behind gets no mouse: an editor there would take the focus on the press,
+            // which closes the widget before the click lands, and scroll with the wheel.
+            .occlude()
             // Clicks inside must not move focus to a focusable ancestor (that would blur the
             // input and dismiss the widget before the click lands).
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {

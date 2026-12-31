@@ -1354,6 +1354,8 @@ impl Workbench {
         Some(
             div()
                 .debug_selector(|| "notification-toasts".into())
+                // A click or the wheel here is not also one in the editor behind.
+                .occlude()
                 .absolute()
                 .right(px(l::TOAST_RIGHT))
                 .bottom(px(bottom))
@@ -1515,6 +1517,8 @@ impl Workbench {
         };
         div()
             .debug_selector(|| "notification-center".into())
+            // A click or the wheel here is not also one in the editor behind.
+            .occlude()
             .absolute()
             .right(px(l::NOTIFICATION_CENTER_RIGHT))
             .bottom(px(bottom))

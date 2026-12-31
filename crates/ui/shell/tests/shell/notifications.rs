@@ -1227,3 +1227,39 @@ fn a_toast_purge_that_finds_the_app_busy_purges_right_after(cx: &mut TestAppCont
     crate::busy_app::next_frame(cx);
     assert!(visible(&h, cx).is_empty(), "purged once the app was free");
 }
+
+/// A click on a toast or in the center is not also a click in the editor behind it.
+#[gpui::test]
+fn a_click_on_a_notification_does_not_reach_the_editor(cx: &mut TestAppContext) {
+    let h = support::setup(cx);
+    let file = h.file("long.txt", &"some words\n".repeat(300));
+    h.open(cx, &file);
+    let hide = "workbench.action.closeAuxiliaryBar";
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_command(hide, window, cx);
+            wb.notify_error("Something broke", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let press = |cx: &mut TestAppContext, on: &'static str| {
+        let bounds = h.bounds(cx, on).unwrap_or_else(|| panic!("{on} shows"));
+        // By its left edge, off the buttons and the minimap behind.
+        let at = gpui::point(bounds.left() + gpui::px(12.), bounds.center().y);
+        let text = h.bounds(cx, "editor-text").expect("the editor");
+        assert!(text.contains(&at), "{on}: {at:?} is over the text {text:?}");
+        VisualTestContext::from_window(h.any, cx).simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        let view = h.window.update(cx, |wb, _, _| wb.active_view()).unwrap();
+        let cursor = view
+            .unwrap()
+            .read_with(cx, |v, _| v.editor().cursor_position());
+        assert_eq!(cursor, (1, 1), "{on}");
+    };
+    press(cx, "notification-toasts");
+    h.window
+        .update(cx, |wb, window, cx| wb.show_notification_center(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    press(cx, "notification-center");
+}

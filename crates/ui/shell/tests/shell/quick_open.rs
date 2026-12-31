@@ -512,3 +512,56 @@ fn watcher_excluded_paths_are_ignored(cx: &mut TestAppContext) {
         "{files:?}"
     );
 }
+
+/// The cursor's offset and the first row of the active editor.
+fn place(h: &Harness, cx: &mut TestAppContext) -> ((u32, u32), f64) {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap().read(cx);
+            let cursor = view.editor().cursor_position();
+            (cursor, view.scroll_position().0 as f64)
+        })
+        .unwrap()
+}
+
+/// A click on a file opens it when the row lies over an editor's text: the press must not
+/// reach that editor, whose focus would close the widget before the click lands.
+#[gpui::test]
+fn a_click_on_a_file_opens_it_over_an_editor(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let ws = workspace(&h, cx);
+    let main = ws.join("src/main.rs");
+    std::fs::write(&main, "fn main() {}\n".repeat(200)).unwrap();
+    let mut made = Vec::new();
+    for i in 0..12 {
+        made.push(ws.join(format!("src/page{i:02}.txt")));
+        std::fs::write(&made[i], format!("page {i}")).unwrap();
+    }
+    changed(&h, cx, made);
+    h.open(cx, &main);
+    let before = place(&h, cx);
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.simulate_input(h.any, "page");
+    cx.run_until_parked();
+    let over = h.bounds(cx, "palette-row-8").expect("a ninth row").center();
+    let text = h.bounds(cx, "editor-text").expect("the editor");
+    assert!(text.contains(&over), "{over:?} is over the text {text:?}");
+    h.click(cx, "palette-row-8");
+    assert!(h.window.update(cx, |wb, _, _| wb.quick.is_none()).unwrap());
+    assert!(h.text(cx).starts_with("page "), "the file opened");
+    assert!(h.context_true(cx, "editorTextFocus"));
+    h.open(cx, &main);
+    assert_eq!(place(&h, cx), before, "the file behind was not touched");
+    cx.simulate_keystrokes(h.any, "cmd-p");
+    cx.simulate_input(h.any, "page");
+    cx.run_until_parked();
+    // The wheel over the widget scrolls nothing behind it.
+    let mut vcx = gpui::VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-200.))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    assert_eq!(place(&h, cx), before, "the wheel");
+}
