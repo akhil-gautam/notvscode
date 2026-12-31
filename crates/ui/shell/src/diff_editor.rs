@@ -362,7 +362,12 @@ fn lay_out(
     let base = match base {
         Some(b) => Some(b),
         None if matches!(original, Side::Head | Side::Index | Side::Commit(_)) => {
-            let (text, exact) = read_side(repo, original, change, live);
+            // A commit's original side has the name from before a rename.
+            let old = matches!(original, Side::Commit(_)).then(|| Change {
+                file: change.head_path.clone(),
+                ..change.clone()
+            });
+            let (text, exact) = read_side(repo, original, old.as_ref().unwrap_or(change), live);
             base_exact = exact;
             Some(Arc::new(text.into_owned()))
         }

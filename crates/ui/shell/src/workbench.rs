@@ -979,6 +979,7 @@ impl Workbench {
                         crate::documents::PaneKind::Settings => "workbench.editor.settings2",
                         crate::documents::PaneKind::Keybindings => "workbench.editor.keybindings",
                         crate::documents::PaneKind::Welcome => "gettingStartedPage",
+                        crate::documents::PaneKind::Git => "notvscode.git",
                     },
                     (None, Some(_)) => "workbench.editors.textDiffEditor",
                     (None, None) => "workbench.editors.files.textFileEditor",

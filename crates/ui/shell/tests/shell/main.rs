@@ -49,6 +49,7 @@ mod git_clone;
 mod git_history;
 mod git_hunks;
 mod git_remote;
+mod git_tab;
 mod grid_view;
 mod groups;
 mod guides;

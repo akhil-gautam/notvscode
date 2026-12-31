@@ -53,6 +53,7 @@ pub enum PaneKind {
     Settings,
     Keybindings,
     Welcome,
+    Git,
 }
 
 impl PaneKind {
@@ -63,6 +64,7 @@ impl PaneKind {
             PaneKind::Settings => crate::settings_commands::strings::EDITOR_TITLE,
             PaneKind::Keybindings => crate::keybindings_commands::strings::EDITOR_TITLE,
             PaneKind::Welcome => crate::welcome::strings::TITLE,
+            PaneKind::Git => crate::git_tab::strings::TITLE,
         }
     }
 }

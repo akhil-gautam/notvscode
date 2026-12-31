@@ -41,6 +41,7 @@ pub mod git_hunks;
 mod git_palette;
 pub mod git_remote;
 mod git_settings;
+pub mod git_tab;
 pub mod git_timeline;
 pub mod globals;
 pub mod grid_view;

@@ -947,6 +947,7 @@ impl Workbench {
         [
             ("scm-title-commit", Icon::Check, "git.commit"),
             ("scm-title-refresh", Icon::Refresh, "git.refresh"),
+            ("scm-title-graph", Icon::GitBranch, "notvscode.git.open"),
         ]
         .into_iter()
         .map(|(id, i, command)| {

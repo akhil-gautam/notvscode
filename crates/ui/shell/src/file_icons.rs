@@ -128,6 +128,7 @@ pub fn pane_icon(kind: &crate::documents::PaneKind, _label_size: f32, fg: Hsla) 
         crate::documents::PaneKind::Settings => nv_icons::Icon::SettingsGear,
         crate::documents::PaneKind::Keybindings => nv_icons::Icon::RecordKeys,
         crate::documents::PaneKind::Welcome => nv_icons::Icon::Info,
+        crate::documents::PaneKind::Git => nv_icons::Icon::GitBranch,
     };
     div()
         .flex_none()

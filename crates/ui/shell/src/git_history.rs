@@ -528,7 +528,7 @@ impl Workbench {
     }
 
     /// A modal question with one button and the implicit Cancel: `then` runs for the button.
-    fn confirm(
+    pub(crate) fn confirm(
         &mut self,
         message: &str,
         button: &str,

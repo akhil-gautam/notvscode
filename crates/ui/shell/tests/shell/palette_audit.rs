@@ -178,9 +178,9 @@ fn is_git_extension(id: &str) -> bool {
     nv_shell::git_remote::is_git_extension_command(id)
 }
 
-/// The app's own commands, which VS Code does not have (the themes in Settings).
+/// The app's own commands, which VS Code does not have (the themes in Settings, the Git tab).
 fn is_ours(id: &str) -> bool {
-    id.starts_with("notvscode.themes.")
+    id.starts_with("notvscode.themes.") || id.starts_with("notvscode.git.")
 }
 
 /// Expected palette label for `id`: VS Code's label, with `productService.applicationName`

@@ -261,6 +261,13 @@ impl Repository {
         Ok(all)
     }
 
+    /// Some remote branch has the commit.
+    pub fn is_pushed(&self, commit: &str) -> Result<bool, ScmError> {
+        let has = format!("--contains={}", plain(commit)?);
+        let out = self.git(&["for-each-ref", "--count=1", &has, "refs/remotes"])?;
+        Ok(!out.is_empty())
+    }
+
     /// Tags, newest first.
     pub fn tag_infos(&self) -> Result<Vec<TagInfo>, ScmError> {
         let out = self.git(&[

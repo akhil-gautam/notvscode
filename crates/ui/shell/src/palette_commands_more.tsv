@@ -9,3 +9,7 @@ notvscode.themes.export	Preferences	Export Theme Template...	menu	always
 notvscode.themes.import	Preferences	Import Theme...	menu	always	
 notvscode.themes.open	Preferences	Themes	menu	always	
 notvscode.themes.surprise	Preferences	Surprise Me with a Theme	menu	always	
+notvscode.git.open	Git	Open Git Tab	menu	always	
+notvscode.git.searchCommits	Git	Search Commits...	menu	always	
+notvscode.git.fileHistory	Git	Show File History	menu	conditional	resourceScheme == file
+notvscode.git.lineHistory	Git	Show History of Selected Lines	menu	conditional	resourceScheme == file

@@ -329,6 +329,12 @@ impl Workbench {
                 let focus = page.focus_handle(cx);
                 (page.into(), focus)
             }
+            PaneKind::Git => {
+                let wb = cx.entity();
+                let tab = cx.new(|cx| crate::git_tab::GitTab::new(wb, window, cx));
+                let focus = tab.focus_handle(cx);
+                (tab.into(), focus)
+            }
         };
         if let Some(doc) = self.doc_mut(id) {
             doc.pane = Some(PaneDoc { kind, view, focus });
