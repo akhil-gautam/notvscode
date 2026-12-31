@@ -291,9 +291,13 @@ impl Repository {
         Ok(!out.is_empty())
     }
 
-    /// The versions of `path` (relative to the root) up to HEAD, newest first, each with the
-    /// name the file had.
-    pub fn file_versions(&self, path: &std::path::Path) -> Result<Vec<FileVersion>, ScmError> {
+    /// The versions of `path` (relative to the root) up to the commit `at`, newest first,
+    /// each with the name the file had.
+    pub fn file_versions(
+        &self,
+        at: &str,
+        path: &std::path::Path,
+    ) -> Result<Vec<FileVersion>, ScmError> {
         let path = path.to_string_lossy();
         let out = self.git(&[
             "log",
@@ -302,6 +306,7 @@ impl Repository {
             "--name-only",
             "-z",
             "--format=%x1e%H",
+            plain(at)?,
             "--",
             &path,
         ])?;

@@ -70,7 +70,7 @@ impl Workbench {
         };
         self.run_git_read(
             move |repo| {
-                let mut versions = repo.file_versions(&relative)?;
+                let mut versions = repo.file_versions("HEAD", &relative)?;
                 let known = |v: &[FileVersion]| now.iter().all(|n| v.iter().any(|v| v.hash == *n));
                 if !known(&versions) {
                     // The name is one the file had: go by the one it has now.
@@ -78,8 +78,17 @@ impl Workbench {
                         repo.files_between(now.as_deref().unwrap_or("HEAD"), "HEAD", false)?
                     {
                         if head.old_path.as_deref() == Some(relative.as_path()) {
-                            versions = repo.file_versions(&head.path)?;
+                            versions = repo.file_versions("HEAD", &head.path)?;
                         }
+                    }
+                }
+                if let Some(rev) = now.as_ref().filter(|_| !known(&versions)) {
+                    // A commit of another branch, or a merge: from itself back.
+                    versions = repo.file_versions(rev, &relative)?;
+                    if !known(&versions) {
+                        let path = relative.clone();
+                        let hash = rev.clone();
+                        versions.insert(0, FileVersion { hash, path });
                     }
                 }
                 let step = step(&versions, now.as_deref(), older);

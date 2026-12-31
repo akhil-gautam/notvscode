@@ -488,7 +488,9 @@ fn the_versions_of_a_file_have_the_name_it_had() {
     t.git(&["commit", "-q", "-m", "rename"]);
     t.write("[n]e\"w.txt", "1\n2\n3\n4\n5\n");
     t.commit_all("change");
-    let versions = open(&t).file_versions("[n]e\"w.txt".as_ref()).unwrap();
+    let versions = open(&t)
+        .file_versions("HEAD", "[n]e\"w.txt".as_ref())
+        .unwrap();
     let names: Vec<_> = versions.iter().map(|v| v.path.to_str().unwrap()).collect();
     assert_eq!(names, ["[n]e\"w.txt", "[n]e\"w.txt", "old name.txt"]);
     assert_eq!(versions[0].hash, t.git(&["rev-parse", "HEAD"]).trim());

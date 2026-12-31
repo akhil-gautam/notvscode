@@ -533,3 +533,35 @@ fn one_file_goes_back_to_a_commit_and_a_branch_gets_another_name(cx: &mut TestAp
     act(&h, cx, &tab, Act::CompareNow(first, "a.txt".into()));
     assert_eq!(h.tabs(cx), tabs + 1);
 }
+
+#[gpui::test]
+fn revisions_are_walked_from_a_commit_of_another_branch(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h);
+    git(&h.dir, &["checkout", "-q", "-b", "apart"]);
+    h.file("a.txt", "apart\n");
+    commit_all(&h.dir, "apart");
+    git(&h.dir, &["checkout", "-q", "main"]);
+    let tab = open(&h, cx);
+    let apart = hash(&h, "apart");
+    h.window
+        .update(cx, |_, w, cx| {
+            tab.update(cx, |t, cx| t.go_to(&apart, w, cx))
+        })
+        .unwrap();
+    settle(&h, cx, &tab);
+    h.click(cx, "git-file-0");
+    let title = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let d = wb.active_document().unwrap();
+                d.diff.as_ref().unwrap().change.title.clone()
+            })
+            .unwrap()
+    };
+    assert!(title(&h, cx).contains(&apart[..7]));
+    h.click(cx, "git-older");
+    let two = hash(&h, "HEAD~2");
+    let got = title(&h, cx);
+    assert!(got.ends_with(&format!("{})", &two[..7])), "{got}");
+}
