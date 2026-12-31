@@ -82,6 +82,8 @@ pub struct PaneDoc {
 pub(crate) struct DocView {
     pub(crate) group: GroupId,
     pub(crate) view: Entity<EditorView>,
+    /// The Markdown preview the group shows instead of the view.
+    preview: Option<Entity<crate::markdown_preview::MarkdownPreview>>,
     _subscription: Subscription,
 }
 
@@ -264,6 +266,38 @@ impl Document {
     /// The view shown in `group`, if any.
     pub fn view_in(&self, group: GroupId) -> Option<&Entity<EditorView>> {
         self.views().find(|(g, _)| *g == group).map(|(_, v)| v)
+    }
+
+    /// The Markdown preview shown in `group` instead of the source.
+    pub fn preview_in(
+        &self,
+        group: GroupId,
+    ) -> Option<&Entity<crate::markdown_preview::MarkdownPreview>> {
+        std::iter::once(&self.primary)
+            .chain(&self.others)
+            .find(|v| v.group == group)
+            .and_then(|v| v.preview.as_ref())
+    }
+
+    /// Every Markdown preview of the document.
+    pub(crate) fn previews(&self) -> Vec<Entity<crate::markdown_preview::MarkdownPreview>> {
+        std::iter::once(&self.primary)
+            .chain(&self.others)
+            .filter_map(|v| v.preview.clone())
+            .collect()
+    }
+
+    pub(crate) fn set_preview(
+        &mut self,
+        group: GroupId,
+        preview: Option<Entity<crate::markdown_preview::MarkdownPreview>>,
+    ) {
+        if let Some(v) = std::iter::once(&mut self.primary)
+            .chain(&mut self.others)
+            .find(|v| v.group == group)
+        {
+            v.preview = preview;
+        }
     }
 
     /// The view with entity id `id`, if it is one of the document's.
@@ -624,7 +658,7 @@ impl Workbench {
     /// Source Control input. VS Code runs those EditorActions on the focused editor, and the
     /// input has none of their contributions but the hover (its own; see `show_hover`).
     pub fn editor_command_target(&self, window: &Window, cx: &App) -> Option<&Document> {
-        if self.scm_input_focused(window, cx) {
+        if self.scm_input_focused(window, cx) || self.active_markdown_preview().is_some() {
             return None;
         }
         self.active_document()
@@ -1012,6 +1046,7 @@ impl Workbench {
         DocView {
             group,
             view,
+            preview: None,
             _subscription: subscription,
         }
     }
@@ -1486,6 +1521,7 @@ impl Workbench {
         // An editor opened or activated is to be seen (`onDidActivateGroup`).
         self.leave_aux_maximized(cx);
         self.sync_views(window, cx);
+        self.leave_preview_for_a_place(cx);
         self.rename_views_changed(cx);
         if let Some(path) = self.active_document().and_then(|d| d.path.clone()) {
             let folder = self.folder.clone().unwrap_or_default();
@@ -1498,11 +1534,13 @@ impl Workbench {
         if std::mem::take(&mut self.preserve_focus) {
             // A single click in the tree: the editor shows, the tree keeps focus.
         } else {
+            let group = self.groups.active_group().id;
             let pane = self.active_document().and_then(|d| {
                 d.large_file_prompt
                     .as_ref()
                     .map(|p| p.focus.clone())
                     .or_else(|| d.pane.as_ref().map(|p| p.focus.clone()))
+                    .or_else(|| d.preview_in(group).map(|p| p.focus_handle(cx)))
             });
             match (pane, self.active_view()) {
                 (Some(handle), _) => window.focus(&handle, cx),
@@ -2926,6 +2964,7 @@ impl Workbench {
                 return self.hover_mouse(id, from, offset, window, cx);
             }
             EditorEvent::Scrolled => {
+                self.scroll_markdown_previews(id, from, cx);
                 return self.scrolled(id, window, cx);
             }
             EditorEvent::SyntaxParsed => {
@@ -3201,6 +3240,10 @@ impl Workbench {
     /// encoding, end of line and language, by the ids, priorities, commands and tooltips of the
     /// bundle (`updateElement(..., "status.editor.selection", 1, 100.5)` and its siblings).
     pub fn editor_status_entries(&self, cx: &gpui::App) -> Vec<StatusEntry> {
+        // A preview has no cursor, indentation or encoding to tell.
+        if self.active_markdown_preview().is_some() {
+            return Vec::new();
+        }
         let (Some(doc), Some(view)) = (self.active_document(), self.active_view()) else {
             return Vec::new();
         };

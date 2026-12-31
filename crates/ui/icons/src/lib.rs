@@ -70,6 +70,11 @@ icons! {
     SaveAll = "save-all", 0xEB49;
     EditorLayout = "editor-layout", 0xEAE3;
     SplitHorizontal = "split-horizontal", 0xEB56;
+    Preview = "preview", 0xEB2F;
+    OpenPreview = "open-preview", 0xEB28;
+    FileCode = "file-code", 0xEAE9;
+    FileMedia = "file-media", 0xEAEA;
+    Copy = "copy", 0xEBCC;
     SplitVertical = "split-vertical", 0xEB57;
     Ellipsis = "ellipsis", 0xEA7C;
     ChevronRight = "chevron-right", 0xEAB6;

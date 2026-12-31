@@ -50,6 +50,8 @@ impl VsCodeCommand {
 }
 
 const TSV: &str = include_str!("palette_commands.tsv");
+/// The rows the generator does not make: built-in extensions' and ours.
+const MORE: &str = include_str!("palette_commands_more.tsv");
 
 type Table = HashMap<&'static str, VsCodeCommand>;
 
@@ -87,7 +89,11 @@ fn parse(tsv: &'static str) -> Table {
 
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| parse(TSV))
+    TABLE.get_or_init(|| {
+        let mut table = parse(TSV);
+        table.extend(parse(MORE));
+        table
+    })
 }
 
 /// Every command in the fixture, listed or hidden.

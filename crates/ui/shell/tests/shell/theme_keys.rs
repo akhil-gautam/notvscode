@@ -161,6 +161,17 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "editor.action.toggleTabFocusMode",
     "editor.action.toggleOvertypeInsertMode",
     "files.associations",
+    // The Markdown preview: its editor id and its settings (markdown_preview.rs).
+    "vscode.markdown.preview.editor",
+    "markdown.preview.breaks",
+    "markdown.preview.doubleClickToSwitchToEditor",
+    "markdown.preview.fontFamily",
+    "markdown.preview.fontSize",
+    "markdown.preview.frontMatter",
+    "markdown.preview.lineHeight",
+    "markdown.preview.linkify",
+    "markdown.preview.openMarkdownLinks",
+    "markdown.preview.scrollPreviewWithEditor",
     // The window zoom setting (documents.rs, editor_commands.rs).
     "window.zoomLevel",
     "window.zoomPerWindow",

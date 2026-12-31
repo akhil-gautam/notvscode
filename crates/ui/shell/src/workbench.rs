@@ -965,7 +965,10 @@ impl Workbench {
         // The active editor's pane id (`activeEditor`) and its resource's scheme, for the commands
         // that act on "the active file". A pane has no file resource.
         if let Some(d) = self.active_document() {
-            let editor = if d.large_file_prompt.is_some() {
+            let previewed = d.preview_in(self.groups.active_group().id).is_some();
+            let editor = if previewed {
+                crate::markdown_preview::PANE_ID
+            } else if d.large_file_prompt.is_some() {
                 crate::large_file_confirmation::ERROR_EDITOR_PANE_ID
             } else {
                 match (&d.pane, &d.diff) {
@@ -982,7 +985,14 @@ impl Workbench {
                 }
             };
             view.set("activeEditor", editor);
+            if previewed {
+                view.set("activeCustomEditorId", crate::markdown_preview::EDITOR_ID);
+            }
             if d.pane.is_none() {
+                view.set(
+                    "resourceLangId",
+                    d.primary_view().read(cx).editor().language().id,
+                );
                 view.set(
                     "resourceScheme",
                     // The modified side of a staged or commit diff is a `git:` document.

@@ -253,7 +253,7 @@ fn run_font(style: &MarkdownStyle, em: Emphasis) -> Font {
     f
 }
 
-fn code_node(
+pub(crate) fn code_node(
     language: Option<&str>,
     text: &str,
     style: &MarkdownStyle,

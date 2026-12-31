@@ -222,6 +222,10 @@ list.focusPageUp
 list.focusUp
 list.select
 list.toggleExpand
+markdown.reopenAsSource
+markdown.showPreview
+markdown.showPreviewToSide
+markdown.togglePreview
 moveFileToTrash
 notification.clear
 notification.collapse

@@ -221,6 +221,16 @@ pub fn register_editor_commands(reg: &mut Registry<AppHandler>) {
             Rc::new(move |args: &Args, _window, cx| {
                 let args = args.clone();
                 Workbench::update_active(cx, move |wb, window, cx| {
+                    // Find looks in the source, so a Markdown preview gives way to it.
+                    if matches!(
+                        id,
+                        "actions.find"
+                            | "actions.findWithSelection"
+                            | "editor.action.startFindReplaceAction"
+                    ) && wb.active_markdown_preview().is_some()
+                    {
+                        wb.show_markdown_preview(Some(false), window, cx);
+                    }
                     if let Some(view) = wb.focused_view(window, cx) {
                         view.update(cx, |v, cx| {
                             v.run_command(id, &args, cx);

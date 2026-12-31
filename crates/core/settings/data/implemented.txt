@@ -250,3 +250,12 @@ workbench.sash.hoverDelay
 workbench.settings.editor
 workbench.startupEditor
 workbench.tips.enabled
+markdown.preview.breaks
+markdown.preview.doubleClickToSwitchToEditor
+markdown.preview.fontFamily
+markdown.preview.fontSize
+markdown.preview.frontMatter
+markdown.preview.lineHeight
+markdown.preview.linkify
+markdown.preview.openMarkdownLinks
+markdown.preview.scrollPreviewWithEditor

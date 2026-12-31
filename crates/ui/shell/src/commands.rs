@@ -65,6 +65,7 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::keybindings_commands::register_keybindings_commands(reg);
     crate::theme_picker::register_theme_commands(reg);
     crate::theme_gallery::register_gallery_commands(reg);
+    crate::markdown_preview::register_markdown_commands(reg);
     crate::marker_widget::register_marker_commands(reg);
     crate::definition::register_definition_commands(reg);
     crate::peek::register_peek_commands(reg);

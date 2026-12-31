@@ -1,0 +1,11 @@
+# Commands the generated table does not have: those of VS Code's Markdown extension
+# (markdown-language-features 1.143.0, package.json) and notvscode's own. Written by hand.
+# id	category	title	source	state	when
+markdown.showPreview	Markdown	Open Preview	menu	conditional	editorLangId =~ /^(markdown|prompt|instructions|chatagent|skill)$/ && !notebookEditorFocused
+markdown.showPreviewToSide	Markdown	Open Preview to the Side	menu	conditional	editorLangId =~ /^(markdown|prompt|instructions|chatagent|skill)$/ && !notebookEditorFocused
+markdown.reopenAsSource	Markdown	Reopen as source file	menu	conditional	activeCustomEditorId == 'vscode.markdown.preview.editor'
+markdown.togglePreview	Markdown	Toggle Preview	menu	conditional	resourceLangId =~ /^(markdown|prompt|instructions|chatagent|skill)$/
+notvscode.themes.export	Preferences	Export Theme Template...	menu	always	
+notvscode.themes.import	Preferences	Import Theme...	menu	always	
+notvscode.themes.open	Preferences	Themes	menu	always	
+notvscode.themes.surprise	Preferences	Surprise Me with a Theme	menu	always	

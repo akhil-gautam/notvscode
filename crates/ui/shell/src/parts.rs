@@ -264,6 +264,64 @@ fn disabled_button(id: &'static str, i: Icon, fg: Hsla) -> Stateful<Div> {
 }
 
 impl Workbench {
+    /// The editor title's Markdown buttons (`navigation@1` and `@2`): the preview, here or
+    /// beside, over a source; the source over a preview.
+    fn markdown_buttons(
+        &self,
+        gi: usize,
+        fg: Hsla,
+        hover: Hsla,
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        use crate::markdown_preview::strings;
+        let group = &self.groups.groups()[gi];
+        let Some(doc) = group
+            .active_doc()
+            .and_then(|id| self.doc(id))
+            .filter(|d| d.is_markdown(cx))
+        else {
+            return Vec::new();
+        };
+        let buttons: &[(&'static str, Icon, &'static str, &'static str)] =
+            if doc.preview_in(group.id).is_some() {
+                &[(
+                    "markdown-source",
+                    Icon::FileCode,
+                    strings::SOURCE,
+                    "markdown.reopenAsSource",
+                )]
+            } else {
+                &[
+                    (
+                        "markdown-preview-side",
+                        Icon::OpenPreview,
+                        strings::OPEN_TO_SIDE,
+                        "markdown.showPreviewToSide",
+                    ),
+                    (
+                        "markdown-preview-open",
+                        Icon::Preview,
+                        strings::OPEN,
+                        "markdown.showPreview",
+                    ),
+                ]
+            };
+        buttons
+            .iter()
+            .map(|&(id, glyph, title, command)| {
+                toolbar_button(id, glyph, fg, hover)
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| crate::code_actions::ReasonTip(title.into()))
+                            .into()
+                    })
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                        wb.groups.focus_group(gi);
+                        wb.run_command(command, window, cx)
+                    }))
+            })
+            .collect()
+    }
+
     /// The editor title's Unmaximize Group button: the `screen-full` icon of
     /// `toggleMaximizeEditorGroup`, toggled to the title "Unmaximize Group".
     fn maximize_button(
@@ -1224,6 +1282,7 @@ impl Workbench {
                     .when(self.groups.is_maximized(), |d| {
                         d.child(self.maximize_button(gi, icon_fg, hover, cx))
                     })
+                    .children(self.markdown_buttons(gi, icon_fg, hover, cx))
                     .child(
                         toolbar_button(
                             if gi == 0 {
@@ -1344,9 +1403,12 @@ impl Workbench {
                     )),
                     (None, _, Some(pane)) => body.child(pane.view.clone()),
                     (None, Some(diff), None) => body.child(diff.editor.clone()),
-                    (None, None, None) => {
-                        body.child(doc.view_in(group.id).unwrap_or(doc.primary_view()).clone())
-                    }
+                    (None, None, None) => match doc.preview_in(group.id) {
+                        Some(preview) => body.child(preview.clone()),
+                        None => {
+                            body.child(doc.view_in(group.id).unwrap_or(doc.primary_view()).clone())
+                        }
+                    },
                 }),
             // The empty group's own title area carries the same button while maximized
             // (`MenuId.EmptyEditorGroup`).
@@ -1640,6 +1702,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        self.sync_markdown_previews(window, cx);
         self.sync_status_bar_setting();
         self.sync_chrome_settings();
         self.sync_menu_state(cx);

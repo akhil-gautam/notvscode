@@ -178,6 +178,11 @@ fn is_git_extension(id: &str) -> bool {
     nv_shell::git_remote::is_git_extension_command(id)
 }
 
+/// The app's own commands, which VS Code does not have (the themes in Settings).
+fn is_ours(id: &str) -> bool {
+    id.starts_with("notvscode.themes.")
+}
+
 /// Expected palette label for `id`: VS Code's label, with `productService.applicationName`
 /// (`'code'`) substituted by ours (`'notvscode'`) for the commands whose VS Code title
 /// interpolates `eo.applicationName` (1.143.0 `workbench.desktop.main.js` ~19859420,
@@ -206,7 +211,7 @@ fn the_palette_lists_only_what_vs_code_lists(cx: &mut TestAppContext) {
         .iter()
         .filter_map(|(id, label)| match fixture.get(id.as_str()) {
             // The git extension's palette rows are not the workbench's (`palette_lists`).
-            None if is_git_extension(id) => None,
+            None if is_git_extension(id) || is_ours(id) => None,
             None => Some(format!("{id} ({label:?}) is not in VS Code's palette")),
             Some(r) if r.hidden => Some(format!("{id} is hidden in VS Code's palette")),
             // With no folder open the Explorer's empty view carries the Folders view's focus
@@ -255,6 +260,25 @@ fn every_implemented_command_vs_code_lists_is_listed(cx: &mut TestAppContext) {
     assert!(missing.is_empty(), "{missing:#?}");
 }
 
+/// The palette lists our own theme commands.
+#[gpui::test]
+fn the_theme_commands_are_listed(cx: &mut TestAppContext) {
+    let ours: BTreeSet<String> = palette(cx, false)
+        .into_iter()
+        .filter(|(id, _)| is_ours(id))
+        .map(|(_, label)| label)
+        .collect();
+    assert_eq!(
+        ours.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "Preferences: Export Theme Template...",
+            "Preferences: Import Theme...",
+            "Preferences: Surprise Me with a Theme",
+            "Preferences: Themes",
+        ]
+    );
+}
+
 /// The commands VS Code registers for keys and menus only (core editor commands, the find
 /// widget's toggles, the lists, Explorer and Search plumbing) stay out of the palette even
 /// though the app registers them.
@@ -292,7 +316,10 @@ fn commands_vs_code_never_lists_are_registered_but_not_listed(cx: &mut TestAppCo
     let leaked: Vec<&String> = registered
         .keys()
         .filter(|id| {
-            !fixture.contains_key(id.as_str()) && listed.contains(*id) && !is_git_extension(id)
+            !fixture.contains_key(id.as_str())
+                && listed.contains(*id)
+                && !is_git_extension(id)
+                && !is_ours(id)
         })
         .collect();
     assert!(leaked.is_empty(), "{leaked:#?}");

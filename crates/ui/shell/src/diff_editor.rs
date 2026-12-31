@@ -895,6 +895,10 @@ impl Workbench {
                 return Some(original.clone());
             }
         }
+        // A Markdown preview has no text to act on, and its source is not shown.
+        if self.active_markdown_preview().is_some() {
+            return None;
+        }
         self.active_view()
     }
 

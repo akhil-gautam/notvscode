@@ -42,6 +42,7 @@ nv_widgets.workspace = true
 nv_workspace.workspace = true
 nv_icon_theme.workspace = true
 regex.workspace = true
+pulldown-cmark.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 uuid.workspace = true

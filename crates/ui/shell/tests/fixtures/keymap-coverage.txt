@@ -1,7 +1,7 @@
 # VS Code 1.139.1 default macOS keymap coverage. Regenerate:
 #     NV_BLESS=1 cargo test -p nv_shell --test shell keymap_coverage
-# commands: 442 implemented, 563 deferred
-# when keys: 154 implemented, 282 deferred
+# commands: 444 implemented, 561 deferred
+# when keys: 156 implemented, 280 deferred
 implemented acceptAlternativeSelectedSuggestion
 implemented acceptRenameInput
 implemented acceptSelectedCodeAction
@@ -212,6 +212,8 @@ implemented list.focusPageUp
 implemented list.focusUp
 implemented list.select
 implemented list.toggleExpand
+implemented markdown.showPreviewToSide
+implemented markdown.togglePreview
 implemented moveFileToTrash
 implemented notification.acceptPrimaryAction
 implemented notification.clear
@@ -668,8 +670,6 @@ deferred markdown.editor.redo
 deferred markdown.editor.selectAll
 deferred markdown.editor.smartEnter
 deferred markdown.editor.undo
-deferred markdown.showPreviewToSide
-deferred markdown.togglePreview
 deferred mergeEditor.acceptMerge
 deferred mergeEditor.toggleBetweenInputs
 deferred multiDiffEditor.goToNextChange
@@ -1008,6 +1008,7 @@ deferred workbench.statusBar.focusLast
 deferred workbench.statusBar.focusNext
 deferred workbench.statusBar.focusPrevious
 when-implemented acceptSuggestionOnEnter
+when-implemented activeCustomEditorId
 when-implemented activeEditor
 when-implemented activeEditorGroupEmpty
 when-implemented activeEditorIsPinned
@@ -1112,6 +1113,7 @@ when-implemented references-view.canNavigate
 when-implemented relatedInformationFocus
 when-implemented replaceActive
 when-implemented replaceInputFocussed
+when-implemented resourceLangId
 when-implemented resourceScheme
 when-implemented scmInputHasValidationMessage
 when-implemented scmInputIsInFirstPosition
@@ -1175,7 +1177,6 @@ when-deferred accessibleViewOnLastLine
 when-deferred accessibleViewSupportsNavigation
 when-deferred accessibleViewVerbosityEnabled
 when-deferred activeCursorHasCommentingRange
-when-deferred activeCustomEditorId
 when-deferred activeEditorCanSplitInGroup
 when-deferred activeEditorHasCommentingRange
 when-deferred activeViewlet
@@ -1385,7 +1386,6 @@ when-deferred remoteFileDialogVisible
 when-deferred renameInputVisible
 when-deferred replaceInputBoxFocus
 when-deferred resource
-when-deferred resourceLangId
 when-deferred resourceSet
 when-deferred scopedChatSynthesisInProgress
 when-deferred scopedVoiceChatGettingReady

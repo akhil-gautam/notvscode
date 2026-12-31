@@ -147,7 +147,7 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     }
     // Follow the user's focus: commands act on the workbench of the window that got the key,
     // and `when` clauses see that window's context keys.
-    let (ctx, skip_shell) = match window.root::<Workbench>() {
+    let (ctx, skip_shell, previewing) = match window.root::<Workbench>() {
         Some(Some(root)) => {
             // A modal dialog owns every key: nothing reaches the workbench behind it.
             if root.read(cx).dialog_open() {
@@ -214,9 +214,13 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
                 window: window.window_handle(),
                 workbench: root.downgrade(),
             });
-            (root.read(cx).context_in(window, cx), skip_shell)
+            let wb = root.read(cx);
+            let previewing = wb
+                .active_markdown_preview()
+                .is_some_and(|p| p.focus_handle(cx).is_focused(window));
+            (wb.context_in(window, cx), skip_shell, previewing)
         }
-        _ => (cx.global::<ContextKeysGlobal>().0.clone(), None),
+        _ => (cx.global::<ContextKeysGlobal>().0.clone(), None, false),
     };
     let escape = ev.keystroke.key == "escape";
     let cmd = ev.keystroke.modifiers.platform;
@@ -225,12 +229,15 @@ pub fn handle_keystroke(ev: &KeystrokeEvent, window: &mut Window, cx: &mut App) 
     // handles cmd+a/c/v/x).
     // The find widget's commands also claim theirs while its inputs have focus (VS Code
     // binds them `when: editorFocus`).
+    // From a Markdown preview they go to its source.
     // The focused sticky widget is part of the editor (`editorTextFocus` is false while it
     // has the focus, so only its own bindings match).
     let editor_focus = ctx.is_true("editorTextFocus") || ctx.is_true("stickyScrollFocused");
     let widget_focus = ctx.is_true("editorFocus");
     let keep = |command: &str| {
-        editor_focus || !is_editor_command(command) || (widget_focus && is_find_command(command))
+        editor_focus
+            || !is_editor_command(command)
+            || ((widget_focus || previewing) && is_find_command(command))
     };
 
     let (resolution, had_pending, since) = cx.update_global::<KeymapGlobal, _>(|km, _| {

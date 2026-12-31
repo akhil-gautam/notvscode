@@ -63,6 +63,7 @@ pub mod lists;
 pub mod lsp;
 mod lsp_files;
 pub mod lsp_providers;
+pub mod markdown_preview;
 pub mod markdown_view;
 pub mod marker_widget;
 pub mod menu_table;
@@ -159,7 +160,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 230] = [
+pub const CONTEXT_KEYS: [&str; 232] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -198,6 +199,8 @@ pub const CONTEXT_KEYS: [&str; 230] = [
     "editorHasSelection",
     "editorHasMultipleSelections",
     "editorLangId",
+    "resourceLangId",
+    "activeCustomEditorId",
     "editorReadonly",
     "editorColumnSelection",
     "selectionAnchorSet",

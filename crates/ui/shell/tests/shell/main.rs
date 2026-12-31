@@ -70,6 +70,7 @@ mod layout;
 mod list_views;
 mod lsp;
 mod lsp_dynamic;
+mod markdown_preview;
 mod markers;
 mod menu_bar;
 mod menus;

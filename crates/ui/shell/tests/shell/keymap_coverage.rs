@@ -138,6 +138,11 @@ fn context_keys_lists_exactly_the_keys_the_app_sets(cx: &mut TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     set.extend(h.context(cx).iter().map(|(k, _)| k.to_string()));
+    // A custom editor's id exists only while one shows (the Markdown preview).
+    let readme = h.file("a.md", "# A\n");
+    h.open(cx, &readme);
+    cx.simulate_keystrokes(h.any, "shift-cmd-v");
+    set.extend(h.context(cx).iter().map(|(k, _)| k.to_string()));
     let listed: BTreeSet<String> = CONTEXT_KEYS.iter().map(|k| k.to_string()).collect();
     assert_eq!(set, listed);
 }
