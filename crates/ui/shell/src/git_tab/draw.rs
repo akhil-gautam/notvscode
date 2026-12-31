@@ -125,19 +125,41 @@ impl Look {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// `Fri, 1 Jan 2027, 14:05`, in the Mac's time zone.
-fn full_date(at: i64) -> String {
+pub(crate) fn full_date(at: i64) -> String {
     chrono::DateTime::from_timestamp(at, 0).map_or_else(String::new, |d| {
         d.with_timezone(&chrono::Local)
             .format("%a, %-d %b %Y, %H:%M")
             .to_string()
     })
+}
+
+/// The numbers of `#12` in a message, each once.
+fn issue_numbers(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut before = ' ';
+    for (at, c) in text.char_indices() {
+        if c == '#' && !before.is_alphanumeric() && before != '&' {
+            let rest = &text[at + 1..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let after = rest[digits..].chars().next();
+            let n = &rest[..digits];
+            if (1..=9).contains(&digits)
+                && !after.is_some_and(char::is_alphanumeric)
+                && !out.iter().any(|o| o == n)
+            {
+                out.push(n.to_string());
+            }
+        }
+        before = c;
+    }
+    out
 }
 
 /// The first letters of a name's first and last words.
@@ -160,7 +182,7 @@ fn person_color(email: &str) -> Hsla {
     hsla((hash % 360) as f32 / 360., 0.45, 0.42, 1.)
 }
 
-fn avatar(name: &str, email: &str, size: f32) -> Div {
+pub(crate) fn avatar(name: &str, email: &str, size: f32) -> Div {
     div()
         .flex_none()
         .size(px(size))
@@ -175,7 +197,7 @@ fn avatar(name: &str, email: &str, size: f32) -> Div {
         .child(initials(name))
 }
 
-fn one_line() -> Div {
+pub(crate) fn one_line() -> Div {
     div()
         .min_w_0()
         .overflow_hidden()
@@ -183,7 +205,7 @@ fn one_line() -> Div {
         .text_ellipsis()
 }
 
-fn tip<E: gpui::StatefulInteractiveElement>(e: E, text: impl Into<String>) -> E {
+pub(crate) fn tip<E: gpui::StatefulInteractiveElement>(e: E, text: impl Into<String>) -> E {
     let text = text.into();
     e.tooltip(move |_, cx| cx.new(|_| ReasonTip(text.clone())).into())
 }
@@ -898,7 +920,7 @@ impl GitTab {
             .flex()
             .items_center()
             .child(
-                self.field(look)
+                tip(self.field(look).id("git-search"), strings::SEARCH_HELP)
                     .flex_1()
                     .debug_selector(|| "git-search".into())
                     .child(icon(Icon::SearchLarge, px(14.), look.dim))
@@ -1158,6 +1180,13 @@ impl GitTab {
                                 }),
                         ),
                 )
+                .when(!author && !working, |d| {
+                    let who = div().id(("git-who", ix)).flex_none().mr(px(10.));
+                    d.child(tip(
+                        who.child(avatar(&c.author, &c.email, 18.)),
+                        c.author.clone(),
+                    ))
+                })
                 .when(author, |d| {
                     d.child(cell(m::AUTHOR).when(!working, |d| {
                         d.flex()
@@ -1232,27 +1261,53 @@ impl GitTab {
                 false => d.flex_none().w(px(m::DETAILS)).h_full().border_l_1(),
             });
         if self.picked == Some(Pick::Working) {
-            let s = if self.changed == 1 { "" } else { "s" };
+            let count = self.working.len();
+            let s = if count == 1 { "" } else { "s" };
+            let paint = look.clone();
             return frame
-                .p(px(16.))
-                .gap(px(12.))
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(strings::UNCOMMITTED),
+                        .flex_none()
+                        .p(px(16.))
+                        .gap(px(12.))
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(look.line)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(strings::UNCOMMITTED),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(look.dim)
+                                        .child(format!("{count} file{s} since the last commit")),
+                                ),
+                        )
+                        .child(
+                            self.primary("git-open-scm", "Review and Commit", true, look)
+                                .on_click(cx.listener(|tab, _, window, cx| {
+                                    tab.act(Act::Run("workbench.view.scm"), window, cx)
+                                })),
+                        ),
                 )
-                .child(div().text_color(look.dim).child(format!(
-                    "{} file{s} changed since the last commit.",
-                    self.changed
-                )))
                 .child(
-                    div().flex().gap(px(8.)).child(
-                        self.primary("git-open-scm", "Review and Commit", true, look)
-                            .on_click(cx.listener(|tab, _, window, cx| {
-                                tab.act(Act::Run("workbench.view.scm"), window, cx)
-                            })),
-                    ),
+                    uniform_list(
+                        "git-working",
+                        count,
+                        cx.processor(move |tab: &mut GitTab, range: Range<usize>, _, cx| {
+                            range
+                                .filter_map(|ix| tab.render_working(ix, &paint, cx))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .flex_1(),
                 );
         }
         let Some(d) = self.detail.clone() else {
@@ -1321,11 +1376,21 @@ impl GitTab {
                     .child(d.title.clone()),
             );
         if let Some((old, new)) = d.apart {
-            let word = |n: u32| if n == 1 { "commit" } else { "commits" };
-            return top.child(div().text_color(look.dim).child(format!(
-                "The second has {new} {} the first has not, and lacks {old}.",
-                word(new)
-            )));
+            let some = |n: u32| match n {
+                0 => "no commits".to_string(),
+                1 => "1 commit".to_string(),
+                n => format!("{n} commits"),
+            };
+            let (a, b) = match &self.picked {
+                Some(Pick::Compare(a, b)) => (short(a), short(b)),
+                _ => ("the first", "the second"),
+            };
+            return top.child(
+                div()
+                    .text_color(look.dim)
+                    .child(format!("{b} has {} that {a} lacks.", some(new)))
+                    .child(format!("{a} has {} that {b} lacks.", some(old))),
+            );
         }
         let hash = d.hash.clone();
         let web = self
@@ -1333,6 +1398,13 @@ impl GitTab {
             .web
             .as_ref()
             .map(|w| (w.name(), w.commit(&d.hash)));
+        let issues: Vec<(String, String)> = self.refs.web.as_ref().map_or_else(Vec::new, |w| {
+            issue_numbers(&format!("{}\n{}", d.title, d.body))
+                .into_iter()
+                .filter_map(|n| Some((n.clone(), w.issue(&n)?)))
+                .take(4)
+                .collect()
+        });
         top.child(
             div()
                 .flex()
@@ -1359,9 +1431,6 @@ impl GitTab {
                         ),
                 ),
         )
-        .when(!d.body.is_empty(), |e| {
-            e.child(div().line_height(px(19.)).child(d.body.clone()))
-        })
         .child(
             div()
                 .flex()
@@ -1386,8 +1455,18 @@ impl GitTab {
                         .on_click(cx.listener(move |tab, _, window, cx| {
                             tab.act(Act::OpenUrl(url.clone()), window, cx)
                         }))
+                }))
+                .children(issues.into_iter().enumerate().map(|(i, (number, url))| {
+                    let id = ["git-issue-0", "git-issue-1", "git-issue-2", "git-issue-3"][i];
+                    self.small_button(id, Icon::References, format!("#{number}"), look)
+                        .on_click(cx.listener(move |tab, _, window, cx| {
+                            tab.act(Act::OpenUrl(url.clone()), window, cx)
+                        }))
                 })),
         )
+        .when(!d.body.is_empty(), |e| {
+            e.child(div().line_height(px(19.)).child(d.body.clone()))
+        })
     }
 
     fn small_button(
@@ -1480,6 +1559,73 @@ impl GitTab {
                 )
                 .child(counts(file.lines, look)),
             about,
+        )
+    }
+
+    /// A file that is not committed; a click opens its change.
+    fn render_working(
+        &self,
+        ix: usize,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (kind, r) = self.working.get(ix)?.clone();
+        let path = r.path.strip_prefix(&self.root).unwrap_or(&r.path);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let folder = path.parent().map(|p| p.display().to_string());
+        let tint = color(cx.theme(), r.status.color_key());
+        let hover = look.hover;
+        let letter = r.status.letter();
+        Some(
+            div()
+                .id(("git-working", ix))
+                .debug_selector(move || format!("git-working-{ix}"))
+                .w_full()
+                .h(px(m::FILE_ROW))
+                .px(px(16.))
+                .gap(px(8.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover))
+                .on_click(cx.listener(move |tab, _, window, cx| {
+                    let r = r.clone();
+                    tab.on_workbench(window, cx, move |wb, window, cx| {
+                        wb.open_resource(kind, r, nv_workspace::OpenMode::Preview, window, cx)
+                    })
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(12.))
+                        .text_align(TextAlign::Center)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(tint)
+                        .child(letter),
+                )
+                .child(
+                    one_line()
+                        .flex_none()
+                        .max_w(px(200.))
+                        .child(name.unwrap_or_default()),
+                )
+                .child(
+                    one_line()
+                        .flex_1()
+                        .text_size(px(11.))
+                        .text_color(look.dim)
+                        .child(folder.unwrap_or_default()),
+                )
+                .when(kind == nv_scm::GroupKind::Index, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(look.dim)
+                            .child("staged"),
+                    )
+                }),
         )
     }
 
@@ -1884,5 +2030,26 @@ impl Render for GitTab {
                         d.child(self.render_details(false, &look, cx))
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_numbers_are_found_once_and_colors_are_not_issues() {
+        assert_eq!(
+            issue_numbers("Fix (#41), #7 and #41; a#3, #ff0, #12ab"),
+            ["41", "7"]
+        );
+        assert!(issue_numbers("# 1 #").is_empty());
+    }
+
+    #[test]
+    fn initials_are_of_the_first_and_last_names() {
+        assert_eq!(initials("Zoë van der Berg"), "ZB");
+        assert_eq!(initials("élodie"), "É");
+        assert_eq!(initials(""), "");
     }
 }

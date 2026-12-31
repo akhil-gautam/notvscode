@@ -1019,7 +1019,7 @@ fn click_link(
 }
 
 #[gpui::test]
-fn the_blame_hover_runs_its_three_commands_and_nothing_a_commit_message_says(
+fn the_blame_hover_runs_its_own_commands_and_nothing_a_commit_message_says(
     cx: &mut TestAppContext,
 ) {
     use nv_shell::markdown_view::LinkTrust;
@@ -1040,7 +1040,9 @@ fn the_blame_hover_runs_its_three_commands_and_nothing_a_commit_message_says(
         .window
         .update(cx, |wb, _, cx| wb.hover_widget().unwrap().read(cx).links())
         .unwrap();
-    let three = LinkTrust::commands(&[
+    let own = LinkTrust::commands(&[
+        "notvscode.git.showCommit",
+        "notvscode.git.openLineOnHost",
         "git.viewCommit",
         "git.copyContentToClipboard",
         "workbench.action.openSettings",
@@ -1049,7 +1051,7 @@ fn the_blame_hover_runs_its_three_commands_and_nothing_a_commit_message_says(
     assert!(
         links
             .iter()
-            .all(|(t, trust)| *trust == three && !t.contains("toggleSidebar")),
+            .all(|(t, trust)| *trust == own && !t.contains("toggleSidebar")),
         "{links:?}"
     );
     // The message is text: what it says about a command shows as it was written.
@@ -1068,14 +1070,14 @@ fn the_blame_hover_runs_its_three_commands_and_nothing_a_commit_message_says(
         .iter()
         .find(|(t, _)| t.starts_with("command:git.copyContentToClipboard"))
         .unwrap();
-    click_link(&h, cx, copy, &three);
+    click_link(&h, cx, copy, &own);
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(hash));
-    // A command outside the three does nothing, whatever put the link there.
+    // A command outside its own does nothing, whatever put the link there.
     let before = sidebar_visible(&h, cx);
-    click_link(&h, cx, spy, &three);
+    click_link(&h, cx, spy, &own);
     assert_eq!(sidebar_visible(&h, cx), before, "the spy command ran");
     let send = "command:workbench.action.terminal.sendSequence?%5B%7B%22text%22%3A%22echo%20pwned%5Cn%22%7D%5D";
-    click_link(&h, cx, send, &three);
+    click_link(&h, cx, send, &own);
     assert_eq!(sidebar_visible(&h, cx), before);
     // Control for the control: the same click under full trust does run it.
     click_link(&h, cx, spy, &LinkTrust::All);

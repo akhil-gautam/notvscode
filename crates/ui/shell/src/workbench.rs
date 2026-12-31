@@ -95,6 +95,8 @@ pub struct Workbench {
     /// The open folder's Git repository.
     pub scm: crate::scm::Scm,
     pub quick_diffs: crate::quick_diff::QuickDiffs,
+    /// Who wrote each function, shown above it, by document.
+    pub(crate) git_authors: std::collections::HashMap<DocId, crate::git_annotate::Authors>,
     pub(crate) git_blame: crate::git_blame::BlameState,
     /// `toggle.diff.renderSideBySide` this session, over `diffEditor.renderSideBySide`.
     pub diff_side_by_side: Option<bool>,
@@ -638,6 +640,7 @@ impl Workbench {
             terminals: Default::default(),
             scm: Default::default(),
             quick_diffs: Default::default(),
+            git_authors: Default::default(),
             git_blame: Default::default(),
             diff_side_by_side: None,
             aux_visible: true,

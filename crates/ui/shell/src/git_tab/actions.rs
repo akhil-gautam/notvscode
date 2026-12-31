@@ -13,6 +13,8 @@ use std::path::PathBuf;
 
 /// Before the number of an entry of [`GitTab::menu_acts`], in a menu row's id.
 const MENU_ID: &str = "git-tab:";
+/// Between a submenu's name and a row of it.
+const SUBMENU: char = '\u{1f}';
 
 pub(crate) fn parse_menu_id(id: &str) -> Option<usize> {
     id.strip_prefix(MENU_ID)?.parse().ok()
@@ -48,6 +50,11 @@ pub enum Act {
     OpenUrl(String),
     FileHistory(PathBuf),
     OpenFile(PathBuf),
+    /// A file as it is in a commit, beside the file as it is now.
+    CompareNow(String, PathBuf),
+    RestoreFile(String, PathBuf),
+    CopyPatch(String),
+    RenameBranch(String),
     /// Any command of the app.
     Run(&'static str),
 }
@@ -440,6 +447,59 @@ impl GitTab {
                     wb.open_path(path, window, cx)
                 })
             }
+            Act::CompareNow(commit, path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let change = crate::diff_editor::Change {
+                    title: format!("{name} ({} ↔ Now)", short(&commit)),
+                    file: self.root.join(&path),
+                    head_path: self.root.join(&path),
+                    original: Some(crate::diff_editor::Side::Commit(commit)),
+                    modified: crate::diff_editor::Side::WorkingTree,
+                };
+                self.on_workbench(window, cx, move |wb, window, cx| {
+                    wb.open_change(change, nv_workspace::OpenMode::Preview, window, cx)
+                })
+            }
+            Act::RestoreFile(commit, path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.operate(
+                    format!("Restoring {name}"),
+                    None,
+                    move |r| {
+                        let stashed = r.restore_file(&commit, &path)?;
+                        let note = "The file's uncommitted changes were stashed first.";
+                        Ok(stashed.then(|| note.to_string()))
+                    },
+                    window,
+                    cx,
+                )
+            }
+            Act::CopyPatch(hash) => self.read(
+                move |repo| repo.patch(&hash),
+                |tab, result, _, cx| match result {
+                    Ok(patch) => cx.write_to_clipboard(ClipboardItem::new_string(patch)),
+                    Err(err) => tab.error = Some(reason(&err)),
+                },
+                window,
+                cx,
+            ),
+            Act::RenameBranch(name) => self.ask(
+                format!("New name of {name}"),
+                "Rename Branch",
+                &name.clone(),
+                window,
+                cx,
+                move |tab, to, window, cx| {
+                    let to = nv_scm::sanitize_branch_name(&to, "-");
+                    tab.operate(
+                        format!("Renaming {name}"),
+                        None,
+                        move |r| r.rename_a_branch(&name, &to).map(|_| None),
+                        window,
+                        cx,
+                    )
+                },
+            ),
             Act::Run(command) => self.on_workbench(window, cx, move |wb, window, cx| {
                 wb.run_command(command, window, cx)
             }),
@@ -461,10 +521,21 @@ impl GitTab {
             if !entries.is_empty() {
                 entries.push(Entry::Separator);
             }
+            // What has a menu's name before it is a row of that submenu.
+            let mut under: Option<(String, Vec<Entry>)> = None;
             for (label, act) in group {
                 let id = format!("{MENU_ID}{}", self.menu.len());
                 self.menu.push(act);
-                entries.push(Entry::item(id, label));
+                match label.split_once(SUBMENU) {
+                    Some((menu, row)) => {
+                        let (_, rows) = under.get_or_insert_with(|| (menu.into(), Vec::new()));
+                        rows.push(Entry::item(id, row.to_string()));
+                    }
+                    None => entries.push(Entry::item(id, label)),
+                }
+            }
+            if let Some((menu, rows)) = under {
+                entries.push(Entry::submenu(menu, rows));
             }
         }
         self.on_workbench(window, cx, move |wb, window, cx| {
@@ -557,7 +628,7 @@ impl GitTab {
                 ("Match This Commit's Files", ResetMode::Hard),
             ] {
                 history.push((
-                    format!("Reset '{head}' Here: {what}"),
+                    format!("Reset '{head}' Here{SUBMENU}{what}"),
                     Act::Reset(h(), mode),
                 ));
             }
@@ -584,6 +655,9 @@ impl GitTab {
                 Act::Copy("Message", c.subject.clone()),
             ),
         ];
+        if !merge {
+            copy.push(("Copy as Patch".into(), Act::CopyPatch(h())));
+        }
         if let Some(web) = &self.refs.web {
             let url = web.commit(&c.hash);
             copy.push(("Copy Link".into(), Act::Copy("Link", url.clone())));
@@ -645,6 +719,9 @@ impl GitTab {
                     ));
                 }
                 go.push(("Show Only This Branch".into(), Act::Only(n())));
+                if !b.remote {
+                    go.push(("Rename Branch…".into(), Act::RenameBranch(n())));
+                }
                 let mut copy = vec![("Copy Name".into(), Act::Copy("Name", n()))];
                 if let Some(web) = &refs.web {
                     // On the host a remote branch has no remote's name before it.
@@ -737,7 +814,28 @@ impl GitTab {
             copy.push(("Copy Link".into(), Act::Copy("Link", url.clone())));
             copy.push((format!("Open on {}", web.name()), Act::OpenUrl(url)));
         }
+        let mut versions = Vec::new();
+        if !d.hash.is_empty() {
+            let (now, before) = (file.path.clone(), file.old_path.clone());
+            if file.status != nv_scm::inspect::FileStatus::Deleted {
+                versions.push((
+                    "Compare with the File Now".into(),
+                    Act::CompareNow(d.hash.clone(), now.clone()),
+                ));
+                versions.push((
+                    "Restore This Version".into(),
+                    Act::RestoreFile(d.hash.clone(), now.clone()),
+                ));
+            }
+            if file.status != nv_scm::inspect::FileStatus::Added {
+                versions.push((
+                    "Restore the Version Before".into(),
+                    Act::RestoreFile(d.from.clone(), before.unwrap_or(now)),
+                ));
+            }
+        }
         let items = vec![
+            versions,
             vec![
                 ("Open File".into(), Act::OpenFile(file.path.clone())),
                 ("File History".into(), Act::FileHistory(file.path.clone())),

@@ -3,7 +3,7 @@
 //! selected commit (or a comparison) changed on the right. Everything is read with the local
 //! `git`; nothing is asked of a server but by Fetch, Pull and Push.
 mod actions;
-mod draw;
+pub(crate) mod draw;
 mod plan;
 mod sidebar;
 
@@ -36,7 +36,8 @@ const SEARCH_DELAY: Duration = Duration::from_millis(180);
 
 pub mod strings {
     pub const TITLE: &str = "Git";
-    pub const SEARCH: &str = "Search commits: words, @author, file:, change:, after:, #hash";
+    pub const SEARCH: &str = "Search commits, @author, file:name";
+    pub const SEARCH_HELP: &str = "Words of the message, and any of:\n\n@name for the author\n\nfile:name for a file it changed\n\nchange:text for text it added or removed\n\nafter:2026-05-01 and before:yesterday\n\na hash";
     pub const FILTER: &str = "Filter branches and tags";
     pub const UNCOMMITTED: &str = "Uncommitted changes";
 }
@@ -81,11 +82,14 @@ pub struct Detail {
     pub apart: Option<(u32, u32)>,
 }
 
+/// What is done with the words typed into the tab's question.
+type Then = Box<dyn FnOnce(&mut GitTab, String, &mut Window, &mut Context<GitTab>)>;
+
 /// A question answered with one line of text, asked at the top of the tab.
 pub struct Ask {
     pub title: String,
     pub button: &'static str,
-    then: Box<dyn FnOnce(&mut GitTab, String, &mut Window, &mut Context<GitTab>)>,
+    then: Then,
 }
 
 /// An operation that can be taken back.
@@ -122,6 +126,7 @@ pub struct GitTab {
     pub(crate) root: PathBuf,
     /// The files that are not committed.
     pub(crate) changed: usize,
+    pub(crate) working: Vec<(nv_scm::GroupKind, nv_scm::Resource)>,
     pub(crate) picked: Option<Pick>,
     pub(crate) detail: Option<Rc<Detail>>,
     pub(crate) file_at: Option<usize>,
@@ -145,6 +150,8 @@ pub struct GitTab {
     stamp: Option<u64>,
     /// The commit to select and scroll to once a log that has it is there.
     reveal: Option<String>,
+    /// The log being read answers a new question: what was selected may not be in it.
+    asked: bool,
     search_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -236,6 +243,7 @@ impl GitTab {
             people: None,
             root: PathBuf::new(),
             changed: 0,
+            working: Vec::new(),
             picked: None,
             detail: None,
             file_at: None,
@@ -257,6 +265,7 @@ impl GitTab {
             detail_epoch: 0,
             stamp: None,
             reveal: None,
+            asked: false,
             search_task: None,
             _subscriptions: subscriptions,
         };
@@ -326,18 +335,19 @@ impl GitTab {
 
     fn reload_now(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(wb) = self.wb.upgrade() else { return };
-        let (root, changed) = {
+        let (root, working) = {
             let scm = &wb.read(cx).scm;
+            let files = |s: &nv_scm::RepoState| {
+                let of = |k: nv_scm::GroupKind| s.group(k).iter().map(move |r| (k, r.clone()));
+                nv_scm::GroupKind::ALL.into_iter().flat_map(of).collect()
+            };
             (
                 scm.repository().map(|r| r.root().to_path_buf()),
-                scm.state().map_or(0, |s| {
-                    nv_scm::GroupKind::ALL
-                        .iter()
-                        .map(|k| s.group(*k).len())
-                        .sum()
-                }),
+                scm.state().map_or_else(Vec::new, files),
             )
         };
+        let changed = working.len();
+        self.working = working;
         let Some(root) = root else {
             self.root = PathBuf::new();
             self.log.clear();
@@ -403,9 +413,12 @@ impl GitTab {
         if let Some(hash) = self.reveal.take() {
             self.go_to(&hash, window, cx);
         }
-        // Something is always selected, so the details are never empty at first.
+        // Something is always selected, so the details are never empty at first; after a search
+        // it is something that was found. A refresh leaves a comparison and the like alone.
+        let asked = std::mem::take(&mut self.asked);
         let gone = match &self.picked {
             None => true,
+            _ if asked && !self.query(cx).is_connected() => self.selected_row().is_none(),
             Some(Pick::Working) => self.changed == 0,
             Some(Pick::Stash(h)) => !self.refs.stashes.iter().any(|s| s.hash == *h),
             Some(_) => false,
@@ -503,6 +516,7 @@ impl GitTab {
 
     /// Reads the log for a new question, from its first commit.
     pub(crate) fn show_from_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asked = true;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.reload(true, window, cx);
     }

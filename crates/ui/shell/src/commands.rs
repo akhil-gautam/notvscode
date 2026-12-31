@@ -112,6 +112,8 @@ pub fn register_workbench_commands(reg: &mut Registry<AppHandler>) {
     crate::focus_views::register_focus_view_commands(reg);
     crate::timeline_view::register_timeline_commands(reg);
     crate::git_tab::register_git_tab_commands(reg);
+    crate::git_annotate::register_annotate_commands(reg);
+    crate::git_steps::register_step_commands(reg);
     reg.register(
         meta(
             "workbench.action.toggleSidebarVisibility",

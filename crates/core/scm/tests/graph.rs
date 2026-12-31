@@ -476,3 +476,63 @@ fn a_remote_has_a_page_on_its_host() {
         "https://gitlab.com/g/s/p/-/blob/abc/a.rs#L3-9"
     );
 }
+
+#[test]
+fn the_versions_of_a_file_have_the_name_it_had() {
+    let t = TestRepo::new();
+    t.write("old name.txt", "1\n2\n3\n4\n");
+    t.commit_all("add");
+    t.write("other.txt", "x\n");
+    t.commit_all("other");
+    t.git(&["mv", "old name.txt", "[n]e\"w.txt"]);
+    t.git(&["commit", "-q", "-m", "rename"]);
+    t.write("[n]e\"w.txt", "1\n2\n3\n4\n5\n");
+    t.commit_all("change");
+    let versions = open(&t).file_versions("[n]e\"w.txt".as_ref()).unwrap();
+    let names: Vec<_> = versions.iter().map(|v| v.path.to_str().unwrap()).collect();
+    assert_eq!(names, ["[n]e\"w.txt", "[n]e\"w.txt", "old name.txt"]);
+    assert_eq!(versions[0].hash, t.git(&["rev-parse", "HEAD"]).trim());
+    assert_eq!(nv_scm::inspect::parse_file_versions(b"\x1e\0\x1eabc"), []);
+}
+
+#[test]
+fn a_file_is_restored_and_its_changes_are_stashed() {
+    let t = TestRepo::new();
+    t.write("[id].txt", "old\n");
+    t.write("i.txt", "other\n");
+    t.commit_all("one");
+    let one = t.git(&["rev-parse", "HEAD"]).trim().to_string();
+    t.write("[id].txt", "new\n");
+    t.commit_all("two");
+    let read = |name: &str| std::fs::read_to_string(t.root.join(name)).unwrap();
+    let repo = open(&t);
+    assert!(!repo.restore_file(&one, "[id].txt".as_ref()).unwrap());
+    assert_eq!(read("[id].txt"), "old\n");
+    // Not committed: kept in a stash. Another file's changes stay where they are.
+    t.write("[id].txt", "mine\n");
+    t.write("i.txt", "mine too\n");
+    assert!(repo.restore_file(&one, "[id].txt".as_ref()).unwrap());
+    assert_eq!(read("[id].txt"), "old\n");
+    assert_eq!(read("i.txt"), "mine too\n");
+    assert!(t.git(&["stash", "show", "-p"]).contains("+mine"));
+    // A commit without the file changes nothing and stashes nothing.
+    t.write("late.txt", "late\n");
+    assert!(repo.restore_file(&one, "late.txt".as_ref()).is_err());
+    assert_eq!(read("late.txt"), "late\n");
+    assert_eq!(t.git(&["stash", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn a_commit_is_a_patch_and_a_branch_has_another_name() {
+    let t = TestRepo::new();
+    t.write("a.txt", "a\n");
+    t.commit_all("add a");
+    let repo = open(&t);
+    let patch = repo.patch("HEAD").unwrap();
+    assert!(patch.starts_with("From ") && patch.contains("Subject: [PATCH] add a"));
+    assert!(patch.contains("+a\n"));
+    t.git(&["branch", "old"]);
+    repo.rename_a_branch("old", "new/name").unwrap();
+    assert!(t.git(&["branch"]).contains("new/name"));
+    assert!(repo.rename_a_branch("-D", "x").is_err());
+}

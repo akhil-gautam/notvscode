@@ -237,6 +237,17 @@ notifications.focusNextToast
 notifications.focusPreviousToast
 notifications.hideToasts
 notifications.toggleList
+notvscode.git.copyLink
+notvscode.git.fileHistory
+notvscode.git.lineHistory
+notvscode.git.nextRevision
+notvscode.git.open
+notvscode.git.openLineOnHost
+notvscode.git.previousRevision
+notvscode.git.searchCommits
+notvscode.git.showCommit
+notvscode.git.toggleAuthors
+notvscode.git.toggleFileBlame
 notvscode.themes.export
 notvscode.themes.import
 notvscode.themes.open

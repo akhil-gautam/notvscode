@@ -666,12 +666,10 @@ impl Workbench {
         if state.version != current {
             return;
         }
-        let Some(settings) = enabled.filter(|s| s.enabled) else {
+        if !enabled.is_some_and(|s| s.enabled) {
             self.code_lens_clear(id, cx);
             return;
-        };
-        let weak = cx.entity().downgrade();
-        let foreground = color(cx.theme(), "editorCodeLens.foreground");
+        }
         // What each line shows: its commands, else what it showed before.
         let mut cells: BTreeMap<u32, Vec<LensCell>> = BTreeMap::new();
         let mut rendered: BTreeMap<u32, Vec<String>> = BTreeMap::new();
@@ -732,6 +730,55 @@ impl Workbench {
                 self.code_lens_cache(path, line_count, rendered);
             }
         }
+        self.code_lens_draw(id, cells, tag, cx);
+    }
+
+    /// The lenses of the server, if it has any now, with the authors.
+    pub(crate) fn code_lens_redraw(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let version = self
+            .doc(id)
+            .map_or(0, |d| d.primary_view().read(cx).editor().version());
+        match self.code_lens.docs.get(&id) {
+            Some(state) if state.version == version => self.code_lens_render(id, cx),
+            // The server's reply for this text draws both.
+            Some(state) if !state.lenses.is_empty() => {}
+            _ => self.code_lens_draw(id, BTreeMap::new(), 0, cx),
+        }
+    }
+
+    fn code_lens_draw(
+        &mut self,
+        id: DocId,
+        mut cells: BTreeMap<u32, Vec<LensCell>>,
+        tag: u64,
+        cx: &mut Context<Self>,
+    ) {
+        for (line, text) in self.git_authors.get(&id).into_iter().flat_map(|a| &a.lines) {
+            let row = cells.entry(*line).or_default();
+            if !row.is_empty() {
+                row.push(LensCell {
+                    pieces: vec![LensPiece::Text(code_lens::SEPARATOR.into())],
+                    action: None,
+                });
+            }
+            row.push(LensCell {
+                pieces: vec![LensPiece::Text(text.clone().into())],
+                action: Some(crate::git_annotate::AUTHORS_ACTION + *line as usize),
+            });
+        }
+        let settings = {
+            let Some(view) = self.doc(id).map(|d| d.primary_view().clone()) else {
+                return;
+            };
+            let language = view.read(cx).editor().language().id;
+            self.settings
+                .for_language(language)
+                .editor
+                .code_lens
+                .clone()
+        };
+        let weak = cx.entity().downgrade();
+        let foreground = color(cx.theme(), "editorCodeLens.foreground");
         let Some(doc) = self.doc(id) else { return };
         let views: Vec<_> = doc.views().map(|(_, v)| v.clone()).collect();
         for view in views {
@@ -791,6 +838,9 @@ impl Workbench {
         if !had {
             return;
         }
+        if self.git_authors.contains_key(&id) {
+            return self.code_lens_draw(id, BTreeMap::new(), 0, cx);
+        }
         if let Some(doc) = self.doc(id) {
             doc.for_each_view(cx, |v, cx| v.clear_lens_lines(cx));
         }
@@ -810,6 +860,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(line) = action.checked_sub(crate::git_annotate::AUTHORS_ACTION) {
+            return self.git_authors_click(id, line as u32, window, cx);
+        }
         let Some(command) = self
             .code_lens
             .docs

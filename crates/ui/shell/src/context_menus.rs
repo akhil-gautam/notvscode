@@ -77,6 +77,8 @@ pub const PROBLEMS_FILTER_MENU: MenuId = MenuId("submenu.problems.filter");
 pub const PROBLEMS_PANEL_CONTEXT: MenuId = MenuId("ProblemsPanelContext");
 /// The Source Control view's "..." menu (`MenuId.SCMTitle`).
 pub const SCM_TITLE: MenuId = MenuId("SCMTitle");
+/// The editor menu's Git submenu, ours.
+pub const EDITOR_GIT_MENU: MenuId = MenuId("notvscode.git.editor");
 /// The git extension's Commit submenu.
 pub const GIT_COMMIT_MENU: MenuId = MenuId("git.commit");
 /// The Changes submenu.
@@ -239,6 +241,64 @@ pub const MENU_ITEMS: &[MenuItem] = &[
         "z_commands",
         1.,
         "!editorSimpleInput",
+        "",
+    ),
+    MenuItem {
+        when: "resourceScheme == file && gitOpenRepositoryCount != 0",
+        ..sub(EDITOR_CONTEXT, EDITOR_GIT_MENU, "Git", "9_z_git", 1.)
+    },
+    cmd(
+        EDITOR_GIT_MENU,
+        "notvscode.git.toggleFileBlame",
+        "File Blame",
+        "1_look",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_GIT_MENU,
+        "notvscode.git.fileHistory",
+        "File History",
+        "1_look",
+        2.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_GIT_MENU,
+        "notvscode.git.lineHistory",
+        "History of Selected Lines",
+        "1_look",
+        3.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_GIT_MENU,
+        "notvscode.git.previousRevision",
+        "Open Previous Revision",
+        "1_look",
+        4.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_GIT_MENU,
+        "notvscode.git.copyLink",
+        "Copy Link to Lines",
+        "2_link",
+        1.,
+        "",
+        "",
+    ),
+    cmd(
+        EDITOR_GIT_MENU,
+        "notvscode.git.openLineOnHost",
+        "Open on the Web",
+        "2_link",
+        2.,
+        "",
         "",
     ),
     // MenuId.EditorTitleContext

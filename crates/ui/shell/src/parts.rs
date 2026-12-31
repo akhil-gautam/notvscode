@@ -264,6 +264,50 @@ fn disabled_button(id: &'static str, i: Icon, fg: Hsla) -> Stateful<Div> {
 }
 
 impl Workbench {
+    /// Over a file's change in a commit: to the change before it and the one after.
+    fn revision_buttons(
+        &self,
+        gi: usize,
+        fg: Hsla,
+        hover: Hsla,
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let doc = self.groups.groups()[gi].active_doc();
+        let steps = doc
+            .and_then(|id| self.doc(id))
+            .is_some_and(|d| crate::git_steps::revision_of(d).is_some());
+        if !steps {
+            return Vec::new();
+        }
+        [
+            (
+                "git-older",
+                Icon::ArrowLeft,
+                "Previous Revision",
+                "notvscode.git.previousRevision",
+            ),
+            (
+                "git-newer",
+                Icon::ArrowRight,
+                "Next Revision",
+                "notvscode.git.nextRevision",
+            ),
+        ]
+        .into_iter()
+        .map(|(id, glyph, title, command)| {
+            toolbar_button(id, glyph, fg, hover)
+                .tooltip(move |_, cx| {
+                    cx.new(|_| crate::code_actions::ReasonTip(title.into()))
+                        .into()
+                })
+                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                    wb.groups.focus_group(gi);
+                    wb.run_command(command, window, cx)
+                }))
+        })
+        .collect()
+    }
+
     /// The editor title's Markdown buttons (`navigation@1` and `@2`): the preview, here or
     /// beside, over a source; the source over a preview.
     fn markdown_buttons(
@@ -1282,6 +1326,7 @@ impl Workbench {
                     .when(self.groups.is_maximized(), |d| {
                         d.child(self.maximize_button(gi, icon_fg, hover, cx))
                     })
+                    .children(self.revision_buttons(gi, icon_fg, hover, cx))
                     .children(self.markdown_buttons(gi, icon_fg, hover, cx))
                     .child(
                         toolbar_button(
@@ -1406,7 +1451,15 @@ impl Workbench {
                     (None, None, None) => match doc.preview_in(group.id) {
                         Some(preview) => body.child(preview.clone()),
                         None => {
-                            body.child(doc.view_in(group.id).unwrap_or(doc.primary_view()).clone())
+                            let view = doc.view_in(group.id).unwrap_or(doc.primary_view());
+                            match self.git_blame.strips.get(&view.entity_id()) {
+                                Some(strip) => {
+                                    body.child(div().size_full().flex().child(strip.clone()).child(
+                                        div().flex_1().min_w_0().h_full().child(view.clone()),
+                                    ))
+                                }
+                                None => body.child(view.clone()),
+                            }
                         }
                     },
                 }),

@@ -152,6 +152,29 @@ pub fn parse_worktrees(text: &str) -> Vec<Worktree> {
     out
 }
 
+/// One version of a file: the commit that made it, and the file's name there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileVersion {
+    pub hash: String,
+    pub path: PathBuf,
+}
+
+/// `log --follow --name-only -z --format=%x1e%H`: a record is `<hash> NUL? LF? <name> NUL`.
+pub fn parse_file_versions(stdout: &[u8]) -> Vec<FileVersion> {
+    let text = String::from_utf8_lossy(stdout);
+    text.split('\u{1e}')
+        .filter_map(|record| {
+            let end = record.find(['\0', '\n'])?;
+            let (hash, rest) = record.split_at(end);
+            let name = rest.trim_start_matches(['\0', '\n']).split('\0').next()?;
+            (!hash.is_empty() && !name.is_empty()).then(|| FileVersion {
+                hash: hash.to_string(),
+                path: PathBuf::from(name),
+            })
+        })
+        .collect()
+}
+
 /// Not something git would read as an option.
 pub(crate) fn plain(name: &str) -> Result<&str, ScmError> {
     if name.is_empty() || name.starts_with('-') {
@@ -266,6 +289,23 @@ impl Repository {
         let has = format!("--contains={}", plain(commit)?);
         let out = self.git(&["for-each-ref", "--count=1", &has, "refs/remotes"])?;
         Ok(!out.is_empty())
+    }
+
+    /// The versions of `path` (relative to the root) up to HEAD, newest first, each with the
+    /// name the file had.
+    pub fn file_versions(&self, path: &std::path::Path) -> Result<Vec<FileVersion>, ScmError> {
+        let path = path.to_string_lossy();
+        let out = self.git(&[
+            "log",
+            "--follow",
+            "--no-merges",
+            "--name-only",
+            "-z",
+            "--format=%x1e%H",
+            "--",
+            &path,
+        ])?;
+        Ok(parse_file_versions(&out))
     }
 
     /// Tags, newest first.

@@ -13,3 +13,10 @@ notvscode.git.open	Git	Open Git Tab	menu	always
 notvscode.git.searchCommits	Git	Search Commits...	menu	always	
 notvscode.git.fileHistory	Git	Show File History	menu	conditional	resourceScheme == file
 notvscode.git.lineHistory	Git	Show History of Selected Lines	menu	conditional	resourceScheme == file
+notvscode.git.toggleFileBlame	Git	Toggle File Blame	menu	conditional	resourceScheme == file
+notvscode.git.toggleAuthors	Git	Toggle Authors Above Functions	menu	always	
+notvscode.git.previousRevision	Git	Open Previous Revision	menu	always	
+notvscode.git.nextRevision	Git	Open Next Revision	menu	always	
+notvscode.git.copyLink	Git	Copy Link to Selected Lines	menu	conditional	resourceScheme == file
+notvscode.git.openLineOnHost	Git	Open Selected Lines on GitHub, GitLab or Bitbucket	menu	conditional	resourceScheme == file
+notvscode.git.showCommit	Git	Show Commit in the Git Tab	menu	conditional	resourceScheme == file

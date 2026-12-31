@@ -260,9 +260,9 @@ fn every_implemented_command_vs_code_lists_is_listed(cx: &mut TestAppContext) {
     assert!(missing.is_empty(), "{missing:#?}");
 }
 
-/// The palette lists our own theme commands.
+/// The palette lists our own commands; those for a file are left out without one.
 #[gpui::test]
-fn the_theme_commands_are_listed(cx: &mut TestAppContext) {
+fn our_own_commands_are_listed(cx: &mut TestAppContext) {
     let ours: BTreeSet<String> = palette(cx, false)
         .into_iter()
         .filter(|(id, _)| is_ours(id))
@@ -271,6 +271,11 @@ fn the_theme_commands_are_listed(cx: &mut TestAppContext) {
     assert_eq!(
         ours.iter().map(String::as_str).collect::<Vec<_>>(),
         [
+            "Git: Open Git Tab",
+            "Git: Open Next Revision",
+            "Git: Open Previous Revision",
+            "Git: Search Commits...",
+            "Git: Toggle Authors Above Functions",
             "Preferences: Export Theme Template...",
             "Preferences: Import Theme...",
             "Preferences: Surprise Me with a Theme",

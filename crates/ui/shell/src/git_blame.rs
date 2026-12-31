@@ -40,23 +40,29 @@ const NOT_COMMITTED_STAGED: &str = "Not Committed Yet (Staged)";
 /// `margin: 0 0 0 50px` of the annotation, as the spaces that fill it.
 const MARGIN_PX: f32 = 50.0;
 
-struct Blame {
-    hunks: Vec<BlameHunk>,
+pub(crate) struct Blame {
+    pub(crate) hunks: Vec<BlameHunk>,
     index: BlameIndex,
 }
 
 /// A file's blame as of one commit, computed with or without `git.blame.ignoreWhitespace`.
 type Key = (PathBuf, String, bool);
 
+/// A blame, and what it says of each row that was asked about.
+pub(crate) type BlamedRows = (Arc<Blame>, Vec<(u32, Line)>);
+
 /// What the item and the decoration say about one line.
-enum Line {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Line {
     Committed(usize),
     NotCommitted,
     Staged,
 }
 
 /// The commands the hover's links run (`isTrusted.enabledCommands` of the bundle's hover).
-const HOVER_COMMANDS: [&str; 3] = [
+const HOVER_COMMANDS: [&str; 5] = [
+    "notvscode.git.showCommit",
+    "notvscode.git.openLineOnHost",
     "git.viewCommit",
     "git.copyContentToClipboard",
     "workbench.action.openSettings",
@@ -133,6 +139,9 @@ pub(crate) struct BlameState {
     diff_pending: Option<(DocId, u64)>,
     /// How many of those diffs were started.
     diffs: u64,
+    /// The blame shown beside an editor, by its view, and what it was last told of.
+    pub(crate) strips: HashMap<EntityId, gpui::Entity<crate::git_annotate::BlameStrip>>,
+    strips_seen: (u64, u64),
 }
 
 impl BlameState {
@@ -211,6 +220,7 @@ impl Workbench {
     /// every editor event: it costs a comparison unless the file, its text, its selections,
     /// its diff, HEAD or a setting changed.
     pub(crate) fn git_blame_sync(&mut self, cx: &mut Context<Self>) {
+        self.git_strips_tell(cx);
         let settings = self.blame_settings();
         if settings.ignore_whitespace != self.git_blame.ignore_whitespace {
             // The keys tell the two modes apart, so blame computed the other way is never
@@ -388,6 +398,7 @@ impl Workbench {
     }
 
     pub(crate) fn git_blame_closed(&mut self, id: DocId) {
+        self.git_authors.remove(&id);
         self.git_blame.loading.remove(&id);
         if self.git_blame.decorated == Some(id) {
             self.git_blame.decorated = None;
@@ -621,6 +632,70 @@ impl Workbench {
             .await;
         })
         .detach();
+    }
+
+    /// The strips and the authors follow the blame and the text's changes.
+    fn git_strips_tell(&mut self, cx: &mut Context<Self>) {
+        self.git_authors_sync(cx);
+        let now = (self.git_blame.blames, self.quick_diffs.changes_epoch());
+        if self.git_blame.strips_seen == now {
+            return;
+        }
+        self.git_blame.strips_seen = now;
+        for strip in self.git_blame.strips.values() {
+            strip.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    pub(crate) fn git_line_key(&self, id: DocId) -> Option<Key> {
+        let root = self.scm.repository()?.root();
+        let head = self.scm.state()?.head.commit.clone()?;
+        let doc = self
+            .doc(id)
+            .filter(|d| d.diff.is_none() && d.pane.is_none() && !d.loading)?;
+        let path = doc.path.clone().filter(|p| p.starts_with(root))?;
+        Some((path, head, self.git_blame.ignore_whitespace))
+    }
+
+    /// Reads the blame of `id` when it is not there yet.
+    pub(crate) fn git_blame_want(&mut self, id: DocId, cx: &mut Context<Self>) {
+        if let Some(key) = self.git_line_key(id)
+            && self.git_blame.get(&key).is_none()
+        {
+            self.git_blame_load(id, key, cx);
+        }
+    }
+
+    /// The blame of `id` at HEAD, when it was read.
+    pub(crate) fn git_blame_of(&self, id: DocId) -> Option<Arc<Blame>> {
+        let key = self.git_line_key(id)?;
+        let blame = self.git_blame.cache.iter().find(|(k, _)| *k == key);
+        blame.map(|(_, b)| b.clone())
+    }
+
+    /// Who last changed each of `rows` of the text `id` has now; `None` while that is being
+    /// worked out.
+    pub(crate) fn git_blame_rows(
+        &self,
+        id: DocId,
+        version: u64,
+        rows: impl Iterator<Item = u32>,
+    ) -> Option<BlamedRows> {
+        let blame = self.git_blame_of(id)?;
+        let changes = self.quick_diffs.changes_for(id, version)?;
+        let staged = self.quick_diffs.has_staged(id);
+        let found: Vec<_> = rows
+            .map(|row| (row, line_at(row, &changes, staged, Some(&blame), true)))
+            .collect();
+        // The empty line a file ended with is nobody's; once text follows it, it came with that.
+        let lines = (0..found.len())
+            .filter_map(|i| {
+                let (row, line) = found[i];
+                let after = || found.get(i + 1)?.1.filter(|l| *l == Line::NotCommitted);
+                Some((row, line.or_else(after)?))
+            })
+            .collect();
+        Some((blame, lines))
     }
 
     /// `git.blame.toggleStatusBarItem` and `git.blame.toggleEditorDecoration`: flip the
@@ -1054,7 +1129,7 @@ fn hover_markdown(h: &BlameHunk, entry: Option<&LogEntry>, short: usize, now: i6
     let hash = encode_component(&format!("[\"{}\"]", h.hash));
     let shown: String = h.hash.chars().take(short).collect();
     md.push_str(&format!(
-        "[{shown}](command:git.viewCommit?{hash} \"Open Commit\") [Copy](command:git.copyContentToClipboard?{hash} \"Copy Commit Hash\") | [Settings](command:workbench.action.openSettings?{} \"Open Settings\")",
+        "[{shown}](command:git.viewCommit?{hash} \"Open Commit\") [Copy](command:git.copyContentToClipboard?{hash} \"Copy Commit Hash\") [Show in Git](command:notvscode.git.showCommit?{hash} \"Show the Commit in the Git Tab\") [Open on Web](command:notvscode.git.openLineOnHost \"Open This Line on the Host\") | [Settings](command:workbench.action.openSettings?{} \"Open Settings\")",
         encode_component("[\"git.blame\"]")
     ));
     md
@@ -1177,6 +1252,24 @@ pub fn register_git_blame_commands(reg: &mut nv_command::Registry<crate::globals
         Rc::new(|args, _window, cx| {
             let hash = args.0.as_str().map(str::to_string);
             Workbench::update_active(cx, move |wb, w, cx| wb.git_blame_open_commit(hash, w, cx));
+        }),
+    )
+    .expect("unique");
+    reg.register(
+        CommandMeta {
+            id: CommandId("notvscode.git.showCommit"),
+            title: "Show Commit in the Git Tab",
+            category: Some("Git"),
+        },
+        Rc::new(|args, _window, cx| {
+            let named = args.0.as_str().map(str::to_string);
+            Workbench::update_active(cx, move |wb, w, cx| {
+                // Without a commit it is the one of the cursor's line.
+                let line = || Some(wb.git_blame.status.as_ref()?.open.as_ref()?.1.clone());
+                if let Some(hash) = named.or_else(line) {
+                    wb.git_show_commit(hash, w, cx);
+                }
+            });
         }),
     )
     .expect("unique");
@@ -1309,8 +1402,8 @@ mod tests {
             short_stat: None,
         };
         let md = hover_markdown(&h, Some(&entry), 7, 1_700_000_100);
-        // Only the three links of ours are command links.
-        assert_eq!(md.matches("](command:").count(), 3, "{md}");
+        // Only the five links of ours are command links.
+        assert_eq!(md.matches("](command:").count(), 5, "{md}");
         assert!(!md.replace("\\<", "").contains("<command:"), "{md}");
         // The address cannot end its own link.
         assert!(md.contains("(mailto:a%29b@example.com)"), "{md}");

@@ -10,6 +10,9 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // The Git tab's pane id and the editor menu's Git submenu.
+    "notvscode.git",
+    "notvscode.git.editor",
     // Report files in the measuring mode's tests.
     "scroll.json",
     "typing.json",

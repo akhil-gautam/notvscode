@@ -113,6 +113,14 @@ fn uncommitted_changes_are_the_first_row_and_go_when_committed(cx: &mut TestAppC
     assert_eq!(subjects(cx, &tab)[0], "Uncommitted changes");
     tab.read_with(cx, |t, _| assert_eq!(t.picked(), Some(&Pick::Working)));
     assert!(h.bounds(cx, "git-open-scm").is_some());
+    let tabs = h.tabs(cx);
+    h.click(cx, "git-working-0");
+    assert_eq!(h.tabs(cx), tabs + 1, "its change opened");
+    // The shortcut comes back to the tab there is.
+    cx.simulate_keystrokes(h.any, "alt-cmd-g");
+    settle(&h, cx, &tab);
+    assert_eq!(h.tabs(cx), tabs + 1);
+    assert!(h.bounds(cx, "git-search").is_some());
     commit_all(&h.dir, "four");
     run(&h, cx, "git.refresh");
     settle(&h, cx, &tab);
@@ -130,6 +138,17 @@ fn the_keyboard_walks_the_graph_and_escape_leaves_a_search(cx: &mut TestAppConte
         (t.subjects()[2].clone(), t.detail().unwrap().title.clone())
     });
     assert_eq!(third.0, third.1);
+    // One the search will not find.
+    let three = hash(&h, "HEAD~");
+    h.window
+        .update(cx, |_, w, cx| {
+            tab.update(cx, |t, cx| t.go_to(&three, w, cx))
+        })
+        .unwrap();
+    settle(&h, cx, &tab);
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.picked(), Some(&Pick::Commit(three.clone())))
+    });
     h.window
         .update(cx, |_, w, cx| {
             tab.update(cx, |t, cx| t.set_search("SIDE", w, cx))
@@ -137,6 +156,24 @@ fn the_keyboard_walks_the_graph_and_escape_leaves_a_search(cx: &mut TestAppConte
         .unwrap();
     settle(&h, cx, &tab);
     assert_eq!(subjects(cx, &tab), ["merge side", "on the side"]);
+    let row = tab.read_with(cx, |t, _| t.picked().cloned());
+    assert_eq!(
+        row,
+        Some(Pick::Commit(hash(&h, "HEAD"))),
+        "the first result"
+    );
+    // A refresh does not take a comparison away.
+    let pair = Pick::Compare(hash(&h, "HEAD~"), hash(&h, "HEAD"));
+    let of = pair.clone();
+    h.window
+        .update(cx, |_, w, cx| tab.update(cx, |t, cx| t.pick(of, w, cx)))
+        .unwrap();
+    settle(&h, cx, &tab);
+    h.window
+        .update(cx, |_, w, cx| tab.update(cx, |t, cx| t.reload(true, w, cx)))
+        .unwrap();
+    settle(&h, cx, &tab);
+    tab.read_with(cx, |t, _| assert_eq!(t.picked(), Some(&pair)));
     cx.simulate_keystrokes(h.any, "escape");
     settle(&h, cx, &tab);
     assert_eq!(subjects(cx, &tab).len(), 5);
@@ -299,4 +336,200 @@ fn a_folder_without_a_repository_says_so(cx: &mut TestAppContext) {
     open_folder(&h, cx, &h.dir);
     run(&h, cx, "notvscode.git.open");
     assert!(h.bounds(cx, "git-none").is_some());
+}
+
+// ---- in the editor ----
+
+fn wait(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("timed out: {what}");
+}
+
+fn file_blame(h: &Harness, cx: &mut TestAppContext) -> Vec<(u32, u32, String)> {
+    h.bounds(cx, "git-blame-strip");
+    h.window
+        .update(cx, |wb, _, cx| {
+            wb.git_file_blame()
+                .map_or_else(Vec::new, |s| s.read(cx).runs_for_test())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn file_blame_shows_each_commit_beside_its_lines_and_follows_an_edit(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h);
+    let path = h.dir.join("a.txt");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &path);
+    run(&h, cx, "notvscode.git.toggleFileBlame");
+    let row = |a, b, s: &str| (a, b, s.to_string());
+    wait(cx, "the blame", |cx| {
+        file_blame(&h, cx).starts_with(&[row(0, 0, "one"), row(1, 1, "two")])
+    });
+    // The words are level with their line, and the editor gave up the room.
+    let strip = h.bounds(cx, "git-blame-strip").unwrap();
+    let (one, two) = (
+        h.bounds(cx, "git-run-0").unwrap(),
+        h.bounds(cx, "git-run-1").unwrap(),
+    );
+    assert_eq!(one.bottom(), two.top());
+    assert_eq!(one.top(), strip.top());
+    cx.simulate_keystrokes(h.any, "cmd-up");
+    cx.simulate_input(h.any, "new\n");
+    wait(cx, "the edit", |cx| {
+        file_blame(&h, cx).starts_with(&[row(0, 0, "not committed"), row(1, 1, "one")])
+    });
+    // A click shows the commit in the Git tab.
+    h.click(cx, "git-run-2");
+    let tab = h
+        .window
+        .update(cx, |wb, _, _| wb.git_tab())
+        .unwrap()
+        .unwrap();
+    settle(&h, cx, &tab);
+    wait(cx, "the commit", |cx| {
+        tab.read_with(cx, |t, _| t.detail().is_some_and(|d| d.title == "two"))
+    });
+    // The same command takes it away.
+    h.open(cx, &path);
+    run(&h, cx, "notvscode.git.toggleFileBlame");
+    assert!(h.bounds(cx, "git-blame-strip").is_none());
+}
+
+#[gpui::test]
+fn revisions_of_a_file_are_walked_through_a_rename(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h);
+    git(&h.dir, &["mv", "a.txt", "z.txt"]);
+    git(&h.dir, &["commit", "-q", "-m", "rename"]);
+    h.file("z.txt", "one\ntwo\nthree\n");
+    commit_all(&h.dir, "three lines");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("z.txt"));
+    let sides = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, cx| {
+                let d = wb.active_document().unwrap();
+                let e = d.diff.as_ref()?.editor.read(cx);
+                Some((
+                    e.laid
+                        .base
+                        .as_ref()
+                        .map(|b| b.to_string())
+                        .unwrap_or_default(),
+                    e.laid.modified.text.clone(),
+                ))
+            })
+            .unwrap()
+    };
+    let is = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+    run(&h, cx, "notvscode.git.previousRevision");
+    assert_eq!(sides(&h, cx), is("one\ntwo\n", "one\ntwo\nthree\n"));
+    assert!(h.bounds(cx, "git-older").is_some());
+    h.click(cx, "git-older");
+    assert_eq!(sides(&h, cx), is("one\ntwo\n", "one\ntwo\n"), "the rename");
+    h.click(cx, "git-older");
+    assert_eq!(sides(&h, cx), is("one\n", "one\ntwo\n"));
+    h.click(cx, "git-older");
+    assert_eq!(sides(&h, cx), is("", "one\n"), "the file was added");
+    h.click(cx, "git-newer");
+    assert_eq!(sides(&h, cx), is("one\n", "one\ntwo\n"));
+}
+
+#[gpui::test]
+fn a_link_to_the_selected_lines_names_a_commit_the_host_has(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h);
+    git(
+        &h.dir,
+        &["remote", "add", "origin", "git@github.com:me/app.git"],
+    );
+    let pushed = hash(&h, "HEAD~");
+    git(&h.dir, &["update-ref", "refs/remotes/origin/main", &pushed]);
+    git(&h.dir, &["branch", "-q", "-u", "origin/main"]);
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.txt"));
+    cx.simulate_keystrokes(h.any, "shift-down");
+    run(&h, cx, "notvscode.git.copyLink");
+    let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(
+        text,
+        format!("https://github.com/me/app/blob/{pushed}/a.txt#L1")
+    );
+}
+
+#[gpui::test]
+fn the_authors_of_a_function_are_shown_above_it(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file(
+        "a.rs",
+        "// top\n\nfn one() {\n    a();\n}\n\nfn two() {\n    b();\n}\n",
+    );
+    commit_all(&h.dir, "both");
+    git(&h.dir, &["config", "user.name", "Zoe"]);
+    h.file(
+        "a.rs",
+        "// top\n\nfn one() {\n    a();\n}\n\nfn two() {\n    c();\n}\n",
+    );
+    commit_all(&h.dir, "two again");
+    open_folder(&h, cx, &h.dir);
+    h.open(cx, &h.dir.join("a.rs"));
+    run(&h, cx, "notvscode.git.toggleAuthors");
+    let lines = |h: &Harness, cx: &mut TestAppContext| {
+        h.window
+            .update(cx, |wb, _, _| {
+                let id = wb.active_document().unwrap().id;
+                wb.git_authors_for_test(id)
+            })
+            .unwrap()
+    };
+    wait(cx, "the authors", |cx| lines(&h, cx).len() == 2);
+    let got = lines(&h, cx);
+    assert_eq!(got[0].0, 2);
+    assert!(got[0].1.starts_with("Test, "), "{got:?}");
+    assert!(got[1].1.starts_with("Test and Zoe, "), "{got:?}");
+    run(&h, cx, "notvscode.git.toggleAuthors");
+    assert_eq!(lines(&h, cx), []);
+}
+
+#[gpui::test]
+fn one_file_goes_back_to_a_commit_and_a_branch_gets_another_name(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h);
+    let tab = open(&h, cx);
+    let first = hash(&h, "HEAD~2~");
+    act(
+        &h,
+        cx,
+        &tab,
+        Act::RestoreFile(first.clone(), "a.txt".into()),
+    );
+    let text = std::fs::read_to_string(h.dir.join("a.txt")).unwrap();
+    assert_eq!(text, "one\n");
+    assert_eq!(subjects(cx, &tab)[0], "Uncommitted changes");
+    act(&h, cx, &tab, Act::CopyPatch(hash(&h, "HEAD~")));
+    let patch = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(patch.contains("Subject: [PATCH] three"), "{patch}");
+    act(&h, cx, &tab, Act::RenameBranch("side".into()));
+    cx.simulate_keystrokes(h.any, "cmd-a");
+    cx.simulate_input(h.any, "other side");
+    cx.simulate_keystrokes(h.any, "enter");
+    settle(&h, cx, &tab);
+    assert_eq!(
+        git(&h.dir, &["branch", "--list", "other-side"]).trim(),
+        "other-side"
+    );
+    let tabs = h.tabs(cx);
+    act(&h, cx, &tab, Act::CompareNow(first, "a.txt".into()));
+    assert_eq!(h.tabs(cx), tabs + 1);
 }

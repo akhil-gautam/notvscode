@@ -122,6 +122,39 @@ impl Repository {
             .map(|_| ())
     }
 
+    /// Puts `path` in the working tree as it is in `commit`. What the file has that is not
+    /// committed is stashed first; `true` when it was.
+    pub fn restore_file(&self, commit: &str, path: &std::path::Path) -> Result<bool, ScmError> {
+        let commit = plain(commit)?;
+        let spec = path.to_string_lossy();
+        // Asked first: a commit without the file must not cost a stash.
+        self.git(&["cat-file", "-e", &format!("{commit}:{}", spec)])?;
+        let dirty = !self
+            .git(&["status", "--porcelain", "--", &spec])?
+            .is_empty();
+        if dirty {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let message = format!("Before {name} was restored");
+            // Stash calls read patterns, and `[id].tsx` is one.
+            let only = format!(":(top,literal){spec}");
+            self.git_stash(&["stash", "push", "-u", "-m", &message, "--", &only])?;
+        }
+        let source = format!("--source={commit}");
+        self.git(&["restore", &source, "--worktree", "--", &spec])?;
+        Ok(dirty)
+    }
+
+    /// `commit` as a patch `git am` takes.
+    pub fn patch(&self, commit: &str) -> Result<String, ScmError> {
+        let out = self.git(&["format-patch", "-1", "--stdout", plain(commit)?])?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    pub fn rename_a_branch(&self, name: &str, to: &str) -> Result<(), ScmError> {
+        self.git(&["branch", "-m", plain(name)?, plain(to)?])
+            .map(|_| ())
+    }
+
     /// A commit that takes `hash` back. A merge is taken back towards its first parent.
     pub fn revert(&self, hash: &str, merge: bool) -> Result<(), ScmError> {
         let mut args = vec!["revert", "--no-edit"];

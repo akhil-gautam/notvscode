@@ -79,6 +79,13 @@ pub struct Storage {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub git_autofetch_informed: bool,
+    /// Who wrote a function is shown above it.
+    #[serde(
+        rename = "git.showAuthors",
+        deserialize_with = "lenient_bool",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub git_authors: bool,
     /// The git extension's `confirmBranchPublish` (its `globalState`, read with default
     /// true): `Some(false)` after the publish question's "OK, Don't Ask Again" (GE 675761).
     /// Read leniently: anything but a boolean is unset.
