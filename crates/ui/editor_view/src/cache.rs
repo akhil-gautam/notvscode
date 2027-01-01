@@ -2,7 +2,12 @@
 //! in the previous frame move over, the rest are dropped. So memory is bounded by what two
 //! consecutive frames showed. The minimap keeps its rows by row instead ([`MinimapRows`]).
 use nv_display::{ColumnRun, ColumnRuns};
-use std::{collections::HashMap, hash::Hash, ops::Range, rc::Rc};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    hash::Hash,
+    ops::Range,
+    rc::Rc,
+};
 
 /// What a shaped row depends on. Style changes (font, theme) clear the whole cache instead.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -117,8 +122,14 @@ pub struct MinimapRows {
     rows: HashMap<u32, Rc<[ColumnRun]>>,
     /// A hash of each kept row's text ([`MinimapRows::rows_after_edits`]).
     texts: HashMap<u32, u64>,
+    /// Kept rows whose colours are out of date ([`MinimapRows::recolour`]).
+    old_colours: BTreeSet<u32>,
     built: usize,
 }
+
+/// Rows in old colours that one call builds again: a whole minimap is several hundred, which
+/// together take most of a frame.
+pub const RECOLOUR_ROWS: usize = 100;
 
 /// Where [`MinimapRows::rows_after_edits`] reads rows.
 pub trait MinimapSource {
@@ -258,6 +269,8 @@ impl MinimapRows {
                 }
             }
             self.texts.clear();
+            // The edit's own recolouring is still to come, for every row.
+            self.old_colours.clear();
             for range in contiguous(rows) {
                 for (row, text) in range.clone().zip(source.texts(range)) {
                     self.texts.insert(row, text);
@@ -269,6 +282,20 @@ impl MinimapRows {
             self.key = Some(key);
         } else if self.key != Some(key) {
             self.texts.clear();
+            self.old_colours.clear();
+        }
+        if !self.old_colours.is_empty() {
+            let shown: HashSet<u32> = rows.iter().copied().collect();
+            let mut left = RECOLOUR_ROWS;
+            let kept = &mut self.rows;
+            self.old_colours.retain(|row| {
+                let wait = shown.contains(row) && left == 0;
+                if !wait {
+                    kept.remove(row);
+                    left -= usize::from(shown.contains(row));
+                }
+                wait
+            });
         }
         let out = self.rows_of(key, rows, |rows| source.runs(rows));
         let new: Vec<u32> = rows
@@ -283,8 +310,21 @@ impl MinimapRows {
         out
     }
 
+    /// The colours changed, the text did not: the kept rows are built again,
+    /// [`RECOLOUR_ROWS`] of them per [`MinimapRows::rows_after_edits`], and are shown in their
+    /// old colours until then.
+    pub fn recolour(&mut self) {
+        self.old_colours = self.rows.keys().copied().collect();
+    }
+
+    /// Rows still wait for their new colours: another frame is needed.
+    pub fn recolouring(&self) -> bool {
+        !self.old_colours.is_empty()
+    }
+
     pub fn clear(&mut self) {
         self.key = None;
+        self.old_colours.clear();
         self.rows.clear();
         self.texts.clear();
     }

@@ -1,19 +1,23 @@
 //! Streaming open for large UTF-8 files: the first window is read synchronously and
-//! returned at once, and a reader thread sends the rest over a bounded channel.
+//! returned at once, and a reader thread builds the text of the whole file behind it. Every
+//! time that text has doubled it hands over what it has, and the whole at the end. What it
+//! hands over shares its memory with what comes later, so the reader never waits for the
+//! window and the window never copies text.
 //!
 //! Streaming only happens when [`crate::decode_reader`]'s encoding resolution on the head
 //! (`files.encoding`, explicit encoding, BOM, guessing) resolves to `utf8` or `utf8bom`;
 //! anything else is loaded whole with [`crate::load_with`] (`tail: None`). Line endings of the
 //! document come from whole-file `EolCounts`, as `load` and VS Code's
-//! `PieceTreeTextBufferFactory` do; batches are normalised to the head's ending until the
+//! `PieceTreeTextBufferFactory` do; the text is normalised to the head's ending until the
 //! reader reports the whole-file ending in [`TailEnd`].
 
 use crate::{
     CHUNK_SIZE, DiskStamp, EolCounts, FileMeta, FsError, Loaded, ReadOptions, SYNTAX_SIZE_LIMIT,
-    count_eol_bytes, load_with, open_regular_file, resolve_head_encoding, stamp,
+    count_eol_bytes, load_with, normalize_to, open_regular_file, resolve_head_encoding, stamp,
 };
-use nv_text::{LineEnding, Rope};
+use nv_text::{LineEnding, Rope, RopeBuilder};
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -23,7 +27,7 @@ use std::{
         mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Bytes read before the first rope is returned.
@@ -31,11 +35,15 @@ pub const FIRST_WINDOW: usize = 1024 * 1024;
 /// Files at least this large are candidates for streaming (matches
 /// `nv_editor::large_file::LARGE_FILE_SIZE_THRESHOLD`, 20 MiB).
 pub const STREAM_THRESHOLD: u64 = 20 * 1024 * 1024;
-/// Target byte size of a tail batch (cut after a `\n`, so batches never split a line or CRLF).
-pub const BATCH: usize = 4 * 1024 * 1024;
 /// Bytes the reader thread reads per `read` call (1 MiB).
 #[doc(hidden)]
 pub const CHUNK: usize = 1024 * 1024;
+/// A text longer than this is handed over before the end only when the rest will take a while:
+/// making a part presentable takes time that a fast disk needs for the rest of the file.
+const EAGER: u64 = 64 * 1024 * 1024;
+const A_WHILE: Duration = Duration::from_millis(500);
+/// More parts than a file can have: each is twice as long as the one before.
+const PARTS: usize = 64;
 
 const SEND_RETRY: Duration = Duration::from_millis(3);
 
@@ -68,7 +76,9 @@ pub struct TailEnd {
 }
 
 pub enum TailPoll {
-    Batch(String),
+    /// The text from the start of the file up to a line break further down than the last one,
+    /// or up to its end.
+    Batch(Rope),
     Pending,
     Done(TailEnd),
     Failed(FsError),
@@ -83,11 +93,32 @@ pub struct StreamTail {
     handle: Option<JoinHandle<()>>,
     pause: Arc<StreamPause>,
     terminal_seen: bool,
+    /// What came after a batch that was asked for.
+    next: Option<TailPoll>,
 }
 
 impl StreamTail {
-    /// Non-blocking poll for the next batch or terminal event.
+    /// Non-blocking poll for the newest batch or the terminal event.
     pub fn try_next(&mut self) -> TailPoll {
+        let mut newest = match self.next.take() {
+            Some(next) => next,
+            None => self.receive(),
+        };
+        // A batch holds everything the ones before it did.
+        while let TailPoll::Batch(_) = newest {
+            match self.receive() {
+                TailPoll::Pending => break,
+                next @ TailPoll::Batch(_) => newest = next,
+                end => {
+                    self.next = Some(end);
+                    break;
+                }
+            }
+        }
+        newest
+    }
+
+    fn receive(&mut self) -> TailPoll {
         if self.terminal_seen {
             return TailPoll::Pending;
         }
@@ -116,11 +147,15 @@ impl StreamTail {
     /// Waits for and returns the next non-`Pending` poll. Returns promptly when cancelled.
     pub fn next_blocking(&mut self) -> TailPoll {
         loop {
+            match self.try_next() {
+                TailPoll::Pending => {}
+                poll => return poll,
+            }
             if self.terminal_seen || self.cancel.load(Ordering::SeqCst) {
                 return TailPoll::Pending;
             }
             match self.rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(TailPoll::Batch(s)) => return TailPoll::Batch(s),
+                Ok(batch @ TailPoll::Batch(_)) => return batch,
                 Ok(other) => {
                     self.terminal_seen = true;
                     return other;
@@ -134,7 +169,7 @@ impl StreamTail {
         }
     }
 
-    /// `(bytes delivered so far, total file bytes)`; `(total, total)` after `Done` on an
+    /// `(file bytes read and built so far, total file bytes)`; `(total, total)` after `Done` on an
     /// unchanged file.
     pub fn progress(&self) -> (u64, u64) {
         (self.bytes_done.load(Ordering::SeqCst), self.total)
@@ -240,25 +275,6 @@ impl StreamPauseHandle {
     }
 }
 
-/// `text` with every `\r\n` and lone `\r` turned into `eol` (the same rule as
-/// `normalize_line_endings`, on a `&str`).
-fn normalize_str_to(text: &str, eol: LineEnding) -> String {
-    if !text.contains('\r') {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut after_cr = false;
-    for c in text.chars() {
-        match c {
-            '\n' if after_cr => {}
-            '\n' | '\r' => out.push_str(eol.as_str()),
-            c => out.push(c),
-        }
-        after_cr = c == '\r';
-    }
-    out
-}
-
 fn read_chunk(file: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
     loop {
         match file.read(buf) {
@@ -285,102 +301,137 @@ fn send_cancellable(tx: &SyncSender<TailPoll>, mut msg: TailPoll, cancel: &Atomi
     }
 }
 
-struct StreamCtx<'a> {
-    path: &'a Path,
-    tx: &'a SyncSender<TailPoll>,
-    cancel: &'a AtomicBool,
-    pause: &'a StreamPause,
-    bytes_done: &'a AtomicU64,
+/// The reader thread: builds the text and hands it over.
+struct Reader {
+    path: PathBuf,
+    tx: SyncSender<TailPoll>,
+    cancel: Arc<AtomicBool>,
+    pause: Arc<StreamPause>,
+    bytes_done: Arc<AtomicU64>,
     head_eol: LineEnding,
+    /// Breaks of the whole file so far, as they are in the file.
+    counts: EolCounts,
+    text: RopeBuilder,
+    /// Bytes of the file that are in `text`.
+    built: u64,
+    /// `text` is handed over when it holds this much of the file.
+    due: u64,
+    total: u64,
+    began: Instant,
     batch_index: usize,
-    /// How much of the line buffer's start is known to hold no `\n`, so that a very long
-    /// line is searched once and not again with every chunk read.
-    searched: usize,
 }
 
-impl StreamCtx<'_> {
-    fn send_batch(&mut self, piece: &str) -> bool {
-        let raw_len = piece.len() as u64;
-        if !self.pause.wait_before(self.batch_index, self.cancel) {
-            return false;
-        }
-        let norm = normalize_str_to(piece, self.head_eol);
-        if !send_cancellable(self.tx, TailPoll::Batch(norm), self.cancel) {
+impl Reader {
+    fn send(&self, msg: TailPoll) -> bool {
+        send_cancellable(&self.tx, msg, &self.cancel)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn hand_over(&mut self, text: Rope) -> bool {
+        if !self.pause.wait_before(self.batch_index, &self.cancel)
+            || !self.send(TailPoll::Batch(text))
+        {
             return false;
         }
         self.batch_index += 1;
-        self.bytes_done.fetch_add(raw_len, Ordering::SeqCst);
+        self.due = self.built * 2;
         true
     }
 
-    /// Cuts every complete line break bounded batch from `line_buf` and sends them.
-    fn emit_batches(&mut self, line_buf: &mut String) -> bool {
-        loop {
-            let bytes = line_buf.as_bytes();
-            let near = self.searched.min(BATCH)..BATCH.min(bytes.len());
-            let far = self.searched.max(BATCH).min(bytes.len());
-            let cut = match bytes[near.clone()].iter().rposition(|&b| b == b'\n') {
-                Some(p) => near.start + p + 1,
-                None => match bytes[far..].iter().position(|&b| b == b'\n') {
-                    Some(p) => far + p + 1,
-                    None => {
-                        self.searched = bytes.len();
-                        break;
-                    }
-                },
-            };
-            self.searched = 0;
-            let rest = line_buf.split_off(cut);
-            let piece = std::mem::replace(line_buf, rest);
-            if !self.send_batch(&piece) {
+    /// At the speed so far.
+    fn time_left(&self) -> Duration {
+        let left = self.total.saturating_sub(self.built) as f64 / self.built.max(1) as f64;
+        self.began.elapsed().mul_f64(left)
+    }
+
+    /// Adds the file's next bytes. `false` when the thread must stop.
+    fn add(&mut self, text: &str) -> bool {
+        let after = self.built + text.len() as u64;
+        // Cut after a line break, so that no row on screen is half a line.
+        let cut = (after >= self.due && (after <= EAGER || self.time_left() >= A_WHILE))
+            .then(|| memchr::memrchr(b'\n', text.as_bytes()))
+            .flatten()
+            .map(|at| at + 1);
+        if let Some(cut) = cut {
+            self.append(&text[..cut]);
+            let so_far = self.text.clone().finish();
+            if !self.hand_over(so_far) {
                 return false;
             }
+            self.append(&text[cut..]);
+        } else {
+            self.append(text);
         }
-        true
+        !self.cancelled()
     }
-}
 
-/// Validates `raw` as UTF-8 and appends valid text to `line_buf`. On malformed UTF-8 (or an
-/// incomplete sequence left at EOF) sends `Failed` carrying the byte offset and returns false.
-/// Returns `None` when the thread must stop (`Failed` already sent).
-fn decode_into_lines(
-    ctx: &mut StreamCtx<'_>,
-    raw: &mut Vec<u8>,
-    raw_offset: &mut u64,
-    line_buf: &mut String,
-    eof: bool,
-) -> Option<()> {
-    if raw.is_empty() {
-        return Some(());
+    fn append(&mut self, text: &str) {
+        let mut counts = EolCounts::default();
+        count_eol_bytes(text.as_bytes(), &mut false, &mut counts);
+        self.text.append(&normalize_to(text, counts, self.head_eol));
+        self.counts.crlf += counts.crlf;
+        self.counts.cr += counts.cr;
+        self.counts.lf += counts.lf;
+        self.built += text.len() as u64;
+        self.bytes_done.store(self.built, Ordering::SeqCst);
     }
-    match std::str::from_utf8(raw) {
-        Ok(s) => {
-            line_buf.push_str(s);
-            *raw_offset += raw.len() as u64;
-            raw.clear();
-            Some(())
-        }
-        Err(e) => {
-            let valid = e.valid_up_to();
-            if let Ok(prefix) = std::str::from_utf8(&raw[..valid]) {
-                line_buf.push_str(prefix);
-            }
-            raw.drain(..valid);
-            *raw_offset += valid as u64;
-            let malformed = e.error_len().is_some() || eof;
-            if malformed {
-                let offset = *raw_offset;
-                let err = FsError::io(
-                    ctx.path,
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("invalid UTF-8 at byte {offset} while streaming"),
-                    ),
-                );
-                let _ = send_cancellable(ctx.tx, TailPoll::Failed(err), ctx.cancel);
+
+    /// Reads the file to its end, `start` being the bytes already read from it. `None` when
+    /// the thread must stop: it was cancelled, or `Failed` is sent.
+    fn read_all(&mut self, file: &mut fs::File, start: Vec<u8>) -> Option<()> {
+        // `buf[..held]` is read and not in the text yet.
+        let mut held = start.len();
+        let mut buf = start;
+        buf.resize(held + CHUNK, 0);
+        let mut eof = false;
+        loop {
+            let (text, bad) = match std::str::from_utf8(&buf[..held]) {
+                Ok(text) => (text, false),
+                Err(e) => {
+                    let valid = std::str::from_utf8(&buf[..e.valid_up_to()]).unwrap_or_default();
+                    (valid, e.error_len().is_some() || eof)
+                }
+            };
+            // A `\r` at the end may be half of a `\r\n`.
+            let text = if eof || bad {
+                text
+            } else {
+                text.strip_suffix('\r').unwrap_or(text)
+            };
+            let used = text.len();
+            if !text.is_empty() && !self.add(text) {
                 return None;
             }
-            Some(())
+            if bad {
+                let offset = self.built;
+                let err = io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid UTF-8 at byte {offset} while streaming"),
+                );
+                self.send(TailPoll::Failed(FsError::io(&self.path, err)));
+                return None;
+            }
+            if eof {
+                return Some(());
+            }
+            buf.copy_within(used..held, 0);
+            held -= used;
+            if self.cancelled() {
+                return None;
+            }
+            match read_chunk(file, &mut buf[held..]) {
+                Ok(n) => {
+                    eof = n == 0;
+                    held += n;
+                }
+                Err(e) => {
+                    self.send(TailPoll::Failed(FsError::io(&self.path, e)));
+                    return None;
+                }
+            }
         }
     }
 }
@@ -483,106 +534,53 @@ pub fn load_streaming_with_pause(
     let mut head_counts = EolCounts::default();
     count_eol_bytes(&head_buf[bom_len..cut], &mut prev_cr, &mut head_counts);
     let head_eol = head_counts.dominant();
-    let head_norm = normalize_str_to(head_str, head_eol);
-    let head_mixed = head_norm != head_str;
+    let head_norm = normalize_to(head_str, head_counts, head_eol);
+    let head_mixed = matches!(head_norm, Cow::Owned(_));
     let head_rope = Rope::from_str(&head_norm);
+    let mut text = RopeBuilder::new();
+    text.append(&head_norm);
+    drop(head_norm);
 
     let leftover = head_buf[cut..].to_vec();
     drop(head_buf);
-    let mut counts = head_counts;
-    count_eol_bytes(&leftover, &mut prev_cr, &mut counts);
 
-    let (tx, rx) = std::sync::mpsc::sync_channel::<TailPoll>(2);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<TailPoll>(PARTS);
     let cancel = Arc::new(AtomicBool::new(false));
     let bytes_done = Arc::new(AtomicU64::new(cut as u64));
     let pause = pause_handle.inner.clone();
 
-    let thread_path = path.to_path_buf();
-    let thread_cancel = cancel.clone();
-    let thread_done = bytes_done.clone();
-    let thread_pause = pause.clone();
+    let mut reader = Reader {
+        path: path.to_path_buf(),
+        tx,
+        cancel: cancel.clone(),
+        pause: pause.clone(),
+        bytes_done: bytes_done.clone(),
+        head_eol,
+        counts: head_counts,
+        text,
+        built: cut as u64,
+        due: cut as u64 * 2,
+        total,
+        began: Instant::now(),
+        batch_index: 0,
+    };
     let handle = thread::Builder::new()
         .name("nv_fs-stream".to_string())
         .spawn(move || {
-            let mut counts = counts;
-            let mut prev_cr = prev_cr;
-            let mut read_bytes = cut as u64 + leftover.len() as u64;
-            let mut raw = leftover;
-            let mut raw_offset = cut as u64;
-            let mut line_buf = String::new();
-            let mut ctx = StreamCtx {
-                path: &thread_path,
-                tx: &tx,
-                cancel: &thread_cancel,
-                pause: &thread_pause,
-                bytes_done: &thread_done,
-                head_eol,
-                batch_index: 0,
-                searched: 0,
-            };
-            if decode_into_lines(&mut ctx, &mut raw, &mut raw_offset, &mut line_buf, false)
-                .is_none()
-                || !ctx.emit_batches(&mut line_buf)
-            {
+            if reader.read_all(&mut file, leftover).is_none() {
                 return;
             }
-
-            let mut buf = vec![0u8; CHUNK];
-            loop {
-                if ctx.cancel.load(Ordering::SeqCst) {
-                    return;
-                }
-                let n = match read_chunk(&mut file, &mut buf) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        let _ = send_cancellable(
-                            ctx.tx,
-                            TailPoll::Failed(FsError::io(ctx.path, e)),
-                            ctx.cancel,
-                        );
-                        return;
-                    }
-                };
-                if n == 0 {
-                    break;
-                }
-                read_bytes += n as u64;
-                count_eol_bytes(&buf[..n], &mut prev_cr, &mut counts);
-                raw.extend_from_slice(&buf[..n]);
-                if decode_into_lines(&mut ctx, &mut raw, &mut raw_offset, &mut line_buf, false)
-                    .is_none()
-                {
-                    return;
-                }
-                if !ctx.emit_batches(&mut line_buf) {
-                    return;
-                }
-            }
-
-            // EOF: any bytes left in `raw` are an incomplete UTF-8 sequence at EOF.
-            if decode_into_lines(&mut ctx, &mut raw, &mut raw_offset, &mut line_buf, true).is_none()
-            {
+            let whole = std::mem::take(&mut reader.text).finish();
+            if !reader.hand_over(whole) {
                 return;
             }
-            if !ctx.emit_batches(&mut line_buf) {
-                return;
-            }
-            if !line_buf.is_empty() {
-                let piece = std::mem::take(&mut line_buf);
-                if !ctx.send_batch(&piece) {
-                    return;
-                }
-            }
+            let counts = reader.counts;
             let dominant = counts.dominant();
             let eol_normalized = match dominant {
                 LineEnding::CrLf => counts.cr + counts.lf > 0,
                 _ => counts.cr + counts.crlf > 0,
             };
-            let stamp_now = stamp(&thread_path);
-            let stamp_changed = stamp_now != before || read_bytes != total;
-            if !stamp_changed {
-                thread_done.store(total, Ordering::SeqCst);
-            }
+            let stamp_changed = stamp(&reader.path) != before || reader.built != total;
             let end = TailEnd {
                 eol_counts: counts,
                 line_ending: dominant,
@@ -599,7 +597,7 @@ pub fn load_streaming_with_pause(
                 },
                 stamp: before,
             };
-            let _ = send_cancellable(ctx.tx, TailPoll::Done(end), ctx.cancel);
+            reader.send(TailPoll::Done(end));
         })
         .map_err(|e| FsError::io(path, e))?;
 
@@ -627,6 +625,7 @@ pub fn load_streaming_with_pause(
             handle: Some(handle),
             pause,
             terminal_seen: false,
+            next: None,
         }),
     })
 }
@@ -646,6 +645,7 @@ mod tests {
             handle,
             pause: Arc::default(),
             terminal_seen: false,
+            next: None,
         }
     }
 

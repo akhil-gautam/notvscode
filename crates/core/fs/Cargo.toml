@@ -9,6 +9,7 @@ publish.workspace = true
 chardetng.workspace = true
 encoding_rs.workspace = true
 libc.workspace = true
+memchr.workspace = true
 notify.workspace = true
 nv_text.workspace = true
 tempfile.workspace = true

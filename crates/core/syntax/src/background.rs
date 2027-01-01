@@ -7,7 +7,7 @@
 //!
 //! Big trees are also dropped here, off the UI thread: freeing millions of nodes takes
 //! tens of milliseconds.
-use crate::{Language, budget::Account};
+use crate::{Language, Symbol, budget::Account, outline::symbols_of};
 use nv_text::Rope;
 use std::{
     ops::ControlFlow,
@@ -15,7 +15,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread::ThreadId,
     time::{Duration, Instant},
@@ -264,6 +264,79 @@ fn run(task: Task) {
     );
     // The old tree and the parser go with the thread's stack: free them here, not on the UI.
     tx.send(tree).ok();
+}
+
+// ---- outlines of big texts -----------------------------------------------------------------
+
+/// An outline being built on the outline thread: the walk visits the whole tree, which takes
+/// longer than a frame for a big text. Dropping it cancels a walk that has not started.
+pub struct OutlineJob {
+    rx: Receiver<Vec<Symbol>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl OutlineJob {
+    /// The outline once it is built (empty when the walk failed), `None` while it is not.
+    pub fn take(&self) -> Option<Vec<Symbol>> {
+        match self.rx.try_recv() {
+            Ok(list) => Some(list),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Vec::new()),
+        }
+    }
+}
+
+impl Drop for OutlineJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Walk {
+    language: &'static str,
+    rope: Rope,
+    tree: Tree,
+    cancelled: Arc<AtomicBool>,
+    tx: Sender<Vec<Symbol>>,
+}
+
+static WALKER: OnceLock<Option<Mutex<Sender<Walk>>>> = OnceLock::new();
+
+/// Builds the outline of `rope` from `tree` on the outline thread; `None` when there is none.
+pub(crate) fn spawn_outline(language: &'static str, rope: Rope, tree: Tree) -> Option<OutlineJob> {
+    let walker = WALKER
+        .get_or_init(|| {
+            let (tx, rx) = channel::<Walk>();
+            std::thread::Builder::new()
+                .name("syntax-outline".into())
+                .spawn(move || {
+                    for walk in rx {
+                        if walk.cancelled.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        // A panicking walk drops its sender: an empty outline, and the
+                        // thread lives.
+                        let _ = std::panic::catch_unwind(AssertUnwindSafe(move || {
+                            let list = symbols_of(walk.language, &walk.rope, &walk.tree);
+                            walk.tx.send(list).ok();
+                        }));
+                    }
+                })
+                .ok()
+                .map(|_| Mutex::new(tx))
+        })
+        .as_ref()?;
+    let (tx, rx) = channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let walk = Walk {
+        language,
+        rope,
+        tree,
+        cancelled: cancelled.clone(),
+        tx,
+    };
+    let sent = walker.lock().unwrap_or_else(|e| e.into_inner()).send(walk);
+    sent.ok().map(|()| OutlineJob { rx, cancelled })
 }
 
 // ---- dropping big trees off the UI thread --------------------------------------------------

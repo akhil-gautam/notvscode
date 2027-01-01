@@ -600,3 +600,23 @@ fn the_outline_follows_an_edit_with_breadcrumbs_off(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(names(&h, cx), [d(0, "two"), d(0, "one")]);
 }
+
+/// A reloaded file gets a new editor: its first outline is not taken for the last one's first.
+#[gpui::test]
+fn the_outline_follows_a_file_reloaded_from_disk(cx: &mut TestAppContext) {
+    let h = fake::setup(cx, &["--no-document-symbol-provider"]);
+    let a = h.file("a.rs", "fn one() {}\n");
+    h.open(cx, &a);
+    fake::ready(&h, cx);
+    run(&h, cx, "outline.focus");
+    assert_eq!(names(&h, cx), [d(0, "one")]);
+    h.file("a.rs", "fn another() {}\nfn more() {}\n");
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.check_documents_on_disk(None, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    frame(&h, cx);
+    assert_eq!(names(&h, cx), [d(0, "another"), d(0, "more")]);
+}

@@ -13,7 +13,10 @@ use nv_text::{
 use std::{
     cell::{Ref, RefMut},
     ops::Range,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// VS Code's `editor.wordSeparators` default.
@@ -190,6 +193,20 @@ struct BuiltSymbols {
     list: Vec<nv_syntax::Symbol>,
 }
 
+/// A number no other outline of any editor has: a reloaded file gets a new editor, whose outline
+/// must not pass for the last one's. Starts at 1.
+fn next_symbols_build() -> u64 {
+    static BUILDS: AtomicU64 = AtomicU64::new(1);
+    BUILDS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// An outline being built on another thread, and what it is built from.
+struct PendingSymbols {
+    version: u64,
+    generation: u64,
+    job: nv_syntax::OutlineJob,
+}
+
 pub struct Editor {
     /// The text, shared with the sibling editors of the same file (one per group).
     shared: SharedBuffer,
@@ -243,7 +260,7 @@ pub struct Editor {
     pub(crate) find: crate::find::FindModel,
     /// Document symbols and what they were computed for.
     symbols: Option<BuiltSymbols>,
-    symbol_builds: u64,
+    outline_job: Option<PendingSymbols>,
     /// The edits since the last [`Editor::take_changes`], when someone keeps a copy of the
     /// text in step (a language server).
     tracked: Option<Vec<ChangeSet>>,
@@ -422,7 +439,7 @@ impl Editor {
             selection_start: None,
             find: Default::default(),
             symbols: None,
-            symbol_builds: 0,
+            outline_job: None,
             tracked: None,
             pasted: None,
             marks,
@@ -707,7 +724,7 @@ impl Editor {
                 || (s.is_stale() && s.parses_in_background())
                 || s.generation() != self.syntax_seen
                 || s.layers_pending()
-        })
+        }) || self.outline_job.is_some()
     }
 
     /// Takes in the tree a finished background parse produced and starts the next one if
@@ -744,6 +761,9 @@ impl Editor {
     pub(crate) fn syntax_followed(&mut self) {
         self.syntax_seen = self.syntax.generation();
         self.symbols = None;
+        // An outline of the tree before is out of date before it is done.
+        let seen = self.syntax_seen;
+        self.outline_job = self.outline_job.take().filter(|j| j.generation == seen);
         self.brackets.reset();
         self.invalidate_sticky_models();
         self.highlight_cache = Default::default();
@@ -952,7 +972,6 @@ impl Editor {
                 .as_mut()
                 .map(nv_syntax::document_symbols)
                 .unwrap_or_default();
-            self.symbol_builds += 1;
             self.symbols = Some(BuiltSymbols {
                 version,
                 current: true,
@@ -961,11 +980,62 @@ impl Editor {
                     .borrow_mut()
                     .as_mut()
                     .is_some_and(|s| s.tree().is_some()),
-                build: self.symbol_builds,
+                build: next_symbols_build(),
                 list,
             });
         }
         self.symbols.as_ref().map_or(&[], |s| &s.list)
+    }
+
+    /// Brings [`Editor::last_document_symbols`] up to date: at once for a text that parses in
+    /// place. A bigger one is walked on another thread and false is returned: the last outline
+    /// stands until [`Editor::poll_outline`] takes the new one in.
+    pub fn refresh_document_symbols(&mut self) -> bool {
+        if self.last_document_symbols().is_some_and(|(_, fresh)| fresh) {
+            return true;
+        }
+        if self.outline_job.is_some() {
+            return false;
+        }
+        let job = self
+            .syntax
+            .borrow_mut()
+            .as_mut()
+            .and_then(|s| s.outline_in_background());
+        let Some((generation, job)) = job else {
+            self.document_symbols();
+            return true;
+        };
+        self.outline_job = Some(PendingSymbols {
+            version: self.version(),
+            generation,
+            job,
+        });
+        false
+    }
+
+    /// Takes in the outline [`Editor::refresh_document_symbols`] left to the other thread. True
+    /// when there is a new one; it is out of date already if the text or its tree changed.
+    pub fn poll_outline(&mut self) -> bool {
+        let Some(list) = self.outline_job.as_ref().and_then(|j| j.job.take()) else {
+            return false;
+        };
+        let Some(pending) = self.outline_job.take() else {
+            return false;
+        };
+        // Somebody could not wait and built it in place.
+        if self.last_document_symbols().is_some_and(|(_, fresh)| fresh) {
+            return false;
+        }
+        self.symbols = Some(BuiltSymbols {
+            version: pending.version,
+            current: pending.generation == self.syntax_seen,
+            parsed: true,
+            build: next_symbols_build(),
+            list,
+        });
+        self.sticky_epoch += 1;
+        true
     }
 
     /// The last outline [`Editor::document_symbols`] built, and whether it is for the
@@ -1497,15 +1567,12 @@ impl Editor {
         self.syntax_followed();
     }
 
-    /// Appends a streamed chunk to the shared buffer even though `read_only` is set (a
-    /// loading streamed document), bypassing undo history. Call `catch_up` on the editors
-    /// showing the buffer afterwards so their view state follows the change log.
-    pub fn append_stream_to_buffer(&mut self, text: &str) -> Result<(), EditorError> {
-        if text.is_empty() {
-            return Ok(());
-        }
+    /// Gives the shared buffer the longer text of a file that is still loading, even though
+    /// `read_only` is set, bypassing undo history. Call `catch_up` on the editors showing the
+    /// buffer afterwards so their view state follows the change log.
+    pub fn grow_buffer_to(&mut self, grown: Rope) -> Result<(), EditorError> {
         self.catch_up();
-        self.buf_mut().append_stream(text)?;
+        self.buf_mut().grow_to(grown)?;
         Ok(())
     }
 
@@ -1681,7 +1748,7 @@ fn deletes(cs: &ChangeSet, pos: usize) -> bool {
                 }
                 at += n;
             }
-            Op::Insert(_) => {}
+            Op::Insert(_) | Op::Grow(_) => {}
         }
         if at > pos {
             return false;

@@ -294,7 +294,7 @@ impl<'a> Iterator for ByteChunks<'a> {
 
 /// Holds back a trailing `\r` so ropey's builder never flushes a leaf boundary between
 /// `\r` and `\n` across two `append` calls (ropey 2.0.0-beta.1 miscounts CRLF split across leaves).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RopeBuilder {
     inner: ropey::RopeBuilder,
     pending_cr: bool,

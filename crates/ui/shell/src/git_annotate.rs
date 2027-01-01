@@ -463,8 +463,13 @@ impl Workbench {
         let ranges = view.update(cx, |v, cx| {
             use nv_syntax::SymbolKind::*;
             v.update_editor(cx, |editor| {
+                // A big file's outline comes later, with `EditorEvent::SyntaxParsed`.
+                if !editor.refresh_document_symbols() {
+                    return None;
+                }
                 let mut out = Vec::new();
-                let mut stack: Vec<nv_syntax::Symbol> = editor.document_symbols().to_vec();
+                let (symbols, _) = editor.last_document_symbols()?;
+                let mut stack: Vec<&nv_syntax::Symbol> = symbols.iter().collect();
                 while let Some(s) = stack.pop() {
                     if matches!(
                         s.kind,
@@ -472,19 +477,19 @@ impl Workbench {
                     ) {
                         out.push(s.range.clone());
                     }
-                    stack.extend(s.children);
+                    stack.extend(&s.children);
                 }
                 let rope = editor.rope();
-                out.into_iter()
-                    .map(|r| {
-                        (
-                            rope.byte_to_line(r.start) as u32,
-                            rope.byte_to_line(r.end) as u32,
-                        )
-                    })
-                    .collect::<Vec<_>>()
+                let rows = out.into_iter().map(|r| {
+                    (
+                        rope.byte_to_line(r.start) as u32,
+                        rope.byte_to_line(r.end) as u32,
+                    )
+                });
+                Some(rows.collect::<Vec<_>>())
             })
         });
+        let Some(ranges) = ranges else { return };
         let now = now();
         let mut out = BTreeMap::new();
         for (first, last) in ranges {

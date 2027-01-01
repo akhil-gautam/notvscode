@@ -80,7 +80,7 @@ pub fn map_links(links: &mut Vec<Link>, cs: &ChangeSet) {
                 }
                 old += n;
             }
-            Op::Insert(_) => match edits.last() {
+            Op::Insert(_) | Op::Grow(_) => match edits.last() {
                 Some(r) if r.end == old => {}
                 _ => edits.push(old..old),
             },

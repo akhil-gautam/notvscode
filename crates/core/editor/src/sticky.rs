@@ -237,6 +237,11 @@ impl Editor {
         {
             return nodes.clone();
         }
+        // The outline of a big text is on its way: the last scopes stand until it is here.
+        if kind == StickyModel::Outline && !self.refresh_document_symbols() {
+            let last = self.sticky_models.iter().find(|(k, _, _)| *k == kind);
+            return last.map_or_else(Default::default, |(_, _, nodes)| nodes.clone());
+        }
         let nodes = Arc::new(self.build_sticky_model(kind));
         self.sticky_builds += 1;
         self.sticky_models.retain(|(k, _, _)| *k != kind);

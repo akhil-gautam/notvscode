@@ -25,6 +25,13 @@ limit so a streamed document is large from its first frame):
   is read. notvscode shows the first window early (interface I2), read-only and with
   `Document::loading` set until the last batch. During the stream the document is never
   saved, backed up, opened on a language server or used as a workspace-edit source.
+- One thread reads the file and builds its text. It hands the whole text so far over each time
+  that has doubled up to 64 MiB, then only when half a second or more of reading is left, and
+  once at the end; a late look gets the newest. The window puts the grown text in place in one
+  step (`Buffer::grow_to`, `Op::Grow`), whatever its size.
+- The outline of a text that parses in the background is built on a thread of its own
+  (`Editor::refresh_document_symbols`, `poll_outline`), and a finished parse recolours the
+  minimap `RECOLOUR_ROWS` rows per frame: neither fits in a frame with the text's own rows.
 - Large-file mode is decided once from the file's byte length before the head is shown; it
   does not flip during the load and the large-file notice does not fire mid-load.
 - `line_ending` is decided from whole-file counts (VS Code `PieceTreeTextBufferFactory`

@@ -210,3 +210,53 @@ fn minimap_rows_of_one_text_in_different_colours_are_built_not_guessed() {
         [0, 1, 2]
     );
 }
+
+/// A finished parse colours the whole minimap: a part of it in each frame, the rest in the old
+/// colours meanwhile.
+#[test]
+fn recolouring_the_minimap_builds_a_part_of_it_in_each_frame() {
+    use nv_editor_view::cache::{MinimapRows, MinimapRowsKey, RECOLOUR_ROWS};
+    let key = |version| MinimapRowsKey {
+        version,
+        tab_size: 4,
+        columns: 112,
+        display: 0,
+    };
+    let part = RECOLOUR_ROWS as u32;
+    let total = part * 2 + 10;
+    let shown: Vec<u32> = (0..total).collect();
+    let mut rows = MinimapRows::new();
+    let mut src = Lines {
+        lines: vec!["line"; total as usize + 5],
+        colour: |_| 1,
+        built: Vec::new(),
+    };
+    rows.rows_after_edits(key(1), &shown, &mut src);
+    assert!(!rows.recolouring());
+    src.built.clear();
+    src.colour = |_| 2;
+    rows.recolour();
+    let mut frame = |shown: &[u32], version: u64| {
+        let got = rows.rows_after_edits(key(version), shown, &mut src);
+        let new = got.iter().filter(|r| r[0].start == 2).count() as u32;
+        (
+            new,
+            std::mem::take(&mut src.built).len() as u32,
+            rows.recolouring(),
+        )
+    };
+    assert_eq!(frame(&shown, 1), (part, part, true));
+    assert_eq!(frame(&shown, 1), (part * 2, part, true));
+    assert_eq!(frame(&shown, 1), (total, 10, false));
+    assert_eq!(frame(&shown, 1), (total, 0, false));
+
+    // Rows that left the minimap are not built for nothing, and come back in the new colours.
+    rows.recolour();
+    src.colour = |_| 3;
+    let some: Vec<u32> = (0..10).collect();
+    rows.rows_after_edits(key(1), &some, &mut src);
+    assert_eq!(std::mem::take(&mut src.built).len(), 10);
+    assert!(!rows.recolouring());
+    let got = rows.rows_after_edits(key(1), &shown, &mut src);
+    assert!(got.iter().all(|r| r[0].start == 3));
+}

@@ -824,14 +824,11 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Appends a streamed tail batch to the shared model and follows it, keeping scroll,
-    /// selection and find state. Emits no `EditorEvent`: this is not a user edit of a
-    /// loaded document.
-    pub fn append_stream(&mut self, text: &str, cx: &mut Context<Self>) {
-        if text.is_empty() {
-            return;
-        }
-        if self.editor.append_stream_to_buffer(text).is_ok() {
+    /// Gives the shared model the longer text of a file that is still loading and follows it,
+    /// keeping scroll, selection and find state. Emits no `EditorEvent`: this is not a user
+    /// edit of a loaded document.
+    pub fn grow_stream(&mut self, grown: nv_text::Rope, cx: &mut Context<Self>) {
+        if self.editor.grow_buffer_to(grown).is_ok() {
             self.catch_up(cx);
         }
     }
@@ -1372,6 +1369,11 @@ impl EditorView {
             cx.emit(EditorEvent::SyntaxParsed);
             cx.notify();
         }
+        // The sticky lines and the breadcrumbs follow the outline; the colours do not change.
+        if self.editor.poll_outline() {
+            cx.emit(EditorEvent::SyntaxParsed);
+            cx.notify();
+        }
     }
 
     /// A task is polling for a finished background parse (tests).
@@ -1393,6 +1395,14 @@ impl EditorView {
             l.minimap.0 = None;
         }
         self.minimap_rows.clear();
+    }
+
+    /// The next frames build the minimap's rows again, some in each.
+    pub(crate) fn recolour_minimap_rows(&mut self) {
+        if let Some(l) = &mut self.layout {
+            l.minimap.0 = None;
+        }
+        self.minimap_rows.recolour();
     }
 
     pub fn marked_range(&self) -> Option<Range<usize>> {
@@ -1440,6 +1450,8 @@ impl EditorView {
             self.restart_blink(cx);
             cx.notify();
         }
+        // `f` may have asked for the outline of a big text.
+        self.start_syntax_poll(cx);
         result
     }
 

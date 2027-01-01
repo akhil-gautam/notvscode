@@ -465,16 +465,15 @@ impl Workbench {
             .filter(|m| m.doc == id && m.source == Source::Syntax)
             .map(|m| m.version);
         let copies = &self.outline.syntax_copies;
-        let (version, head, syntax) = view.update(cx, |v, cx| {
+        let (head, syntax) = view.update(cx, |v, cx| {
             v.update_editor(cx, |e| {
                 let head = e.selections().primary().head;
-                let version = e.version();
                 if server.is_some() {
-                    return (version, head, None);
+                    return (head, None);
                 }
                 let fresh = e.last_document_symbols().is_none_or(|(_, f)| f);
                 if fresh || rebuild {
-                    e.document_symbols();
+                    e.refresh_document_symbols();
                 }
                 let built = e.last_document_symbols_build();
                 // Copied only when the outline was rebuilt: not on every cursor move.
@@ -487,7 +486,7 @@ impl Workbench {
                             .map_or_else(Vec::new, |(s, _)| s.to_vec())
                     }
                 });
-                (version, head, built.zip(symbols))
+                (head, built.zip(symbols))
             })
         });
         let (source, held_version, symbols) = match (server, syntax) {
@@ -501,7 +500,8 @@ impl Workbench {
                     _ => (Source::Syntax, built, Rc::new(symbols)),
                 }
             }
-            (None, None) => (Source::Syntax, version, Rc::new(Vec::new())),
+            // No build has the number 0: the first one that comes is taken as new.
+            (None, None) => (Source::Syntax, 0, Rc::new(Vec::new())),
         };
         let same = self.outline.model.as_ref().is_some_and(|m| {
             m.doc == id

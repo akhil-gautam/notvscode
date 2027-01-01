@@ -2971,6 +2971,7 @@ impl Workbench {
             }
             EditorEvent::SyntaxParsed => {
                 self.refresh_breadcrumbs(cx);
+                self.git_authors_sync(cx);
                 return cx.notify();
             }
             EditorEvent::InlineHover { item, offset, .. } => {

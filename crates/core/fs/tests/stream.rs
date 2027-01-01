@@ -3,7 +3,8 @@
 
 use nv_editor::{Editor, EditorOptions};
 use nv_fs::stream::{
-    BATCH, CHUNK, FIRST_WINDOW, STREAM_THRESHOLD, StreamTail, TailEnd, TailPoll, load_streaming,
+    CHUNK, FIRST_WINDOW, STREAM_THRESHOLD, StreamPauseHandle, StreamTail, TailEnd, TailPoll,
+    load_streaming, load_streaming_with_pause,
 };
 use nv_fs::{EolCounts, FsError, Loaded, ReadOptions, SYNTAX_SIZE_LIMIT, load, load_with};
 use nv_text::{Buffer, LineEnding, Rope};
@@ -13,6 +14,9 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+/// Longer than what the reader reads at once.
+const LONG: usize = 4 * CHUNK;
 
 fn line_filler(line: &str, target: usize) -> String {
     let mut out = String::with_capacity(target + line.len());
@@ -30,17 +34,24 @@ fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
     path
 }
 
-/// Concatenates head + every tail batch, returning the text, head's `Loaded`, and the
-/// terminal `TailEnd` (panics on `Failed` or on exceeding the deadline).
-fn drain_ok(tail: &mut StreamTail) -> (String, TailEnd) {
-    let mut text = String::new();
+/// Reads to the end, returning the text after `head` and the terminal `TailEnd` (panics on
+/// `Failed` or on exceeding the deadline). Every batch starts with the one before it, and all
+/// but the last end after a line break.
+fn drain_ok(head: &Loaded, tail: &mut StreamTail) -> (String, TailEnd) {
+    let mut text = text_of(head);
+    let head = text.len();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         assert!(Instant::now() < deadline, "timed out draining stream");
         match tail.try_next() {
-            TailPoll::Batch(s) => text.push_str(&s),
+            TailPoll::Batch(rope) => {
+                assert!(text.ends_with(['\r', '\n']), "half a line was shown");
+                let longer = rope.to_string();
+                assert!(longer.starts_with(&text), "the text only grows");
+                text = longer;
+            }
             TailPoll::Pending => std::thread::sleep(Duration::from_millis(1)),
-            TailPoll::Done(end) => return (text, end),
+            TailPoll::Done(end) => return (text.split_off(head), end),
             TailPoll::Failed(e) => panic!("stream failed: {e}"),
         }
     }
@@ -74,7 +85,7 @@ fn stream_equals_full_load() {
     assert_eq!(head_len_bytes, full.meta.len_bytes);
     let head_meta = s.head.meta.clone();
     let head_text = text_of(&s.head);
-    let (rest, end) = drain_ok(&mut tail);
+    let (rest, end) = drain_ok(&s.head, &mut tail);
 
     assert_eq!(format!("{head_text}{rest}"), text_of(&full));
     assert_eq!(head_meta.encoding, full.meta.encoding);
@@ -128,7 +139,7 @@ fn stream_equals_full_load_mixed_endings_dominant_matches_head() {
     let s = load_streaming(&path, &ReadOptions::default(), 256 * 1024).unwrap();
     let mut tail = s.tail.expect("multi-window file has a tail");
     let head_text = text_of(&s.head);
-    let (rest, end) = drain_ok(&mut tail);
+    let (rest, end) = drain_ok(&s.head, &mut tail);
 
     assert_eq!(format!("{head_text}{rest}"), text_of(&full));
     assert_eq!(end.line_ending, LineEnding::Lf);
@@ -147,7 +158,7 @@ fn stream_equals_full_load_with_crlf_at_every_boundary() {
         let head = text_of(&s.head);
         let rest = match s.tail {
             None => String::new(),
-            Some(mut t) => drain_ok(&mut t).0,
+            Some(mut t) => drain_ok(&s.head, &mut t).0,
         };
         assert_eq!(
             format!("{head}{rest}"),
@@ -168,7 +179,7 @@ fn stream_equals_full_load_with_crlf_at_every_boundary() {
         );
         let rest = match s.tail {
             None => String::new(),
-            Some(mut t) => drain_ok(&mut t).0,
+            Some(mut t) => drain_ok(&s.head, &mut t).0,
         };
         assert_eq!(
             format!("{head}{rest}"),
@@ -194,7 +205,7 @@ fn whole_file_counts_decide_line_ending_not_the_head() {
     let head_text = text_of(&s.head);
     let head_eol = s.head.meta.line_ending;
     assert_eq!(head_eol, LineEnding::Lf);
-    let (rest, end) = drain_ok(&mut tail);
+    let (rest, end) = drain_ok(&s.head, &mut tail);
 
     // The reader reports whole-file counts and the whole-file dominant ending.
     assert_eq!(end.eol_counts.dominant(), LineEnding::CrLf);
@@ -235,7 +246,7 @@ fn a_utf8_bom_is_skipped() {
     let s = load_streaming(&path, &ReadOptions::default(), 64 * 1024).unwrap();
     let mut tail = s.tail.expect("2 MiB file with 64 KiB window has a tail");
     assert_eq!(s.head.meta.encoding, "utf8bom");
-    let (rest, end) = drain_ok(&mut tail);
+    let (rest, end) = drain_ok(&s.head, &mut tail);
     let all = format!("{}{rest}", text_of(&s.head));
     assert!(!all.starts_with('\u{FEFF}'));
     assert_eq!(all, text_of(&load(&path).unwrap()));
@@ -249,7 +260,7 @@ fn a_utf8_bom_is_skipped() {
     };
     let s = load_streaming(&path, &opts, 64 * 1024).unwrap();
     let mut tail = s.tail.expect("tail");
-    let (rest, end) = drain_ok(&mut tail);
+    let (rest, end) = drain_ok(&s.head, &mut tail);
     assert_eq!(end.meta.encoding, "utf8bom");
     assert_eq!(
         format!("{}{rest}", text_of(&s.head)),
@@ -367,15 +378,15 @@ fn the_encoding_is_guessed_from_the_same_bytes_as_load() {
 fn a_tail_line_longer_than_a_batch_arrives_whole() {
     let dir = tempfile::tempdir().unwrap();
     let mut body = line_filler("short line\r\n", 200 * 1024);
-    body.push_str(&"x".repeat(2 * BATCH + 12_345));
+    body.push_str(&"x".repeat(2 * LONG + 12_345));
     body.push_str("\r\n");
-    body.push_str(&line_filler("after the long one\r\n", BATCH + 777));
-    body.push_str(&"y".repeat(BATCH + 5));
+    body.push_str(&line_filler("after the long one\r\n", LONG + 777));
+    body.push_str(&"y".repeat(LONG + 5));
     let path = write_file(dir.path(), "long_tail_line.txt", body.as_bytes());
     let full = load(&path).unwrap();
     let s = load_streaming(&path, &ReadOptions::default(), 64 * 1024).unwrap();
     let mut text = text_of(&s.head);
-    let (rest, end) = drain_ok(&mut s.tail.expect("tail"));
+    let (rest, end) = drain_ok(&s.head, &mut s.tail.expect("tail"));
     text.push_str(&rest);
     assert!(text == text_of(&full), "streamed text differs from load");
     assert_eq!(end.meta, full.meta);
@@ -449,7 +460,7 @@ fn a_line_longer_than_the_window_is_not_split() {
     let mut head = text_of(&s.head);
     assert!(head.ends_with('\n') && head.len() >= 1500 * 1024);
     if let Some(mut t) = s.tail {
-        let (rest, _) = drain_ok(&mut t);
+        let (rest, _) = drain_ok(&s.head, &mut t);
         head.push_str(&rest);
     }
     assert_eq!(head, text_of(&full));
@@ -464,32 +475,58 @@ fn progress_reaches_the_total() {
     let s = load_streaming(&path, &ReadOptions::default(), 256 * 1024).unwrap();
     let mut tail = s.tail.expect("tail");
     assert_eq!(tail.progress().1, len);
-    let (_, end) = drain_ok(&mut tail);
+    let (_, end) = drain_ok(&s.head, &mut tail);
     assert!(!end.stamp_changed);
     assert_eq!(tail.progress(), (len, len));
     assert!(tail.reader_finished());
 }
 
+/// The reader does not wait for the window: whoever looks late gets the whole text at once,
+/// not the parts one by one.
 #[test]
-fn back_pressure_bounds_memory() {
+fn a_late_look_gets_the_newest_text() {
     let dir = tempfile::tempdir().unwrap();
-    let body = line_filler(
-        "back pressure test line abcdefghijklmnopqrstuvwxyz\n",
-        32 * 1024 * 1024,
-    );
-    let path = write_file(dir.path(), "bp.txt", body.as_bytes());
-    let first_window = 256 * 1024;
-    let s = load_streaming(&path, &ReadOptions::default(), first_window).unwrap();
-    let tail = s.tail.expect("tail");
-    std::thread::sleep(Duration::from_millis(200));
-    let done = tail.progress().0;
-    assert!(
-        done <= first_window as u64 + 3 * BATCH as u64 + CHUNK as u64,
-        "reader ran ahead without a consumer: {done} bytes"
-    );
-    let start = Instant::now();
-    tail.cancel();
-    assert!(start.elapsed() < Duration::from_secs(1));
+    let body = line_filler("read ahead test line abcdefghijklm\n", 32 * 1024 * 1024);
+    let path = write_file(dir.path(), "ahead.txt", body.as_bytes());
+    let s = load_streaming(&path, &ReadOptions::default(), 256 * 1024).unwrap();
+    let mut tail = s.tail.expect("tail");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !tail.reader_finished() {
+        assert!(Instant::now() < deadline, "the reader waits for the window");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let TailPoll::Batch(whole) = tail.try_next() else {
+        panic!("the text comes before the end");
+    };
+    assert!(whole.to_string() == body);
+    assert!(matches!(tail.try_next(), TailPoll::Done(_)));
+    assert!(matches!(tail.try_next(), TailPoll::Pending));
+}
+
+/// Every break and every character may fall between two reads.
+#[test]
+fn breaks_and_characters_split_between_reads_survive() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, piece) in [
+        ("crlf", "ab\r\n"),
+        ("wide", "\u{1F600}\r\n"),
+        ("mixed", "é\r\n\r"),
+    ] {
+        for shift in 0..7 {
+            let mut body = "x".repeat(shift);
+            body.push_str(&line_filler(piece, 3 * CHUNK));
+            let path = write_file(dir.path(), name, body.as_bytes());
+            let full = load(&path).unwrap();
+            let s = load_streaming(&path, &ReadOptions::default(), 64 * 1024).unwrap();
+            let (rest, end) = drain_ok(&s.head, &mut s.tail.expect("tail"));
+            assert!(
+                format!("{}{rest}", text_of(&s.head)) == text_of(&full),
+                "{name} moved by {shift}"
+            );
+            assert_eq!(end.meta, full.meta, "{name} moved by {shift}");
+            assert_eq!(end.eol_counts.crlf, body.matches("\r\n").count());
+        }
+    }
 }
 
 #[test]
@@ -536,10 +573,11 @@ fn truncation_while_streaming_is_an_error_not_a_panic() {
     let dir = tempfile::tempdir().unwrap();
     let body = line_filler("truncation target line content here\n", 24 * 1024 * 1024);
     let path = write_file(dir.path(), "trunc.txt", body.as_bytes());
-    let s = load_streaming(&path, &ReadOptions::default(), 128 * 1024).unwrap();
-    let mut tail = s.tail.expect("tail");
-    let gate = tail.pause_handle();
+    let gate = StreamPauseHandle::default();
     gate.pause_before_batch(0);
+    let s = load_streaming_with_pause(&path, &ReadOptions::default(), 128 * 1024, gate.clone())
+        .unwrap();
+    let mut tail = s.tail.expect("tail");
     wait_until("stream paused before first tail batch", || gate.is_paused());
 
     fs::OpenOptions::new()
@@ -570,10 +608,11 @@ fn vanishing_and_external_change_during_stream_never_panic() {
     // Vanish while paused.
     let body = line_filler("vanishing file line content here\n", 16 * 1024 * 1024);
     let path = write_file(dir.path(), "vanish.txt", body.as_bytes());
-    let s = load_streaming(&path, &ReadOptions::default(), 128 * 1024).unwrap();
-    let mut tail = s.tail.expect("tail");
-    let gate = tail.pause_handle();
+    let gate = StreamPauseHandle::default();
     gate.pause_before_batch(0);
+    let s = load_streaming_with_pause(&path, &ReadOptions::default(), 128 * 1024, gate.clone())
+        .unwrap();
+    let mut tail = s.tail.expect("tail");
     wait_until("paused", || gate.is_paused());
     fs::remove_file(&path).unwrap();
     gate.resume();
@@ -592,10 +631,11 @@ fn vanishing_and_external_change_during_stream_never_panic() {
 
     // Rewritten (same inode replaced in place) while paused.
     let path2 = write_file(dir.path(), "rewrite.txt", body.as_bytes());
-    let s2 = load_streaming(&path2, &ReadOptions::default(), 128 * 1024).unwrap();
-    let mut tail2 = s2.tail.expect("tail");
-    let gate2 = tail2.pause_handle();
+    let gate2 = StreamPauseHandle::default();
     gate2.pause_before_batch(1);
+    let s2 = load_streaming_with_pause(&path2, &ReadOptions::default(), 128 * 1024, gate2.clone())
+        .unwrap();
+    let mut tail2 = s2.tail.expect("tail");
     wait_until("paused at batch 1", || gate2.is_paused());
     assert!(gate2.is_paused());
     fs::write(&path2, b"replacement contents\n").unwrap();
@@ -625,10 +665,11 @@ fn pause_and_resume_delivers_whole_text() {
     );
     let path = write_file(dir.path(), "pause.txt", body.as_bytes());
     let full = load(&path).unwrap();
-    let s = load_streaming(&path, &ReadOptions::default(), 256 * 1024).unwrap();
-    let mut tail = s.tail.expect("tail");
-    let gate = tail.pause_handle();
+    let gate = StreamPauseHandle::default();
     gate.pause_before_batch(2);
+    let s = load_streaming_with_pause(&path, &ReadOptions::default(), 256 * 1024, gate.clone())
+        .unwrap();
+    let mut tail = s.tail.expect("tail");
     wait_until("paused before batch 2", || gate.is_paused());
     gate.resume();
     let mut all = text_of(&s.head);
@@ -636,7 +677,7 @@ fn pause_and_resume_delivers_whole_text() {
     loop {
         assert!(Instant::now() < deadline);
         match tail.next_blocking() {
-            TailPoll::Batch(b) => all.push_str(&b),
+            TailPoll::Batch(b) => all = b.to_string(),
             TailPoll::Pending => std::thread::sleep(Duration::from_millis(1)),
             TailPoll::Done(_) => break,
             TailPoll::Failed(e) => panic!("unexpected failure {e}"),
@@ -714,10 +755,7 @@ fn find_works_on_a_1gb_rope() {
     loop {
         assert!(Instant::now() < deadline, "feeding 1 GiB rope timed out");
         match tail.next_blocking() {
-            TailPoll::Batch(b) => {
-                let at = rope.len_bytes();
-                rope.insert(at, &b).unwrap();
-            }
+            TailPoll::Batch(longer) => rope = longer,
             TailPoll::Pending => std::thread::sleep(Duration::from_millis(1)),
             TailPoll::Done(_) => break,
             TailPoll::Failed(e) => panic!("1 GiB stream failed: {e}"),
@@ -746,12 +784,11 @@ fn syntax_disabled_matches_full_load_for_sparse_large_file() {
     let s = load_streaming(&path, &ReadOptions::default(), 256 * 1024).unwrap();
     let mut tail = s.tail.expect("tail");
     assert_eq!(s.head.meta.syntax_disabled, full.meta.syntax_disabled);
-    let mut tail_text = String::new();
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         assert!(Instant::now() < deadline);
         match tail.next_blocking() {
-            TailPoll::Batch(b) => tail_text.push_str(&b),
+            TailPoll::Batch(_) => {}
             TailPoll::Pending => std::thread::sleep(Duration::from_millis(1)),
             TailPoll::Done(end) => {
                 assert_eq!(end.meta.syntax_disabled, full.meta.syntax_disabled);

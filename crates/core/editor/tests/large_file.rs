@@ -274,3 +274,42 @@ fn the_heap_operation_flag_is_fixed_when_the_editor_is_made() {
     big.reevaluate_large_file();
     assert!(!big.is_too_large_for_heap_operation());
 }
+
+/// With the optimizations off, a file that is still loading wraps, folds and has colours: all
+/// of it must come out as if the file had been opened whole.
+#[test]
+fn a_text_that_grows_ends_like_one_opened_whole() {
+    let whole = format!("{}{HEAD}", text(40));
+    let mut ed = editor_of(HEAD, false);
+    let mut other = ed.sibling();
+    for e in [&mut ed, &mut other] {
+        e.set_viewport_rows(40);
+        assert!(e.set_wrap(wrap2()));
+        e.refresh_folding();
+    }
+    ed.apply_folded_ranges(&[(0, 1)]);
+    let folded = ed.folded_ranges();
+    assert_eq!(folded.len(), 1);
+    select(&mut ed, 3..4);
+    for end in [HEAD.len() + 50, whole.len()] {
+        ed.grow_buffer_to(nv_text::Rope::from_str(&whole[..end]))
+            .unwrap();
+        assert!(ed.catch_up());
+        assert!(other.catch_up());
+    }
+    assert_eq!(ed.text(), whole);
+    assert_eq!(ed.selections().primary().range(), 3..4);
+    assert_eq!(ed.folded_ranges(), folded);
+
+    let mut fresh = editor_of(&whole, false);
+    fresh.set_viewport_rows(40);
+    fresh.set_wrap(wrap2());
+    fresh.refresh_folding();
+    other.refresh_folding();
+    assert_eq!(other.display_row_count(), fresh.display_row_count());
+    assert_eq!(
+        other.folding().regions().len(),
+        fresh.folding().regions().len()
+    );
+    assert_eq!(other.highlights(0..50), fresh.highlights(0..50));
+}

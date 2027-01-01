@@ -1169,6 +1169,15 @@ impl Editor {
                     inserted_rows += rows;
                     at += s.len();
                 }
+                Op::Grow(n) => {
+                    let row = rope_after.byte_to_line(at) as u32;
+                    let rows = rope_after.byte_to_line(at + n) as u32 - row;
+                    if rows > 0 && !self.display_map.is_hidden(row - inserted_rows) {
+                        out.push(row + 1..row + 1 + rows);
+                    }
+                    inserted_rows += rows;
+                    at += n;
+                }
                 Op::Delete(_) => {}
             }
         }

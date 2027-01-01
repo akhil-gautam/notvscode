@@ -309,7 +309,7 @@ impl EditorView {
         self.sticky_epoch += 1;
         self.sticky.stale = false;
         if self.editor.syntax().is_some() {
-            self.forget_minimap_rows();
+            self.recolour_minimap_rows();
         }
         cx.notify();
     }

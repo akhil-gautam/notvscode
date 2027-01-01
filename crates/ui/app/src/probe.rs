@@ -930,6 +930,17 @@ mod runtime {
         });
     }
 
+    /// The processor time this thread has used.
+    fn thread_cpu() -> Duration {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a valid timespec to write to.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
     struct ScrollShared {
         opened: bool,
         start: Option<Instant>,
@@ -1028,12 +1039,25 @@ mod runtime {
             window.refresh();
             // Runs right after this turn of the main thread, which draws and presents.
             let st_present = st.clone();
+            let (began, cpu, hz) = (now, thread_cpu(), ctx.hz);
             cx.spawn(async move |_| {
                 let now = Instant::now();
                 let mut s = st_present.borrow_mut();
                 if let Some(prev) = s.last_present.replace(now) {
-                    s.intervals
-                        .push(now.duration_since(prev).as_secs_f64() * 1000.0);
+                    let ms = |from: Instant, to: Instant| (to - from).as_secs_f64() * 1000.0;
+                    let interval = ms(prev, now);
+                    if interval > 1.5 * 1000.0 / hz {
+                        // Was it asked for late, or did it take long; and was this thread
+                        // busy meanwhile, or waiting (for the display, or for its turn)?
+                        phase(&format!(
+                            "late:{}:asked-after-{:.1}-ms:took-{:.1}-ms:busy-{:.1}-ms",
+                            s.intervals.len(),
+                            ms(prev, began),
+                            ms(began, now),
+                            (thread_cpu() - cpu).as_secs_f64() * 1000.0,
+                        ));
+                    }
+                    s.intervals.push(interval);
                 }
             })
             .detach();

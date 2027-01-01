@@ -228,3 +228,59 @@ fn an_outline_built_before_the_first_tree_is_not_kept() {
     // The text did not change, the outline did.
     assert_ne!(ed.last_document_symbols_build(), before);
 }
+
+/// Walking the tree of a big text takes longer than a frame: it happens on another thread, and
+/// the last outline stands until the new one is taken in.
+#[test]
+fn the_outline_of_a_big_text_is_built_in_the_background() {
+    let wait = |ed: &mut Editor| {
+        let start = Instant::now();
+        while !ed.poll_outline() {
+            assert!(ed.syntax_parsing(), "the view stopped polling too early");
+            assert!(start.elapsed() < Duration::from_secs(60), "no outline");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let src = big_source();
+    let mut ed = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    ed.set_viewport_rows(40);
+    idle(&mut ed);
+    assert!(!ed.refresh_document_symbols(), "not built here");
+    assert!(ed.last_document_symbols().is_none());
+    assert!(
+        !ed.refresh_document_symbols(),
+        "asked again: still on its way"
+    );
+    // The sticky lines wait for it too, and build nothing meanwhile.
+    let model = nv_settings::StickyModel::Outline;
+    assert!(ed.sticky_model(model).is_empty());
+    assert_eq!(ed.sticky_model_builds(), 0);
+    wait(&mut ed);
+    assert!(!ed.syntax_parsing());
+    assert!(ed.refresh_document_symbols(), "it is here");
+    let (built, fresh) = ed.last_document_symbols().unwrap();
+    assert!(fresh);
+    let built = built.to_vec();
+    let mut same = editor_with(&format!("|{src}"), Some("rust"), EditorOptions::default());
+    idle(&mut same);
+    assert_eq!(built, same.document_symbols());
+    assert!(!ed.sticky_model(model).is_empty());
+
+    // An edit while the next one is built: what arrives is shown, and known to be old.
+    type_into(&mut ed, "\n");
+    idle(&mut ed);
+    assert!(!ed.refresh_document_symbols());
+    type_into(&mut ed, " ");
+    assert_eq!(ed.last_document_symbols(), Some((&built[..], false)));
+    wait(&mut ed);
+    let (list, fresh) = ed.last_document_symbols().unwrap();
+    assert!(!list.is_empty() && !fresh);
+
+    // A tree taken in meanwhile makes it useless: it is dropped, not shown as current.
+    idle(&mut ed);
+    assert!(!ed.refresh_document_symbols());
+    type_into(&mut ed, "\n");
+    idle(&mut ed);
+    assert!(!ed.poll_outline());
+    assert!(!ed.last_document_symbols().is_some_and(|(_, fresh)| fresh));
+}

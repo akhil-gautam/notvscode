@@ -181,5 +181,15 @@ fn a_finished_parse_rebuilds_the_sticky_scopes_after_the_pause_not_at_once(
     cx.executor().advance_clock(Duration::from_millis(60));
     cx.run_until_parked();
     frame(cx);
-    assert_eq!(builds(cx), before + 1, "rebuilt once the text rests");
+    // Once the text rests the outline is asked for, and walked on another thread: the frame
+    // that asks builds nothing either.
+    assert_eq!(
+        builds(cx),
+        before,
+        "rebuilt without waiting for the outline"
+    );
+    assert!(view.read_with(cx, |v, _| v.syntax_poll_active()));
+    tick_until_idle(&view, cx);
+    frame(cx);
+    assert_eq!(builds(cx), before + 1, "rebuilt once the outline is there");
 }

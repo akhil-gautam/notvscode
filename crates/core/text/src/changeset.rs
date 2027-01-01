@@ -6,6 +6,20 @@ pub enum Op {
     Retain(usize),
     Delete(usize),
     Insert(String),
+    /// This many bytes were added at the very end. Their text is only in the rope after the
+    /// change: a file that is still loading grows by hundreds of megabytes at a time.
+    Grow(usize),
+}
+
+impl Op {
+    /// The bytes this adds to the text.
+    pub fn inserted(&self) -> usize {
+        match self {
+            Op::Insert(s) => s.len(),
+            Op::Grow(n) => *n,
+            Op::Retain(_) | Op::Delete(_) => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +48,20 @@ impl ChangeSet {
         let mut cs = Self::new(len);
         cs.retain(len);
         cs
+    }
+
+    /// A text of `len` bytes that grew by `by` bytes at its end.
+    pub fn grown(len: usize, by: usize) -> Self {
+        let mut cs = Self::identity(len);
+        cs.grow(by);
+        cs
+    }
+
+    fn grow(&mut self, by: usize) {
+        if by > 0 {
+            self.ops.push(Op::Grow(by));
+            self.len_after += by;
+        }
     }
 
     pub fn ops(&self) -> &[Op] {
@@ -95,7 +123,7 @@ impl ChangeSet {
             .iter()
             .map(|op| match op {
                 Op::Retain(n) | Op::Delete(n) => *n,
-                Op::Insert(_) => 0,
+                Op::Insert(_) | Op::Grow(_) => 0,
             })
             .sum()
     }
@@ -147,6 +175,13 @@ impl ChangeSet {
                     rope.insert_unchecked_crlf(pos, s)?;
                     pos += s.len();
                 }
+                // The text is not here: `Buffer::grow_to` takes the grown rope itself.
+                Op::Grow(_) => {
+                    return Err(TextError::LengthMismatch {
+                        expected: self.len_after,
+                        actual: rope.len_bytes(),
+                    });
+                }
             }
         }
         Ok(())
@@ -172,6 +207,7 @@ impl ChangeSet {
                     pos += n;
                 }
                 Op::Insert(s) => inv.delete(s.len()),
+                Op::Grow(n) => inv.delete(*n),
             }
         }
         inv
@@ -208,6 +244,14 @@ impl ChangeSet {
                     out.insert(&s);
                     cur_a = ao;
                     cur_b = b.next();
+                }
+                (ao, Some(Op::Grow(n))) => {
+                    out.grow(n);
+                    cur_a = ao;
+                    cur_b = b.next();
+                }
+                (Some(Op::Grow(_)), Some(_)) => {
+                    unreachable!("compose: a text is not edited while it grows")
                 }
                 (Some(Op::Retain(na)), Some(Op::Retain(nb))) => {
                     let n = na.min(nb);
@@ -294,11 +338,11 @@ impl ChangeSet {
                     }
                     old += n;
                 }
-                Op::Insert(s) => {
+                Op::Insert(_) | Op::Grow(_) => {
                     if offset == old && assoc == Assoc::Before {
                         return new;
                     }
-                    new += s.len();
+                    new += op.inserted();
                 }
             }
         }
@@ -318,12 +362,13 @@ impl ChangeSet {
                         out.push(new..new);
                     }
                 }
-                Op::Insert(s) => {
+                Op::Insert(_) | Op::Grow(_) => {
+                    let end = new + op.inserted();
                     match out.last_mut() {
-                        Some(r) if r.end == new => r.end = new + s.len(),
-                        _ => out.push(new..new + s.len()),
+                        Some(r) if r.end == new => r.end = end,
+                        _ => out.push(new..end),
                     }
-                    new += s.len();
+                    new = end;
                 }
             }
         }

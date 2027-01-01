@@ -313,18 +313,25 @@ pub struct EolCounts {
 /// Counts `\r\n`, lone `\r` and lone `\n` in `bytes` on top of `self`; `prev_cr` carries a
 /// trailing `\r` of the previous chunk so a `\r\n` split across chunks is one break.
 pub(crate) fn count_eol_bytes(bytes: &[u8], prev_cr: &mut bool, counts: &mut EolCounts) {
-    for &b in bytes {
-        match b {
-            b'\n' if *prev_cr => {
-                counts.cr -= 1;
-                counts.crlf += 1;
-            }
-            b'\n' => counts.lf += 1,
-            b'\r' => counts.cr += 1,
-            _ => {}
-        }
-        *prev_cr = b == b'\r';
+    let Some(&last) = bytes.last() else { return };
+    if *prev_cr && bytes[0] == b'\n' {
+        // Counted as a lone `\r` with the chunk before, and as a lone `\n` below.
+        counts.cr -= 1;
+        counts.crlf += 1;
+        counts.lf = counts.lf.wrapping_sub(1);
     }
+    let (mut cr, mut crlf) = (0, 0);
+    for at in memchr::memchr_iter(b'\r', bytes) {
+        match bytes.get(at + 1) {
+            Some(b'\n') => crlf += 1,
+            _ => cr += 1,
+        }
+    }
+    let breaks = memchr::memchr_iter(b'\n', bytes).count();
+    counts.cr += cr;
+    counts.crlf += crlf;
+    counts.lf = counts.lf.wrapping_add(breaks - crlf);
+    *prev_cr = last == b'\r';
 }
 
 impl EolCounts {
@@ -332,18 +339,7 @@ impl EolCounts {
         let mut counts = EolCounts::default();
         let mut after_cr = false;
         for chunk in rope.byte_chunks(0..rope.len_bytes()) {
-            for &b in chunk {
-                match b {
-                    b'\n' if after_cr => {
-                        counts.cr -= 1;
-                        counts.crlf += 1;
-                    }
-                    b'\n' => counts.lf += 1,
-                    b'\r' => counts.cr += 1,
-                    _ => {}
-                }
-                after_cr = b == b'\r';
-            }
+            count_eol_bytes(chunk, &mut after_cr, &mut counts);
         }
         counts
     }
@@ -375,24 +371,52 @@ pub fn normalize_line_endings(rope: Rope) -> (Rope, LineEnding, bool) {
         return (rope, eol, false);
     }
     let mut builder = RopeBuilder::new();
-    let mut line = String::new();
     let mut after_cr = false;
     for text in rope.chunks_in(0..rope.len_bytes()) {
-        for c in text.chars() {
-            match c {
-                '\n' if after_cr => {}
-                '\n' | '\r' => {
-                    line.push_str(eol.as_str());
-                    builder.append(&line);
-                    line.clear();
-                }
-                c => line.push(c),
-            }
-            after_cr = c == '\r';
-        }
+        // The `\n` of a `\r\n` whose `\r` ended the chunk before.
+        let rest = if after_cr {
+            text.strip_prefix('\n').unwrap_or(text)
+        } else {
+            text
+        };
+        let mut counts = EolCounts::default();
+        count_eol_bytes(rest.as_bytes(), &mut false, &mut counts);
+        builder.append(&normalize_to(rest, counts, eol));
+        after_cr = text.ends_with('\r');
     }
-    builder.append(&line);
     (builder.finish(), eol, true)
+}
+
+/// `text`, whose breaks are `counts`, with every one of them turned into `eol` (the same rule
+/// as `normalize_line_endings`). A text that has no other break is not copied.
+pub(crate) fn normalize_to(
+    text: &str,
+    counts: EolCounts,
+    eol: LineEnding,
+) -> std::borrow::Cow<'_, str> {
+    let others = match eol {
+        LineEnding::Lf => counts.crlf + counts.cr,
+        LineEnding::CrLf => counts.cr + counts.lf,
+        LineEnding::Cr => counts.crlf + counts.lf,
+    };
+    if others == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let breaks = counts.crlf + counts.cr + counts.lf;
+    let mut out = String::with_capacity(text.len() + breaks);
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    for at in memchr::memchr2_iter(b'\r', b'\n', bytes) {
+        if at < from {
+            // The `\n` of a `\r\n` that is already done.
+            continue;
+        }
+        out.push_str(&text[from..at]);
+        out.push_str(eol.as_str());
+        from = at + 1 + usize::from(bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n'));
+    }
+    out.push_str(&text[from..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Streams `reader` into a rope in [`CHUNK_SIZE`] reads. The first [`encoding::GUESS_BYTES`]

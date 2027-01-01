@@ -10,6 +10,7 @@ mod language;
 mod outline;
 mod syntax;
 
+pub use background::OutlineJob;
 pub use background::{
     last_tree_drop_thread, parse_jobs_running, parse_peak_concurrency, parses_executed,
     reset_parse_peak, trees_dropped_off_thread,

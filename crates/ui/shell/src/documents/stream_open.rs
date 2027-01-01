@@ -4,8 +4,8 @@
 //! `nv_fs::stream::load_streaming` with the shell's `ReadOptions`. Its first window is
 //! installed as the document at once, with `Document::loading` still `true` and the editor
 //! read-only and in `large_file` mode decided once from the file's byte length. A single
-//! foreground task polls `StreamTail::try_next` through the background executor and applies
-//! ONE batch per turn into the shared buffer without emitting a user edit event, so scroll,
+//! foreground task polls `StreamTail::try_next` through the background executor and gives the
+//! shared buffer the text read so far (built by the reader) without a user edit event, so scroll,
 //! selection and find state survive and nothing is saved, backed up, formatted or sent to a
 //! language server until the whole file has arrived. Any stream failure, a change on disk
 //! during the stream, or a whole-file dominant line ending different from the head's reloads
@@ -67,6 +67,14 @@ impl Workbench {
             doc.load_epoch += 1;
             doc.load_epoch
         };
+        // The language's colour rules take longer than a frame to compile the first time: that
+        // happens beside the read, not when the text is put in place.
+        if let Some(Some(language)) = self.path_language(&path) {
+            let compile = async move {
+                let _ = language.highlight_query();
+            };
+            cx.background_executor().spawn(compile).detach();
+        }
         let pause_handle = self.stream_pause_arm.take();
         let requested_path = path.clone();
         let task_path = path;
@@ -305,9 +313,9 @@ impl Workbench {
         }
 
         match poll {
-            TailPoll::Batch(text) => {
+            TailPoll::Batch(grown) => {
                 let primary = self.documents[ix].primary_view().clone();
-                primary.update(cx, |v, cx| v.append_stream(&text, cx));
+                primary.update(cx, |v, cx| v.grow_stream(grown, cx));
                 let others: Vec<_> = self.documents[ix]
                     .views()
                     .map(|(_, v)| v)

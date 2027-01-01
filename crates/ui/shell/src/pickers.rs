@@ -485,7 +485,7 @@ impl Workbench {
 
     /// The path association, as [`Self::language_for`] finds it: `Some(None)` is a match with
     /// plain text (an association with `plaintext`, or a `.txt` file), `None` no match.
-    fn path_language(&self, path: &Path) -> Option<Option<Arc<nv_syntax::Language>>> {
+    pub(crate) fn path_language(&self, path: &Path) -> Option<Option<Arc<nv_syntax::Language>>> {
         if let Some(map) = self
             .settings
             .value(FILES_ASSOCIATIONS)

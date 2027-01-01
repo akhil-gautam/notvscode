@@ -237,10 +237,15 @@ pub struct FlatSymbol<'a> {
 pub fn document_symbols(state: &mut SyntaxState) -> Vec<Symbol> {
     let id = state.language().config.id;
     let rope = state.rope().clone();
-    let Some(tree) = state.tree() else {
-        return Vec::new();
-    };
-    let cx = Cx { rope: &rope, id };
+    match state.tree() {
+        Some(tree) => symbols_of(id, &rope, tree),
+        None => Vec::new(),
+    }
+}
+
+/// The outline of `rope`, whose syntax tree is `tree`, in language `id`.
+pub(crate) fn symbols_of(id: &'static str, rope: &Rope, tree: &tree_sitter::Tree) -> Vec<Symbol> {
+    let cx = Cx { rope, id };
     let mut out = Vec::new();
     let root = tree.root_node();
     match id {

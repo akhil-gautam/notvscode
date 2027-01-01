@@ -30,7 +30,7 @@ pub fn input_edits(old: &Rope, changes: &ChangeSet, new: &Rope) -> Vec<InputEdit
         let (mut deleted, mut inserted) = (0usize, 0usize);
         while let Some(op) = ops.get(i) {
             match op {
-                Op::Insert(s) => inserted += s.len(),
+                Op::Insert(_) | Op::Grow(_) => inserted += op.inserted(),
                 Op::Delete(n) => deleted += n,
                 Op::Retain(_) => break,
             }

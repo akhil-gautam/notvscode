@@ -335,18 +335,23 @@ impl Buffer {
         self.history.break_group();
     }
 
-    /// Appends `text` to the end without an undo step or a change of the clean/dirty
-    /// version: for a streamed file arriving into a read-only loading document. The
-    /// version and change log advance as for any edit so sibling editors `catch_up`.
-    pub fn append_stream(&mut self, text: &str) -> Result<(), TextError> {
-        if text.is_empty() {
+    /// Takes `grown`, this text with more at its end, without an undo step or a change of the
+    /// clean/dirty version: for a file that is still loading into a read-only document. The
+    /// version and change log advance as for any edit so sibling editors `catch_up`. Costs
+    /// nothing per byte, however much was added.
+    pub fn grow_to(&mut self, grown: Rope) -> Result<(), TextError> {
+        let (len, after) = (self.rope.len_bytes(), grown.len_bytes());
+        if after < len {
+            return Err(TextError::LengthMismatch {
+                expected: len,
+                actual: after,
+            });
+        }
+        if after == len {
             return Ok(());
         }
-        let at = self.rope.len_bytes();
-        let cs = ChangeSet::from_edits(at, &[(at..at, text)]);
-        let mut next = self.rope.clone();
-        cs.apply(&mut next)?;
-        self.rope = next;
+        let cs = ChangeSet::grown(len, after - len);
+        self.rope = grown;
         self.markers.remap(&cs);
         self.markers.clip(&self.rope);
         self.version += 1;

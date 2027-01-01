@@ -241,11 +241,10 @@ impl Workbench {
                     let version = e.version();
                     // No outline yet (a file just opened) is built right away.
                     let fresh = e.last_document_symbols().is_none_or(|(_, f)| f);
-                    let symbols = if fresh || rebuild {
-                        e.document_symbols()
-                    } else {
-                        e.last_document_symbols().map_or(&[][..], |(s, _)| s)
-                    };
+                    if fresh || rebuild {
+                        e.refresh_document_symbols();
+                    }
+                    let symbols = e.last_document_symbols().map_or(&[][..], |(s, _)| s);
                     // The server's symbols stand while they are for this text.
                     let symbols = match &server {
                         Some(s) if s.version == version => &s.symbols[..],

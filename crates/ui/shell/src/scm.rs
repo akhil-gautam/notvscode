@@ -180,6 +180,7 @@ fn discover(folder: &Path) -> Result<Discovered, ScmError> {
     let Some(repo) = Repository::discover(folder)? else {
         return Ok(Discovered::Status(ScmStatus::NoRepository));
     };
+    nv_scm::cached_git_version();
     if repo.is_parent_of(folder) {
         return Ok(Discovered::Status(ScmStatus::ParentRepository(repo)));
     }
@@ -635,7 +636,10 @@ impl Workbench {
         // `gitVersion2.35` (`-S` for `git stash push`): git 2.35 or later.
         ctx.set_bool(
             "gitVersion2.35",
-            nv_scm::cached_git_version().is_some_and(|v| v >= (2, 35, 0)),
+            // Git is asked while the repository is looked for: not here, on the window's
+            // thread, where the first answer would hold the first frame up.
+            self.scm.repository().is_some()
+                && nv_scm::cached_git_version().is_some_and(|v| v >= (2, 35, 0)),
         );
         ctx.set(
             "gitOpenRepositoryCount",

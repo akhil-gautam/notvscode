@@ -23,6 +23,8 @@ pub fn content_changes(old: &Rope, cs: &ChangeSet) -> Vec<TextDocumentContentCha
                 Some((r, text)) if r.end == at => text.push_str(s),
                 _ => edits.push((at..at, s.to_string())),
             },
+            // No server has a file open while it loads; it gets the whole text afterwards.
+            Op::Grow(_) => debug_assert!(false, "a loading file is not synced"),
         }
     }
     edits

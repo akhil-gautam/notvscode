@@ -384,6 +384,18 @@ impl SyntaxState {
         (self.sync_max_bytes..=MAX_PARSE_BYTES).contains(&self.rope.len_bytes())
     }
 
+    /// Starts building the outline of a text that parses in the background, from the tree it has
+    /// now: the job, and the generation of that tree. `None` for a smaller text, without a tree
+    /// and without a thread: [`crate::document_symbols`] is for those.
+    pub fn outline_in_background(&mut self) -> Option<(u64, background::OutlineJob)> {
+        if !self.parses_in_background() {
+            return None;
+        }
+        let tree = self.tree()?.clone();
+        let job = background::spawn_outline(self.language.config.id, self.rope.clone(), tree)?;
+        Some((self.generation, job))
+    }
+
     /// Block up to `timeout` for the running job and every catch-up job; true when idle
     /// (tests, benches).
     pub fn wait_idle(&mut self, timeout: Duration) -> bool {

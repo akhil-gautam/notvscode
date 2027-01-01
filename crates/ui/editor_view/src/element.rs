@@ -1165,6 +1165,12 @@ impl Element for EditorElement {
                 }
                 _ => Rc::default(),
             };
+            // Kept for the next frame only when no row waits for its colours.
+            let recolouring = minimap_key.is_some() && view.minimap_rows.recolouring();
+            let minimap_key = minimap_key.filter(|_| !recolouring);
+            if recolouring {
+                cx.notify();
+            }
             let slider = view.minimap_slider_color();
             // The plan's rows are the shaped rows inside the viewport, in order.
             let lines_out: Vec<ShapedLine> = shaped

@@ -4100,6 +4100,7 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "libc",
+ "memchr",
  "notify",
  "nv_editor",
  "nv_text",
