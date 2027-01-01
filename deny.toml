@@ -18,6 +18,11 @@ multiple-versions = "allow"
 # safe upgrade, and a new notice deep inside gpui must not turn unrelated PRs red.
 # Revisit on every gpui bump (docs/adr/0001-gpui-dependency.md).
 unmaintained = "workspace"
+ignore = [
+  # chrono has no maintainer any more. It is not a known vulnerability, no version fixes it, and
+  # gpui needs chrono too, so leaving it ourselves would not take it out of the app.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained, no safe upgrade; also a dependency of gpui" },
+]
 
 [sources]
 unknown-git = "deny"

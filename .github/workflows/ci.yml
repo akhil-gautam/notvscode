@@ -33,20 +33,22 @@ jobs:
         with:
           command: check licenses sources advisories
 
-  # Which of these pass on Linux is not known yet. Move the ones that do into `core`.
-  linux-probe:
-    name: linux probe (may fail)
+  # Beside `core`, so that neither waits for the other.
+  services:
+    name: services (ubuntu)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       # The shell tests look for the Mac's default shell.
       - run: sudo apt-get update -q && sudo apt-get install -qy zsh
       - run: cargo test --no-fail-fast -p nv_lsp -p nv_fake_lsp -p nv_scm -p nv_terminal
+      - if: ${{ !cancelled() }}
+        run: cargo clippy -p nv_lsp -p nv_fake_lsp -p nv_scm -p nv_terminal --all-targets -- -D warnings
 
   full:
     name: full (macos)

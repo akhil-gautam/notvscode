@@ -92,12 +92,18 @@ impl Watcher {
         } else {
             RecursiveMode::NonRecursive
         };
-        inner.watch(path, mode).map_err(err)?;
         let root = Root {
             given: path.to_path_buf(),
             canonical: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
             recursive,
         };
+        // inotify watches the file, not its name: after an atomic save it would still watch the
+        // file that was replaced. The folder sees every one; `Root::map` drops the siblings.
+        let watched = match root.canonical.parent() {
+            Some(folder) if cfg!(not(target_os = "macos")) && !root.canonical.is_dir() => folder,
+            _ => path,
+        };
+        inner.watch(watched, mode).map_err(err)?;
         std::thread::Builder::new()
             .name("nv-fs-watch".into())
             .spawn(move || debounce_loop(rx, &root, debounce, on_batch))

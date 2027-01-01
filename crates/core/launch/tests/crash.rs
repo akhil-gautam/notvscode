@@ -75,6 +75,16 @@ fn default_writer() -> ReportWriter {
     })
 }
 
+/// What a thread without a name is reported as: Linux gives a new thread the name of the one
+/// that started it, which here is the caller.
+fn unnamed_thread() -> String {
+    if cfg!(target_os = "macos") {
+        "<unnamed>".into()
+    } else {
+        current_thread_name()
+    }
+}
+
 fn quiet_previous(ran: Arc<AtomicUsize>) -> Hook {
     Box::new(move |_| {
         ran.fetch_add(1, Ordering::SeqCst);
@@ -319,7 +329,8 @@ fn hook_reports_the_panicking_thread_name() {
         .iter()
         .find(|t| t.contains("Message: unnamed"))
         .unwrap();
-    assert!(unnamed.contains("\nThread: <unnamed>\n"), "{unnamed}");
+    let thread = format!("\nThread: {}\n", unnamed_thread());
+    assert!(unnamed.contains(&thread), "{unnamed}");
 }
 
 /// T1-04: a panic that repeats at one site (a watcher batch, a parse) writes one report.
@@ -401,7 +412,7 @@ fn current_thread_name_works_without_std_thread_tls() {
     assert_eq!(named, "crash-name-test");
 
     let unnamed = std::thread::spawn(current_thread_name).join().unwrap();
-    assert_eq!(unnamed, "<unnamed>");
+    assert_eq!(unnamed, unnamed_thread());
 
     // Also verify it does not panic when called inside a TLS destructor during thread teardown.
     struct RecordOnDrop(std::sync::mpsc::Sender<String>);

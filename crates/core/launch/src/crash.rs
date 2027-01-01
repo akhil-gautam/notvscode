@@ -216,7 +216,8 @@ fn payload_message(info: &PanicHookInfo<'_>) -> String {
 }
 
 /// Reads the current thread's name without touching Rust's thread-local `std::thread::current()`,
-/// which panics during late TLS teardown and would abort inside a panic hook (M-1).
+/// which panics during late TLS teardown and would abort inside a panic hook (M-1). On Linux the
+/// name is cut to 15 bytes, and a thread without one has the name of the thread that started it.
 pub fn current_thread_name() -> String {
     #[cfg(unix)]
     {
