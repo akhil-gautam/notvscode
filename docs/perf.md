@@ -82,7 +82,8 @@ home directory; otherwise it writes an `error` report to `NOTVSCODE_PROBE_OUT` (
 exits `3`. Scripts additionally give each launch a fresh `HOME` and `TMPDIR`.
 
 Probe environment variables:
-- `NOTVSCODE_PROBE`: `cold-start`, `typing`, `scroll`, `paint`, `open-1gb`, or `idle`.
+- `NOTVSCODE_PROBE`: `cold-start`, `typing`, `scroll`, `paint`, `open-1gb`, `idle`, or `tabs` (visits every file of a folder).
+- `NOTVSCODE_PROBE_PHASES`, `NOTVSCODE_PROBE_HOLD_SECS`: for `scripts/bench-vscode`, which measures from outside: a file that gets a line `<name> <unix ms>` at each step, and how long the app stays open at the end. With the first, `scroll` and `typing` report more numbers.
 - `NOTVSCODE_PROBE_OUT`: JSON report path, shape `{"scenario":..,"metrics":{"m":{"value":..,"unit":..}},"error":..?}` (`error` omitted when `None`).
 - `NOTVSCODE_PROBE_FILE`: file the scenario opens (`idle`: fixture folder, up to five files opened as tabs).
 - `NOTVSCODE_PROBE_LARGE_FILE` (typing only): optional 100,000-line file for the informational second typing phase.

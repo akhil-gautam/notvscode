@@ -1,8 +1,9 @@
 # Speed and memory against perf/baselines.json, on a Mac with a 120 Hz display (docs/perf.md).
 name: perf
 on:
-  schedule:
-    - cron: "17 3 * * *"
+  # Nightly once a Mac with the `perf` label is connected; without one every run would only wait.
+  # schedule:
+  #   - cron: "17 3 * * *"
   pull_request:
     types: [labeled]
   workflow_dispatch:

@@ -12,6 +12,7 @@ pub enum Scenario {
     Paint,
     Open1Gb,
     Idle,
+    Tabs,
 }
 
 impl Scenario {
@@ -23,6 +24,7 @@ impl Scenario {
             "paint" => Scenario::Paint,
             "open-1gb" => Scenario::Open1Gb,
             "idle" => Scenario::Idle,
+            "tabs" => Scenario::Tabs,
             _ => return None,
         })
     }
@@ -35,6 +37,7 @@ impl Scenario {
             Scenario::Paint => "paint",
             Scenario::Open1Gb => "open-1gb",
             Scenario::Idle => "idle",
+            Scenario::Tabs => "tabs",
         }
     }
 }
@@ -384,6 +387,48 @@ mod runtime {
         std::process::exit(code)
     }
 
+    /// `scripts/bench-vscode` measures from outside what happens between two of these: a line
+    /// `<name> <unix ms>` in `NOTVSCODE_PROBE_PHASES`. Nothing without that variable.
+    fn phase(name: &str) {
+        use std::io::Write;
+        let Some(path) = env_path("NOTVSCODE_PROBE_PHASES") else {
+            return;
+        };
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path);
+        if let Ok(mut file) = file {
+            let _ = writeln!(file, "{name} {}", now_unix_ms());
+        }
+    }
+
+    /// The comparison with VS Code wants more numbers than the gate, which knows its metrics.
+    fn comparing() -> bool {
+        std::env::var_os("NOTVSCODE_PROBE_PHASES").is_some()
+    }
+
+    /// Ends the run, after `NOTVSCODE_PROBE_HOLD_SECS` when a comparison wants to see the memory
+    /// settle. The caller schedules nothing more.
+    fn finish_after_hold(ctx: &Ctx, report: Report, cx: &App) {
+        phase("done");
+        let hold = std::env::var("NOTVSCODE_PROBE_HOLD_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        if hold == 0 {
+            finish(&ctx.out, report);
+        }
+        let out = ctx.out.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(hold))
+                .await;
+            finish(&out, report)
+        })
+        .detach();
+    }
+
     fn fail(ctx: &Ctx, message: impl Into<String>) -> ! {
         finish(
             &ctx.out,
@@ -479,6 +524,10 @@ mod runtime {
                 start_open_1gb(&ctx, cx);
             }
             Scenario::Idle => start_idle(&ctx, cx),
+            Scenario::Tabs => {
+                schedule_deadline(cx, &ctx, 110);
+                start_tabs(&ctx, cx);
+            }
         }
     }
 
@@ -783,7 +832,8 @@ mod runtime {
                 fail(ctx, msg);
             }
             let inserted = len_now.saturating_sub(s.before_len);
-            let p99 = Stats::of(&s.samples).p99;
+            let stats = Stats::of(&s.samples);
+            let p99 = stats.p99;
             let dropped = after_mid_draw.saturating_sub(s.before_mid_draw);
             let last_phase = phase_idx + 1 >= s.phases.len();
             drop(s);
@@ -794,6 +844,12 @@ mod runtime {
                 fail(ctx, "text insertion missing during typing measurement");
             }
             if gated {
+                if comparing() {
+                    for (name, value) in [("p50", stats.p50), ("max", stats.max)] {
+                        s.results
+                            .insert(format!("keystroke_{name}_ms"), (value, "ms".to_string()));
+                    }
+                }
                 s.results
                     .insert("keystroke_p99_ms".to_string(), (p99, "ms".to_string()));
                 s.results.insert(
@@ -939,6 +995,7 @@ mod runtime {
             let mut s = st.borrow_mut();
             if s.start.is_none() {
                 s.draws_before = Some(window.frame_duration_snapshot());
+                phase("scroll-start");
             }
             let start = *s.start.get_or_insert(now);
             now.duration_since(start).as_secs_f64() * 1000.0
@@ -977,6 +1034,7 @@ mod runtime {
             return;
         }
 
+        phase("scroll-end");
         let intervals = st.borrow().intervals.clone();
         let draw_p99_ms = draw_p99_since(window, st.borrow().draws_before.as_ref());
         let (Some(draw_p99_ms), false) = (draw_p99_ms, intervals.is_empty()) else {
@@ -996,13 +1054,21 @@ mod runtime {
             "scroll_1m_draw_p99_ms".to_string(),
             (draw_p99_ms, "ms".to_string()),
         );
-        finish(
-            &ctx.out,
+        if comparing() {
+            let stats = Stats::of(&intervals);
+            metrics.insert("frames".into(), (stats.n as f64, "count".into()));
+            for (name, value) in [("p50", stats.p50), ("p99", stats.p99), ("max", stats.max)] {
+                metrics.insert(format!("interval_{name}_ms"), (value, "ms".into()));
+            }
+        }
+        finish_after_hold(
+            ctx,
             Report {
                 scenario: ctx.scenario.name().to_string(),
                 metrics,
                 error: None,
             },
+            cx,
         );
     }
 
@@ -1210,12 +1276,14 @@ mod runtime {
                 window.on_next_frame(move |_window, _cx| {
                     let mut s = st_inner.borrow_mut();
                     if s.first_ms.is_none() {
+                        phase("text");
                         s.first_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
                     }
                     s.first_pending = false;
                 });
             }
             if has_text && !loading && s.full_ms.is_none() {
+                phase("full");
                 s.full_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
             }
         }
@@ -1238,18 +1306,83 @@ mod runtime {
                 (first, "ms".to_string()),
             );
             metrics.insert("open_1gb_full_ms".to_string(), (full, "ms".to_string()));
-            finish(
-                &ctx.out,
+            finish_after_hold(
+                ctx,
                 Report {
                     scenario: ctx.scenario.name().to_string(),
                     metrics,
                     error: None,
                 },
+                cx,
             );
+            return;
         }
         let st2 = st.clone();
         let ctx2 = ctx.clone();
         window.on_next_frame(move |window, cx| open_1gb_step(&ctx2, st2, window, cx));
+    }
+
+    /// Visits every file of a folder, each until it is drawn, as a user does who opens them one
+    /// after the other.
+    fn start_tabs(ctx: &Ctx, cx: &mut App) {
+        let Some(folder) = ctx.file.clone().filter(|p| p.is_dir()) else {
+            fail(ctx, "tabs requires NOTVSCODE_PROBE_FILE (a folder)");
+        };
+        let files = files_in(&folder);
+        if files.is_empty() {
+            fail(ctx, "tabs found no files");
+        }
+        let ctx2 = ctx.clone();
+        let first = ctx.window.update(cx, |_, w, _| {
+            w.on_next_frame(move |window, cx| {
+                phase("tabs-start");
+                tabs_step(&ctx2, Rc::new(files), 0, false, window, cx)
+            })
+        });
+        if first.is_err() {
+            fail(ctx, "window closed before scheduling");
+        }
+    }
+
+    fn tabs_step(
+        ctx: &Ctx,
+        files: Rc<Vec<PathBuf>>,
+        at: usize,
+        opened: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(path) = files.get(at) else {
+            let count = files.len() as f64;
+            finish_after_hold(
+                ctx,
+                Report {
+                    scenario: ctx.scenario.name().to_string(),
+                    metrics: BTreeMap::from([("tabs".into(), (count, "count".into()))]),
+                    error: None,
+                },
+                cx,
+            );
+            return;
+        };
+        let (next, next_opened) = if opened {
+            let shown = ctx
+                .with(window, cx, |wb, _, cx| active_doc_info(wb, cx, Some(path)))
+                .is_some_and(|(loading, len, view)| !loading && len > 0 && view);
+            (at + usize::from(shown), !shown)
+        } else {
+            let path = path.clone();
+            // Kept open: a preview tab would give way to the next file.
+            ctx.with(window, cx, |wb, w, cx| {
+                wb.open_paths(vec![path], false, w, cx)
+            });
+            (at, true)
+        };
+        let ctx2 = ctx.clone();
+        window.on_next_frame(move |window, cx| {
+            tabs_step(&ctx2, files, next, next_opened, window, cx)
+        });
+        window.refresh();
     }
 
     fn start_idle(ctx: &Ctx, cx: &mut App) {
@@ -1328,7 +1461,14 @@ mod runtime {
         if !target.is_dir() {
             return vec![target.to_path_buf()];
         }
-        let mut files: Vec<PathBuf> = std::fs::read_dir(target)
+        let mut files = files_in(target);
+        files.truncate(5);
+        files
+    }
+
+    /// The files of a folder, by name.
+    fn files_in(folder: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
             .into_iter()
             .flatten()
             .flatten()
@@ -1336,7 +1476,6 @@ mod runtime {
             .filter(|p| p.is_file())
             .collect();
         files.sort();
-        files.truncate(5);
         files
     }
 }
@@ -1363,6 +1502,7 @@ mod tests {
             ("paint", Scenario::Paint),
             ("open-1gb", Scenario::Open1Gb),
             ("idle", Scenario::Idle),
+            ("tabs", Scenario::Tabs),
         ] {
             assert_eq!(Scenario::parse(text), Some(scenario));
             assert_eq!(scenario.name(), text);
