@@ -297,6 +297,8 @@ enum Dot {
     Head,
 }
 
+/// It shrinks, down to its icon, when its row is short of room: long names first, and the
+/// current branch and short names only when that is not enough.
 fn label_pill(label: &Label, look: &Look, lane: Hsla) -> Div {
     let (glyph, tint) = match label.kind {
         LabelKind::Current => (Icon::Check, lane),
@@ -306,9 +308,12 @@ fn label_pill(label: &Label, look: &Look, lane: Hsla) -> Div {
         LabelKind::Tag => (Icon::Tag, look.changed),
     };
     let current = label.kind == LabelKind::Current;
+    let last = current || label.name.chars().count() <= 10;
     div()
-        .flex_none()
+        .flex_shrink(if last { 1. } else { 1e5 })
+        .min_w(px(25.))
         .max_w(px(190.))
+        .overflow_hidden()
         .h(px(18.))
         .px(px(6.))
         .gap(px(4.))
@@ -320,7 +325,7 @@ fn label_pill(label: &Label, look: &Look, lane: Hsla) -> Div {
         .bg(tint.opacity(if current { 0.28 } else { 0.12 }))
         .text_size(px(11.))
         .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(icon(glyph, px(11.), tint))
+        .child(div().flex_none().child(icon(glyph, px(11.), tint)))
         .child(one_line().child(label.name.clone()))
 }
 
@@ -1192,11 +1197,31 @@ impl GitTab {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .pr(px(12.))
                         .gap(px(6.))
                         .flex()
                         .items_center()
-                        .children(c.labels.iter().take(3).map(|l| label_pill(l, look, lane)))
+                        .when(!c.labels.is_empty(), |d| {
+                            let pills = c.labels.iter().take(3).enumerate().map(|(n, l)| {
+                                tip(
+                                    label_pill(l, look, lane)
+                                        .id(("git-label", ix * 3 + n))
+                                        .debug_selector(move || format!("git-label-{ix}-{n}")),
+                                    l.name.clone(),
+                                )
+                            });
+                            // The rest of the column is the message's.
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(relative(0.65))
+                                    .flex()
+                                    .gap(px(6.))
+                                    .overflow_hidden()
+                                    .children(pills),
+                            )
+                        })
                         .when(hidden > 0, |d| {
                             d.child(
                                 div()
@@ -1207,6 +1232,8 @@ impl GitTab {
                         })
                         .child(
                             one_line()
+                                .debug_selector(move || format!("git-subject-{ix}"))
+                                .flex_1()
                                 .when(merge && !strong, |d| d.text_color(look.dim))
                                 .when(working, |d| d.italic())
                                 .child(match working {
@@ -1216,7 +1243,11 @@ impl GitTab {
                         ),
                 )
                 .when(!author && !working, |d| {
-                    let who = div().id(("git-who", ix)).flex_none().mr(px(10.));
+                    let who = div()
+                        .id(("git-who", ix))
+                        .debug_selector(move || format!("git-who-{ix}"))
+                        .flex_none()
+                        .mr(px(10.));
                     d.child(tip(
                         who.child(avatar(&c.author, &c.email, 18., cx)),
                         c.author.clone(),
@@ -1224,7 +1255,8 @@ impl GitTab {
                 })
                 .when(author, |d| {
                     d.child(cell(m::AUTHOR).when(!working, |d| {
-                        d.flex()
+                        d.debug_selector(move || format!("git-who-{ix}"))
+                            .flex()
                             .items_center()
                             .gap(px(6.))
                             .child(avatar(&c.author, &c.email, 18., cx))

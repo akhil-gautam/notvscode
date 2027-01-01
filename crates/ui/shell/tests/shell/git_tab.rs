@@ -833,3 +833,45 @@ fn photos_are_looked_for_once_and_not_when_turned_off(cx: &mut TestAppContext) {
     settle(&h, cx, &tab);
     assert_eq!(calls.lock().unwrap().len(), 1, "photos are off");
 }
+
+#[gpui::test]
+fn long_branch_names_stay_in_their_column_and_leave_room_for_the_message(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    init_repo(&h.dir);
+    h.file("a.txt", "one\n");
+    commit_all(&h.dir, "Let people choose their own fields");
+    for name in [
+        "feat/custom-fields-settings-for-everybody",
+        "feat/custom-fields-settings-second-try",
+        "feat/custom-fields-settings-third-try",
+        "feat/custom-fields-settings-fourth-try",
+    ] {
+        git(&h.dir, &["branch", name]);
+    }
+    open(&h, cx);
+    let mut whole = None;
+    for width in [1900., 1700., 1500., 1300., 1100., 900., 760.] {
+        gpui::VisualTestContext::from_window(h.any, cx)
+            .simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        cx.run_until_parked();
+        let who = h.bounds(cx, "git-who-0").unwrap();
+        let subject = h.bounds(cx, "git-subject-0").unwrap();
+        for id in ["git-label-0-0", "git-label-0-1", "git-label-0-2"] {
+            let label = h.bounds(cx, id).unwrap();
+            assert!(label.right() <= subject.left(), "{id} at {width}");
+            assert!(label.size.width >= gpui::px(20.), "{id} at {width}");
+        }
+        // The current branch comes first and keeps its name: the long ones give way.
+        let main = h.bounds(cx, "git-label-0-0").unwrap().size.width;
+        assert_eq!(
+            *whole.get_or_insert(main),
+            main,
+            "the current branch at {width}"
+        );
+        assert!(subject.right() <= who.left(), "the message at {width}");
+        assert!(
+            subject.size.width >= gpui::px(24.),
+            "the message at {width}: {subject:?}"
+        );
+    }
+}
