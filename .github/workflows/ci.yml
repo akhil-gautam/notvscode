@@ -21,6 +21,8 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      # The shell tests look for the Mac's default shell.
+      - run: sudo apt-get update -q && sudo apt-get install -qy zsh
       # nv_perf is not here: its benches use nv_editor_view, and with it gpui. `full` tests it.
       - run: cargo test -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff
       - run: cargo clippy -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff --all-targets -- -D warnings
@@ -39,6 +41,8 @@ jobs:
         with:
           toolchain: 1.98.1
       - uses: Swatinem/rust-cache@v2
+      # The shell tests look for the Mac's default shell.
+      - run: sudo apt-get update -q && sudo apt-get install -qy zsh
       - run: cargo test --no-fail-fast -p nv_lsp -p nv_fake_lsp -p nv_scm -p nv_terminal
 
   full:
