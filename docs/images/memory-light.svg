@@ -19,28 +19,28 @@
 <path d="M790.0 92V402" stroke="#e4e4e4"/>
 <text x="790.0" y="422.0" font-size="12" fill="#666666" text-anchor="middle">2,500</text>
 <text x="236.0" y="127.0" font-size="13" fill="#191919" text-anchor="end">One file of 12,000 lines</text>
-<path d="M250 104.0H282.8q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
-<text x="293.8" y="117.5" font-size="13" fill="#191919" >171</text>
-<path d="M250 124.0H491.6q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
-<text x="502.6" y="137.5" font-size="13" fill="#191919" >1,137</text>
+<path d="M250 104.0H282.3q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
+<text x="293.3" y="117.5" font-size="13" fill="#191919" >168</text>
+<path d="M250 124.0H493.7q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
+<text x="504.7" y="137.5" font-size="13" fill="#191919" >1,147</text>
 <text x="236.0" y="189.0" font-size="13" fill="#191919" text-anchor="end">Fifty files open</text>
-<path d="M250 166.0H311.9q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
-<text x="322.9" y="179.5" font-size="13" fill="#191919" >305</text>
-<path d="M250 186.0H514.6q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
-<text x="525.6" y="199.5" font-size="13" fill="#191919" >1,243</text>
+<path d="M250 166.0H311.8q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
+<text x="322.8" y="179.5" font-size="13" fill="#191919" >305</text>
+<path d="M250 186.0H521.4q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
+<text x="532.4" y="199.5" font-size="13" fill="#191919" >1,275</text>
 <text x="236.0" y="251.0" font-size="13" fill="#191919" text-anchor="end">Scrolling through 12,000 lines</text>
 <path d="M250 228.0H283.1q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
 <text x="294.1" y="241.5" font-size="13" fill="#191919" >172</text>
-<path d="M250 248.0H515.5q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
-<text x="526.5" y="261.5" font-size="13" fill="#191919" >1,248</text>
+<path d="M250 248.0H492.0q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
+<text x="503.0" y="261.5" font-size="13" fill="#191919" >1,139</text>
 <text x="236.0" y="313.0" font-size="13" fill="#191919" text-anchor="end">Scrolling through 1,000,000 lines</text>
-<path d="M250 290.0H295.3q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
-<text x="306.3" y="303.5" font-size="13" fill="#191919" >228</text>
-<path d="M250 310.0H474.3q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
-<text x="485.3" y="323.5" font-size="13" fill="#191919" >1,057</text>
+<path d="M250 290.0H294.6q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
+<text x="305.6" y="303.5" font-size="13" fill="#191919" >225</text>
+<path d="M250 310.0H470.9q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
+<text x="481.9" y="323.5" font-size="13" fill="#191919" >1,041</text>
 <text x="236.0" y="375.0" font-size="13" fill="#191919" text-anchor="end">A file of 1 GB</text>
-<path d="M250 352.0H618.5q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
-<text x="629.5" y="365.5" font-size="13" fill="#191919" >1,724</text>
-<path d="M250 372.0H743.0q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
-<text x="754.0" y="385.5" font-size="13" fill="#191919" >2,301</text>
+<path d="M250 352.0H608.1q4 0 4 4v10q0 4 -4 4H250z" fill="#257de0"/>
+<text x="619.1" y="365.5" font-size="13" fill="#191919" >1,677</text>
+<path d="M250 372.0H750.9q4 0 4 4v10q0 4 -4 4H250z" fill="#f47230"/>
+<text x="761.9" y="385.5" font-size="13" fill="#191919" >2,338</text>
 </svg>

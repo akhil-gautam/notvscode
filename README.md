@@ -19,24 +19,24 @@ draws everything.
 
 | | notvscode | VS Code 1.151.1 |
 |---|---|---|
-| Memory, one file of 12,000 lines | **171 MB** | 1,137 MB |
-| Memory, fifty files open | **305 MB** | 1,243 MB |
-| Memory, a file of 1 GB | **1,724 MB** | 2,301 MB |
-| Highest memory, a file of 1 GB | **1,769 MB** | 2,573 MB |
-| Start to text on screen, 12,000 lines | **0.19 s** | 0.56 s |
-| Start to text on screen, 1 GB | **0.18 s** | 2.70 s |
-| Start to all of the 1 GB loaded | 4.30 s | **2.70 s** |
-| Processor while scrolling 12,000 lines | **48%** | 85% |
-| Processor while scrolling 1,000,000 lines | **39%** | 80% |
-| Late frames, scrolling 12,000 lines | 2 | **0** |
+| Memory, one file of 12,000 lines | **168 MB** | 1,147 MB |
+| Memory, fifty files open | **305 MB** | 1,275 MB |
+| Memory, a file of 1 GB | **1,677 MB** | 2,338 MB |
+| Highest memory, a file of 1 GB | **1,723 MB** | 2,451 MB |
+| Start to text on screen, 12,000 lines | **0.18 s** | 0.57 s |
+| Start to text on screen, 1 GB | **0.19 s** | 2.68 s |
+| Start to all of the 1 GB loaded | **0.45 s** | 2.68 s |
+| Processor while scrolling 12,000 lines | **47%** | 87% |
+| Processor while scrolling 1,000,000 lines | **42%** | 82% |
+| Late frames, scrolling 12,000 lines | 0 | 0 |
 | Late frames, scrolling 1,000,000 lines | 0 | 0 |
-| Slowest 1% of frames, 12,000 lines | **8.7 ms** | 10.3 ms |
-| Work for a key, middle value | **2.7 ms** | 6.5 ms |
-| Work for a key, slowest 1% | **5.0 ms** | 9.1 ms |
+| Slowest 1% of frames, 12,000 lines | **8.8 ms** | 10.3 ms |
+| Work for a key, middle value | **2.4 ms** | 7.3 ms |
+| Work for a key, slowest 1% | **5.2 ms** | 9.5 ms |
 
-Both scroll at a steady 120 frames a second, and a late frame is one of about 1,200. VS Code drops
-fewer of them and finishes loading the 1 GB file sooner; notvscode shows that file's text at once
-and loads the rest behind it.
+Both scroll at a steady 120 frames a second, and a late frame is one of about 1,200. Each app had a
+single late frame in one of its six scrolling runs: notvscode in the 12,000 lines, VS Code in the
+1,000,000.
 
 Measured on 1 January 2027 on an Apple M5 with 24 GB and macOS 27.2.1, as the middle of three runs.
 Processor time is a share of one core. VS Code had no extensions and a new profile. It also does more
