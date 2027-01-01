@@ -72,8 +72,8 @@ night version. Export a template, edit the colours and import your own.
 ![The ten theme pairs](docs/images/themes.png)
 
 <p>
-<img src="docs/images/markdown.png" width="49%" alt="A Markdown file in the preview">
-<img src="docs/images/git-light.png" width="49%" alt="The Git tab in the Mango Lassi Day theme">
+<img src="docs/images/markdown.png" width="37%" alt="A Markdown file in the preview">
+<img src="docs/images/git-light.png" width="61%" alt="The Git tab in the Mango Lassi Day theme">
 </p>
 
 ## What is not in it
