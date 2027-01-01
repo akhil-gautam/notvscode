@@ -18,7 +18,10 @@ fn ci_core_job_lists_the_pure_crates() {
             .map(str::to_string)
             .collect::<Vec<_>>()
     };
-    for start in ["cargo test -p nv_command", "cargo clippy -p nv_command"] {
+    for start in [
+        "cargo test --no-fail-fast -p nv_command",
+        "cargo clippy -p nv_command",
+    ] {
         let words = line(start);
         for name in [
             "nv_launch",

@@ -893,6 +893,32 @@ fn a_command_part_shows_the_execute_command_row_and_no_target_hover(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_tooltip_waits_for_a_slow_server_to_resolve_the_hint(cx: &mut TestAppContext) {
+    // The reply comes long after the hover delay.
+    let h = setup(cx, &["--delay", "inlayHint/resolve", "400"]);
+    let p = h.file("a.rs", "let x = 1;\n");
+    h.open(cx, &p);
+    ready(&h, cx);
+    until(cx, "the hints", |cx| !hints(&h, cx).is_empty());
+    wait(cx, 700);
+    settle_requests(&h, cx);
+    let at = point_of_part(&h, cx, 4, 6, 1);
+    let mut vcx = VisualTestContext::from_window(h.any, cx);
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+    drop(vcx);
+    wait(cx, 300);
+    assert_eq!(hover_text(&h, cx), None, "nothing half empty meanwhile");
+    until(cx, "the tooltip", |cx| hover_text(&h, cx).is_some());
+    let rows = hover_text(&h, cx).unwrap();
+    assert!(
+        rows.contains(&"Execute Command (cmd + click)".to_string()),
+        "{rows:?}"
+    );
+    assert_eq!(resolves(&h, cx), [": Num"], "asked once");
+}
+
+#[gpui::test]
 fn an_inlay_reply_that_lands_while_the_app_is_busy_is_applied_once_it_is_free(
     cx: &mut TestAppContext,
 ) {

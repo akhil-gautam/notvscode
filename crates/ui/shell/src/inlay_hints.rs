@@ -64,6 +64,9 @@ pub(crate) struct InlayHintsState {
     cmd: bool,
 }
 
+/// What runs once a hint is resolved.
+type OnResolved = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
+
 struct DocHints {
     /// Numbers the waits: an older one does nothing.
     epoch: u64,
@@ -78,8 +81,10 @@ struct DocHints {
     debounce: Adaptive,
     /// What the document shows (position order, offsets as of the last paint).
     hints: Vec<Hint>,
-    /// Whether `inlayHint/resolve` was asked (or is not needed) for each hint.
+    /// Whether `inlayHint/resolve` was answered (or is not needed) for each hint.
     resolved: Vec<bool>,
+    /// The hints being resolved, by list and place, each with what waits for the reply.
+    resolving: HashMap<(u64, usize), Vec<OnResolved>>,
     /// The decorations set on the views, in the order of their ids.
     pieces: Vec<Piece>,
     /// Whether the decorations are on the views (the render mode).
@@ -115,6 +120,7 @@ impl DocHints {
             debounce: Adaptive::inlay_hints(),
             hints: Vec::new(),
             resolved: Vec::new(),
+            resolving: HashMap::new(),
             pieces: Vec::new(),
             shown: true,
             settings: None,
@@ -1073,8 +1079,9 @@ impl Workbench {
         self.hover_show_text(id, view, offset, markers, rows, cx);
     }
 
-    /// Ask `inlayHint/resolve` for hint `hint_ix` of document `id` once, then `then` (at
-    /// once when it is resolved, or the server cannot).
+    /// Ask `inlayHint/resolve` for hint `hint_ix` of document `id` once, then `then`: at once
+    /// when it is resolved or the server cannot, else with the reply, which may have been asked
+    /// for already.
     fn inlay_hints_resolve(
         &mut self,
         id: DocId,
@@ -1082,6 +1089,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+    ) {
+        self.inlay_hints_resolve_boxed(id, hint_ix, window, cx, Box::new(then));
+    }
+
+    fn inlay_hints_resolve_boxed(
+        &mut self,
+        id: DocId,
+        hint_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: OnResolved,
     ) {
         let can = self.inlay_hints_resolve_supported(id);
         let Some(state) = self.inlay_hints.docs.get_mut(&id) else {
@@ -1097,31 +1115,47 @@ impl Workbench {
             then(self, window, cx);
             return;
         }
-        *done = true;
+        if let Some(waiting) = state.resolving.get_mut(&(list, hint_ix)) {
+            waiting.push(then);
+            return;
+        }
         let raw = hint.raw.clone();
-        let Some(server) = self.server_for(id) else {
+        let Some(request) = self.server_for(id).map(|s| {
+            s.server
+                .request::<lsp::request::InlayHintResolveRequest>(raw)
+        }) else {
             return;
         };
-        let request = server
-            .server
-            .request::<lsp::request::InlayHintResolveRequest>(raw);
+        if let Some(state) = self.inlay_hints.docs.get_mut(&id) {
+            state.resolving.insert((list, hint_ix), vec![then]);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let reply = request.await;
             update_workbench(&this, cx, move |wb, window, cx| {
-                let Some(rope) = wb
+                let rope = wb
                     .doc(id)
-                    .map(|d| d.primary_view().read(cx).editor().rope().clone())
-                else {
+                    .map(|d| d.primary_view().read(cx).editor().rope().clone());
+                let Some(state) = wb.inlay_hints.docs.get_mut(&id) else {
                     return;
                 };
+                let waiting = state.resolving.remove(&(list, hint_ix)).unwrap_or_default();
+                let Some(rope) = rope else {
+                    return;
+                };
+                // The hint is found again by its place only while it is the same list. In a
+                // list that replaced it meanwhile the hint there is resolved instead.
+                if state.list != list {
+                    for then in waiting {
+                        wb.inlay_hints_resolve_boxed(id, hint_ix, window, cx, then);
+                    }
+                    return;
+                }
+                if let Some(done) = state.resolved.get_mut(hint_ix) {
+                    *done = true;
+                }
                 match reply {
                     Ok(resolved) => {
-                        // The list may have been replaced meanwhile: the hint is found again
-                        // by its place only while it is the same list.
-                        if let Some(state) = wb.inlay_hints.docs.get_mut(&id)
-                            && state.list == list
-                            && let Some(h) = state.hints.get_mut(hint_ix)
-                        {
+                        if let Some(h) = state.hints.get_mut(hint_ix) {
                             inlay_hint::apply_resolved(h, resolved, &rope);
                         }
                     }
@@ -1131,7 +1165,9 @@ impl Workbench {
                         }
                     }
                 }
-                then(wb, window, cx);
+                for then in waiting {
+                    then(wb, window, cx);
+                }
             })
             .await;
         })
