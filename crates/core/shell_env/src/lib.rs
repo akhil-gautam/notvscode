@@ -424,7 +424,11 @@ fn has_exited(child: &Child) -> bool {
             &mut info,
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
         );
-        found == 0 && info.si_pid != 0
+        #[cfg(target_os = "macos")]
+        let pid = info.si_pid;
+        #[cfg(not(target_os = "macos"))]
+        let pid = info.si_pid();
+        found == 0 && pid != 0
     }
 }
 
