@@ -462,9 +462,10 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         let taken = std::mem::take(&mut captured.lock().unwrap().bytes);
         assert_eq!(taken.len(), 4096);
-        // Late data arriving after return must not be buffered again.
-        tx.send(vec![b'b'; 4096]).unwrap();
-        tx.send(vec![b'c'; 4096]).unwrap();
+        // Late data arriving after return must not be buffered again. The reader may have stopped
+        // already, and then nobody takes it.
+        let _ = tx.send(vec![b'b'; 4096]);
+        let _ = tx.send(vec![b'c'; 4096]);
         drop(tx);
         let join_deadline = Instant::now() + Duration::from_secs(2);
         while !h.is_finished() {
