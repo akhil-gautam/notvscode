@@ -9,6 +9,7 @@ env:
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
 
+# The checks after the tests run even when a test failed, so that one run shows every problem.
 jobs:
   core:
     name: core (ubuntu)
@@ -24,9 +25,11 @@ jobs:
       # The shell tests look for the Mac's default shell.
       - run: sudo apt-get update -q && sudo apt-get install -qy zsh
       # nv_perf is not here: its benches use nv_editor_view, and with it gpui. `full` tests it.
-      - run: cargo test -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff
-      - run: cargo clippy -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff --all-targets -- -D warnings
+      - run: cargo test --no-fail-fast -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff
+      - if: ${{ !cancelled() }}
+        run: cargo clippy -p nv_command -p nv_jsonc -p nv_keymap -p nv_theme -p nv_text -p nv_fs -p nv_syntax -p nv_display -p nv_editor -p nv_icon_theme -p nv_settings -p nv_workspace -p nv_jsonrpc -p nv_acp -p nv_fake_agent -p nv_threads -p nv_agents -p nv_review -p nv_git -p nv_adapters -p nv_agent_host -p nv_chat -p nv_launch -p nv_regex -p nv_process -p nv_output -p nv_shell_env -p nv_fuzz -p nv_parity_diff --all-targets -- -D warnings
       - uses: EmbarkStudios/cargo-deny-action@v2
+        if: ${{ !cancelled() }}
         with:
           command: check licenses sources advisories
 
@@ -58,10 +61,12 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo build --workspace
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # The measuring mode is built only by the perf job otherwise, and would rot unseen.
-      - run: cargo clippy -p notvscode --all-targets --features probe -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo clippy -p notvscode --all-targets --features probe -- -D warnings
       # After the build: the bundle test packs target/debug/notvscode.
       - run: scripts/test-launcher.sh
       - run: scripts/test-bundle.sh

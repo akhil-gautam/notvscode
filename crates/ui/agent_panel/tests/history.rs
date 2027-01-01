@@ -27,7 +27,7 @@ fn started_group(p: &AgentPanel) -> Option<u32> {
 /// Whether process group `pgid` has a member left (a zombie counts): signal 0 to the group.
 fn group_alive(pgid: u32) -> bool {
     std::process::Command::new("/bin/kill")
-        .args(["-0", &format!("-{pgid}")])
+        .args(["-0", "--", &format!("-{pgid}")])
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())

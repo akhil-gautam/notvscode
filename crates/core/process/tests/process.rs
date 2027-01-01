@@ -172,7 +172,7 @@ fn a_group_killed_while_it_forks_leaves_nothing_behind() {
         if !left.is_empty() {
             // Clean up before failing.
             let _ = Command::new("/bin/kill")
-                .args(["-9", &format!("-{pgid}")])
+                .args(["-9", "--", &format!("-{pgid}")])
                 .status();
             escaped.extend(left);
         }
