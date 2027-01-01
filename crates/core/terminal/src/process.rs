@@ -11,7 +11,16 @@ fn foreground_pid(master: &File) -> Option<libc::pid_t> {
 
 /// The short name of the foreground process (`zsh`, `vim`).
 pub(crate) fn foreground_name(master: &File) -> Option<String> {
-    let pid = foreground_pid(master)?;
+    name_of(foreground_pid(master)?)
+}
+
+/// The working directory of the foreground process.
+pub(crate) fn foreground_cwd(master: &File) -> Option<PathBuf> {
+    cwd_of(foreground_pid(master)?)
+}
+
+#[cfg(target_os = "macos")]
+fn name_of(pid: libc::pid_t) -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for `buf.len()` bytes; `proc_name` writes at most that.
     let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
@@ -22,9 +31,8 @@ pub(crate) fn foreground_name(master: &File) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The working directory of the foreground process.
-pub(crate) fn foreground_cwd(master: &File) -> Option<PathBuf> {
-    let pid = foreground_pid(master)?;
+#[cfg(target_os = "macos")]
+fn cwd_of(pid: libc::pid_t) -> Option<PathBuf> {
     // SAFETY: `proc_vnodepathinfo` is plain old data; zeroed is a valid value.
     let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
@@ -48,4 +56,17 @@ pub(crate) fn foreground_cwd(master: &File) -> Option<PathBuf> {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let path = std::str::from_utf8(&bytes[..end]).ok()?;
     (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn name_of(pid: libc::pid_t) -> Option<String> {
+    let name = std::fs::read(format!("/proc/{pid}/comm")).ok()?;
+    let name = String::from_utf8_lossy(&name);
+    let name = name.trim_end_matches('\n');
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cwd_of(pid: libc::pid_t) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
