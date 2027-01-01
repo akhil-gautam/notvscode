@@ -32,7 +32,7 @@
     // Three rows a frame for `ms`, the same as notvscode's own measure does.
     async scroll(ms) {
       const target = shown().querySelector('.view-lines');
-      const wheel = (deltaY) => target.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
+      const wheel = (deltaY) => target.dispatchEvent(new WheelEvent('wheel', { deltaY, wheelDeltaY: -deltaY, bubbles: true, cancelable: true }));
       const frame = () => new Promise((r) => requestAnimationFrame(r));
       // How far one unit of the wheel goes depends on VS Code's settings: measured, not assumed.
       const offset = () => {
@@ -45,6 +45,7 @@
       for (let i = 0; i < 10; i++) await frame();
       const b = offset();
       const px = (b.n - a.n) * a.h - (b.y - a.y);
+      if (!(px > 0)) throw new Error('the editor did not scroll');
       const unit = (1200 * 3 * a.h) / px;
       const first = this.top();
       const intervals = [];

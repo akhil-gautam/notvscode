@@ -78,7 +78,8 @@ fn settle(cx: &mut TestAppContext) {
 }
 
 fn until(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppContext) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Only a hang takes this long: on a busy machine a large file takes tens of seconds.
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         cx.executor().advance_clock(Duration::from_millis(8));
         cx.run_until_parked();
@@ -91,7 +92,7 @@ fn until(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppContext)
 }
 
 fn wait_held(h: &Harness, cx: &mut TestAppContext, id: u64) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         cx.executor().advance_clock(Duration::from_millis(8));
         cx.run_until_parked();

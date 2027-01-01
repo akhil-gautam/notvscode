@@ -63,7 +63,8 @@ pub fn until(
     what: &str,
     mut done: impl FnMut(&mut TestAppContext) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Only a hang takes this long: on a busy machine a large file takes tens of seconds.
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         cx.run_until_parked();
         if done(cx) {

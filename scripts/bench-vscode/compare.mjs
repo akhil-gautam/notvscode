@@ -4,6 +4,7 @@
 //   node scripts/bench-vscode/compare.mjs --notvscode <binary built with --features probe>
 //     --vscode <Visual Studio Code.app> --fixtures <dir of perf-gate fixtures> --work <dir>
 //     [--runs 3] [--only scroll-code,typing] [--out results.json]
+//     [--wait-mins 45] [--resume]
 //
 // See README.md here. Windows open on the screen and take the keyboard: leave the Mac alone.
 // Both apps get a home folder and a profile of their own; nothing of the user's is read.
@@ -33,7 +34,7 @@ if (WORK === '/' || fs.existsSync(WORK) && fs.realpathSync(WORK) === fs.realpath
   console.error('compare.mjs: refusing this --work');
   process.exit(2);
 }
-const WINDOW = { x: 40, y: 60, width: 1400, height: 900 };
+const WINDOW = { x: 40, y: 50, width: 1400, height: 820 };
 const HZ = 120;
 const SCROLL_MS = 10_000;
 const KEYS = 1000;
@@ -70,7 +71,7 @@ const SCENARIOS = {
 const only = args.only ? args.only.split(',') : Object.keys(SCENARIOS);
 
 // Both apps would ask before they open 1 GB; that question is turned off in both.
-const SHARED = { 'workbench.editorLargeFileConfirmation': 4096 };
+const SHARED = { 'workbench.editorLargeFileConfirmation': 4096, 'workbench.startupEditor': 'none' };
 const VSCODE_SETTINGS = {
   ...SHARED,
   // Nothing that reaches for the network or opens a page of its own while it is measured.
@@ -79,7 +80,6 @@ const VSCODE_SETTINGS = {
   'extensions.autoUpdate': false,
   'extensions.autoCheckUpdates': false,
   'workbench.enableExperiments': false,
-  'workbench.startupEditor': 'none',
   'window.restoreWindows': 'none',
 };
 
@@ -133,7 +133,9 @@ function readSamples(file) {
 const peak = (s) => Math.max(...s.map((r) => r.mb));
 /** The middle of the last two seconds before `until`. */
 const settled = (s, until) => median(s.filter((r) => r.t > until - 2000 && r.t <= until).map((r) => r.mb));
-function cpuShare(s, from, to) {
+function cpuShare(s, began, to) {
+  // An app may be at work before the sampler's first look at it.
+  const from = Math.max(began, s[1].t);
   const at = (t) => {
     const i = s.findIndex((r) => r.t >= t);
     if (i <= 0) return NaN;
@@ -155,7 +157,10 @@ const late = (intervals) => intervals.filter((ms) => ms > (1.5 * 1000) / HZ).len
 // ---- notvscode ---------------------------------------------------------------------------------
 async function notvscode(name, sc, dir) {
   const user = path.join(dir, 'h/Library/Application Support/notvscode');
-  fs.mkdirSync(user, { recursive: true });
+  if (fs.existsSync(OURS_TEMPLATE)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.cpSync(OURS_TEMPLATE, dir, { recursive: true });
+  } else fs.mkdirSync(user, { recursive: true });
   fs.writeFileSync(path.join(user, 'settings.json'), JSON.stringify(SHARED));
   const [out, phases] = [path.join(dir, 'report.json'), path.join(dir, 'phases')];
   const env = {
@@ -249,6 +254,7 @@ const freePort = () =>
 const plist = (key) => execFileSync('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, path.join(args.vscode, 'Contents/Info.plist')], { encoding: 'utf8' }).trim();
 const VSCODE_BIN = path.join(args.vscode, 'Contents/MacOS', plist('CFBundleExecutable'));
 const TEMPLATE = path.join(WORK, 'vscode-profile');
+const OURS_TEMPLATE = path.join(WORK, 'notvscode-profile');
 
 async function startVsCode(dir, argv) {
   const port = await freePort();
@@ -262,8 +268,12 @@ async function startVsCode(dir, argv) {
   const page = await Page.open(port, Date.now() + 40_000);
   return { ...run, page };
 }
-/** VS Code's first start builds its caches. It is not measured: every run starts from a copy. */
+/** An app's first start builds its caches. It is not measured: every run starts from a copy. */
 async function warmUp() {
+  fs.rmSync(OURS_TEMPLATE, { recursive: true, force: true });
+  const ours = fresh('notvscode-first');
+  await notvscode('one-file', SCENARIOS['one-file'], ours);
+  fs.cpSync(ours, OURS_TEMPLATE, { recursive: true, filter: (f) => !/\/(log(\.samples)?|report\.json|phases)$/.test(f) });
   const dir = fresh('vscode-first');
   fs.mkdirSync(path.join(dir, 'u/User/globalStorage'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'e'));
@@ -359,13 +369,48 @@ async function shot(page, dir) {
 }
 
 // ---- the runs ----------------------------------------------------------------------------------
+/** Busy processor time of the whole Mac so far, in ms over all cores. */
+function busyMs() {
+  return os.cpus().reduce((a, c) => a + c.times.user + c.times.nice + c.times.sys, 0);
+}
+/** Other programs' share of one core: above this a run is not counted. */
+const BUSY = 200;
+const WAIT_MS = Number(args['wait-mins'] ?? 45) * 60_000;
+/** Waits until nothing else has been busy for 12 s. The time waited is shared by all runs. */
+let waited = 0;
 async function quiet() {
-  for (let i = 0; i < 30; i++) {
-    const busy = execFileSync('/bin/ps', ['-Aro', '%cpu='], { encoding: 'utf8' }).trim().split('\n').reduce((a, l) => a + Number(l), 0);
-    if (busy < 150) return;
-    await sleep(2000);
+  let calm = 0;
+  while (calm < 4) {
+    const [b, t] = [busyMs(), Date.now()];
+    await sleep(3000);
+    const ms = Date.now() - t;
+    if ((100 * (busyMs() - b)) / ms < BUSY) calm++;
+    else {
+      waited += ms * (calm + 1);
+      calm = 0;
+    }
+    if (waited > WAIT_MS) throw new Error('the Mac is busy with something else; run again with --resume');
   }
-  throw new Error('the Mac is busy with something else');
+}
+/** One run; done again when another program was busy meanwhile. */
+async function undisturbed(app, name, measure) {
+  for (;;) {
+    await quiet();
+    const dir = fresh(`${app}-${name}`);
+    const [b, t] = [busyMs(), Date.now()];
+    let r;
+    try {
+      r = await measure(name, SCENARIOS[name], dir);
+    } catch (e) {
+      r = { error: e.message };
+    }
+    const [busy, ms] = [busyMs() - b, Date.now() - t];
+    const own = readSamples(path.join(dir, 'log.samples')).at(-1)?.cpu_ms ?? 0;
+    r.others_percent = (100 * (busy - own)) / ms;
+    if (r.others_percent < BUSY) return r;
+    waited += ms;
+    console.log(name, app, `not counted: other programs used ${Math.round(r.others_percent)}% of a core`);
+  }
 }
 const results = {
   date: new Date().toISOString(),
@@ -376,19 +421,25 @@ const results = {
 };
 const out = args.out ?? path.join(WORK, 'results.json');
 fs.mkdirSync(path.dirname(out), { recursive: true });
+if (args.resume !== undefined && fs.existsSync(out)) {
+  const before = JSON.parse(fs.readFileSync(out, 'utf8'));
+  if (before.vscode !== results.vscode || before.machine !== results.machine) throw new Error(`${out} is from something else`);
+  results.runs = before.runs;
+  for (const apps of Object.values(results.runs)) for (const app in apps) apps[app] = apps[app].filter((r) => !r.error);
+  results.medians = before.medians;
+}
+await quiet();
 await warmUp();
 for (const name of only) {
-  results.runs[name] = { notvscode: [], vscode: [] };
+  results.runs[name] ??= { notvscode: [], vscode: [] };
   for (let run = 0; run < RUNS; run++) {
-    for (const [app, measure] of [['notvscode', notvscode], ['vscode', vscode]]) {
-      await quiet();
-      let r;
-      try {
-        r = await measure(name, SCENARIOS[name], fresh(`${app}-${name}`));
-      } catch (e) {
-        r = { error: e.message };
-      }
+    const apps = [['notvscode', notvscode], ['vscode', vscode]];
+    // Each goes first as often as the other.
+    for (const [app, measure] of run % 2 ? apps.reverse() : apps) {
+      if (results.runs[name][app].length > run) continue;
+      const r = await undisturbed(app, name, measure);
       results.runs[name][app].push(r);
+      fs.writeFileSync(out, JSON.stringify(results, null, 2) + '\n');
       console.log(name, app, JSON.stringify(r, (_, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)));
       await sleep(1000);
     }

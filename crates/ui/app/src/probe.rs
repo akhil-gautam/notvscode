@@ -502,6 +502,15 @@ mod runtime {
             hz,
             ready: env_path("NOTVSCODE_PROBE_READY"),
         };
+        if comparing() {
+            // VS Code shows only the editor without a folder: the same here.
+            let _ = window.update(cx, |wb, w, cx| {
+                if wb.sidebar_visible {
+                    wb.run_command("workbench.action.toggleSidebarVisibility", w, cx);
+                }
+                wb.set_aux_visible(false, w, cx);
+            });
+        }
         match scenario {
             Scenario::ColdStart => {
                 schedule_deadline(cx, &ctx, 25);

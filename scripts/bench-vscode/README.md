@@ -14,6 +14,9 @@ node scripts/bench-vscode/compare.mjs \
 Needs a Mac with a 120 Hz display that nobody is using: windows open and take the keyboard. Both
 apps get an empty home folder and profile; your own settings, extensions and keychain are not read.
 
+A run only counts when all other programs together used less than two of the processor's cores
+meanwhile; otherwise it is done again. `--resume` goes on from the runs already in `--out`.
+
 | Name | The work |
 |---|---|
 | `one-file` | One Rust file of 12,000 lines, then ten seconds of nothing |
@@ -34,8 +37,8 @@ apps get an empty home folder and profile; your own settings, extensions and key
   that, in its compositor and GPU process, can only make its real frames later, and is not counted.
 - **A key** is the main thread's work from the key to the frame that shows it, without the wait for
   the display's next refresh, in both. VS Code's other threads and processes are again left out.
-- **Time to text** is from starting the program to the file's first lines on screen. VS Code is
-  started once before, so that its caches exist; notvscode starts from nothing.
+- **Time to text** is from starting the program to the file's first lines on screen. Both have
+  been started once before, so that their caches exist.
 
 ## What to keep in mind
 
