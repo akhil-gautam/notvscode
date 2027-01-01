@@ -73,7 +73,7 @@ pub struct BlameStrip {
     shown: Option<(Arc<Blame>, Vec<Run>)>,
     /// The commit under the pointer: all its lines light up.
     hover: Option<usize>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl BlameStrip {
@@ -90,6 +90,7 @@ impl BlameStrip {
                 let doc = strip.doc;
                 wb.update(cx, |wb, cx| wb.git_blame_want(doc, cx));
             }),
+            cx.observe_global::<crate::git_photos::Photos>(|_, cx| cx.notify()),
         ];
         Self {
             wb: wb.downgrade(),
@@ -127,7 +128,7 @@ impl BlameStrip {
 }
 
 impl Render for BlameStrip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.view.read(cx);
         let editor = view.editor();
         let (scroll, _) = view.scroll_position();
@@ -151,6 +152,18 @@ impl Render for BlameStrip {
                 wb.read(cx)
                     .git_blame_rows(self.doc, version, rows.into_iter().flatten())
         {
+            let another = !matches!(&self.shown, Some((b, _)) if Arc::ptr_eq(b, &blame));
+            if another && !blame.hunks.is_empty() {
+                let people = blame.hunks.iter().map(|h| nv_scm::photos::Want {
+                    email: h.author_email.clone(),
+                    commit: Some(h.hash.clone()),
+                });
+                let (people, wb) = (people.collect(), self.wb.clone());
+                window.defer(cx, move |window, cx| {
+                    wb.update(cx, |wb, cx| wb.git_photos_want(people, window, cx))
+                        .ok();
+                });
+            }
             self.shown = Some((blame, runs(&lines)));
         }
         let t = cx.theme();
@@ -246,6 +259,7 @@ impl Render for BlameStrip {
                                             &h.author_name,
                                             &h.author_email,
                                             (line * 0.78).min(18.),
+                                            cx,
                                         ))
                                         .child(
                                             one_line()

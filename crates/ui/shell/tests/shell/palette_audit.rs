@@ -271,11 +271,15 @@ fn our_own_commands_are_listed(cx: &mut TestAppContext) {
     assert_eq!(
         ours.iter().map(String::as_str).collect::<Vec<_>>(),
         [
+            "Git: Explain Selected Commit with AI",
             "Git: Open Git Tab",
             "Git: Open Next Revision",
             "Git: Open Previous Revision",
+            "Git: Review Selected Commit with AI",
             "Git: Search Commits...",
             "Git: Toggle Authors Above Functions",
+            "Git: Toggle Profile Photos",
+            "Git: Write Commit Message with AI",
             "Preferences: Export Theme Template...",
             "Preferences: Import Theme...",
             "Preferences: Surprise Me with a Theme",

@@ -20,6 +20,8 @@ pub const GIT_PROVIDER_LABEL: &str = "Git";
 pub const VALIDATION_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 /// `padding: {top: 2, bottom: 2}`.
 pub const INPUT_PADDING_Y: f32 = 2.;
+/// What the button that has AI write the message takes of the input's width.
+pub const MESSAGE_BUTTON: f32 = 24.;
 /// `lineDecorationsWidth: 6`.
 pub const INPUT_DECORATIONS_WIDTH: f32 = 6.;
 /// `getContentHeight`'s line counts: 1..50, a non-number means 1 (min) and 10 (max).
@@ -1674,6 +1676,33 @@ impl Workbench {
         );
     }
 
+    /// In the corner of the commit box: have AI write the message, or stop it.
+    fn render_message_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let (glyph, about) = match self.git_message_running() {
+            true => (Icon::DebugStop, "Stop"),
+            false => (Icon::Sparkle, "Write Commit Message with AI"),
+        };
+        let button = div()
+            .id("scm-write-message")
+            .debug_selector(|| "scm-write-message".into())
+            .absolute()
+            .top(px(2.))
+            .right(px(2.))
+            .p(px(2.))
+            .rounded(px(l::tokens::RADIUS_SMALL))
+            .cursor_pointer()
+            .occlude()
+            .hover(|d| d.bg(color(t, "toolbar.hoverBackground")))
+            .on_click(cx.listener(|wb, _, window, cx| wb.git_write_message(window, cx)))
+            .child(icon(
+                glyph,
+                px(l::TOOLBAR_ICON),
+                color(t, "icon.foreground"),
+            ));
+        crate::git_tab::draw::tip(button, about)
+    }
+
     /// The commit input's row (`git.showCommitInput` hides it): the box grows with its text
     /// from one line to `scm.inputMaxLineCount`, then scrolls.
     pub(crate) fn render_scm_input(&self, v: &ScmView, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1700,7 +1729,7 @@ impl Workbench {
                 .absolute()
                 .top(px(INPUT_PADDING_Y))
                 .left(px(INPUT_DECORATIONS_WIDTH))
-                .right_0()
+                .right(px(MESSAGE_BUTTON))
                 .h(px(s.line_height))
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -1814,9 +1843,11 @@ impl Workbench {
                                 .relative()
                                 .overflow_hidden()
                                 .py(px(INPUT_PADDING_Y))
+                                .pr(px(MESSAGE_BUTTON))
                                 .child(v.input.clone())
                                 .children(placeholder),
                         )
+                        .child(self.render_message_button(cx))
                         .children(popup)
                         .children(hover),
                 )

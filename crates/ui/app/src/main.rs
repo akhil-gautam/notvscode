@@ -125,6 +125,9 @@ fn main() {
             nv_shell::chat::AgentHostGlobal::installed()
         };
         cx.set_global(agent_host);
+        if !probe_startup.stub_agents {
+            cx.set_global(nv_shell::git_photos::Photos::installed());
+        }
         nv_shell::terminal_panel::enable_pty(cx);
         nv_shell::keyboard::use_system_layout(cx);
         nv_shell::lsp::enable_language_servers(cx);

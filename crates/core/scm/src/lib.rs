@@ -3,6 +3,7 @@
 //! the Source Control view shows, the repository's HEAD, staging,
 //! discarding, committing and branches, line diffs for quick diff,
 //! and the rows of the side-by-side and inline diff editor.
+pub mod ask;
 pub mod blame;
 pub mod clone;
 pub mod diff;
@@ -16,6 +17,7 @@ pub mod inspect;
 pub mod layout;
 mod log;
 mod ops;
+pub mod photos;
 mod remote;
 mod remote_ops;
 pub mod rewrite;

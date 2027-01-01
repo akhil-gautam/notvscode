@@ -98,6 +98,7 @@ pub struct Workbench {
     /// Who wrote each function, shown above it, by document.
     pub(crate) git_authors: std::collections::HashMap<DocId, crate::git_annotate::Authors>,
     pub(crate) git_blame: crate::git_blame::BlameState,
+    pub(crate) git_ai: crate::git_ai::GitAi,
     /// `toggle.diff.renderSideBySide` this session, over `diffEditor.renderSideBySide`.
     pub diff_side_by_side: Option<bool>,
     /// The secondary side bar (VS Code 1.139 opens it by default, holding the chat view).
@@ -642,6 +643,7 @@ impl Workbench {
             quick_diffs: Default::default(),
             git_authors: Default::default(),
             git_blame: Default::default(),
+            git_ai: Default::default(),
             diff_side_by_side: None,
             aux_visible: true,
             aux_maximized: None,

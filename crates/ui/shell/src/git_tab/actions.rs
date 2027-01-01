@@ -1,6 +1,11 @@
 //! What the Git tab's menus and buttons do. Everything that moves a branch notes where it was
 //! first, and can be undone from the toolbar.
-use super::{Ask, GitTab, Pick, SideRow, Undo, plan::Plan, short};
+use super::{
+    Ask, GitTab, Pick, SideRow, Undo,
+    ai::{AiJob, SPLIT},
+    plan::Plan,
+    short,
+};
 use crate::context_menus::{MenuTarget, Restore, pointer_anchor};
 use gpui::{ClipboardItem, Context, Pixels, Point as At, Window};
 use nv_scm::{
@@ -55,6 +60,8 @@ pub enum Act {
     RestoreFile(String, PathBuf),
     CopyPatch(String),
     RenameBranch(String),
+    /// Ask an AI agent about something, which is selected first.
+    Ai(AiJob, Pick),
     /// Any command of the app.
     Run(&'static str),
 }
@@ -151,7 +158,11 @@ impl GitTab {
                         "The branch has moved since, so this can no longer be undone here.",
                     )));
                 }
-                repo.go_back(&undo.point)?;
+                if undo.label == SPLIT {
+                    repo.uncommit(&undo.point.commit)?;
+                } else {
+                    repo.go_back(&undo.point)?;
+                }
                 Ok(None)
             },
             window,
@@ -500,6 +511,12 @@ impl GitTab {
                     )
                 },
             ),
+            Act::Ai(job, pick) => {
+                if self.picked.as_ref() != Some(&pick) {
+                    self.pick(pick, window, cx);
+                }
+                self.ask_ai(job, window, cx)
+            }
             Act::Run(command) => self.on_workbench(window, cx, move |wb, window, cx| {
                 wb.run_command(command, window, cx)
             }),
@@ -575,10 +592,13 @@ impl GitTab {
             return;
         };
         if c.hash.is_empty() {
-            let items = vec![vec![
-                ("Open Source Control".into(), Act::Run("workbench.view.scm")),
-                ("Stash".into(), Act::Run("git.stash")),
-            ]];
+            let items = vec![
+                vec![
+                    ("Open Source Control".into(), Act::Run("workbench.view.scm")),
+                    ("Stash".into(), Act::Run("git.stash")),
+                ],
+                Self::ai_items(Pick::Working),
+            ];
             return self.show_menu(items, at, window, cx);
         }
         let items = self.commit_items(&c);
@@ -673,6 +693,7 @@ impl GitTab {
             change,
             history,
             look,
+            Self::ai_items(Pick::Commit(h())),
             copy,
         ]
     }
@@ -749,6 +770,7 @@ impl GitTab {
                         ("Apply".into(), Act::StashApply(s.index)),
                         ("Pop".into(), Act::StashPop(s.index)),
                     ],
+                    Self::ai_items(Pick::Stash(s.hash.clone())),
                     vec![(
                         "Copy Message".into(),
                         Act::Copy("Message", s.description.clone()),

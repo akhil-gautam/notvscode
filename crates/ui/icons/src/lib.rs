@@ -75,6 +75,8 @@ icons! {
     FileCode = "file-code", 0xEAE9;
     FileMedia = "file-media", 0xEAEA;
     Copy = "copy", 0xEBCC;
+    Sparkle = "sparkle", 0xEC10;
+    DebugStop = "debug-stop", 0xEAD7;
     SplitVertical = "split-vertical", 0xEB57;
     Ellipsis = "ellipsis", 0xEA7C;
     ChevronRight = "chevron-right", 0xEAB6;

@@ -520,8 +520,8 @@ fn editor_commands_in_the_input_never_reach_the_active_document(cx: &mut TestApp
 /// Right-click the input and activate the menu row `label` with the keyboard.
 fn input_menu(h: &Harness, cx: &mut TestAppContext, label: &str) {
     let b = h.bounds(cx, "scm-input").expect("the input is drawn");
-    // Right of the text: a right click moves the caret there (the end of the line).
-    let at = gpui::point(b.origin.x + b.size.width - px(20.), b.origin.y + px(10.));
+    // Right of the text and left of the button that writes the message: a right click moves the caret there (the end of the line).
+    let at = gpui::point(b.origin.x + b.size.width - px(40.), b.origin.y + px(10.));
     let vcx = &mut VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
     vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
@@ -558,7 +558,7 @@ fn a_key_right_after_the_input_menu_closes_resolves_against_the_input(cx: &mut T
     set_settings(&h, cx, r#"{ "git.inputValidation": true }"#);
     cx.simulate_input(h.any, &"s".repeat(51));
     let b = h.bounds(cx, "scm-input").expect("the input is drawn");
-    let at = gpui::point(b.origin.x + b.size.width - px(20.), b.origin.y + px(10.));
+    let at = gpui::point(b.origin.x + b.size.width - px(40.), b.origin.y + px(10.));
     let vcx = &mut VisualTestContext::from_window(h.any, cx);
     vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
     vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
@@ -814,7 +814,7 @@ fn the_box_grows_one_line_per_line_from_24_to_204_px_then_scrolls(cx: &mut TestA
 #[gpui::test]
 fn wrapped_rows_count_toward_growth(cx: &mut TestAppContext) {
     let h = repo(cx);
-    cx.simulate_input(h.any, &"word ".repeat(6));
+    cx.simulate_input(h.any, &"word ".repeat(5));
     repaint(&h, cx);
     assert_eq!(height(&h, cx), 24., "one row at the default width");
     // A narrow window wraps the subject: the box takes the rows.

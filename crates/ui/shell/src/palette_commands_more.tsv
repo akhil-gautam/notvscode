@@ -20,3 +20,7 @@ notvscode.git.nextRevision	Git	Open Next Revision	menu	always
 notvscode.git.copyLink	Git	Copy Link to Selected Lines	menu	conditional	resourceScheme == file
 notvscode.git.openLineOnHost	Git	Open Selected Lines on GitHub, GitLab or Bitbucket	menu	conditional	resourceScheme == file
 notvscode.git.showCommit	Git	Show Commit in the Git Tab	menu	conditional	resourceScheme == file
+notvscode.git.writeMessage	Git	Write Commit Message with AI	menu	always	
+notvscode.git.explain	Git	Explain Selected Commit with AI	menu	always	
+notvscode.git.review	Git	Review Selected Commit with AI	menu	always	
+notvscode.git.togglePhotos	Git	Toggle Profile Photos	menu	always	

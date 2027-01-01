@@ -2111,3 +2111,30 @@ fn permission_accept_shown_enforces_revision() {
     h.until("the turn ends", |s| !s.is_busy());
     assert_eq!(h.said(), "finished-k");
 }
+
+#[test]
+fn a_text_only_session_touches_nothing_and_still_answers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("canonical");
+    fs::write(root.join("secret.txt"), "hunter2").expect("write");
+    let script = steps(json!([
+        {"do": "thought", "text": "hm"},
+        {"do": "text", "text": "Part one. "},
+        {"do": "read", "path": root.join("secret.txt"), "echo": true},
+        {"do": "write", "path": root.join("new.txt"), "content": "x"},
+        {"do": "terminal", "id": "t", "command": "echo", "args": ["ran"], "echo": true},
+        {"do": "text", "text": "Part two."},
+        {"do": "permission", "tool": "p", "title": "Run it"},
+    ]));
+    let mut h = Harness::start_configured(fake(), script, dir, None, None, |s| s.set_text_only());
+    h.turn("question");
+    let said = h.session.answer_text();
+    assert!(
+        said.contains("Part one. ") && said.contains("Part two."),
+        "{said}"
+    );
+    assert!(!said.contains("hunter2") && !said.contains("ran"), "{said}");
+    assert!(!said.contains("hm"), "a thought is no answer");
+    assert!(!root.join("new.txt").exists());
+    assert!(h.session.permissions().is_empty(), "nobody is there to ask");
+}

@@ -436,6 +436,8 @@ pub struct AgentSession {
     before: Option<Checkpoint>,
     /// Turn diffs started and not yet delivered as input.
     diffs_pending: usize,
+    /// The agent may only answer: see [`AgentSession::set_text_only`].
+    text_only: bool,
     inputs: async_channel::Sender<Input>,
 }
 
@@ -574,6 +576,7 @@ impl AgentSession {
             handoff: None,
             awaiting_checkpoint: false,
             diffs_pending: 0,
+            text_only: false,
             permissions: Vec::new(),
             terminals: Terminals::new(),
             review: ReviewSet::default(),
@@ -990,6 +993,31 @@ impl AgentSession {
         self.client.peer().stop_by(deadline);
     }
 
+    /// Every request of the agent for a file, a command or a permission is refused from now
+    /// on: for a question whose answer is text, with nobody there to ask.
+    pub fn set_text_only(&mut self) {
+        self.text_only = true;
+    }
+
+    /// The text of the agent's answer so far, its thoughts and tool calls left out.
+    pub fn answer_text(&self) -> String {
+        let Some(nv_threads::Entry::Agent { parts, .. }) = self
+            .thread
+            .entries
+            .iter()
+            .rfind(|e| matches!(e, nv_threads::Entry::Agent { .. }))
+        else {
+            return String::new();
+        };
+        parts
+            .iter()
+            .filter_map(|p| match p {
+                nv_threads::Part::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The window's workspace folders (`None`: unknown, the default). The agent's file and
     /// terminal requests may reach into them besides the session's own directory, and with a
     /// list given, a session whose folder is in none of them (no folder open: the agent works
@@ -1165,6 +1193,9 @@ impl AgentSession {
         docs: &mut dyn HostDelegate,
         out: &mut Vec<HostEvent>,
     ) {
+        if self.text_only {
+            return refuse(req);
+        }
         let req = match req {
             AgentRequest::CreateTerminal(r, reply) => {
                 let dir = match &r.cwd {
@@ -1615,6 +1646,30 @@ impl AgentSession {
 
 /// However a session ends (closed, replaced, unwound by a panic), its agent and the commands
 /// it started stop with it.
+/// Says no to `req` in the agent's own terms, so that it goes on with its answer.
+fn refuse(req: AgentRequest) {
+    let no = || RpcError::new(RpcError::INVALID_PARAMS, "Only a text answer is wanted.");
+    match req {
+        AgentRequest::RequestPermission(r, reply) => {
+            use PermissionOptionKind as K;
+            let pick = [K::RejectOnce, K::RejectAlways]
+                .iter()
+                .find_map(|k| r.options.iter().find(|o| o.kind == *k));
+            reply.ok(RequestPermissionResponse::new(match pick {
+                Some(o) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                    o.option_id.clone(),
+                )),
+                None => RequestPermissionOutcome::Cancelled,
+            }))
+        }
+        AgentRequest::ReadTextFile(_, reply) => reply.err(no()),
+        AgentRequest::WriteTextFile(_, reply) => reply.err(no()),
+        AgentRequest::CreateTerminal(_, reply) => reply.err(no()),
+        // The rest is about a terminal, and there is none: dropping it answers with an error.
+        _ => {}
+    }
+}
+
 impl Drop for AgentSession {
     fn drop(&mut self) {
         self.shutdown();

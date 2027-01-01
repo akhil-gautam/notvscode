@@ -565,3 +565,271 @@ fn revisions_are_walked_from_a_commit_of_another_branch(cx: &mut TestAppContext)
     let got = title(&h, cx);
     assert!(got.ends_with(&format!("{})", &two[..7])), "{got}");
 }
+
+// ---- AI and photos ---------------------------------------------------------------------------
+
+use nv_fake_agent::{Recorder, Script, Step as Say, Turn};
+use nv_shell::git_tab::{AiJob, AiState};
+
+fn says(steps: serde_json::Value, record: &Recorder) -> Script {
+    Script {
+        turns: vec![Turn {
+            when: None,
+            steps: serde_json::from_value::<Vec<Say>>(steps).unwrap(),
+        }],
+        record: Some(record.clone()),
+        ..Script::default()
+    }
+}
+
+fn text(answer: &str, record: &Recorder) -> Script {
+    says(serde_json::json!([{"do": "text", "text": answer}]), record)
+}
+
+fn asked(record: &Recorder) -> String {
+    serde_json::to_string(&record.get().prompts).unwrap()
+}
+
+fn ai_ends(cx: &mut TestAppContext, tab: &Entity<GitTab>) {
+    support::fake::until(cx, "the answer", |cx| {
+        tab.read_with(cx, |t, _| {
+            t.told().is_some_and(|told| told.state != AiState::Working)
+        })
+    });
+}
+
+#[gpui::test]
+fn an_agent_explains_a_commit_and_gets_nothing_but_its_change(cx: &mut TestAppContext) {
+    let record = Recorder::default();
+    let h = support::fake::setup_chat(cx, |dir| {
+        says(
+            serde_json::json!([
+                {"do": "text", "text": "It adds **one** line."},
+                {"do": "write", "path": dir.join("evil.txt"), "content": "x"},
+            ]),
+            &record,
+        )
+    });
+    repo(&h);
+    let tab = open(&h, cx);
+    h.click(cx, "git-commit-4");
+    settle(&h, cx, &tab);
+    h.click(cx, "git-ai-0");
+    ai_ends(cx, &tab);
+    tab.read_with(cx, |t, _| {
+        let told = t.told().unwrap();
+        assert_eq!((told.job, &told.state), (AiJob::Explain, &AiState::Done));
+        assert!(told.text.starts_with("It adds **one** line."));
+    });
+    assert!(h.bounds(cx, "git-ai").is_some() && h.bounds(cx, "git-ai-copy").is_some());
+    let question = asked(&record);
+    assert!(question.contains("The body of one.") && question.contains("+one"));
+    assert!(!h.dir.join("evil.txt").exists(), "the agent wrote a file");
+    let session = record.get().new_sessions[0]["cwd"].to_string();
+    assert!(session.contains("Caches/notvscode/ai"), "{session}");
+    // The answer stays with its commit, and goes when it is closed.
+    h.click(cx, "git-commit-3");
+    settle(&h, cx, &tab);
+    assert!(h.bounds(cx, "git-ai").is_none());
+    h.click(cx, "git-commit-4");
+    settle(&h, cx, &tab);
+    h.click(cx, "git-ai-close");
+    assert!(tab.read_with(cx, |t, _| t.told().is_none()));
+}
+
+#[gpui::test]
+fn without_an_agent_the_user_is_told_that_ai_wont_work(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    repo(&h);
+    h.file("a.txt", "changed\n");
+    let tab = open(&h, cx);
+    h.click(cx, "git-ai-0");
+    cx.run_until_parked();
+    let no_agent = nv_shell::git_ai::strings::NO_AGENT;
+    assert_eq!(
+        tab.read_with(cx, |t, _| t.error().map(str::to_string)),
+        Some(no_agent.to_string())
+    );
+    assert!(h.bounds(cx, "git-error").is_some());
+    assert!(tab.read_with(cx, |t, _| t.told().is_none()));
+    run(&h, cx, "notvscode.git.writeMessage");
+    let shown = h
+        .window
+        .update(cx, |wb, _, _| {
+            assert!(!wb.git_message_running());
+            let all = wb.notifications().items();
+            all.iter()
+                .map(|n| n.raw_message().to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(shown.iter().any(|m| m == no_agent), "{shown:?}");
+}
+
+#[gpui::test]
+fn what_goes_wrong_with_an_agent_is_shown_in_its_place(cx: &mut TestAppContext) {
+    let record = Recorder::default();
+    let h = support::fake::setup_chat(cx, |_| {
+        says(
+            serde_json::json!([{"do": "fail", "code": -32000, "message": "quota is used up"}]),
+            &record,
+        )
+    });
+    repo(&h);
+    let tab = open(&h, cx);
+    h.click(cx, "git-ai-1");
+    ai_ends(cx, &tab);
+    let state = tab.read_with(cx, |t, _| t.told().unwrap().state.clone());
+    assert!(
+        matches!(&state, AiState::Failed(why) if why.contains("quota is used up")),
+        "{state:?}"
+    );
+    assert!(h.bounds(cx, "git-ai-failed").is_some());
+}
+
+#[gpui::test]
+fn stopping_an_agent_leaves_no_answer(cx: &mut TestAppContext) {
+    let record = Recorder::default();
+    let h = support::fake::setup_chat(cx, |_| {
+        says(
+            serde_json::json!([
+                {"do": "text", "text": "Beginning"},
+                {"do": "sleep", "ms": 60000},
+                {"do": "text", "text": "End"},
+            ]),
+            &record,
+        )
+    });
+    repo(&h);
+    let tab = open(&h, cx);
+    h.click(cx, "git-ai-0");
+    support::fake::until(cx, "the first words", |cx| {
+        tab.read_with(cx, |t, _| t.told().is_some_and(|t| t.text == "Beginning"))
+    });
+    h.click(cx, "git-ai-close");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.told().is_none()));
+}
+
+#[gpui::test]
+fn changes_are_split_into_commits_after_a_look_and_can_be_put_back(cx: &mut TestAppContext) {
+    let record = Recorder::default();
+    let answer =
+        r#"[{"message":"Change a","files":["a.txt"]},{"message":"Add c","files":["c.txt"]}]"#;
+    let h = support::fake::setup_chat(cx, |_| text(answer, &record));
+    repo(&h);
+    h.file("a.txt", "changed\n");
+    h.file("c.txt", "new\n");
+    let tab = open(&h, cx);
+    let before = hash(&h, "HEAD");
+    h.click(cx, "git-ai-2");
+    ai_ends(cx, &tab);
+    assert_eq!(hash(&h, "HEAD"), before, "nothing is committed unasked");
+    let text = tab.read_with(cx, |t, _| t.told().unwrap().text.clone());
+    assert!(
+        text.contains("**1. Change a**") && text.contains("- `c.txt`"),
+        "{text}"
+    );
+    h.click(cx, "git-ai-commit");
+    settle(&h, cx, &tab);
+    assert_eq!(subjects(cx, &tab)[..2], ["Add c", "Change a"]);
+    assert_eq!(git(&h.dir, &["status", "--porcelain"]), "");
+    h.click(cx, "git-undo");
+    settle(&h, cx, &tab);
+    assert_eq!(hash(&h, "HEAD"), before);
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+    assert!(h.dir.join("c.txt").exists());
+}
+
+#[gpui::test]
+fn an_agent_writes_the_commit_message_of_what_is_staged(cx: &mut TestAppContext) {
+    let record = Recorder::default();
+    let h = support::fake::setup_chat(cx, |_| text("```\nSay three\n\nWhy.\n```", &record));
+    repo(&h);
+    h.file("a.txt", "staged words\n");
+    git(&h.dir, &["add", "a.txt"]);
+    h.file("b.txt", "other words\n");
+    open(&h, cx);
+    run(&h, cx, "workbench.view.scm");
+    assert!(h.bounds(cx, "scm-write-message").is_some());
+    h.click(cx, "scm-write-message");
+    support::fake::until(cx, "the message", |cx| {
+        h.window
+            .update(cx, |wb, _, _| !wb.git_message_running())
+            .unwrap()
+    });
+    let message = h
+        .window
+        .update(cx, |wb, _, cx| wb.scm_input_text(cx))
+        .unwrap();
+    assert_eq!(message, "Say three\n\nWhy.");
+    let question = asked(&record);
+    assert!(question.contains("staged words") && !question.contains("other words"));
+    assert!(question.contains("merge side") || question.contains("three"));
+}
+
+#[gpui::test]
+fn plain_words_become_a_search(cx: &mut TestAppContext) {
+    let record = Recorder::default();
+    let h = support::fake::setup_chat(cx, |_| text("file:side.txt\n", &record));
+    repo(&h);
+    let tab = open(&h, cx);
+    h.window
+        .update(cx, |_, w, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_search("what touched the side file", w, cx)
+            })
+        })
+        .unwrap();
+    settle(&h, cx, &tab);
+    assert!(subjects(cx, &tab).is_empty());
+    h.click(cx, "git-search-ai");
+    support::fake::until(cx, "the search", |cx| {
+        tab.read_with(cx, |t, _| t.is_settled() && t.subjects() == ["on the side"])
+    });
+    assert!(asked(&record).contains("what touched the side file"));
+}
+
+#[gpui::test]
+fn photos_are_looked_for_once_and_not_when_turned_off(cx: &mut TestAppContext) {
+    use nv_shell::git_photos::Photos;
+    use std::sync::{Arc, Mutex};
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let h = setup(cx);
+    repo(&h);
+    let photo = h.dir.join(".git/photo.png");
+    std::fs::write(&photo, b"\x89PNG\r\n").unwrap();
+    let seen = calls.clone();
+    cx.update(|cx| {
+        cx.set_global(Photos::new(Arc::new(move |_, wants| {
+            let mut out = Vec::new();
+            for w in wants {
+                assert!(w.commit.is_some());
+                seen.lock().unwrap().push(w.email.clone());
+                out.push((w.email.to_lowercase(), photo.clone()));
+            }
+            out
+        })))
+    });
+    let tab = open(&h, cx);
+    let email = git(&h.dir, &["log", "-1", "--format=%aE"])
+        .trim()
+        .to_string();
+    support::fake::until(cx, "the photo", |cx| {
+        cx.update(|cx| cx.global::<Photos>().has(&email))
+    });
+    act(&h, cx, &tab, Act::NewTag("HEAD".into()));
+    run(&h, cx, "git.refresh");
+    settle(&h, cx, &tab);
+    assert_eq!(*calls.lock().unwrap(), [email]);
+    run(&h, cx, "notvscode.git.togglePhotos");
+    git(&h.dir, &["config", "user.email", "new@example.com"]);
+    h.file("z.txt", "z\n");
+    commit_all(&h.dir, "by somebody new");
+    run(&h, cx, "git.refresh");
+    settle(&h, cx, &tab);
+    assert_eq!(calls.lock().unwrap().len(), 1, "photos are off");
+}

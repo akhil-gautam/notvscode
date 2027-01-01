@@ -1,9 +1,11 @@
 //! How the Git tab looks.
-use super::{Act, Detail, GitTab, Pick, Section, SideRow, best_label, pick_of, short, strings};
+use super::{
+    Act, AiState, Detail, GitTab, Pick, Section, SideRow, best_label, pick_of, short, strings,
+};
 use crate::{code_actions::ReasonTip, globals::ThemeExt, theme_ext::color};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    PathBuilder, Pixels, Render, SharedString, Stateful, TextAlign, Window, canvas, div, hsla,
+    PathBuilder, Pixels, Render, SharedString, Stateful, TextAlign, Window, canvas, div, hsla, img,
     point, prelude::*, px, relative, uniform_list,
 };
 use nv_icons::{Icon, icon};
@@ -174,7 +176,7 @@ fn initials(name: &str) -> String {
         .collect()
 }
 
-/// A person's color, always the same one. No picture is fetched for anybody.
+/// A person's color, always the same one.
 fn person_color(email: &str) -> Hsla {
     let hash = email.to_lowercase().bytes().fold(2166136261u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(16777619)
@@ -182,8 +184,11 @@ fn person_color(email: &str) -> Hsla {
     hsla((hash % 360) as f32 / 360., 0.45, 0.42, 1.)
 }
 
-pub(crate) fn avatar(name: &str, email: &str, size: f32) -> Div {
+/// Somebody's photo, over the initials that show until it is there, or for good.
+pub(crate) fn avatar(name: &str, email: &str, size: f32, cx: &App) -> Div {
+    let photo = crate::git_photos::photo_of(email, cx);
     div()
+        .relative()
         .flex_none()
         .size(px(size))
         .rounded_full()
@@ -195,6 +200,14 @@ pub(crate) fn avatar(name: &str, email: &str, size: f32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(gpui::white())
         .child(initials(name))
+        .children(photo.map(|photo| {
+            img(photo)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(px(size))
+                .rounded_full()
+        }))
 }
 
 pub(crate) fn one_line() -> Div {
@@ -861,7 +874,7 @@ impl GitTab {
                 let p = self.people.as_ref()?.get(i)?;
                 tip(
                     entry(
-                        avatar(&p.name, &p.email, 16.).into_any_element(),
+                        avatar(&p.name, &p.email, 16., cx).into_any_element(),
                         p.name.clone(),
                     )
                     .child(small(p.commits.to_string())),
@@ -926,6 +939,25 @@ impl GitTab {
                     .child(icon(Icon::SearchLarge, px(14.), look.dim))
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
                     .when(typed, |d| {
+                        let asking = self.finding.is_some();
+                        let (glyph, about) = match asking {
+                            true => (Icon::DebugStop, "Stop"),
+                            false => (
+                                Icon::Sparkle,
+                                "Search in your own words: have AI turn this into a search",
+                            ),
+                        };
+                        let button = div()
+                            .id("git-search-ai")
+                            .debug_selector(|| "git-search-ai".into())
+                            .flex_none()
+                            .cursor_pointer()
+                            .child(icon(glyph, px(14.), look.accent))
+                            .on_click(cx.listener(|tab, _, window, cx| {
+                                cx.stop_propagation();
+                                tab.find_with_ai(window, cx)
+                            }));
+                        let d = d.child(tip(button, about));
                         let found = self.shown.len();
                         let more = if self.more { "+" } else { "" };
                         d.child(
@@ -933,7 +965,10 @@ impl GitTab {
                                 .flex_none()
                                 .text_size(px(11.))
                                 .text_color(look.dim)
-                                .child(format!("{found}{more} found")),
+                                .child(match asking {
+                                    true => "Thinking…".to_string(),
+                                    false => format!("{found}{more} found"),
+                                }),
                         )
                         .child(
                             div()
@@ -1183,7 +1218,7 @@ impl GitTab {
                 .when(!author && !working, |d| {
                     let who = div().id(("git-who", ix)).flex_none().mr(px(10.));
                     d.child(tip(
-                        who.child(avatar(&c.author, &c.email, 18.)),
+                        who.child(avatar(&c.author, &c.email, 18., cx)),
                         c.author.clone(),
                     ))
                 })
@@ -1192,7 +1227,7 @@ impl GitTab {
                         d.flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(avatar(&c.author, &c.email, 18.))
+                            .child(avatar(&c.author, &c.email, 18., cx))
                             .child(one_line().child(c.author.clone()))
                     }))
                 })
@@ -1257,7 +1292,12 @@ impl GitTab {
             .min_h_0()
             .border_color(look.line)
             .map(|d| match under {
-                true => d.w_full().flex_none().h(relative(0.42)).border_t_1(),
+                // An answer needs room to be read.
+                true => d
+                    .w_full()
+                    .flex_none()
+                    .h(relative(if self.told().is_some() { 0.64 } else { 0.42 }))
+                    .border_t_1(),
                 false => d.flex_none().w(px(m::DETAILS)).h_full().border_l_1(),
             });
         if self.picked == Some(Pick::Working) {
@@ -1269,11 +1309,10 @@ impl GitTab {
                     div()
                         .flex_none()
                         .p(px(16.))
+                        .pb(px(10.))
                         .gap(px(12.))
                         .flex()
                         .items_center()
-                        .border_b_1()
-                        .border_color(look.line)
                         .child(
                             div()
                                 .flex_1()
@@ -1297,6 +1336,19 @@ impl GitTab {
                                 })),
                         ),
                 )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(self.ai_buttons(look, cx))
+                        .flex_none()
+                        .px(px(16.))
+                        .pb(px(14.))
+                        .border_b_1()
+                        .border_color(look.line),
+                )
+                .children(self.render_told(look, cx))
                 .child(
                     uniform_list(
                         "git-working",
@@ -1323,6 +1375,7 @@ impl GitTab {
         let paint = look.clone();
         frame
             .child(self.render_heading(&d, look, cx))
+            .children(self.render_told(look, cx))
             .child(
                 div()
                     .flex_none()
@@ -1362,7 +1415,7 @@ impl GitTab {
         let top = div()
             .id("git-heading")
             .flex_none()
-            .max_h(relative(0.55))
+            .max_h(relative(if self.told().is_some() { 0.38 } else { 0.55 }))
             .overflow_y_scroll()
             .p(px(16.))
             .gap(px(10.))
@@ -1385,12 +1438,20 @@ impl GitTab {
                 Some(Pick::Compare(a, b)) => (short(a), short(b)),
                 _ => ("the first", "the second"),
             };
-            return top.child(
-                div()
-                    .text_color(look.dim)
-                    .child(format!("{b} has {} that {a} lacks.", some(new)))
-                    .child(format!("{a} has {} that {b} lacks.", some(old))),
-            );
+            return top
+                .child(
+                    div()
+                        .text_color(look.dim)
+                        .child(format!("{b} has {} that {a} lacks.", some(new)))
+                        .child(format!("{a} has {} that {b} lacks.", some(old))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(self.ai_buttons(look, cx)),
+                );
         }
         let hash = d.hash.clone();
         let web = self
@@ -1410,7 +1471,7 @@ impl GitTab {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .child(avatar(&d.author, &d.email, 30.))
+                .child(avatar(&d.author, &d.email, 30., cx))
                 .child(
                     div()
                         .min_w_0()
@@ -1462,11 +1523,171 @@ impl GitTab {
                         .on_click(cx.listener(move |tab, _, window, cx| {
                             tab.act(Act::OpenUrl(url.clone()), window, cx)
                         }))
-                })),
+                }))
+                .children(self.ai_buttons(look, cx)),
         )
         .when(!d.body.is_empty(), |e| {
             e.child(div().line_height(px(19.)).child(d.body.clone()))
         })
+    }
+
+    /// What an AI agent can be asked about what is selected.
+    fn ai_buttons(&self, look: &Look, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let ids = ["git-ai-0", "git-ai-1", "git-ai-2", "git-ai-3"];
+        let jobs = self.ai_jobs().iter().zip(ids);
+        jobs.map(|(&job, id)| {
+            let button = self.small_button(id, Icon::Sparkle, job.button().into(), look);
+            tip(button, job.about())
+                .on_click(cx.listener(move |tab, _, window, cx| tab.ask_ai(job, window, cx)))
+        })
+        .collect()
+    }
+
+    /// The agent's answer about what is selected, or that it is at work.
+    fn render_told(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let told = self.told()?;
+        let working = told.state == AiState::Working;
+        let close = if working { "Stop" } else { "Close" };
+        let small = |id: &'static str, glyph: Icon, about: &str| {
+            let hover = look.hover;
+            tip(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_string())
+                    .flex_none()
+                    .p(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover))
+                    .child(icon(glyph, px(14.), look.dim)),
+                about,
+            )
+        };
+        let text = told.text.clone();
+        let heading = div()
+            .flex_none()
+            .h(px(34.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .gap(px(6.))
+            .flex()
+            .items_center()
+            .child(icon(Icon::Sparkle, px(14.), look.accent))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(told.job.title()),
+            )
+            .child(
+                one_line()
+                    .flex_1()
+                    .text_size(px(11.))
+                    .text_color(look.dim)
+                    .child(format!("by {}", told.agent)),
+            )
+            .when(told.state == AiState::Done, |d| {
+                d.child(
+                    small("git-ai-copy", Icon::Copy, "Copy").on_click(cx.listener(
+                        move |tab, _, window, cx| {
+                            tab.act(Act::Copy("Answer", text.clone()), window, cx)
+                        },
+                    )),
+                )
+            })
+            .child(
+                small(
+                    "git-ai-close",
+                    if working {
+                        Icon::DebugStop
+                    } else {
+                        Icon::Close
+                    },
+                    close,
+                )
+                .on_click(cx.listener(|tab, _, _, cx| tab.close_told(cx))),
+            );
+        let body = match &told.state {
+            AiState::Failed(why) => div()
+                .debug_selector(|| "git-ai-failed".into())
+                .flex()
+                .gap(px(8.))
+                .child(icon(Icon::Error, px(16.), look.error))
+                .child(div().flex_1().min_w_0().child(why.clone()))
+                .into_any_element(),
+            AiState::Working if told.text.is_empty() => div()
+                .text_color(look.dim)
+                .child("Reading the changes…")
+                .into_any_element(),
+            _ => self.told_text(told, look, cx),
+        };
+        let commits = told.split.as_ref().map(|(groups, _)| {
+            let n = groups.len();
+            let s = if n == 1 { "" } else { "s" };
+            div().flex_none().px(px(12.)).pb(px(12.)).flex().child(tip(
+                self.primary(
+                    "git-ai-commit",
+                    &format!("Make {n} Commit{s}"),
+                    self.busy.is_none(),
+                    look,
+                )
+                .on_click(cx.listener(|tab, _, window, cx| tab.make_commits(window, cx))),
+                "You can undo this from the toolbar",
+            ))
+        });
+        Some(
+            div()
+                .debug_selector(|| "git-ai".into())
+                .flex_none()
+                .m(px(12.))
+                .max_h(relative(0.46))
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(look.accent.opacity(0.35))
+                .bg(look.accent.opacity(0.06))
+                .child(heading)
+                .child(
+                    div()
+                        .id("git-ai-text")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(12.))
+                        .pb(px(12.))
+                        .child(body),
+                )
+                .children(commits)
+                .into_any_element(),
+        )
+    }
+
+    /// An answer's Markdown, laid out again only when it grew or the theme changed.
+    fn told_text(&self, told: &super::Told, look: &Look, cx: &App) -> AnyElement {
+        let style = crate::markdown_view::MarkdownStyle {
+            ui_font: ".SystemUIFont".into(),
+            code_font: "Menlo".into(),
+            font_size: 13.,
+            line_height: 19.,
+            foreground: look.fg,
+            link: look.accent,
+            code_background: color(cx.theme(), "textCodeBlock.background"),
+            tokens: Vec::new(),
+        };
+        let key = (look.fg, told.text.len());
+        let mut drawn = told.drawn.borrow_mut();
+        let fresh = matches!(&*drawn, Some((fg, len, _)) if (*fg, *len) == key);
+        if !fresh && let Some(wb) = self.wb.upgrade() {
+            let blocks = nv_lsp::markdown::parse(&told.text);
+            let nodes = crate::markdown_view::build(&blocks, &style, &wb.read(cx).languages);
+            *drawn = Some((key.0, key.1, std::rc::Rc::new(nodes)));
+        }
+        match &*drawn {
+            Some((_, _, nodes)) => crate::markdown_view::render(nodes, &style, "git-ai"),
+            None => div().into_any_element(),
+        }
     }
 
     fn small_button(

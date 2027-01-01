@@ -1,8 +1,10 @@
 //! The Git tab: the repository in one place. A toolbar, the branches, stashes, tags, worktrees
 //! and people on the left, the commit graph with its search in the middle, and what the
 //! selected commit (or a comparison) changed on the right. Everything is read with the local
-//! `git`; nothing is asked of a server but by Fetch, Pull and Push.
+//! `git`. A server is asked by Fetch, Pull and Push, and GitHub for the authors' photos
+//! ([`crate::git_photos`]); an AI agent only when the user asks it something ([`ai`]).
 mod actions;
+pub mod ai;
 pub(crate) mod draw;
 mod plan;
 mod sidebar;
@@ -26,6 +28,7 @@ use std::{cell::Cell, collections::HashSet, path::PathBuf, rc::Rc, time::Duratio
 
 pub use actions::Act;
 pub(crate) use actions::parse_menu_id;
+pub use ai::{AiJob, AiState, Told};
 pub use plan::Plan;
 pub use sidebar::{Section, SideRow};
 
@@ -153,6 +156,11 @@ pub struct GitTab {
     /// The log being read answers a new question: what was selected may not be in it.
     asked: bool,
     search_task: Option<Task<()>>,
+    /// What agents answered, the newest last.
+    pub(crate) told: Vec<Told>,
+    told_epoch: u64,
+    /// An agent is turning the typed words into a search.
+    pub(crate) finding: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -174,10 +182,7 @@ fn load(
         let tags = s.spawn(|| repo.tag_infos());
         let stashes = s.spawn(|| repo.stash_list());
         let worktrees = s.spawn(|| repo.worktree_list());
-        let web = repo.remotes().ok().and_then(|all| {
-            let first = all.iter().find(|r| r.name == "origin").or(all.first())?;
-            WebRepo::of(first.fetch_url.as_deref().or(first.push_url.as_deref())?)
-        });
+        let web = repo.web();
         let head = repo.head()?;
         Ok(Refs {
             branches: branches.join().map_err(gone)??,
@@ -224,6 +229,7 @@ impl GitTab {
                     tab.reload(false, window, cx);
                 }
             }),
+            cx.observe_global::<crate::git_photos::Photos>(|_, cx| cx.notify()),
         ];
         let tab = Self {
             wb: workbench.downgrade(),
@@ -267,6 +273,9 @@ impl GitTab {
             reveal: None,
             asked: false,
             search_task: None,
+            told: Vec::new(),
+            told_epoch: 0,
+            finding: None,
             _subscriptions: subscriptions,
         };
         // The workbench is being updated while it opens the tab.
@@ -347,6 +356,9 @@ impl GitTab {
             )
         };
         let changed = working.len();
+        if self.working != working {
+            self.forget_working();
+        }
         self.working = working;
         let Some(root) = root else {
             self.root = PathBuf::new();
@@ -407,6 +419,7 @@ impl GitTab {
         self.refs = Rc::new(new.refs);
         self.people = None;
         self.relayout(cx);
+        self.want_photos(window, cx);
         if !self.closed.contains(&Section::People) {
             self.load_people(window, cx);
         }
@@ -490,6 +503,7 @@ impl GitTab {
                     tab.log
                         .extend(commits.into_iter().filter(|c| !known.contains(&c.hash)));
                     tab.relayout(cx);
+                    tab.want_photos(window, cx);
                 } else {
                     tab.more = false;
                 }
@@ -549,14 +563,42 @@ impl GitTab {
     fn load_people(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read(
             |repo| repo.contributors(),
-            |tab, people, _, cx| {
+            |tab, people, window, cx| {
                 tab.people = Some(people.unwrap_or_default());
+                tab.want_photos(window, cx);
                 tab.sync_side(cx);
                 cx.notify();
             },
             window,
             cx,
         );
+    }
+
+    /// Asks for the photos of everybody the tab shows, once each.
+    fn want_photos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.has_global::<crate::git_photos::Photos>() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut all: Vec<nv_scm::photos::Want> = Vec::new();
+        for c in self.log.iter().filter(|c| seen.insert(c.email.clone())) {
+            all.push(nv_scm::photos::Want {
+                email: c.email.clone(),
+                commit: Some(c.hash.clone()),
+            });
+        }
+        // The most active first; of thousands of people few are ever looked at.
+        for p in self.people.iter().flatten().take(200) {
+            if seen.insert(p.email.clone()) {
+                all.push(nv_scm::photos::Want {
+                    email: p.email.clone(),
+                    commit: None,
+                });
+            }
+        }
+        self.on_workbench(window, cx, move |wb, window, cx| {
+            wb.git_photos_want(all, window, cx)
+        });
     }
 
     // ---- what is selected --------------------------------------------------------------------
