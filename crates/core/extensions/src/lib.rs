@@ -7,6 +7,7 @@ pub mod gallery;
 pub mod id;
 pub mod manifest;
 pub mod runtime;
+pub mod session;
 pub mod store;
 pub mod vsix;
 
