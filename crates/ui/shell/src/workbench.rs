@@ -300,6 +300,8 @@ pub struct Workbench {
     /// The window's language servers (none without [`crate::lsp::LspConfig`]).
     pub(crate) lsp: Option<crate::lsp::LspState>,
     pub(crate) exthost: crate::exthost::ExtensionHost,
+    /// What extensions have in the side bar.
+    pub(crate) trees: crate::extension_trees::Trees,
     /// A range (from a server, or the Problems view) to select once its file is active.
     pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
     pub problems: crate::problems::ProblemsView,
@@ -755,6 +757,7 @@ impl Workbench {
             picker_ignore_once: None,
             lsp,
             exthost: crate::exthost::ExtensionHost::new(window, cx),
+            trees: Default::default(),
             pending_lsp_selection: None,
             problems: Default::default(),
             problems_filter_box: crate::problems_filter::ProblemsFilterBox::new(window, cx),

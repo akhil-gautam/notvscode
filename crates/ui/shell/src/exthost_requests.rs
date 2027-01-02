@@ -304,6 +304,11 @@ impl Workbench {
                 r.responder
                     .reply(Reply::Json(json!(self.is_workspace_trusted())));
             }
+            ("MainThreadTreeViews", method) => {
+                self.exthost_tree(method, &args, cx);
+                // An extension waits for these, and has nothing to do with the answer.
+                r.responder.reply(Reply::Empty);
+            }
             ("MainThreadQuickOpen", method) => {
                 self.exthost_quick(method, &args, r.responder, window, cx);
             }

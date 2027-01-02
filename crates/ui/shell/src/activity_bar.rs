@@ -229,13 +229,14 @@ impl Workbench {
     }
 
     /// The primary side bar's title for the view it shows.
-    pub fn sidebar_title(&self) -> &str {
+    pub fn sidebar_title(&self, cx: &gpui::App) -> &str {
         match self.sidebar_view {
             SidebarView::Explorer => "Explorer",
             SidebarView::Search => "Search",
             SidebarView::Scm => "Source Control",
             SidebarView::RunAndDebug => "Run and Debug",
             SidebarView::Extensions => "Extensions",
+            SidebarView::Extension(id) => self.extension_title(id, cx),
             SidebarView::References => self.references.as_ref().map_or("References", |v| v.title()),
         }
     }

@@ -331,7 +331,8 @@ impl Workbench {
                         .any(|input| *handle == input.focus_handle(cx))
                 }),
                 crate::search_view::SidebarView::References
-                | crate::search_view::SidebarView::RunAndDebug => false,
+                | crate::search_view::SidebarView::RunAndDebug
+                | crate::search_view::SidebarView::Extension(_) => false,
                 crate::search_view::SidebarView::Extensions => self
                     .extensions
                     .as_ref()

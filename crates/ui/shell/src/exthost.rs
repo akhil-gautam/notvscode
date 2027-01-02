@@ -95,6 +95,8 @@ pub(crate) struct ExtensionHost {
     crashes: Vec<Instant>,
     /// Commands that wait for the host to start.
     commands: Vec<(String, Vec<Value>)>,
+    /// What happened meanwhile (activation events).
+    events: Vec<String>,
     /// The notification about what is being fetched.
     fetching: Option<NotificationId>,
     _pump: Task<()>,
@@ -201,6 +203,7 @@ impl ExtensionHost {
             folder_wants: None,
             crashes: Vec::new(),
             commands: Vec::new(),
+            events: Vec::new(),
             fetching: None,
             _pump: pump,
         }
@@ -224,6 +227,15 @@ impl ExtensionHost {
     pub(crate) fn versions(&self) -> impl Iterator<Item = (DocId, &Path, i32)> {
         let known = self.on().into_iter().flat_map(|on| &on.known);
         known.map(|(id, k)| (*id, k.path.as_path(), k.version))
+    }
+
+    /// The number of this start of the host.
+    pub(crate) fn run(&self) -> u64 {
+        self.run
+    }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        matches!(self.state, State::Starting { .. })
     }
 
     pub(crate) fn on(&self) -> Option<&Running> {
@@ -326,6 +338,7 @@ impl Workbench {
                 self.exthost_fetched(cx);
                 self.exthost.state = State::Broken;
                 self.exthost.commands.clear();
+                self.exthost.events.clear();
                 self.notify_error(format!("Extensions could not be started: {why}"), cx);
             }
             Mail::Asked(of, request) if of == run => self.exthost_asked(request, window, cx),
@@ -420,11 +433,26 @@ impl Workbench {
         given: Vec<Value>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.exthost.on().is_some() || !self.exthost_wants(&format!("onCommand:{id}"), cx) {
+            return false;
+        }
+        self.exthost.commands.push((id.to_string(), given));
+        true
+    }
+
+    /// Something happened that extensions can wait for: starts those that do, and the host when
+    /// it has to be. Whether there is a host for it.
+    pub(crate) fn exthost_wants(&mut self, event: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(on) = self.exthost.on() {
+            let args = vec![json!(event), json!(0)];
+            on.tell("ExtHostExtensionService", "$activateByEvent", args);
+            return true;
+        }
         let Some(of) = self.exthost.of.clone() else {
             return false;
         };
         let who: Vec<&Installed> = of.extensions.iter().collect();
-        if !session::waits_for(&who, &format!("onCommand:{id}")) {
+        if !session::waits_for(&who, event) {
             return false;
         }
         match self.exthost.state {
@@ -432,7 +460,7 @@ impl Workbench {
             State::Starting { .. } => {}
             State::On(_) | State::Broken => return false,
         }
-        self.exthost.commands.push((id.to_string(), given));
+        self.exthost.events.push(event.to_string());
         true
     }
 
@@ -599,6 +627,9 @@ impl Workbench {
             self.exthost_opened(id, cx);
         }
         self.exthost_editors(cx);
+        for event in std::mem::take(&mut self.exthost.events) {
+            self.exthost_wants(&event, cx);
+        }
         for (id, given) in std::mem::take(&mut self.exthost.commands) {
             self.exthost_run(&id, given, cx);
         }

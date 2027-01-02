@@ -734,6 +734,134 @@ fn an_extension_keeps_and_changes_a_picker(cx: &mut TestAppContext) {
     p.wait(cx, "$onDidHide", 2);
 }
 
+/// An extension with lists of its own in the side bar.
+fn lister(cx: &mut TestAppContext) -> Play {
+    Play::new(
+        cx,
+        json!({"contributes": {
+            "viewsContainers": {"activitybar": [{"id": "box", "title": "Box", "icon": "b.svg"}]},
+            "views": {"box": [
+                {"id": "box.things", "name": "Things"},
+                {"id": "box.more", "name": "More", "visibility": "collapsed"},
+                {"id": "box.never", "name": "Never", "when": "box.never"},
+            ]},
+            "viewsWelcome": [{"view": "box.things", "contents": "None.\n[Add](command:box.add)"}],
+            "commands": [
+                {"command": "box.add", "title": "Add", "icon": "$(add)"},
+                {"command": "box.stop", "title": "Stop", "icon": "$(debug-stop)"},
+                {"command": "box.remove", "title": "Remove"},
+            ],
+            "menus": {
+                "view/title": [
+                    {"command": "box.add", "when": "view == box.things", "group": "navigation"},
+                ],
+                "view/item/context": [
+                    {"command": "box.stop", "when": "viewItem == running", "group": "inline"},
+                    {"command": "box.remove", "when": "viewItem =~ /run/", "group": "9_end"},
+                ],
+            },
+        }}),
+    )
+}
+
+fn seen(cx: &mut TestAppContext, p: &Play, selector: &'static str) -> bool {
+    let mut cx = gpui::VisualTestContext::from_window(p.h.any, cx);
+    cx.run_until_parked();
+    cx.debug_bounds(selector).is_some()
+}
+
+fn right_click(cx: &mut TestAppContext, p: &Play, selector: &'static str) {
+    let mut cx = gpui::VisualTestContext::from_window(p.h.any, cx);
+    let at = cx.debug_bounds(selector).unwrap().center();
+    let button = gpui::MouseButton::Right;
+    cx.simulate_mouse_down(at, button, gpui::Modifiers::default());
+    cx.simulate_mouse_up(at, button, gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_extension_fills_a_view_of_the_side_bar(cx: &mut TestAppContext) {
+    let p = lister(cx);
+    assert_eq!(p.running(), 0);
+    p.h.click(cx, "activity-box");
+    assert!(seen(cx, &p, "box.things-header") && seen(cx, &p, "box.more-header"));
+    assert!(
+        !seen(cx, &p, "box.never-header"),
+        "its clause does not hold"
+    );
+    until(cx, "the host", |_| {
+        p.told("$activateByEvent")
+            .contains(&json!(["onView:box.things", 0]))
+    });
+    assert!(
+        !p.told("$activateByEvent")
+            .contains(&json!(["onView:box.more", 0]))
+    );
+
+    let item = |handle: &str, state: i64, context: &str| {
+        json!({"handle": handle, "label": {"label": handle}, "collapsibleState": state,
+            "contextValue": context, "themeIcon": {"id": "vm"}})
+    };
+    p.answers(json!([[0]]));
+    p.ask(
+        "MainThreadTreeViews",
+        "$registerTreeViewDataProvider",
+        json!(["box.things", {}]),
+    );
+    assert_eq!(p.wait(cx, "$getChildren", 1), json!(["box.things"]));
+    assert_eq!(p.told("$setVisible"), [json!(["box.things", true])]);
+    until(cx, "the welcome", |cx| seen(cx, &p, "box.things-welcome-1"));
+    p.h.click(cx, "box.things-welcome-1");
+    assert_eq!(
+        p.wait(cx, "$executeContributedCommand", 1),
+        json!(["box.add"])
+    );
+
+    p.answers(json!([[0, item("one", 1, "running"), item("two", 0, "")]]));
+    p.ask("MainThreadTreeViews", "$refresh", json!(["box.things"]));
+    until(cx, "the rows", |cx| seen(cx, &p, "box.things-row-1"));
+    assert!(!seen(cx, &p, "box.things-welcome"));
+    p.answers(json!([[0, item("inner", 0, "")]]));
+    p.h.click(cx, "box.things-row-0");
+    until(cx, "what is in it", |cx| seen(cx, &p, "box.things-row-2"));
+    assert_eq!(p.told("$setExpanded"), [json!(["box.things", "one", true])]);
+    assert_eq!(
+        p.told("$getChildren").last().unwrap(),
+        &json!(["box.things", ["one"]])
+    );
+
+    // The keyboard goes on from the click.
+    keys(&p.h, cx, "down");
+    assert_eq!(
+        p.wait(cx, "$setSelectionAndFocus", 2),
+        json!(["box.things", ["inner"], "inner"])
+    );
+    keys(&p.h, cx, "left left");
+    until(cx, "it to close", |cx| !seen(cx, &p, "box.things-row-2"));
+
+    // The button on a row and the row's menu get the row.
+    let arg = json!({"$treeViewId": "box.things", "$treeItemHandle": "one"});
+    p.h.click(cx, "box.stop");
+    assert_eq!(
+        p.wait(cx, "$executeContributedCommand", 2),
+        json!(["box.stop", arg])
+    );
+    right_click(cx, &p, "box.things-row-0");
+    keys(&p.h, cx, "down enter");
+    assert_eq!(
+        p.wait(cx, "$executeContributedCommand", 3),
+        json!(["box.remove", arg])
+    );
+
+    // Away and back: it is asked for anew.
+    p.answers(json!([[0, item("one", 1, "running"), item("two", 0, "")]]));
+    p.h.click(cx, "activity-files");
+    assert_eq!(p.wait(cx, "$setVisible", 2), json!(["box.things", false]));
+    p.h.click(cx, "activity-box");
+    p.wait(cx, "$setVisible", 3);
+    until(cx, "the rows", |cx| seen(cx, &p, "box.things-row-1"));
+}
+
 #[gpui::test]
 fn work_that_takes_a_while_shows_and_can_be_stopped(cx: &mut TestAppContext) {
     let p = Play::javascript(cx);
@@ -825,17 +953,16 @@ fn a_host_that_dies_starts_again_but_not_forever(cx: &mut TestAppContext) {
     assert_eq!(p.running(), 3);
 }
 
-/// `NV_EXTHOST_TRIAL=<folder with runtime/, dl/ and project/>`: Prettier and ESLint in a window.
-#[gpui::test]
-#[ignore = "needs the extension host and extensions on disk"]
-fn prettier_and_eslint_work_in_a_window(cx: &mut TestAppContext) {
+/// A window on `$NV_EXTHOST_TRIAL/project` with the real extensions `names`; the folder has
+/// `runtime/`, `dl/` and `project/`.
+fn trial(cx: &mut TestAppContext, names: &[&str]) -> (Harness, PathBuf) {
     let trial = PathBuf::from(std::env::var_os("NV_EXTHOST_TRIAL").expect("NV_EXTHOST_TRIAL"));
     let h = setup(cx, &[]);
     let app = h.dir.join("app");
     std::fs::create_dir_all(app.join("data")).unwrap();
     std::os::unix::fs::symlink(trial.join("runtime"), app.join("data/runtime")).unwrap();
     let store = Store::new(app.join("extensions"));
-    for name in ["esbenp.prettier-vscode", "dbaeumer.vscode-eslint"] {
+    for name in names {
         let file = trial.join(format!("dl/{name}.vsix"));
         store
             .install(&file, None, &Version::new(1, 143, 0))
@@ -855,6 +982,13 @@ fn prettier_and_eslint_work_in_a_window(cx: &mut TestAppContext) {
         })
         .unwrap();
     cx.run_until_parked();
+    (h, project)
+}
+
+#[gpui::test]
+#[ignore = "needs the extension host and extensions on disk"]
+fn prettier_and_eslint_work_in_a_window(cx: &mut TestAppContext) {
+    let (h, project) = trial(cx, &["esbenp.prettier-vscode", "dbaeumer.vscode-eslint"]);
     let began = std::time::Instant::now();
     h.open(cx, &project.join("src/bad.js"));
     until(cx, "ESLint's problems", |cx| counts(&h, cx).total() == 3);
@@ -869,4 +1003,44 @@ fn prettier_and_eslint_work_in_a_window(cx: &mut TestAppContext) {
     until(cx, "the problems of the new text", |cx| {
         counts(&h, cx).total() == 3
     });
+}
+
+#[gpui::test]
+#[ignore = "needs the extension host and extensions on disk"]
+fn docker_and_database_views_work_in_a_window(cx: &mut TestAppContext) {
+    let names = [
+        "ms-azuretools.vscode-containers",
+        "mtxr.sqltools",
+        "mtxr.sqltools-driver-pg",
+    ];
+    let (h, _) = trial(cx, &names);
+    let rows = |cx: &mut TestAppContext, view: &str| {
+        let window = h.window;
+        window
+            .update(cx, |wb, _, _| wb.extension_tree_rows(view))
+            .unwrap()
+    };
+    let began = std::time::Instant::now();
+    h.click(cx, "activity-containersView");
+    until(cx, "the containers", |cx| {
+        rows(cx, "vscode-containers.views.containers").len() > 1
+    });
+    println!("containers after {:?}", began.elapsed());
+    for view in ["containers", "images", "registries", "help"] {
+        let view = format!("vscode-containers.views.{view}");
+        println!("{view}: {:#?}", rows(cx, &view));
+    }
+    h.click(cx, "activity-sqltoolsActivityBarContainer");
+    let (began, mut cx2) = (
+        std::time::Instant::now(),
+        gpui::VisualTestContext::from_window(h.any, cx),
+    );
+    while began.elapsed().as_secs() < 3 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx2.run_until_parked();
+    }
+    for view in ["ConnectionExplorer", "BookmarksExplorer", "HistoryExplorer"] {
+        let view = format!("sqltoolsView{view}");
+        println!("{view}: {:#?}", rows(cx, &view));
+    }
 }

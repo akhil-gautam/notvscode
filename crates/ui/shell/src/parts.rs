@@ -689,6 +689,8 @@ impl Workbench {
                                 el
                             }
                         })
+                        .map(IntoElement::into_any_element)
+                        .chain(self.extension_activity(shown, cx))
                         // The References container shows once its view was used.
                         .chain(self.references.is_some().then(|| {
                             item(
@@ -696,11 +698,10 @@ impl Workbench {
                                 "References",
                                 shown == Some(SidebarView::References),
                             )
-                            .on_click(cx.listener(
-                                |wb, _, window, cx| {
-                                    wb.click_activity(SidebarView::References, window, cx)
-                                },
-                            ))
+                            .on_click(cx.listener(|wb, _, window, cx| {
+                                wb.click_activity(SidebarView::References, window, cx)
+                            }))
+                            .into_any_element()
                         })),
                 ),
             )
@@ -713,7 +714,7 @@ impl Workbench {
                     ))
                 }),
             ));
-        let title = self.sidebar_title().to_string();
+        let title = self.sidebar_title(cx).to_string();
         let views_overflow_empty = self.views_overflow_is_empty(cx);
         let body = match self.sidebar_view {
             SidebarView::Explorer => self.render_explorer(c, cx).into_any_element(),
@@ -721,6 +722,7 @@ impl Workbench {
             SidebarView::Scm => self.render_scm(cx).into_any_element(),
             SidebarView::References => self.render_references(window, cx).into_any_element(),
             SidebarView::Extensions => self.render_extensions(window, cx),
+            SidebarView::Extension(id) => self.render_extension_views(id, window, cx),
             view @ SidebarView::RunAndDebug => self
                 .render_unavailable(view.unavailable_message().unwrap_or_default(), cx)
                 .into_any_element(),
@@ -1766,6 +1768,7 @@ impl Render for Workbench {
         // One frame passed: the editor views painted from here on are the visible ones.
         nv_editor_view::frame_clock::advance_frame(window, cx);
         self.sync_context_menu(window, cx);
+        self.sync_extension_views(cx);
         self.sync_aux_maximized(cx);
         self.sync_part_sizes(window);
         self.sync_chat_room(window, cx);

@@ -2544,6 +2544,11 @@ impl Workbench {
                     }
                     return;
                 }
+                if let Some(n) = crate::extension_trees::parse_menu_id(&command) {
+                    self.close_context_menu(window, cx);
+                    self.run_extension_menu(n, window, cx);
+                    return;
+                }
                 if let Some(fix) = crate::scm_input::parse_fix_id(&command) {
                     self.close_context_menu(window, cx);
                     self.scm_input_apply_fix(fix, cx);

@@ -4,6 +4,7 @@ use crate::{
     dialog::{DialogButton, DialogIcon, DialogSpec},
     documents::update_workbench,
     extension_commands::{self, ExtensionCommands},
+    extension_points::Points,
     workbench::Workbench,
 };
 use futures::{
@@ -76,6 +77,7 @@ pub struct Extensions {
     build: Option<Build>,
     runtime: Option<SharedRuntime>,
     pub(crate) commands: ExtensionCommands,
+    pub(crate) points: Points,
 }
 impl Global for Extensions {}
 
@@ -94,6 +96,7 @@ impl Extensions {
             build: None,
             runtime: None,
             commands: ExtensionCommands::default(),
+            points: Points::default(),
         }
     }
 

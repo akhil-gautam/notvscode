@@ -1,6 +1,7 @@
 //! The commands extensions bring: listed in the Command Palette and found by id everywhere, like
 //! the app's own, before any of the extension's code runs. Running one starts that code.
 use crate::{
+    extension_points::Points,
     extensions::Extensions,
     globals::{AppHandler, Commands},
     workbench::Workbench,
@@ -111,7 +112,10 @@ pub(crate) fn sync(installed: &[Installed], cx: &mut App) {
             }
         }
     });
-    cx.update_global::<Extensions, _>(|all, _| all.commands = new);
+    cx.update_global::<Extensions, _>(|all, _| {
+        all.commands = new;
+        all.points = Points::of(installed);
+    });
 }
 
 impl Workbench {

@@ -72,8 +72,8 @@ fn run_and_debug_and_extensions_open_a_view_that_says_they_are_unavailable(
         assert_eq!((shown, visible), (view, true));
         let (t, m) = h
             .window
-            .update(cx, |wb, _, _| {
-                (wb.sidebar_title().to_string(), wb.sidebar_message())
+            .update(cx, |wb, _, cx| {
+                (wb.sidebar_title(cx).to_string(), wb.sidebar_message())
             })
             .unwrap();
         assert_eq!(t, title);

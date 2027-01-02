@@ -58,6 +58,8 @@ pub enum SidebarView {
     /// A placeholder: notvscode has no debugger.
     RunAndDebug,
     Extensions,
+    /// A view container of an extension, by its id.
+    Extension(&'static str),
 }
 
 pub struct SearchView {
@@ -1118,7 +1120,9 @@ impl Workbench {
             SidebarView::Search => self.show_search(window, cx),
             SidebarView::Scm => self.show_scm(window, cx),
             SidebarView::References => self.show_references_view(window, cx),
-            SidebarView::RunAndDebug => self.show_sidebar_view(view, window, cx),
+            SidebarView::RunAndDebug | SidebarView::Extension(_) => {
+                self.show_sidebar_view(view, window, cx)
+            }
             SidebarView::Extensions => self.show_extensions(window, cx),
         }
     }

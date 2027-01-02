@@ -106,7 +106,10 @@ fn is_hollow(ws: &WindowSession) -> bool {
 fn sidebar_name(view: SidebarView) -> &'static str {
     match view {
         // The placeholders have nothing worth restoring; the format stays as it was.
-        SidebarView::Explorer | SidebarView::RunAndDebug | SidebarView::Extensions => "explorer",
+        SidebarView::Explorer
+        | SidebarView::RunAndDebug
+        | SidebarView::Extensions
+        | SidebarView::Extension(_) => "explorer",
         SidebarView::Search => "search",
         SidebarView::Scm => "scm",
         SidebarView::References => "references",
