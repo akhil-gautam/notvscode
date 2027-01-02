@@ -9,7 +9,7 @@ use alacritty_terminal::{
     sync::FairMutex,
     term::{Config, Term, cell::Flags},
     tty,
-    vte::ansi::{CursorShape, CursorStyle, Processor, Rgb},
+    vte::ansi::{CursorShape, CursorStyle, Processor, Rgb, StdSyncHandler},
 };
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use nv_settings::{TerminalCursorStyle, TerminalSettings};
@@ -162,15 +162,28 @@ enum Backend {
         sender: EventLoopSender,
         master: File,
     },
-    /// Output comes from [`Terminal::feed`]; input is recorded.
+    /// Output comes from [`Terminal::feed`]; input is recorded, or goes to who plays the
+    /// program (an extension).
     Test {
         parser: Box<Processor>,
         written: Vec<u8>,
-        listener: Listener,
+        to: Option<UnboundedSender<Played>>,
     },
 }
 
+/// What someone who plays a terminal's program hears of it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Played {
+    Input(Vec<u8>),
+    Size(TerminalSize),
+}
+
 pub struct Terminal {
+    listener: Listener,
+    /// The program's process id.
+    pid: Option<u32>,
+    /// The program is over and the next key ends the terminal too ([`Terminal::hold`]).
+    held: bool,
     term: Arc<FairMutex<Term<Listener>>>,
     backend: Backend,
     events: Option<UnboundedReceiver<RawEvent>>,
@@ -245,12 +258,19 @@ impl Terminal {
             &size,
             listener.clone(),
         )));
+        if !launch.banner.is_empty() {
+            Processor::<StdSyncHandler>::new().advance(&mut *term.lock(), launch.banner.as_bytes());
+        }
         let pty = tty::new(&pty_options, size.window_size(), 0)?;
+        let pid = pty.child().id();
         let master = pty.file().try_clone()?;
-        let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
+        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
         Ok(Terminal {
+            listener,
+            pid: Some(pid),
+            held: false,
             term,
             backend: Backend::Pty { sender, master },
             events: Some(rx),
@@ -273,11 +293,14 @@ impl Terminal {
             listener.clone(),
         )));
         Terminal {
+            listener,
+            pid: None,
+            held: false,
             term,
             backend: Backend::Test {
                 parser: Box::default(),
                 written: Vec::new(),
-                listener,
+                to: None,
             },
             events: Some(rx),
             size,
@@ -288,27 +311,54 @@ impl Terminal {
         }
     }
 
+    /// A terminal whose program someone plays: its output is fed, its input goes to `to`.
+    pub fn new_played(
+        size: TerminalSize,
+        options: TerminalOptions,
+        to: UnboundedSender<Played>,
+    ) -> Terminal {
+        let mut terminal = Terminal::new_test(size, options);
+        if let Backend::Test { to: played, .. } = &mut terminal.backend {
+            *played = Some(to);
+        }
+        terminal
+    }
+
+    /// The program is over: the terminal stays with `message` under its output, and the next
+    /// key sends [`TerminalEvent::Exited`] once more.
+    pub fn hold(&mut self, message: &str) {
+        self.held = true;
+        // What the program turned on and can no longer turn off: the other screen, a hidden
+        // cursor, reports of the mouse and of the focus.
+        let over = "\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[0m";
+        let text = format!("{over}{message}");
+        Processor::<StdSyncHandler>::new().advance(&mut *self.term.lock(), text.as_bytes());
+        self.listener.send_event(AlacEvent::Wakeup);
+    }
+
+    /// The process the terminal started; `None` for one without.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     /// Output for a test terminal (ignored by a real one).
     pub fn feed(&mut self, bytes: &[u8]) {
-        if let Backend::Test {
-            parser, listener, ..
-        } = &mut self.backend
-        {
+        if let Backend::Test { parser, .. } = &mut self.backend {
             parser.advance(&mut *self.term.lock(), bytes);
-            listener.send_event(AlacEvent::Wakeup);
+            self.listener.send_event(AlacEvent::Wakeup);
         }
     }
 
     /// A test terminal's program exits with `code` (ignored by a real one).
     pub fn simulate_exit(&mut self, code: Option<i32>) {
-        if let Backend::Test { listener, .. } = &self.backend {
+        if let Backend::Test { .. } = &self.backend {
             use std::os::unix::process::ExitStatusExt;
             let status = match code {
                 Some(c) => std::process::ExitStatus::from_raw((c & 0xff) << 8),
                 None => std::process::ExitStatus::from_raw(libc::SIGKILL),
             };
-            listener.send_event(AlacEvent::ChildExit(status));
-            listener.send_event(AlacEvent::Exit);
+            self.listener.send_event(AlacEvent::ChildExit(status));
+            self.listener.send_event(AlacEvent::Exit);
         }
     }
 
@@ -323,12 +373,19 @@ impl Terminal {
     /// Send input to the program.
     pub fn write(&mut self, bytes: impl Into<Cow<'static, [u8]>>) {
         let bytes = bytes.into();
+        if self.held && !bytes.is_empty() {
+            self.held = false;
+            self.listener.send_event(AlacEvent::Exit);
+        }
         if bytes.is_empty() || self.exited {
             return;
         }
         match &mut self.backend {
             Backend::Pty { sender, .. } => {
                 let _ = sender.send(Msg::Input(bytes));
+            }
+            Backend::Test { to: Some(to), .. } => {
+                let _ = to.unbounded_send(Played::Input(bytes.into_owned()));
             }
             Backend::Test { written, .. } => written.extend_from_slice(&bytes),
         }
@@ -341,8 +398,14 @@ impl Terminal {
         }
         self.size = size;
         self.term.lock().resize(size);
-        if let Backend::Pty { sender, .. } = &self.backend {
-            let _ = sender.send(Msg::Resize(size.window_size()));
+        match &self.backend {
+            Backend::Pty { sender, .. } => {
+                let _ = sender.send(Msg::Resize(size.window_size()));
+            }
+            Backend::Test { to: Some(to), .. } => {
+                let _ = to.unbounded_send(Played::Size(size));
+            }
+            Backend::Test { .. } => {}
         }
     }
 

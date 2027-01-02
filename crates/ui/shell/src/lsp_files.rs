@@ -47,7 +47,7 @@ fn level(t: MessageType) -> LogLevel {
 
 /// The kind of change a path reports: gone is deleted, a file born a moment ago is created,
 /// anything else changed. (The OS watcher names paths only.)
-fn kind_of(path: &Path) -> FileChangeKind {
+pub(crate) fn kind_of(path: &Path) -> FileChangeKind {
     match std::fs::metadata(path) {
         Err(_) => FileChangeKind::Deleted,
         Ok(meta) => {

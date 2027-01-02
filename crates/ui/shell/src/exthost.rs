@@ -103,19 +103,21 @@ pub(crate) struct ExtensionHost {
 }
 
 /// A document as the host knows it.
-struct Known {
-    path: PathBuf,
-    language: String,
-    version: i32,
-    text: Rope,
-    dirty: bool,
+pub(crate) struct Known {
+    pub(crate) uri: Value,
+    /// Its file, or the name of one without.
+    pub(crate) path: PathBuf,
+    pub(crate) language: String,
+    pub(crate) version: i32,
+    pub(crate) text: Rope,
+    pub(crate) dirty: bool,
 }
 
 /// An editor as the host knows it.
 #[derive(Clone, Debug, PartialEq)]
-struct Shown {
-    id: String,
-    path: PathBuf,
+pub(crate) struct Shown {
+    pub(crate) id: String,
+    pub(crate) uri: Value,
     tab_size: u32,
     spaces: bool,
     selections: Value,
@@ -144,8 +146,8 @@ pub(crate) enum Offer {
 pub(crate) struct Running {
     pub(crate) host: Arc<Host>,
     _reader: Task<()>,
-    known: HashMap<DocId, Known>,
-    shown: Vec<Shown>,
+    pub(crate) known: HashMap<DocId, Known>,
+    pub(crate) shown: Vec<Shown>,
     active: Option<String>,
     told: HashSet<String>,
     pub(crate) offers: Vec<(Offer, Provider)>,
@@ -156,6 +158,8 @@ pub(crate) struct Running {
     pub(crate) lists: crate::exthost_providers::Lists,
     pub(crate) screen: crate::exthost_screen::Screen,
     pub(crate) sessions: crate::exthost_quick::Sessions,
+    pub(crate) texts: crate::exthost_documents::Texts,
+    pub(crate) terminals: crate::exthost_terminals::Terminals,
 }
 
 impl Running {
@@ -285,20 +289,20 @@ fn environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     env.into_iter().collect()
 }
 
-fn document(known: &Known) -> Value {
+pub(crate) fn document(known: &Known) -> Value {
     let text = known.text.to_string();
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
     json!({
-        "uri": dto::file_uri(&known.path), "versionId": known.version, "lines": lines,
+        "uri": known.uri, "versionId": known.version, "lines": lines,
         "EOL": eol(&known.text), "languageId": known.language, "isDirty": known.dirty,
         "encoding": "utf8",
     })
 }
 
-fn eol(text: &Rope) -> &'static str {
+pub(crate) fn eol(text: &Rope) -> &'static str {
     match LineEnding::detect(text) {
         LineEnding::CrLf => "\r\n",
         _ => "\n",
@@ -307,7 +311,7 @@ fn eol(text: &Rope) -> &'static str {
 
 fn editor(e: &Shown) -> Value {
     json!({
-        "id": e.id, "documentUri": dto::file_uri(&e.path), "options": options(e),
+        "id": e.id, "documentUri": e.uri, "options": options(e),
         "selections": e.selections, "visibleRanges": [], "editorPosition": 0,
     })
 }
@@ -534,6 +538,7 @@ impl Workbench {
         }
         self.exthost_withdraw(on.asked, window, cx);
         self.exthost_clear_screen(on.screen, cx);
+        self.exthost_drop_terminals(on.terminals, cx);
         if self.quick_is_extensions() {
             self.close_quick(window, cx);
         }
@@ -606,6 +611,8 @@ impl Workbench {
             lists: Default::default(),
             screen: Default::default(),
             sessions: Default::default(),
+            texts: Default::default(),
+            terminals: Default::default(),
         });
         let settings = self.exthost_configuration();
         on.tell(
@@ -627,6 +634,7 @@ impl Workbench {
             self.exthost_opened(id, cx);
         }
         self.exthost_editors(cx);
+        self.exthost_tell_terminals(cx);
         for event in std::mem::take(&mut self.exthost.events) {
             self.exthost_wants(&event, cx);
         }
@@ -697,29 +705,51 @@ impl Workbench {
             return;
         }
         self.exthost_closed(id);
-        let path = self.lsp.as_ref().and_then(|l| l.open.get(&id)).cloned();
-        let (Some(path), Some(doc)) = (path, self.doc(id)) else {
+        self.exthost_add(id, cx);
+        self.exthost_editors(cx);
+        self.exthost_tell_languages();
+    }
+
+    /// Tells the host of a document.
+    pub(crate) fn exthost_add(&mut self, id: DocId, cx: &mut Context<Self>) {
+        let (Some((uri, path)), Some(doc)) = (self.exthost_uri_of(id), self.doc(id)) else {
             return;
         };
         let editor = doc.primary_view().read(cx).editor();
-        let known = Known {
+        let mut known = Known {
+            uri: uri.clone(),
             language: crate::lsp::language_id(&path, editor),
             path,
             version: 1,
             text: editor.rope().clone(),
             dirty: doc.is_dirty(cx),
         };
-        if let Some(on) = self.exthost.on_mut() {
+        // An extension may have it open already: for that it goes on as the same document.
+        let loose = self.exthost_take_loose(&uri);
+        let Some(on) = self.exthost.on_mut() else {
+            return;
+        };
+        if let Some(mut loose) = loose {
+            if loose.language != known.language {
+                let args = vec![uri, json!(known.language)];
+                on.tell("ExtHostDocuments", "$acceptModelLanguageChanged", args);
+                loose.language = known.language;
+            }
+            if loose.text != known.text {
+                let change =
+                    crate::exthost_documents::replace(&mut loose, &known.text, known.dirty);
+                on.tell("ExtHostDocuments", "$acceptModelChanged", change);
+            }
+            known = loose;
+        } else {
             let delta = json!({"addedDocuments": [document(&known)]});
             on.tell(
                 "ExtHostDocumentsAndEditors",
                 "$acceptDocumentsAndEditorsDelta",
                 vec![delta],
             );
-            on.known.insert(id, known);
         }
-        self.exthost_editors(cx);
-        self.exthost_tell_languages();
+        on.known.insert(id, known);
     }
 
     /// A document closed; its editors go with it.
@@ -732,11 +762,11 @@ impl Workbench {
         };
         let (gone, left): (Vec<Shown>, Vec<Shown>) = std::mem::take(&mut on.shown)
             .into_iter()
-            .partition(|e| e.path == known.path);
+            .partition(|e| e.uri == known.uri);
         on.shown = left;
         let gone: Vec<String> = gone.into_iter().map(|e| e.id).collect();
         let mut delta = json!({
-            "removedDocuments": [dto::file_uri(&known.path)], "removedEditors": gone,
+            "removedDocuments": [known.uri], "removedEditors": gone,
         });
         if on.active.as_ref().is_some_and(|a| gone.contains(a)) {
             on.active = None;
@@ -771,7 +801,7 @@ impl Workbench {
             let before = &known.text;
             let offset = |p: lsp::Position| before.byte_to_utf16(nv_lsp::to_offset(before, p));
             let e = dto::content_changed(&events, known.version, eol(before), offset);
-            let args = [dto::file_uri(&known.path), e, json!(dirty)];
+            let args = [known.uri.clone(), e, json!(dirty)];
             drop(host.call(
                 "ExtHostDocuments",
                 "$acceptModelChanged",
@@ -795,7 +825,7 @@ impl Workbench {
             return;
         };
         known.dirty = dirty;
-        let uri = dto::file_uri(&known.path);
+        let uri = known.uri.clone();
         if let Some(on) = self.exthost.on() {
             on.tell("ExtHostDocuments", "$acceptModelSaved", vec![uri.clone()]);
             let args = vec![uri, json!(dirty)];
@@ -808,6 +838,7 @@ impl Workbench {
         if self.exthost.on().is_none() {
             return;
         }
+        self.exthost_sync_others(cx);
         let mut now: Vec<Shown> = Vec::new();
         let mut active = None;
         let front = self.groups.active_group().id;
@@ -843,7 +874,7 @@ impl Workbench {
             }
             now.push(Shown {
                 id,
-                path: known.path.clone(),
+                uri: known.uri.clone(),
                 tab_size: editor.options.tab_size,
                 spaces: editor.options.insert_spaces,
                 selections: Value::Array(all),
@@ -852,7 +883,7 @@ impl Workbench {
         let Some(on) = self.exthost.on_mut() else {
             return;
         };
-        let same = |a: &Shown, b: &Shown| a.id == b.id && a.path == b.path;
+        let same = |a: &Shown, b: &Shown| a.id == b.id && a.uri == b.uri;
         let gone: Vec<&str> = on
             .shown
             .iter()
@@ -890,5 +921,6 @@ impl Workbench {
         }
         on.shown = now;
         on.active = active;
+        self.exthost_answer_waiting(cx);
     }
 }

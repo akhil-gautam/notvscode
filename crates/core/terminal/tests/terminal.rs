@@ -1,7 +1,7 @@
 //! A shell in a pseudoterminal: output reaches the grid, input reaches the process, the size
 //! follows resizes and the exit code is reported. And the in-process test terminal the UI
 //! tests drive.
-use nv_terminal::{Launch, Terminal, TerminalEvent, TerminalOptions, TerminalSize};
+use nv_terminal::{Launch, Played, Terminal, TerminalEvent, TerminalOptions, TerminalSize};
 use std::time::{Duration, Instant};
 
 fn size(cols: u16, rows: u16) -> TerminalSize {
@@ -357,4 +357,36 @@ fn closing_a_terminal_ends_its_shell() {
         assert!(start.elapsed() < Duration::from_secs(5), "{pid} still runs");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_held_terminal_keeps_its_output_until_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = sh("echo built; exit 3", dir.path());
+    launch.banner = "what runs\r\n".into();
+    let mut term = Terminal::spawn(&launch, size(40, 6), TerminalOptions::default()).unwrap();
+    assert!(term.pid().is_some());
+    let seen = wait(&mut term, |e, _| exited(e).is_some());
+    assert_eq!(exited(&seen), Some(Some(3)));
+    term.hold("press a key");
+    wait(&mut term, |_, screen| screen.contains("press a key"));
+    let screen = term.screen_text();
+    let at = |text: &str| screen.find(text).unwrap();
+    assert!(at("what runs") < at("built") && at("built") < at("press a key"));
+    term.write(b"x".to_vec());
+    assert_eq!(exited(&term.poll_events()), Some(Some(3)));
+    term.write(b"x".to_vec());
+    assert_eq!(exited(&term.poll_events()), None, "once");
+}
+
+#[test]
+fn a_played_terminal_passes_on_what_it_gets() {
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let mut term = Terminal::new_played(size(40, 6), TerminalOptions::default(), tx);
+    term.feed(b"hello");
+    assert!(term.screen_text().contains("hello"));
+    term.write(b"a".to_vec());
+    term.resize(size(50, 6));
+    assert_eq!(rx.try_recv().unwrap(), Played::Input(b"a".to_vec()));
+    assert_eq!(rx.try_recv().unwrap(), Played::Size(size(50, 6)));
 }

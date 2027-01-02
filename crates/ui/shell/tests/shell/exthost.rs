@@ -930,6 +930,281 @@ fn edits_apply_to_the_version_they_were_made_for(cx: &mut TestAppContext) {
     assert_eq!(marked(&p.h, cx).replace('|', ""), "two\n");
 }
 
+/// The name of the active tab, if there is one.
+fn front(p: &Play, cx: &mut TestAppContext) -> Option<String> {
+    let name = |wb: &nv_shell::workbench::Workbench| wb.active_document().map(|d| d.short_title());
+    p.h.window.update(cx, |wb, _, _| name(wb)).unwrap()
+}
+
+#[gpui::test]
+fn an_extension_makes_a_document_and_shows_it(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one\n");
+    let args = json!([{"language": "javascript", "content": "let a\nlet b\n"}]);
+    let n = p.ask("MainThreadDocuments", "$tryCreateDocument", args);
+    let uri = p.reply(cx, n)["value"].clone();
+    assert_eq!(
+        (&uri["scheme"], &uri["path"]),
+        (&json!("untitled"), &json!("Untitled-1"))
+    );
+    assert_eq!(front(&p, cx).as_deref(), Some("a.js"), "nothing shows yet");
+
+    let options = json!({"pinned": true, "selection": range(2, 5, 2, 6)});
+    let n = p.ask(
+        "MainThreadTextEditors",
+        "$tryShowTextDocument",
+        json!([uri, options]),
+    );
+    let editor = p.reply(cx, n)["value"].clone();
+    assert!(editor.is_string(), "{editor}");
+    let text = marked(&p.h, cx).replace('|', "");
+    assert!(text.starts_with("let a\nlet"), "{text}");
+    let added = p.told("$acceptDocumentsAndEditorsDelta");
+    let of = |d: &&Value| d[0]["addedDocuments"][0]["uri"]["scheme"] == "untitled";
+    assert_eq!(added.iter().filter(of).count(), 1, "told once");
+
+    let edits = json!([{"range": range(1, 5, 1, 6), "text": "c"}]);
+    let edit = |version: i32| json!([editor, version, edits, {}]);
+    let n = p.ask("MainThreadTextEditors", "$tryApplyEdits", edit(7));
+    assert_eq!(p.reply(cx, n)["value"], false, "made for another text");
+    let n = p.ask("MainThreadTextEditors", "$tryApplyEdits", edit(1));
+    assert_eq!(p.reply(cx, n)["value"], true);
+    let text = marked(&p.h, cx).replace('|', "");
+    assert!(text.starts_with("let c\n"), "{text}");
+    let change = p.wait(cx, "$acceptModelChanged", 1);
+    assert_eq!(change[0]["scheme"], "untitled");
+    assert_eq!(change[1]["versionId"], 2);
+}
+
+#[gpui::test]
+fn an_extension_opens_files_and_texts_it_makes_up(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one\n");
+    let other = p.h.file("b.js", "two\n");
+    let file = |path: &Path| json!({"scheme": "file", "path": path});
+    let n = p.ask(
+        "MainThreadDocuments",
+        "$tryOpenDocument",
+        json!([file(&other)]),
+    );
+    assert_eq!(p.reply(cx, n)["value"]["path"], json!(other));
+    assert_eq!(front(&p, cx).as_deref(), Some("a.js"), "nothing shows");
+    let missing = p.h.dir.join("none.js");
+    let n = p.ask(
+        "MainThreadDocuments",
+        "$tryOpenDocument",
+        json!([file(&missing)]),
+    );
+    let kind = p.reply(cx, n)["kind"].as_u64().unwrap();
+    assert!(kind >= 11, "an error, not {kind}");
+    // The user opens it too: it stays the same document.
+    p.h.open(cx, &other);
+    pause(cx, 100);
+    let added = p.told("$acceptDocumentsAndEditorsDelta");
+    let of = |d: &&Value| d[0]["addedDocuments"][0]["uri"]["path"] == json!(other);
+    assert_eq!(added.iter().filter(of).count(), 1);
+
+    let provider = json!([4, "made"]);
+    p.ask(
+        "MainThreadDocumentContentProviders",
+        "$registerTextContentProvider",
+        provider,
+    );
+    p.answers(json!("first\n"));
+    let uri = json!({"scheme": "made", "authority": "", "path": "/up/list.txt"});
+    let n = p.ask("MainThreadDocuments", "$tryOpenDocument", json!([uri]));
+    p.reply(cx, n);
+    let show = json!([uri, {"preserveFocus": false}]);
+    let n = p.ask("MainThreadTextEditors", "$tryShowTextDocument", show);
+    assert!(p.reply(cx, n)["value"].is_string());
+    assert_eq!(front(&p, cx).as_deref(), Some("list.txt"));
+    assert_eq!(marked(&p.h, cx).replace('|', ""), "first\n");
+    keys(&p.h, cx, "x");
+    assert_eq!(marked(&p.h, cx).replace('|', ""), "first\n", "read-only");
+    let who = "MainThreadDocumentContentProviders";
+    let n = p.ask(who, "$onVirtualDocumentChange", json!([uri, "second\n"]));
+    p.reply(cx, n);
+    assert_eq!(marked(&p.h, cx).replace('|', ""), "second\n");
+}
+
+#[gpui::test]
+fn an_extension_uses_the_clipboard_and_writes_settings(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    let settings = p.h.file("user.json", "{}\n");
+    cx.update(|cx| nv_shell::load_user_settings(cx, settings.clone()));
+    p.open(cx, "a.js", "one\n");
+    let n = p.ask("MainThreadClipboard", "$writeText", json!(["copied"]));
+    p.reply(cx, n);
+    let n = p.ask("MainThreadClipboard", "$readText", json!([]));
+    assert_eq!(p.reply(cx, n)["value"], "copied");
+
+    let write = "$updateConfigurationOption";
+    let args = json!([2, "tool.level", 3, {}, true]);
+    let n = p.ask("MainThreadConfiguration", write, args);
+    let answer = p.reply(cx, n);
+    assert!(answer["kind"].as_u64().unwrap() < 11, "{answer}");
+    let user = |p: &Play, cx: &mut TestAppContext| {
+        let layers = |wb: &nv_shell::workbench::Workbench| wb.settings.layers_json();
+        p.h.window.update(cx, |wb, _, _| layers(wb)).unwrap()[1]["tool"]["level"].clone()
+    };
+    assert_eq!(user(&p, cx), 3);
+    let n = p.ask(
+        "MainThreadConfiguration",
+        "$removeConfigurationOption",
+        json!([2, "tool.level", {}, true]),
+    );
+    p.reply(cx, n);
+    let left: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(left, json!({}));
+    // Without a folder there is nowhere to put a folder's setting.
+    let args = json!([5, "tool.level", 3, {}, true]);
+    let n = p.ask("MainThreadConfiguration", write, args);
+    assert!(p.reply(cx, n)["kind"].as_u64().unwrap() >= 11);
+}
+
+/// What the terminals show, one after the other.
+fn screens(p: &Play, cx: &mut TestAppContext) -> Vec<String> {
+    p.h.window
+        .update(cx, |wb, _, cx| {
+            let text = |t: &nv_shell::terminal_panel::TerminalInstance| {
+                t.view.read(cx).terminal().screen_text()
+            };
+            wb.terminals.all().map(text).collect()
+        })
+        .unwrap()
+}
+
+fn panel(p: &Play, cx: &mut TestAppContext) -> bool {
+    p.h.window.update(cx, |wb, _, _| wb.panel_visible).unwrap()
+}
+
+#[gpui::test]
+fn an_extension_makes_a_terminal_and_types_into_it(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    cx.update(|cx| cx.set_global(nv_shell::terminal_panel::TerminalBackend::Pty));
+    p.open(cx, "a.js", "one\n");
+    let who = "MainThreadTerminalService";
+    let config = json!({"name": "web logs", "shellPath": "/bin/cat", "initialText": "logs of web",
+        "cwd": p.h.dir, "env": {"A": "b"}});
+    let n = p.ask(who, "$createTerminal", json!(["t-1", config]));
+    p.reply(cx, n);
+    assert!(!panel(&p, cx), "nothing asked to see it");
+    let opened = p.wait(cx, "$acceptTerminalOpened", 1);
+    assert_eq!(
+        (&opened[1], &opened[2]),
+        (&json!("t-1"), &json!("web logs"))
+    );
+    let pid = p.wait(cx, "$acceptTerminalProcessId", 1);
+    assert_eq!(pid[0], opened[0]);
+    assert!(pid[1].as_u64().unwrap() > 1);
+
+    p.ask(who, "$sendText", json!(["t-1", "typed", true]));
+    until(cx, "the text", |cx| {
+        let all = screens(&p, cx);
+        all[0].starts_with("logs of web") && all[0].matches("typed").count() == 2
+    });
+    p.ask(who, "$show", json!(["t-1", true]));
+    until(cx, "the panel", |cx| panel(&p, cx));
+    p.ask(who, "$dispose", json!(["t-1"]));
+    let closed = p.wait(cx, "$acceptTerminalClosed", 1);
+    assert_eq!(closed, json!([opened[0], null, 4]));
+    assert!(screens(&p, cx).is_empty());
+}
+
+#[gpui::test]
+fn an_extension_plays_a_terminal_itself(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one\n");
+    let who = "MainThreadTerminalService";
+    let config = json!({"name": "played", "isExtensionCustomPtyTerminal": true});
+    let n = p.ask(who, "$createTerminal", json!(["t-1", config]));
+    p.reply(cx, n);
+    let id = p.wait(cx, "$startExtensionTerminal", 1)[0].clone();
+    assert_eq!(
+        p.told("$acceptTerminalOpened").len(),
+        1,
+        "known before it starts"
+    );
+    p.ask(who, "$sendProcessData", json!([id, "say: "]));
+    p.ask(who, "$show", json!(["t-1", false]));
+    until(cx, "the output", |cx| screens(&p, cx)[0].contains("say:"));
+    keys(&p.h, cx, "h");
+    assert_eq!(p.wait(cx, "$acceptProcessInput", 1), json!([id, "h"]));
+    p.ask(who, "$sendProcessExit", json!([id, 0]));
+    p.wait(cx, "$acceptProcessShutdown", 1);
+    assert_eq!(p.wait(cx, "$acceptTerminalClosed", 1), json!([id, 0, 2]));
+}
+
+#[gpui::test]
+fn a_task_runs_in_a_terminal_that_stays(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    cx.update(|cx| cx.set_global(nv_shell::terminal_panel::TerminalBackend::Pty));
+    p.open(cx, "a.js", "one\n");
+    let who = "MainThreadTask";
+    let shell = json!({"executable": "/bin/sh", "shellArgs": ["-c"], "cwd": p.h.dir});
+    let task = |name: &str, line: &str| {
+        json!([{"name": name, "definition": {"type": "build"}, "source": {"extensionId": "a.tool",
+            "label": "tool", "scope": 2}, "execution": {"commandLine": line, "options": shell}}])
+    };
+    let n = p.ask(
+        who,
+        "$getTaskExecution",
+        task("image", "echo built; exit 3"),
+    );
+    let run = p.reply(cx, n)["value"].clone();
+    let n = p.ask(who, "$executeTask", task("image", "echo built; exit 3"));
+    assert_eq!(p.reply(cx, n)["value"]["id"], run["id"]);
+    assert!(panel(&p, cx), "a task shows what it does");
+    let end = p.wait(cx, "$onDidEndTaskProcess", 1);
+    assert_eq!(end, json!([{"id": run["id"], "exitCode": 3}]));
+    assert_eq!(p.wait(cx, "$OnDidEndTask", 1)[0]["id"], run["id"]);
+    let order: Vec<Value> = p.log().into_iter().map(|l| l["method"].clone()).collect();
+    let at = |m: &str| order.iter().position(|o| *o == m).unwrap();
+    assert!(at("$acceptTerminalOpened") < at("$onDidStartTask"));
+    assert!(at("$onDidStartTask") < at("$onDidStartTaskProcess"));
+    let all = screens(&p, cx);
+    let says = |text: &str| all[0].replace('\n', "").contains(text);
+    assert!(says("Executing task: echo built; exit 3"), "{}", all[0]);
+    assert!(says("exit code: 3.") && says("press any key to close it."));
+
+    // The next task takes its place; a key closes it when it is over.
+    let n = p.ask(who, "$executeTask", task("other", "echo second"));
+    p.reply(cx, n);
+    p.wait(cx, "$OnDidEndTask", 2);
+    let all = screens(&p, cx);
+    assert_eq!(all.len(), 1);
+    assert!(all[0].contains("second"));
+    p.h.window
+        .update(cx, |wb, window, cx| wb.focus_active_terminal(window, cx))
+        .unwrap();
+    keys(&p.h, cx, "x");
+    until(cx, "it to close", |cx| screens(&p, cx).is_empty());
+}
+
+#[gpui::test]
+fn a_task_can_be_stopped(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    cx.update(|cx| cx.set_global(nv_shell::terminal_panel::TerminalBackend::Pty));
+    p.open(cx, "a.js", "one\n");
+    let who = "MainThreadTask";
+    let task = json!([{"name": "wait", "definition": {"type": "build"},
+        "source": {"extensionId": "a.tool", "label": "tool", "scope": 2},
+        "execution": {"process": "/bin/sleep", "args": ["60"]},
+        "presentationOptions": {"reveal": 3}}]);
+    let n = p.ask(who, "$executeTask", task.clone());
+    let id = p.reply(cx, n)["value"]["id"].clone();
+    assert!(!panel(&p, cx), "it was to stay out of sight");
+    let n = p.ask(who, "$executeTask", task);
+    assert!(
+        p.reply(cx, n)["kind"].as_u64().unwrap() >= 11,
+        "it runs already"
+    );
+    let n = p.ask(who, "$terminateTask", json!([id]));
+    p.reply(cx, n);
+    assert_eq!(p.wait(cx, "$OnDidEndTask", 1)[0]["id"], id);
+    assert!(screens(&p, cx).is_empty());
+}
+
 #[gpui::test]
 fn a_host_that_dies_starts_again_but_not_forever(cx: &mut TestAppContext) {
     let p = Play::javascript(cx);
@@ -1013,6 +1288,11 @@ fn docker_and_database_views_work_in_a_window(cx: &mut TestAppContext) {
         "mtxr.sqltools",
         "mtxr.sqltools-driver-pg",
     ];
+    // A `docker` that only says things, when there is one in `bin/`.
+    let bin = PathBuf::from(std::env::var_os("NV_EXTHOST_TRIAL").unwrap()).join("bin");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // SAFETY: this test is run on its own, and nothing else reads the environment yet.
+    unsafe { std::env::set_var("PATH", path) };
     let (h, _) = trial(cx, &names);
     let rows = |cx: &mut TestAppContext, view: &str| {
         let window = h.window;
@@ -1031,7 +1311,7 @@ fn docker_and_database_views_work_in_a_window(cx: &mut TestAppContext) {
         println!("{view}: {:#?}", rows(cx, &view));
     }
     h.click(cx, "activity-sqltoolsActivityBarContainer");
-    let (began, mut cx2) = (
+    let (began, cx2) = (
         std::time::Instant::now(),
         gpui::VisualTestContext::from_window(h.any, cx),
     );

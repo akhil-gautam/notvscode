@@ -22,6 +22,8 @@ pub struct Launch {
     /// then starts no process. Unset for core callers, which have no workspace; the shell
     /// always sets it from its trust decision.
     pub untrusted: bool,
+    /// What the terminal says before its program does (a task's "Executing task").
+    pub banner: String,
 }
 
 impl Launch {

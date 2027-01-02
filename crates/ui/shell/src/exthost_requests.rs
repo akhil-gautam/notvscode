@@ -313,7 +313,13 @@ impl Workbench {
                 self.exthost_quick(method, &args, r.responder, window, cx);
             }
             (actor, method) => {
-                if !self.exthost_screen(actor, method, &args, cx) {
+                if !self.exthost_screen(actor, method, &args, cx)
+                    && let Some(to) =
+                        self.exthost_document(actor, method, &args, r.responder, window, cx)
+                    && self
+                        .exthost_terminal(actor, method, &args, to, window, cx)
+                        .is_some()
+                {
                     tracing::debug!(actor, method, "nothing answers this");
                 }
             }

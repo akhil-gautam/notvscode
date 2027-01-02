@@ -108,6 +108,59 @@ pub struct TerminalInstance {
     /// The name the user gave it (`workbench.action.terminal.rename`): the tab shows it in
     /// place of the program's title until it is reset.
     pub title_override: Option<String>,
+    /// What it runs instead of the user's shell, when an extension or a task made it.
+    pub(crate) own: Option<Arc<Own>>,
+    /// Its task is over; it stays with what the task wrote.
+    pub(crate) over: bool,
+}
+
+/// What a terminal runs when it is not simply the user's shell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Own {
+    pub(crate) name: Option<String>,
+    /// The program and its arguments; the user's shell when `None`.
+    pub(crate) program: Option<(String, Vec<String>)>,
+    /// A command line for the user's shell, which ends with it.
+    pub(crate) command: Option<String>,
+    pub(crate) cwd: Option<std::path::PathBuf>,
+    /// Variables to set, or to take away.
+    pub(crate) env: Vec<(String, Option<String>)>,
+    pub(crate) banner: String,
+    /// A task: its end is the task's, which says so in the terminal.
+    pub(crate) task: bool,
+}
+
+impl Own {
+    fn apply(&self, launch: &mut Launch) {
+        if let Some((program, args)) = &self.program {
+            launch.program = program.clone();
+            launch.args = args.clone();
+        }
+        if let Some(command) = &self.command {
+            // As VS Code's tasks: no login shell, its environment is there already.
+            launch.args.retain(|a| a != "-l" && a != "--login");
+            if !launch.args.iter().any(|a| a == "-c") {
+                launch.args.push("-c".to_string());
+            }
+            launch.args.push(command.clone());
+        }
+        if let Some(cwd) = &self.cwd {
+            launch.cwd = Some(cwd.clone());
+        }
+        for (name, value) in &self.env {
+            match value {
+                Some(value) => {
+                    launch.env.insert(name.clone(), value.clone());
+                    launch.env_remove.retain(|n| n != name);
+                }
+                None => {
+                    launch.env.remove(name);
+                    launch.env_remove.push(name.clone());
+                }
+            }
+        }
+        launch.banner = self.banner.clone();
+    }
 }
 
 impl TerminalInstance {
@@ -205,7 +258,7 @@ impl Terminals {
         self.all().find(|t| t.view.read(cx).is_focused())
     }
 
-    fn set_active(&mut self, id: u32) {
+    pub(crate) fn set_active(&mut self, id: u32) {
         if let Some((g, i)) = self.position(id) {
             self.active_group = g;
             self.groups[g].active = i;
@@ -214,7 +267,7 @@ impl Terminals {
 }
 
 /// The size a terminal starts at, before its first layout fits it to the pane.
-const INITIAL_SIZE: TerminalSize = TerminalSize {
+pub(crate) const INITIAL_SIZE: TerminalSize = TerminalSize {
     cols: 80,
     rows: 24,
     cell_width: 7.0,
@@ -248,11 +301,25 @@ impl Workbench {
             .detach();
             return None;
         }
+        self.start_terminal(None, split, true, window, cx).ok()
+    }
+
+    /// Starts a terminal, where a terminal is allowed to run: the user's shell, or what `own`
+    /// says. With `show` the panel opens and the terminal gets the focus. A failure is shown,
+    /// and given back.
+    pub(crate) fn start_terminal(
+        &mut self,
+        own: Option<Arc<Own>>,
+        split: bool,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<u32, String> {
         let probe = cx
             .try_global::<ShellEnvProbe>()
             .map(|p| p.0.clone())
             .filter(|p| p.pending());
-        let (launch, home) = self.terminal_launch(cx);
+        let (launch, home) = self.terminal_launch(own.as_deref(), cx);
         let options = TerminalOptions::from_settings(&self.settings.settings().terminal);
         let terminal = if probe.is_some() {
             Terminal::new_test(INITIAL_SIZE, options)
@@ -260,13 +327,18 @@ impl Workbench {
             match self.spawn_shell(&launch, INITIAL_SIZE, options, cx) {
                 Ok(t) => t,
                 Err(err) => {
-                    self.show_error(format!("The terminal process failed to launch: {err}."));
+                    let why = format!("The terminal process failed to launch: {err}.");
+                    self.show_error(why.clone());
                     cx.notify();
-                    return None;
+                    return Err(why);
                 }
             }
         };
-        let id = self.add_terminal(terminal, launch, home, split, window, cx);
+        let id = self.add_terminal(terminal, launch, home, split, show, window, cx);
+        if let Some(t) = self.terminals.get_mut(id) {
+            t.title_override = own.as_ref().and_then(|o| o.name.clone());
+            t.own = own;
+        }
         if let Some(probe) = probe {
             let wait = cx.spawn_in(window, async move |this, cx| {
                 let executor = cx.background_executor().clone();
@@ -284,7 +356,7 @@ impl Workbench {
                 t._wait = Some(wait);
             }
         }
-        Some(id)
+        Ok(id)
     }
 
     /// The trust question about a new terminal was answered: a terminal when granted (or
@@ -304,7 +376,7 @@ impl Workbench {
         let mut terminal = Terminal::new_test(INITIAL_SIZE, options);
         terminal.feed(format!("{}\r\n", crate::trust::strings::TERMINAL_DENIED).as_bytes());
         let launch = Launch::default().allowed(false);
-        self.add_terminal(terminal, launch, None, split, window, cx);
+        self.add_terminal(terminal, launch, None, split, true, window, cx);
     }
 
     /// The launch for a new terminal, from the login shell's environment when it has been
@@ -318,13 +390,13 @@ impl Workbench {
         LaunchContext::with_env(self.folder.clone(), env!("CARGO_PKG_VERSION"), env)
     }
 
-    fn terminal_launch(&self, cx: &App) -> (Launch, Option<std::path::PathBuf>) {
+    fn terminal_launch(&self, own: Option<&Own>, cx: &App) -> (Launch, Option<std::path::PathBuf>) {
         let ctx = self.terminal_launch_context(cx);
-        (
-            default_launch(&self.settings.settings().terminal, &ctx)
-                .allowed(self.terminal_allowed()),
-            ctx.home,
-        )
+        let mut launch = default_launch(&self.settings.settings().terminal, &ctx);
+        if let Some(own) = own {
+            own.apply(&mut launch);
+        }
+        (launch.allowed(self.terminal_allowed()), ctx.home)
     }
 
     fn spawn_shell(
@@ -347,18 +419,24 @@ impl Workbench {
             .unwrap_or_default()
         {
             TerminalBackend::Pty => Terminal::spawn(launch, size, options),
-            TerminalBackend::Test => Ok(Terminal::new_test(size, options)),
+            TerminalBackend::Test => {
+                let mut terminal = Terminal::new_test(size, options);
+                terminal.feed(launch.banner.as_bytes());
+                Ok(terminal)
+            }
         }
     }
 
-    /// Show `terminal` as a new group or (with `split`) beside the active terminal, and
-    /// focus it.
-    fn add_terminal(
+    /// Adds `terminal` as a new group or (with `split`) beside the active terminal; with
+    /// `show` the panel opens on it and it gets the focus.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_terminal(
         &mut self,
         terminal: Terminal,
         launch: Launch,
         home: Option<std::path::PathBuf>,
         split: bool,
+        show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u32 {
@@ -380,6 +458,8 @@ impl Workbench {
             _subscription: subscription,
             find: None,
             title_override: None,
+            own: None,
+            over: false,
         };
         let group = self.terminals.active_group;
         match self.terminals.groups.get_mut(group) {
@@ -392,10 +472,16 @@ impl Workbench {
                     instances: vec![instance],
                     active: 0,
                 });
-                self.terminals.active_group = self.terminals.groups.len() - 1;
+                if show || self.terminals.groups.len() == 1 {
+                    self.terminals.active_group = self.terminals.groups.len() - 1;
+                }
             }
         }
         self.terminals.created = true;
+        if !show {
+            cx.notify();
+            return id;
+        }
         self.panel_visible = true;
         self.panel_view = PanelView::Terminal;
         window.focus(&view.focus_handle(cx), cx);
@@ -409,7 +495,8 @@ impl Workbench {
         let Some(view) = self.terminals.get(id).map(|t| t.view.clone()) else {
             return;
         };
-        let (launch, home) = self.terminal_launch(cx);
+        let own = self.terminals.get(id).and_then(|t| t.own.clone());
+        let (launch, home) = self.terminal_launch(own.as_deref(), cx);
         let options = TerminalOptions::from_settings(&self.settings.settings().terminal);
         let size = view.read(cx).terminal().size();
         match self.spawn_shell(&launch, size, options, cx) {
@@ -462,6 +549,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.exthost_terminal_exited(id, code, window, cx) {
+            return;
+        }
         let Some(t) = self.terminals.get(id) else {
             return;
         };

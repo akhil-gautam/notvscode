@@ -1769,6 +1769,7 @@ impl Render for Workbench {
         nv_editor_view::frame_clock::advance_frame(window, cx);
         self.sync_context_menu(window, cx);
         self.sync_extension_views(cx);
+        self.exthost_tell_terminals(cx);
         self.sync_aux_maximized(cx);
         self.sync_part_sizes(window);
         self.sync_chat_room(window, cx);

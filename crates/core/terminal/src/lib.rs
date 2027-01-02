@@ -20,6 +20,6 @@ pub use alacritty_terminal;
 pub use launch::{Launch, LaunchContext, default_launch, launch_cwd};
 pub use skip_shell::{DEFAULT_COMMANDS_TO_SKIP_SHELL, KeybindingMatch, SkipShell};
 pub use terminal::{
-    DEFAULT_WORD_SEPARATORS, Listener, RawEvent, SpawnError, Terminal, TerminalEvent,
+    DEFAULT_WORD_SEPARATORS, Listener, Played, RawEvent, SpawnError, Terminal, TerminalEvent,
     TerminalOptions, TerminalSize,
 };
