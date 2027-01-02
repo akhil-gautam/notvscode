@@ -166,7 +166,7 @@ impl ExtensionTheme {
 #[derive(Default)]
 pub(crate) struct Points {
     pub(crate) containers: Vec<Container>,
-    views: Vec<View>,
+    pub(crate) views: Vec<View>,
     /// The colours they bring: what each is in the kinds of themes.
     colors: HashMap<String, Value>,
     menus: HashMap<String, Vec<MenuItem>>,

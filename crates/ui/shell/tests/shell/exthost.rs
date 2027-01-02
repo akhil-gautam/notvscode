@@ -1778,6 +1778,14 @@ fn an_extension_shows_a_page_in_a_tab(cx: &mut TestAppContext) {
     p.reply(cx, n);
     assert_eq!(front(&p, cx).as_deref(), Some("Settings"));
     assert!(pages(&p, cx).is_empty(), "nothing to show yet");
+    let file = json!({"scheme": "file", "path": ui.join("icon.svg")});
+    let n = p.ask(
+        who,
+        "$setIconPath",
+        json!(["h-1", {"light": file, "dark": file}]),
+    );
+    p.reply(cx, n);
+    assert!(p.h.bounds(cx, "tab-picture").is_some());
     let n = p.ask(
         "MainThreadWebviews",
         "$postMessage",
@@ -1880,6 +1888,15 @@ fn an_extension_draws_a_view_of_the_side_bar(cx: &mut TestAppContext) {
         pages(&p, cx).first().is_some_and(|s| s.borrow().shown)
     });
     page_tells(&p, cx, || nv_webview::PageEvent::State("{\"n\":1}".into()));
+    let badge = |value: u32| json!([handle, {"value": value, "tooltip": "waiting"}]);
+    assert!(p.h.bounds(cx, "activity-badge").is_none());
+    p.ask(who, "$setWebviewViewTitle", json!([handle, "Better"]));
+    let n = p.ask(who, "$setWebviewViewBadge", badge(3));
+    p.reply(cx, n);
+    assert!(p.h.bounds(cx, "activity-badge").is_some());
+    let n = p.ask(who, "$setWebviewViewBadge", badge(0));
+    p.reply(cx, n);
+    assert!(p.h.bounds(cx, "activity-badge").is_none());
     p.h.click(cx, "activity-files");
     let told = p.wait(cx, "$onDidChangeWebviewViewVisibility", 1);
     assert_eq!(told, json!([handle, false]));

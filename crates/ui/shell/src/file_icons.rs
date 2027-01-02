@@ -120,6 +120,19 @@ pub fn file_icon(path: &Path, label_size: f32, label_fg: Hsla, cx: &App) -> Div 
         .child(icon.character.to_string())
 }
 
+/// [`pane_icon`] with a picture of an extension.
+pub(crate) fn picture_slot(picture: &crate::extension_points::Picture, fg: Hsla, cx: &App) -> Div {
+    div()
+        .debug_selector(|| "tab-picture".into())
+        .flex_none()
+        .w(px(FILE_ICON_WIDTH))
+        .mr(px(FILE_ICON_GAP))
+        .h_full()
+        .flex()
+        .items_center()
+        .child(crate::extension_trees::picture(picture, 16., fg, cx))
+}
+
 /// The icon slot of a pane tab: its codicon (the Workspace Trust editor's is the shield) in
 /// the width a file icon has.
 pub fn pane_icon(kind: &crate::documents::PaneKind, _label_size: f32, fg: Hsla) -> Div {

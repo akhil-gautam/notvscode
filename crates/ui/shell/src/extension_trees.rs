@@ -57,6 +57,8 @@ struct Tree {
     message: Option<String>,
     title: Option<&'static str>,
     description: Option<String>,
+    /// The number on its icon.
+    badge: usize,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
@@ -85,6 +87,12 @@ struct Node {
 enum NodeIcon {
     Glyph(char, Option<String>),
     Files(Picture),
+}
+
+/// Of a badge (`ViewBadge`); none when it is taken away.
+fn number(badge: &Value) -> usize {
+    let n = badge["value"].as_u64().unwrap_or(0);
+    usize::try_from(n).unwrap_or(usize::MAX)
 }
 
 fn words(v: &Value) -> Option<String> {
@@ -153,6 +161,7 @@ impl Tree {
             message: None,
             title: None,
             description: None,
+            badge: 0,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
         }
@@ -165,7 +174,7 @@ impl Tree {
         self.asked.clear();
         self.rows.clear();
         (self.roots, self.selected, self.message) = (None, None, None);
-        (self.title, self.description) = (None, None);
+        (self.title, self.description, self.badge) = (None, None, 0);
     }
 
     fn is_open(&self, handle: &str) -> bool {
@@ -349,7 +358,7 @@ fn glyph(c: char, size: f32, tint: Hsla) -> AnyElement {
 }
 
 /// `picture` in its own colours.
-fn picture(picture: &Picture, size: f32, tint: Hsla, cx: &App) -> AnyElement {
+pub(crate) fn picture(picture: &Picture, size: f32, tint: Hsla, cx: &App) -> AnyElement {
     match picture {
         Picture::Glyph(c) => glyph(*c, size, tint),
         Picture::Files { light, dark } => {
@@ -382,6 +391,7 @@ impl Workbench {
         let bars = points.containers.iter().filter(|c| !c.in_panel);
         let item = |c: &crate::extension_points::Container| {
             let (id, title) = (c.id, c.title);
+            let badge = self.container_badge(id, cx);
             let active = shown == Some(SidebarView::Extension(id));
             let (tint, back) = if active {
                 let back = t.color("activityBar.activeBackground").map(hsla_of);
@@ -417,6 +427,8 @@ impl Workbench {
                         .justify_center()
                         .child(drawn),
                 )
+                .relative()
+                .children((badge > 0).then(|| crate::parts::activity_badge(badge, cx)))
                 .on_click(cx.listener(move |wb, _, window, cx| {
                     wb.click_activity(SidebarView::Extension(id), window, cx)
                 }))
@@ -747,6 +759,7 @@ impl Workbench {
             }
             "$disposeTree" => tree.empty(),
             "$setMessage" => tree.message = words(arg(1)),
+            "$setBadge" => tree.badge = number(arg(1)),
             "$setTitle" => {
                 tree.title = arg(1).as_str().map(intern);
                 tree.description = words(arg(2));
@@ -791,6 +804,31 @@ impl Workbench {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// What an extension calls its view that is a web page, and the number on its icon.
+    pub(crate) fn name_page_view(
+        &mut self,
+        view: &'static str,
+        method: &str,
+        to: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = self.trees.all.entry(view).or_insert_with(|| Tree::new(cx));
+        match method {
+            "$setWebviewViewTitle" => tree.title = to.as_str().map(intern),
+            "$setWebviewViewDescription" => tree.description = words(to),
+            _ => tree.badge = number(to),
+        }
+        cx.notify();
+    }
+
+    /// The number on the icon of container `id`: of all its views.
+    fn container_badge(&self, id: &str, cx: &App) -> usize {
+        let views = points(cx).into_iter().flat_map(|p| &p.views);
+        let of = views.filter(|v| v.container == id);
+        of.filter_map(|v| Some(self.trees.all.get(v.id)?.badge))
+            .sum()
     }
 
     fn tree_toggle(&mut self, view: &'static str, handle: &str, cx: &mut Context<Self>) {

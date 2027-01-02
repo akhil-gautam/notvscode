@@ -586,7 +586,6 @@ impl Workbench {
         let corners = crate::part_position::activity_bar_corners(side, sidebar_drawn);
         let edges = crate::part_position::sidebar_edges(side, activity_shown);
         let shown = sidebar_drawn.then_some(self.sidebar_view);
-        let badge = crate::scm::badge_text(self.scm_badge());
         let pending_changes = self.scm_badge();
         let item = move |i: Icon, label: &'static str, active: bool| {
             let fg = if active {
@@ -631,28 +630,6 @@ impl Workbench {
                         .child(icon(i, px(l::ACTIVITY_ICON), fg)),
                 )
         };
-        // The number badge on an item (Source Control's change count).
-        let with_badge = move |d: Stateful<Div>, count: &str| {
-            d.relative().child(
-                div()
-                    .debug_selector(|| "activity-badge".into())
-                    .absolute()
-                    .top(px(l::ACTIVITY_BADGE_TOP))
-                    .right(px(l::ACTIVITY_BADGE_RIGHT))
-                    .h(px(l::ACTIVITY_BADGE_HEIGHT))
-                    .min_w(px(l::ACTIVITY_BADGE_MIN_WIDTH))
-                    .px(px(l::ACTIVITY_BADGE_PADDING_X))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(l::ACTIVITY_BADGE_RADIUS))
-                    .bg(color(t, "activityBarBadge.background"))
-                    .text_color(color(t, "activityBarBadge.foreground"))
-                    .text_size(px(l::ACTIVITY_BADGE_FONT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(count.to_string()),
-            )
-        };
         let activity_bar = div()
             .debug_selector(|| "activity-bar".into())
             .flex_none()
@@ -683,8 +660,8 @@ impl Workbench {
                             let el = item(*i, label, active).on_click(cx.listener(
                                 move |wb, _, window, cx| wb.run_activity_action(action, window, cx),
                             ));
-                            if *i == Icon::SourceControl && badge != "0" {
-                                with_badge(el, &badge)
+                            if *i == Icon::SourceControl && pending_changes > 0 {
+                                el.relative().child(activity_badge(pending_changes, cx))
                             } else {
                                 el
                             }
@@ -1142,6 +1119,9 @@ impl Workbench {
                             // A pane's tab has its icon where a file has its file icon.
                             Some(pane) => {
                                 crate::file_icons::pane_icon(&pane.kind, l::TAB_FONT, st.foreground)
+                                    .when_some(self.page_icon(&pane.kind), |_, icon| {
+                                        crate::file_icons::picture_slot(icon, st.foreground, cx)
+                                    })
                             }
                             None => file_icon(doc.icon_path(), l::TAB_FONT, st.foreground, cx),
                         })
@@ -1946,4 +1926,26 @@ impl Render for Workbench {
             .children(self.render_dialog())
             .children(self.place_pages(window, cx))
     }
+}
+
+/// The number on an item of the activity bar (Source Control's changes, a view's badge).
+pub(crate) fn activity_badge(count: usize, cx: &gpui::App) -> Div {
+    let t = cx.theme();
+    div()
+        .debug_selector(|| "activity-badge".into())
+        .absolute()
+        .top(px(l::ACTIVITY_BADGE_TOP))
+        .right(px(l::ACTIVITY_BADGE_RIGHT))
+        .h(px(l::ACTIVITY_BADGE_HEIGHT))
+        .min_w(px(l::ACTIVITY_BADGE_MIN_WIDTH))
+        .px(px(l::ACTIVITY_BADGE_PADDING_X))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(l::ACTIVITY_BADGE_RADIUS))
+        .bg(color(t, "activityBarBadge.background"))
+        .text_color(color(t, "activityBarBadge.foreground"))
+        .text_size(px(l::ACTIVITY_BADGE_FONT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(crate::scm::badge_text(count))
 }

@@ -6,6 +6,7 @@
 //! names, an address of its own, and links only through the app.
 use crate::{
     documents::{DocId, PaneDoc, PaneKind, update_workbench},
+    extension_points::Picture,
     globals::ThemeExt,
     workbench::Workbench,
 };
@@ -65,6 +66,8 @@ struct WebPage {
     loaded: bool,
     /// What it kept, as JSON.
     state: Option<String>,
+    /// Its tab's.
+    icon: Option<Picture>,
     /// What the host knows: active, visible, the group.
     told: (bool, bool, usize),
     /// Whether the page or the window was given the keyboard last.
@@ -195,6 +198,7 @@ impl WebPage {
             waiting: Vec::new(),
             loaded: false,
             state: None,
+            icon: None,
             told: (false, false, 0),
             focused: false,
             host,
@@ -355,7 +359,29 @@ impl Workbench {
                     cx.notify();
                 }
             }
-            // Titles, descriptions and badges of views, icons of tabs, and serializers.
+            "$setIconPath" => {
+                let file = |which: &str| dto::file_of(&arg(1)[which]);
+                let (light, dark) = (file("light"), file("dark"));
+                let glyph = arg(1)["id"].as_str().and_then(nv_icons::codicon);
+                let files = || {
+                    Some(Picture::Files {
+                        light: light.clone().or(dark.clone())?,
+                        dark: dark.or(light)?,
+                    })
+                };
+                let icon = glyph.map(Picture::Glyph).or_else(files);
+                if let Some(page) = self.pages.all.get_mut(handle) {
+                    page.icon = icon;
+                    cx.notify();
+                }
+            }
+            "$setWebviewViewTitle" | "$setWebviewViewDescription" | "$setWebviewViewBadge" => {
+                let view = self.pages.views.iter().find(|(_, h)| **h == handle);
+                if let Some(view) = view.map(|(v, _)| *v) {
+                    self.name_page_view(view, method, arg(1), cx);
+                }
+            }
+            // Serializers: a page does not come back after a restart.
             _ => return Some(to),
         }
         None
@@ -696,13 +722,21 @@ impl Workbench {
         }
     }
 
-    /// The page of a view of the side bar, once there is one.
+    /// The icon an extension gave its tab.
+    pub(crate) fn page_icon(&self, kind: &PaneKind) -> Option<&Picture> {
+        let PaneKind::Page(handle) = kind else {
+            return None;
+        };
+        self.pages.all.get(handle)?.icon.as_ref()
+    }
+
     /// What has the keyboard while the page of `view` is used.
     pub(crate) fn page_view_focus(&self, view: &str) -> Option<gpui::FocusHandle> {
         let page = self.pages.all.get(self.pages.views.get(view)?)?;
         Some(page.focus.clone())
     }
 
+    /// The page of a view of the side bar, once there is one.
     pub(crate) fn render_page_view(&self, view: &str) -> Option<AnyElement> {
         let page = self.pages.all.get(self.pages.views.get(view)?)?;
         page.page.is_some().then(|| page.element())
