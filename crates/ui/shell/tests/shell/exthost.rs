@@ -1131,6 +1131,23 @@ fn an_extension_opens_files_and_texts_it_makes_up(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_extension_moves_a_file_to_the_trash(cx: &mut TestAppContext) {
+    assert!(
+        nv_workspace::trash_fuse::trash_fuse_armed(),
+        "never the real Trash"
+    );
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one\n");
+    let old = p.h.file("old.txt", "keep me");
+    let gone = |path: &Path| json!([{"scheme": "file", "path": path}, {"recursive": true, "useTrash": true}]);
+    let n = p.ask("MainThreadFileSystem", "$delete", gone(&old));
+    p.reply(cx, n);
+    assert!(!old.exists());
+    let kept = nv_workspace::trash_fuse::fake_trash_location(&old).unwrap();
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "keep me");
+}
+
+#[gpui::test]
 fn an_extension_uses_the_clipboard_and_writes_settings(cx: &mut TestAppContext) {
     let p = Play::javascript(cx);
     let settings = p.h.file("user.json", "{}\n");

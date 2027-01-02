@@ -39,8 +39,8 @@ single late frame in one of its six scrolling runs: notvscode in the 12,000 line
 1,000,000.
 
 Measured on 1 January 2027 on an Apple M5 with 24 GB and macOS 27.2.1, as the middle of three runs.
-Processor time is a share of one core. VS Code had no extensions and a new profile. It also does more
-than notvscode, such as hosting extensions and debuggers, and part of its memory pays for that.
+Processor time is a share of one core. Neither app had extensions, and VS Code a new profile. It
+also does more than notvscode, such as debugging, and part of its memory pays for that.
 [How it is measured, and how to run it yourself](scripts/bench-vscode/README.md) ·
 [all results](docs/benchmarks/2027-01-01-vscode-1.151.1.json)
 
@@ -66,6 +66,11 @@ message, explain or review a change, and split your changes into commits.
 
 ![The Git tab: commit graph, details of a commit and an explanation by an agent](docs/images/git-ai.png)
 
+**VS Code extensions** from [Open VSX](https://open-vsx.org): linters, formatters, Docker and
+database tools, themes and snippets. They run in a program of their own, which starts only when one
+is needed. An extension with code stays off in a folder you have not trusted unless it says it is
+made for that.
+
 **Markdown preview** with `Cmd+Shift+V`, and **ten theme pairs** of our own, each with a day and a
 night version. Export a template, edit the colours and import your own.
 
@@ -78,7 +83,7 @@ night version. Export a template, edit the colours and import your own.
 
 ## What is not in it
 
-- **Extensions.** VS Code extensions do not run here.
+- **Parts of extensions:** icon themes, syntax grammars, debuggers and notebooks.
 - **Debugging** and **remote development.**
 - **Windows and Linux.** The core is portable; the app is built and tested on macOS only.
 

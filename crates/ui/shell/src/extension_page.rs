@@ -323,9 +323,12 @@ impl ExtensionPage {
                     .child("Open VSX"),
             );
         let off = matches!(item.state, State::Installed { on: false, .. });
+        let here = cx.try_global::<Extensions>().and_then(|a| a.find(&item.id));
+        let idle = here.is_some_and(|e| !crate::extension_data::does_something(&e.manifest));
         let note = match () {
             _ if held => Some("Disabled in Restricted Mode: trust this folder to use it."),
             _ if off => Some("Disabled"),
+            _ if idle => Some("Nothing in this extension works in this app yet."),
             _ if item.deprecated => Some("Its publisher no longer looks after this extension."),
             _ => None,
         };

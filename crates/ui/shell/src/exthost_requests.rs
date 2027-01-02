@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     io::{Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 /// Questions that are still open.
@@ -46,6 +46,18 @@ impl Desk {
         }
     }
 
+    /// `workspace.fs.delete` with `useTrash`; the open folder itself never goes.
+    fn to_trash(&self, uri: &Value) -> Reply {
+        let Some(path) = dto::file_of(uri) else {
+            return failed("only files on this computer can go to the Trash");
+        };
+        let folder = self.folder.as_deref().unwrap_or(Path::new("/"));
+        match nv_workspace::move_to_trash(&path, folder) {
+            Ok(()) => Reply::Empty,
+            Err(why) => failed(&why.to_string()),
+        }
+    }
+
     /// Answers `r`, or gives it back for the window.
     pub(crate) fn answer(&mut self, r: Request) -> Option<Request> {
         let json = |n: usize| r.args.get(n).map_or(&Value::Null, Arg::json);
@@ -53,6 +65,7 @@ impl Desk {
         let reply = match (r.actor, &*r.method) {
             ("MainThreadFileSystem", method) => match files::answer(method, &r.args) {
                 Some(reply) => reply,
+                None if method == "$delete" => self.to_trash(json(0)),
                 None => return Some(r),
             },
             ("MainThreadStorage", "$initializeExtensionStorage") => {

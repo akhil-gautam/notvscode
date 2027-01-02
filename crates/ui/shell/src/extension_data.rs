@@ -49,6 +49,19 @@ pub(crate) fn theme_source(value: &str, cx: &App) -> ThemeSource {
     theme.map_or(ThemeSource::Missing, |t| ThemeSource::File(t.file()))
 }
 
+/// Whether the app has a use for anything in an extension: code to run, or something it takes
+/// from the manifest. Icon themes, grammars, debuggers and notebooks are not among them.
+pub(crate) fn does_something(m: &nv_extensions::Manifest) -> bool {
+    let taken = |key: &str| match &m.json["contributes"][key] {
+        serde_json::Value::Array(all) => !all.is_empty(),
+        serde_json::Value::Object(all) => !all.is_empty(),
+        _ => false,
+    };
+    let keys = ["themes", "snippets", "languages", "configurationDefaults"];
+    // A pack brings the others.
+    m.has_code || !m.pack.is_empty() || keys.into_iter().any(taken)
+}
+
 /// The extensions that are switched on are others now than in `was`.
 pub(crate) fn changed(was: Points, cx: &mut App) {
     let now = &cx.global::<Extensions>().points;
