@@ -1769,6 +1769,7 @@ impl Render for Workbench {
         nv_editor_view::frame_clock::advance_frame(window, cx);
         self.sync_context_menu(window, cx);
         self.sync_extension_views(cx);
+        self.sync_pages(window, cx);
         self.exthost_tell_terminals(cx);
         self.sync_aux_maximized(cx);
         self.sync_part_sizes(window);
@@ -1935,8 +1936,10 @@ impl Render for Workbench {
                     .top(px(l::QUICK_INPUT_TOP))
                     .left(px(left))
                     .child(p)
+                    .children(self.covers_pages())
             }))
             .children(context_menu)
             .children(self.render_dialog())
+            .children(self.place_pages(window, cx))
     }
 }

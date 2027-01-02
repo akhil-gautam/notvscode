@@ -474,16 +474,7 @@ impl Workbench {
         } else {
             OpenMode::Preview
         };
-        // `SIDE_GROUP` is -2; the others count the groups from 0.
-        match options["position"].as_i64() {
-            Some(-2) => {
-                self.groups.focus_group(self.groups.active_index() + 1);
-            }
-            Some(n @ 0..) => {
-                self.groups.focus_group((n as usize).min(self.groups.len()));
-            }
-            _ => {}
-        }
+        self.exthost_focus_group(&options["position"]);
         let keep = options["preserveFocus"] == true;
         let front = keep.then(|| window.focused(cx)).flatten();
         let id = if let Some(id) = self.exthost_doc_at(uri) {
@@ -540,6 +531,16 @@ impl Workbench {
             on.texts.waiting.push((id, selection, to));
         }
         self.sync_editor_state(window, cx);
+    }
+
+    /// Goes to the group an extension names: `SIDE_GROUP` is -2, the others count from 0.
+    pub(crate) fn exthost_focus_group(&mut self, position: &Value) {
+        let at = match position.as_i64() {
+            Some(-2) => self.groups.active_index() + 1,
+            Some(n @ 0..) => (n as usize).min(self.groups.len()),
+            _ => return,
+        };
+        self.groups.focus_group(at);
     }
 
     /// A made-up text is another one now.

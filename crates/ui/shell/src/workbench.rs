@@ -302,6 +302,7 @@ pub struct Workbench {
     pub(crate) exthost: crate::exthost::ExtensionHost,
     /// What extensions have in the side bar.
     pub(crate) trees: crate::extension_trees::Trees,
+    pub(crate) pages: crate::exthost_pages::Pages,
     /// A range (from a server, or the Problems view) to select once its file is active.
     pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
     pub problems: crate::problems::ProblemsView,
@@ -758,6 +759,7 @@ impl Workbench {
             lsp,
             exthost: crate::exthost::ExtensionHost::new(window, cx),
             trees: Default::default(),
+            pages: Default::default(),
             pending_lsp_selection: None,
             problems: Default::default(),
             problems_filter_box: crate::problems_filter::ProblemsFilterBox::new(window, cx),
@@ -996,6 +998,7 @@ impl Workbench {
                         crate::documents::PaneKind::Keybindings => "workbench.editor.keybindings",
                         crate::documents::PaneKind::Welcome => "gettingStartedPage",
                         crate::documents::PaneKind::Git => "notvscode.git",
+                        crate::documents::PaneKind::Page(_) => "WebviewEditor",
                     },
                     (None, Some(_)) => "workbench.editors.textDiffEditor",
                     (None, None) => "workbench.editors.files.textFileEditor",

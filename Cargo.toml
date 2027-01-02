@@ -113,6 +113,7 @@ nv_fake_lsp = { path = "crates/tools/fake_lsp" }
 nv_theme = { path = "crates/core/theme" }
 nv_threads = { path = "crates/core/threads" }
 nv_text = { path = "crates/core/text" }
+nv_webview = { path = "crates/ui/webview" }
 nv_widgets = { path = "crates/ui/widgets" }
 nv_palette = { path = "crates/ui/palette" }
 nv_shell = { path = "crates/ui/shell" }

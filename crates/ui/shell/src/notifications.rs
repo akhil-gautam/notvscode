@@ -1369,6 +1369,7 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .children(rows)
+                .children(self.covers_pages())
                 .into_any_element(),
         )
     }
@@ -1537,6 +1538,7 @@ impl Workbench {
             .text_color(colors.foreground)
             .text_size(px(13.))
             .border_1()
+            .children(self.covers_pages())
             .border_color(border)
             .rounded(px(l::NOTIFICATION_CENTER_RADIUS))
             .shadow(shadow_lg())

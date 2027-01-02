@@ -7,7 +7,7 @@
 //! through `open_path_with`, whose load ends in `lsp_open`, the only way a document reaches a
 //! language server. Nothing here starts a server, a terminal or an agent.
 use crate::{
-    documents::{DocId, PaneKind, absolute_clean},
+    documents::{DocId, PaneDoc, PaneKind, absolute_clean},
     folder::{flush_storage, storage, update_storage},
     panel::PanelView,
     search_view::SidebarView,
@@ -137,6 +137,7 @@ fn pane_name(kind: &PaneKind) -> &'static str {
         PaneKind::Keybindings => "keybindings",
         PaneKind::Welcome => "welcome",
         PaneKind::Git => "git",
+        PaneKind::Page(_) => "page",
     }
 }
 
@@ -246,7 +247,11 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
         let mut active = None;
         for (ti, tab) in group.tabs().iter().enumerate() {
             let Some(doc) = wb.doc(tab.doc) else { continue };
-            let saved = if let Some(pane) = &doc.pane {
+            let of_extension = |p: &PaneDoc| matches!(p.kind, PaneKind::Page(_));
+            let saved = if doc.pane.as_ref().is_some_and(of_extension) {
+                // Only its extension could bring it back.
+                continue;
+            } else if let Some(pane) = &doc.pane {
                 TabSession::Pane {
                     pane: pane_name(&pane.kind).into(),
                 }

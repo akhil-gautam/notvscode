@@ -2902,6 +2902,23 @@ impl Workbench {
         self.replay_press = Some(press);
     }
 
+    /// Where the panels of the open context menu are.
+    pub(crate) fn context_menu_bounds(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<gpui::Bounds<gpui::Pixels>> {
+        let menu = self.context_menu.as_ref().map(|m| m.menu.read(cx));
+        let rects = menu.map(|m| m.panel_rects(window)).unwrap_or_default();
+        rects
+            .iter()
+            .map(|r| gpui::Bounds {
+                origin: gpui::point(gpui::px(r.x), gpui::px(r.y)),
+                size: gpui::size(gpui::px(r.w), gpui::px(r.h)),
+            })
+            .collect()
+    }
+
     /// Whether a context menu is open.
     pub fn context_menu_open(&self) -> bool {
         self.context_menu.is_some()

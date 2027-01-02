@@ -1538,6 +1538,7 @@ impl Workbench {
                 .top(px(f.y))
                 .w(px(f.width))
                 .child(arrow)
+                .children(self.covers_pages())
                 .child(
                     // `_treeContainer.style.width = width`: content-box, its border outside.
                     div()

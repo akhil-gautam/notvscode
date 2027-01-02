@@ -54,6 +54,8 @@ pub enum PaneKind {
     Keybindings,
     Welcome,
     Git,
+    /// A page of an extension, by the name its host gave it.
+    Page(String),
 }
 
 impl PaneKind {
@@ -65,6 +67,8 @@ impl PaneKind {
             PaneKind::Keybindings => crate::keybindings_commands::strings::EDITOR_TITLE,
             PaneKind::Welcome => crate::welcome::strings::TITLE,
             PaneKind::Git => crate::git_tab::strings::TITLE,
+            // Each has a name of its own.
+            PaneKind::Page(_) => "Page",
         }
     }
 }
@@ -3390,7 +3394,8 @@ fn doc_name(doc: &Document, cx: &App) -> String {
         return diff.change.title.clone();
     }
     if let Some(pane) = &doc.pane {
-        return pane.kind.title().to_string();
+        let own = doc.virtual_name.clone();
+        return own.unwrap_or_else(|| pane.kind.title().to_string());
     }
     if let Some(name) = &doc.virtual_name {
         return name.clone();

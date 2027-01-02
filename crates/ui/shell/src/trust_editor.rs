@@ -276,23 +276,6 @@ impl Workbench {
             self.show_document(id, mode, window, cx);
             return id;
         }
-        // The tab needs a document: an empty read-only one stands behind the pane.
-        let editor = nv_editor::Editor::new(
-            nv_text::Buffer::new(""),
-            None,
-            nv_editor::EditorOptions {
-                read_only: true,
-                ..Default::default()
-            },
-        );
-        let id = self.insert_document(
-            None,
-            None,
-            editor,
-            nv_fs::FileMeta::new_utf8(nv_text::LineEnding::Lf),
-            window,
-            cx,
-        );
         let (view, focus) = match kind {
             PaneKind::WorkspaceTrust => {
                 let wb = cx.entity().downgrade();
@@ -335,14 +318,48 @@ impl Workbench {
                 let focus = tab.focus_handle(cx);
                 (tab.into(), focus)
             }
+            // Only its extension can make one (`insert_pane`).
+            PaneKind::Page(_) => return 0,
         };
+        let pane = PaneDoc { kind, view, focus };
+        let id = self.insert_pane(pane, None, mode, window, cx);
+        self.focus_active_editor(window, cx);
+        id
+    }
+
+    /// A new tab that shows `pane`, named `name` or as its kind is.
+    pub(crate) fn insert_pane(
+        &mut self,
+        pane: PaneDoc,
+        name: Option<&str>,
+        mode: OpenMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocId {
+        // The tab needs a document: an empty read-only one stands behind the pane.
+        let editor = nv_editor::Editor::new(
+            nv_text::Buffer::new(""),
+            None,
+            nv_editor::EditorOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        );
+        let id = self.insert_document(
+            None,
+            None,
+            editor,
+            nv_fs::FileMeta::new_utf8(nv_text::LineEnding::Lf),
+            window,
+            cx,
+        );
         if let Some(doc) = self.doc_mut(id) {
-            doc.pane = Some(PaneDoc { kind, view, focus });
+            doc.pane = Some(pane);
+            doc.virtual_name = name.map(str::to_string);
         }
         self.refresh_name(id, cx);
         let replaced = self.groups.open(id, mode, None);
         self.drop_unshown(replaced);
-        self.focus_active_editor(window, cx);
         id
     }
 

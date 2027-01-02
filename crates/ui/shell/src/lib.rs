@@ -33,6 +33,7 @@ pub mod extensions;
 pub mod extensions_view;
 mod exthost;
 mod exthost_documents;
+pub mod exthost_pages;
 mod exthost_providers;
 mod exthost_quick;
 mod exthost_requests;

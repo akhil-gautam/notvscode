@@ -408,7 +408,7 @@ impl Workbench {
             if !self.trees.told.1.is_empty() {
                 self.extension_views_shown(BTreeSet::new(), cx);
             }
-            return;
+            return self.page_views_shown(BTreeSet::new(), cx);
         };
         let ctx = self.context(cx);
         let views: Vec<(PaneSpec, bool, bool)> = match points(cx) {
@@ -431,17 +431,19 @@ impl Workbench {
         if views.is_empty() {
             // Its extension is gone.
             self.sidebar_view = SidebarView::Explorer;
+            self.page_views_shown(BTreeSet::new(), cx);
             return self.extension_views_shown(BTreeSet::new(), cx);
         }
-        let mut shown = BTreeSet::new();
+        let (mut shown, mut pages) = (BTreeSet::new(), BTreeSet::new());
         for (spec, shows, is_web) in views {
             self.panes.register(container, spec);
             self.panes.set_visible(spec.id, shows);
             let collapsed = self.panes.is_collapsed(spec.id);
-            if self.sidebar_drawn() && shows && !collapsed && !is_web {
-                shown.insert(spec.id);
+            if self.sidebar_drawn() && shows && !collapsed {
+                if is_web { &mut pages } else { &mut shown }.insert(spec.id);
             }
         }
+        self.page_views_shown(pages, cx);
         self.extension_views_shown(shown, cx);
     }
 
@@ -862,7 +864,10 @@ impl Workbench {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(self.render_tree(id, &ctx, window, cx))
+                .child(match self.render_page_view(id) {
+                    Some(page) => page,
+                    None => self.render_tree(id, &ctx, window, cx),
+                })
         });
         div()
             .group(id)
@@ -1247,7 +1252,12 @@ impl Workbench {
     }
 
     /// A link in an extension's text: a command, or a page for the browser.
-    fn open_extension_link(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_extension_link(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(command) = target.strip_prefix("command:") else {
             if target.starts_with("https://") || target.starts_with("http://") {
                 cx.open_url(target);

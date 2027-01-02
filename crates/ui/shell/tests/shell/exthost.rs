@@ -28,6 +28,16 @@ sub put { my $d = shift; syswrite($s, pack('CNNN', 1, ++$id, 0, length $d) . $d)
 sub raw { my $n = shift; my $b = ''; while (length $b < $n) { my $r = sysread($s, $b, $n - length $b, length $b); exit 0 unless $r; } $b }
 sub get { my ($k, $i, $a, $n) = unpack('CNNN', raw(13)); my $d = $n ? raw($n) : ''; return $k == 1 ? $d : undef; }
 sub note { print $log $json->encode($_[0]), "\n"; }
+sub mixed {
+    my $n = ord $_[0]; my $b = substr($_[0], 1); my @all;
+    for (1 .. $n) {
+        my $t = ord $b; $b = substr($b, 1);
+        $b = substr($b, 4) if $t == 3; # how many byte arrays follow: none in these tests
+        if ($t == 4) { push @all, undef; next; }
+        my $l = unpack('N', $b); push @all, $json->decode(substr($b, 4, $l)); $b = substr($b, 4 + $l);
+    }
+    return \@all;
+}
 sub slurp { open(my $f, '<', $_[0]) or return undef; local $/; <$f> }
 put("\x02"); my $init; $init = get() until defined $init; note({method => 'init', args => [$json->decode($init)]}); put("\x01");
 while (1) {
@@ -40,9 +50,10 @@ while (1) {
     next unless $sel->can_read(0.01);
     my $m = get(); next unless defined $m;
     my ($k, $req) = unpack('CN', $m);
-    if ($k == 1 || $k == 2) {
+    if ($k >= 1 && $k <= 4) {
         my ($actor, $len) = unpack('CC', substr($m, 5));
-        my $method = substr($m, 7, $len); my $args = $json->decode(substr($m, 11 + $len));
+        my $method = substr($m, 7, $len);
+        my $args = $k < 3 ? $json->decode(substr($m, 11 + $len)) : mixed(substr($m, 7 + $len));
         note({method => $method, args => $args, actor => $actor});
         my $a = $method =~ /^\$provide|^\$resolve|^\$execute|^\$validate|^\$getCh/ ? slurp("$dir/answer") : undef;
         put(defined $a ? pack('CNN', 9, $req, length $a) . $a : pack('CN', 7, $req));
@@ -1203,6 +1214,148 @@ fn a_task_can_be_stopped(cx: &mut TestAppContext) {
     p.reply(cx, n);
     assert_eq!(p.wait(cx, "$OnDidEndTask", 1)[0]["id"], id);
     assert!(screens(&p, cx).is_empty());
+}
+
+type Seen = std::rc::Rc<std::cell::RefCell<nv_webview::Record>>;
+
+/// The records of the window's pages.
+fn pages(p: &Play, cx: &mut TestAppContext) -> Vec<Seen> {
+    p.h.window.update(cx, |wb, _, _| wb.page_records()).unwrap()
+}
+
+fn page_tells(p: &Play, cx: &mut TestAppContext, event: impl Fn() -> nv_webview::PageEvent) {
+    p.h.window
+        .update(cx, |wb, _, _| wb.simulate_page(event))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn an_extension_shows_a_page_in_a_tab(cx: &mut TestAppContext) {
+    use nv_webview::PageEvent;
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one\n");
+    let who = "MainThreadWebviewPanels";
+    let ui = p.h.dir.join("ui");
+    std::fs::create_dir(&ui).unwrap();
+    std::fs::write(ui.join("main.js"), "run()").unwrap();
+    let init = json!({"title": "Settings", "panelOptions": {}, "webviewOptions": {
+        "enableScripts": true, "localResourceRoots": [{"scheme": "file", "path": ui}]}});
+    let extension = json!({"id": "a.tool", "location": {}});
+    let args = json!([extension, "h-1", "settings", init, {"viewColumn": -1}]);
+    let n = p.ask(who, "$createWebviewPanel", args);
+    p.reply(cx, n);
+    assert_eq!(front(&p, cx).as_deref(), Some("Settings"));
+    assert!(pages(&p, cx).is_empty(), "nothing to show yet");
+    let n = p.ask(
+        "MainThreadWebviews",
+        "$postMessage",
+        json!(["h-1", "{\"early\":1}"]),
+    );
+    assert_eq!(p.reply(cx, n)["value"], true);
+    let at = format!(
+        "https://file%2B.vscode-resource.vscode-cdn.net{}/main.js",
+        ui.display()
+    );
+    let html = format!("<script src=\"{at}\"></script>");
+    let n = p.ask("MainThreadWebviews", "$setHtml", json!(["h-1", html]));
+    p.reply(cx, n);
+    let seen = pages(&p, cx).remove(0);
+    assert_eq!(seen.borrow().loads, 1);
+    until(cx, "the place", |cx| {
+        p.h.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        seen.borrow().shown
+    });
+    assert!(f32::from(seen.borrow().bounds.unwrap().size.width) > 100.);
+    let state = p.wait(cx, "$onDidChangeWebviewPanelViewStates", 1);
+    assert_eq!(state[0]["h-1"]["active"], true);
+
+    // What the page loads comes from the extension and its folders only.
+    page_tells(&p, cx, || PageEvent::Asked(1, "/".into()));
+    let (_, file) = seen.borrow_mut().answers.remove(0);
+    let text = String::from_utf8(file.unwrap().0).unwrap();
+    assert!(
+        text.contains("nv-page://") && !text.contains("vscode-cdn"),
+        "{text}"
+    );
+    for (path, there) in [(ui.join("main.js"), true), (p.h.dir.join("a.js"), false)] {
+        page_tells(&p, cx, || {
+            PageEvent::Asked(2, format!("/@file{}", path.display()))
+        });
+        until(cx, "the file", |_| !seen.borrow().answers.is_empty());
+        let (_, file) = seen.borrow_mut().answers.remove(0);
+        assert_eq!(file.is_some(), there, "{}", path.display());
+    }
+
+    // Messages wait until the page is there.
+    assert!(seen.borrow().scripts.is_empty());
+    page_tells(&p, cx, || PageEvent::Loaded);
+    assert!(seen.borrow().scripts[0].contains("{\"early\":1}"));
+    page_tells(&p, cx, || PageEvent::Message("{\"save\":true}".into()));
+    let told = p.wait(cx, "$onMessage", 1);
+    assert_eq!(
+        (&told[0], &told[1]),
+        (&json!("h-1"), &json!("{\"save\":true}"))
+    );
+
+    // A picker is drawn over the page, a dialog hides it, and another tab takes its place.
+    keys(&p.h, cx, "cmd-p");
+    until(cx, "the hole", |_| !seen.borrow().covers.is_empty());
+    keys(&p.h, cx, "escape");
+    until(cx, "no hole", |_| seen.borrow().covers.is_empty());
+    let js = p.h.dir.join("a.js");
+    p.h.open(cx, &js);
+    until(cx, "the page to go", |_| !seen.borrow().shown);
+    let n = p.ask(who, "$reveal", json!(["h-1", {"preserveFocus": false}]));
+    p.reply(cx, n);
+    until(cx, "the page again", |_| seen.borrow().shown);
+    keys(&p.h, cx, "cmd-w");
+    let gone = p.wait(cx, "$onDidDisposeWebviewPanel", 1);
+    assert_eq!(gone, json!(["h-1"]));
+    assert!(pages(&p, cx).is_empty());
+}
+
+#[gpui::test]
+fn an_extension_draws_a_view_of_the_side_bar(cx: &mut TestAppContext) {
+    let contributes = json!({
+        "viewsContainers": {"activitybar": [{"id": "box", "title": "Box", "icon": "$(beaker)"}]},
+        "views": {"box": [{"id": "boxPage", "name": "Page", "type": "webview"}]},
+    });
+    let manifest = json!({"activationEvents": [], "contributes": contributes});
+    let p = Play::new(cx, manifest);
+    p.h.click(cx, "activity-box");
+    until(cx, "the event", |_| {
+        let all = p.told("$activateByEvent");
+        all.iter().any(|a| a[0] == "onView:boxPage")
+    });
+    let who = "MainThreadWebviewViews";
+    let extension = json!({"id": "a.tool", "location": {}});
+    let args = json!([extension, "boxPage", {"serializeBuffersForPostMessage": true}]);
+    p.ask(who, "$registerWebviewViewProvider", args);
+    let asked = p.wait(cx, "$resolveWebviewView", 1);
+    assert_eq!((&asked[1], &asked[2]), (&json!("boxPage"), &json!("Page")));
+    let handle = asked[0].clone();
+    p.ask(
+        "MainThreadWebviews",
+        "$setOptions",
+        json!([handle, {"enableScripts": true}]),
+    );
+    p.ask(
+        "MainThreadWebviews",
+        "$setHtml",
+        json!([handle, "<p>hi</p>"]),
+    );
+    until(cx, "the page", |cx| {
+        pages(&p, cx).first().is_some_and(|s| s.borrow().shown)
+    });
+    page_tells(&p, cx, || nv_webview::PageEvent::State("{\"n\":1}".into()));
+    p.h.click(cx, "activity-files");
+    let told = p.wait(cx, "$onDidChangeWebviewViewVisibility", 1);
+    assert_eq!(told, json!([handle, false]));
+    let n = p.ask(who, "$unregisterWebviewViewProvider", json!(["boxPage"]));
+    p.reply(cx, n);
+    assert_eq!(p.wait(cx, "$disposeWebviewView", 1), json!([handle]));
+    assert!(pages(&p, cx).is_empty());
 }
 
 #[gpui::test]
