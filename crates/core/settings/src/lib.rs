@@ -110,11 +110,13 @@ impl SettingsStore {
     }
 
     /// What extensions change of the defaults (`contributes.configurationDefaults`), over the
-    /// app's own. What is no setting is left out.
+    /// app's own. What is no setting is left out, and so is what the whole app has: folder
+    /// trust, for one, is never an extension's to change.
     pub fn set_extension_defaults(&mut self, all: &[Value]) {
         let mut default = Layer::defaults();
         for one in all {
-            match Layer::from_value(one.clone()) {
+            let theirs = filter_paths(one, &|path| !is_application_scoped(path));
+            match Layer::from_value(theirs) {
                 Ok(layer) => default.take_in(&layer),
                 Err(err) => tracing::warn!(%err, "an extension's defaults are not settings"),
             }

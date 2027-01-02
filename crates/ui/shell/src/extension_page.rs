@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, Render, WeakEntity, Window, div,
     img, prelude::*, px,
 };
-use nv_extensions::{ExtensionId, Untrusted};
+use nv_extensions::{ExtensionId, GalleryError, Untrusted};
 use nv_icons::{Icon, icon};
 use nv_process::CancelToken;
 use nv_workspace::OpenMode;
@@ -144,22 +144,34 @@ impl Workbench {
             let text = text.await;
             let show =
                 move |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
-                    let text = match text {
-                        Ok(Some(text)) if !text.trim().is_empty() => {
-                            Text::Here(wb.markdown_of(&text, dir, window, cx))
-                        }
-                        Ok(_) => Text::None(NO_TEXT.into()),
-                        Err(why) => Text::None(why.to_string()),
-                    };
-                    let shown = page.update(cx, |p, cx| {
-                        p.text = text;
-                        cx.notify();
-                    });
-                    shown.ok();
+                    wb.show_extension_text(&page, text, dir, window, cx)
                 };
             update_workbench(&this, cx, show).await;
         })
         .detach();
+    }
+
+    fn show_extension_text(
+        &mut self,
+        page: &WeakEntity<ExtensionPage>,
+        text: Result<Option<String>, GalleryError>,
+        folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Closed since.
+        let Some(page) = page.upgrade() else { return };
+        let text = match text {
+            Ok(Some(text)) if !text.trim().is_empty() => {
+                Text::Here(self.markdown_of(&text, folder, window, cx))
+            }
+            Ok(_) => Text::None(NO_TEXT.into()),
+            Err(why) => Text::None(why.to_string()),
+        };
+        page.update(cx, |p, cx| {
+            p.text = text;
+            cx.notify();
+        });
     }
 }
 
