@@ -140,11 +140,21 @@ fn read(path: &Path, roots: &[PathBuf]) -> Option<File> {
     Some((std::fs::read(&real).ok()?, kind_of(path).to_string()))
 }
 
+/// The CSS variable of a colour.
+fn variable(id: &str) -> String {
+    format!("--vscode-{}", id.replace('.', "-"))
+}
+
 /// The theme and the fonts as the CSS variables of VS Code's pages.
-fn theme_of(theme: &Theme, code: (&str, f32), start: bool) -> String {
+fn theme_of(
+    theme: &Theme,
+    code: (&str, f32),
+    more: impl Iterator<Item = (String, String)>,
+    start: bool,
+) -> String {
     let colors = ColorRegistry::builtin().ids().filter_map(|id| {
         let color = theme.color(id)?.to_hex();
-        Some((format!("--vscode-{}", id.replace('.', "-")), color))
+        Some((variable(id), color))
     });
     let font = |name: &str, value: String| (format!("--{name}"), value);
     let fonts = [
@@ -161,7 +171,13 @@ fn theme_of(theme: &Theme, code: (&str, f32), start: bool) -> String {
         ThemeKind::HighContrastDark | ThemeKind::HighContrastLight
     );
     let light = theme.kind.is_light();
-    nv_webview::theme_script(&theme.name, light, contrast, colors.chain(fonts), start)
+    nv_webview::theme_script(
+        &theme.name,
+        light,
+        contrast,
+        colors.chain(more).chain(fonts),
+        start,
+    )
 }
 
 impl WebPage {
@@ -542,7 +558,17 @@ impl Workbench {
     fn page_theme(&self, start: bool, cx: &App) -> String {
         let editor = &self.settings.settings().editor;
         let code = (&*editor.font_family, editor.font_size);
-        theme_of(cx.theme(), code, start)
+        // The colours of extensions are in no theme.
+        let points = cx.try_global::<crate::extensions::Extensions>();
+        let ids = points.into_iter().flat_map(|e| e.points.color_ids());
+        let more = ids.filter_map(|id| {
+            let color = crate::exthost_decorations::theme_color(id, cx)?;
+            let color = gpui::Rgba::from(color);
+            let part = |n: f32| (n * 255.0).round() as u8;
+            let [r, g, b, a] = [color.r, color.g, color.b, color.a].map(part);
+            Some((variable(id), format!("#{r:02x}{g:02x}{b:02x}{a:02x}")))
+        });
+        theme_of(cx.theme(), code, more, start)
     }
 
     /// Before a frame: what changed since the last one is told to pages and extensions.

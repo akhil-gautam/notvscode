@@ -672,6 +672,10 @@ fn runs_with_reference(
                     InlineStyle::Semantic(n) if within(m) => Some(*n),
                     _ => None,
                 }),
+                painted: inline.iter().rev().find_map(|(m, st)| match st {
+                    InlineStyle::Painted(n) if within(m) => Some(*n),
+                    _ => None,
+                }),
                 bracket: inline.iter().find_map(|(m, st)| match st {
                     InlineStyle::Bracket(c) if within(m) => Some(*c),
                     _ => None,
@@ -702,10 +706,11 @@ fn marks(
         .map(|_| {
             let start = next(len + 3);
             let end = start + next(12);
-            let style = match next(6) {
+            let style = match next(7) {
                 0 => InlineStyle::Unnecessary,
                 1 => InlineStyle::Deprecated,
                 2 => InlineStyle::Link,
+                6 => InlineStyle::Painted(next(3) as u32),
                 5 => InlineStyle::Bracket(nv_editor::BracketClass::Level(next(30) as u8)),
                 n => InlineStyle::Semantic(n as u32),
             };

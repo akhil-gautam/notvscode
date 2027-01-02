@@ -3,6 +3,7 @@
 use crate::extension_commands::intern;
 use nv_extensions::Installed;
 use nv_keymap::{ContextKeys, WhenExpr};
+use nv_theme::ThemeKind;
 use serde_json::Value;
 use std::{
     cmp::Ordering,
@@ -117,6 +118,8 @@ impl When {
 pub(crate) struct Points {
     pub(crate) containers: Vec<Container>,
     views: Vec<View>,
+    /// The colours they bring: what each is in the kinds of themes.
+    colors: HashMap<String, Value>,
     menus: HashMap<String, Vec<MenuItem>>,
     icons: HashMap<&'static str, Picture>,
     /// What an empty view says, by view.
@@ -187,6 +190,11 @@ impl Points {
                 all.push((contents.to_string(), When::of(&w["when"])));
             }
         }
+        for c in list(&contributes["colors"]) {
+            if let Some(id) = c["id"].as_str() {
+                self.colors.insert(id.to_string(), c["defaults"].clone());
+            }
+        }
         let labels = list(&contributes["submenus"]);
         let labels = labels.filter_map(|s| Some((s["id"].as_str()?, intern(text(&s["label"])?))));
         let labels: HashMap<&str, &'static str> = labels.collect();
@@ -226,6 +234,22 @@ impl Points {
 
     pub(crate) fn views_of<'a>(&'a self, container: &'a str) -> impl Iterator<Item = &'a View> {
         self.views.iter().filter(move |v| v.container == container)
+    }
+
+    /// What colour `id` is in a theme that does not say: a colour, or the id of another.
+    pub(crate) fn color(&self, id: &str, kind: ThemeKind) -> Option<&str> {
+        let all = self.colors.get(id)?;
+        let (own, like) = match kind {
+            ThemeKind::Light => ("light", "light"),
+            ThemeKind::Dark => ("dark", "dark"),
+            ThemeKind::HighContrastLight => ("highContrastLight", "light"),
+            ThemeKind::HighContrastDark => ("highContrast", "dark"),
+        };
+        all[own].as_str().or_else(|| all[like].as_str())
+    }
+
+    pub(crate) fn color_ids(&self) -> impl Iterator<Item = &str> {
+        self.colors.keys().map(String::as_str)
     }
 
     /// Whether any extension adds to `menu`, in whatever context.

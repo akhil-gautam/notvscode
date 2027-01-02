@@ -8,7 +8,7 @@ use nv_display::{ColumnRun, DisplayLine, InjectStyle, InlayKind};
 use nv_editor::folding::FoldSource;
 use nv_editor::{
     BracketClass, BracketHighlight, BracketMark, DiagnosticDecoration, Editor, InlineStyle,
-    SelectionHighlightOptions, SemanticToken, Squiggle, ZoneId,
+    Painted, SelectionHighlightOptions, SemanticToken, Squiggle, ZoneId,
 };
 use nv_settings::{
     CursorStyle, DisplaySettings, LineNumbers, RenderFinalNewline, RenderLineHighlight,
@@ -603,6 +603,8 @@ pub struct ViewState {
     /// The last frame's minimap tints and decorations; `None` builds them every time.
     pub minimap_cache: Option<Rc<MinimapCache>>,
     pub decorations: Rc<Decorations>,
+    /// How the editor's painted ranges look ([`nv_editor::Painted`]).
+    pub paints: Rc<[crate::style::Paint]>,
     /// The cmd+hover link, buffer bytes.
     pub link: Option<Range<usize>>,
     /// Ranges drawn like find matches in [`RectKind::MatchHighlight`], buffer bytes.
@@ -946,6 +948,8 @@ pub enum RectKind {
     Line(LineKind),
     /// A diff pane's changed characters.
     Text(TextKind),
+    /// The box of a painted range or text, by its paint's number.
+    Painted(u32),
     /// The current line's margin overlay (`current-line-margin`), as wide as the gutter.
     CurrentLineMargin,
     /// The 2px (1px in high contrast) frame of `current-line-exact`, in the content
@@ -1051,6 +1055,8 @@ pub struct Run {
     pub link: bool,
     /// A semantic token's style number, over the syntax highlight.
     pub semantic: Option<u32>,
+    /// The last painted range here that styles its text.
+    pub painted: Option<u32>,
     /// A bracket's pair colour, over everything but the link.
     pub bracket: Option<BracketClass>,
     /// The run is injected text (not in the buffer) of this style.
@@ -1438,6 +1444,8 @@ pub struct PlannedRow {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderPlan {
+    /// [`ViewState::paints`].
+    pub paints: Rc<[crate::style::Paint]>,
     pub minimap: Option<MinimapLayout>,
     /// The folding controls of the rows in view, top to bottom.
     pub fold_marks: Vec<FoldMark>,
@@ -1590,6 +1598,25 @@ pub fn semantic_in_line(
         .collect()
 }
 
+/// The painted ranges on `line`, as text indices.
+pub fn painted_in_line(
+    line: &DisplayLine,
+    painted: &[Painted],
+) -> Vec<(Range<usize>, InlineStyle)> {
+    let start = line.buffer_start;
+    let end = start + line.buffer_len;
+    painted
+        .iter()
+        .take_while(|p| p.range.start < end)
+        .filter(|p| p.range.end > start)
+        .filter_map(|p| {
+            let a = line.text_index(p.range.start.max(start) - start);
+            let b = line.text_index(p.range.end.min(end) - start);
+            (a < b).then_some((a..b, InlineStyle::Painted(p.paint)))
+        })
+        .collect()
+}
+
 /// The bracket colours on `line`, as text indices.
 pub fn brackets_in_line(
     line: &DisplayLine,
@@ -1660,6 +1687,7 @@ pub fn line_inline(
     });
     inline.extend(bracket_match_in_line(line, matched));
     inline.extend(semantic_in_line(line, &editor.semantic_tokens()));
+    inline.extend(painted_in_line(line, &editor.painted()));
     inline.extend(brackets_in_line(line, brackets));
     inline.extend(line.control_spans().map(|r| (r, InlineStyle::Control)));
     if let Some(r) = marked_in_line(line, link) {
@@ -1757,6 +1785,7 @@ pub fn runs_with(
     let (mut find_hl, mut find_cur) = (0u32, 0u32);
     // The semantic marks covering the window, by their place in `inline` (the first wins).
     let mut semantic: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut painted: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut bracket: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut runs = Vec::new();
     for (r, highlight) in spans {
@@ -1797,6 +1826,13 @@ pub fn runs_with(
                         InlineStyle::Underline => delta(&mut underline),
                         InlineStyle::Control => delta(&mut control),
                         InlineStyle::BracketMatch => delta(&mut matched),
+                        InlineStyle::Painted(_) => {
+                            if start {
+                                painted.insert(i);
+                            } else {
+                                painted.remove(&i);
+                            }
+                        }
                         InlineStyle::Semantic(_) => {
                             if start {
                                 semantic.insert(i);
@@ -1828,6 +1864,10 @@ pub fn runs_with(
                 link: link > 0,
                 semantic: semantic.first().and_then(|&i| match inline[i].1 {
                     InlineStyle::Semantic(n) => Some(n),
+                    _ => None,
+                }),
+                painted: painted.last().and_then(|&i| match inline[i].1 {
+                    InlineStyle::Painted(n) => Some(n),
                     _ => None,
                 }),
                 bracket: bracket.first().and_then(|&i| match inline[i].1 {
@@ -2609,6 +2649,30 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
             }
         }
     }
+    if !state.paints.is_empty() && !lines.is_empty() {
+        for p in editor.painted().iter() {
+            if p.range.start > last_byte {
+                break;
+            }
+            let Some(paint) = state.paints.get(p.paint as usize) else {
+                continue;
+            };
+            if p.range.end < first_byte || !paint.draws_a_box() {
+                continue;
+            }
+            let kind = RectKind::Painted(p.paint);
+            if !paint.whole_line {
+                range_rects(&p.range, kind, &mut rects);
+                continue;
+            }
+            for (ix, l) in lines.iter().enumerate() {
+                if in_view(l.row) && p.range.start <= ends[ix] && p.range.end >= l.buffer_start {
+                    let width = (content_right - text_x).max(0.0);
+                    rects.push(Rect::new(kind, text_x, y_of(l.row), width, m.line_height));
+                }
+            }
+        }
+    }
     let begin = decorations
         .text
         .partition_point(|(r, _)| r.end < first_byte);
@@ -2732,6 +2796,22 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
     };
     for l in lines.iter().filter(|l| in_view(l.row)) {
         for span in &l.injected {
+            if let InjectStyle::Painted(n) = span.style
+                && state
+                    .paints
+                    .get(n as usize)
+                    .is_some_and(|p| p.draws_a_box())
+            {
+                let x0 = measure.x_for_index(l, span.text_range.start);
+                let x1 = measure.x_for_index(l, span.text_range.end);
+                rects.push(Rect::new(
+                    RectKind::Painted(n),
+                    origin_x + x0,
+                    y_of(l.row),
+                    (x1 - x0).max(0.0),
+                    m.line_height,
+                ));
+            }
             let InjectStyle::Inlay {
                 kind,
                 padding,
@@ -2995,6 +3075,7 @@ pub fn build_plan<L: Borrow<DisplayLine>>(
         .filter(|z| z.y < m.height && z.y + z.h > 0.0)
         .collect();
     RenderPlan {
+        paints: state.paints.clone(),
         minimap,
         fold_marks,
         minimap_marks,

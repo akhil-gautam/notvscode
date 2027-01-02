@@ -3,6 +3,7 @@
 //! mapped into the shared arrays by the first split to apply it; siblings that read the
 //! same change later skip it by version.
 use crate::diagnostics::{DiagnosticDecoration, max_end_tree};
+use crate::painted::Painted;
 use crate::semantic::SemanticToken;
 use nv_text::{Assoc, ChangeSet};
 use std::{
@@ -14,6 +15,7 @@ pub(crate) struct MarksData {
     pub diagnostics: Vec<DiagnosticDecoration>,
     pub diag_max_end: Vec<usize>,
     pub semantic: Vec<SemanticToken>,
+    pub painted: Vec<Painted>,
 }
 
 struct Inner {
@@ -22,6 +24,7 @@ struct Inner {
     applied: Cell<u64>,
     diag_gen: Cell<u64>,
     sem_gen: Cell<u64>,
+    painted_gen: Cell<u64>,
 }
 
 #[derive(Clone)]
@@ -34,10 +37,12 @@ impl MarksSlot {
                 diagnostics: Vec::new(),
                 diag_max_end: Vec::new(),
                 semantic: Vec::new(),
+                painted: Vec::new(),
             }),
             applied: Cell::new(version),
             diag_gen: Cell::new(0),
             sem_gen: Cell::new(0),
+            painted_gen: Cell::new(0),
         }))
     }
 
@@ -51,6 +56,19 @@ impl MarksSlot {
 
     pub fn semantic(&self) -> Ref<'_, [SemanticToken]> {
         Ref::map(self.0.data.borrow(), |d| d.semantic.as_slice())
+    }
+
+    pub fn painted(&self) -> Ref<'_, [Painted]> {
+        Ref::map(self.0.data.borrow(), |d| d.painted.as_slice())
+    }
+
+    pub fn painted_gen(&self) -> u64 {
+        self.0.painted_gen.get()
+    }
+
+    pub fn set_painted(&self, painted: Vec<Painted>) {
+        self.0.data.borrow_mut().painted = painted;
+        self.0.painted_gen.set(self.0.painted_gen.get() + 1);
     }
 
     pub fn diag_gen(&self) -> u64 {
@@ -96,6 +114,12 @@ impl MarksSlot {
             t.range = start..end;
         }
         data.semantic.retain(|t| t.range.start < t.range.end);
+        // These take in what is typed at their edges (`AlwaysGrowsWhenTypingAtEdges`).
+        for p in &mut data.painted {
+            let start = changes.map(p.range.start, Assoc::Before);
+            let end = changes.map(p.range.end, Assoc::After).max(start);
+            p.range = start..end;
+        }
         true
     }
 }

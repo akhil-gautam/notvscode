@@ -80,6 +80,68 @@ fn focused() -> ViewState {
 }
 
 #[test]
+fn a_painted_range_has_its_box_on_each_row_and_grows_with_its_text() {
+    let mut ed = editor("|one two\nthree\n");
+    let painted = |range, paint| nv_editor::Painted {
+        range,
+        paint,
+        note: None,
+    };
+    // Out of order, over one another, and one past the end.
+    ed.set_painted(vec![
+        painted(4..13, 1),
+        painted(0..3, 0),
+        painted(90..99, 0),
+    ]);
+    let paints = [
+        nv_editor_view::Paint {
+            background: Some(hex(0xff0000ff)),
+            whole_line: true,
+            ..Default::default()
+        },
+        nv_editor_view::Paint {
+            border: Some((hex(0x00ff00ff), [1.0; 4])),
+            opacity: Some(0.5),
+            ..Default::default()
+        },
+    ];
+    let state = ViewState {
+        paints: paints.into(),
+        ..focused()
+    };
+    let boxes = |plan: &RenderPlan| -> Vec<(u32, f32, f32, f32)> {
+        let all = plan.rects.iter().filter_map(|r| match r.kind {
+            RectKind::Painted(n) => Some((
+                n,
+                ((r.x - TEXT_X) / CHAR).round(),
+                r.y,
+                (r.w / CHAR).round(),
+            )),
+            _ => None,
+        });
+        all.collect()
+    };
+    let first = plan(&mut ed, &state);
+    let now = boxes(&first);
+    assert_eq!((now[0].0, now[0].1, now[0].2), (0, 0.0, 0.0));
+    assert!(now[0].3 > 40.0, "the whole line: {now:?}");
+    // The line break it covers is a sliver more.
+    assert_eq!(now[1], (1, 4.0, 0.0, 4.0));
+    assert_eq!(now[2], (1, 0.0, 18.0, 5.0));
+    let of: Vec<_> = first.rows[0].runs.iter().map(|r| r.painted).collect();
+    assert_eq!(of, [Some(0), None, Some(1)]);
+
+    // Typing at its start makes it longer.
+    let typed = nv_editor::TextEdit {
+        range: 4..4,
+        new_text: "x".into(),
+    };
+    ed.apply_edits(&[typed]).unwrap();
+    assert_eq!(ed.painted()[1].range, 4..14);
+    assert_eq!(boxes(&plan(&mut ed, &state))[1].3, 5.0);
+}
+
+#[test]
 fn an_inlay_hint_is_in_the_row_text_and_its_run_is_flagged() {
     let mut ed = editor("f(1, 2)|");
     ed.set_injections(

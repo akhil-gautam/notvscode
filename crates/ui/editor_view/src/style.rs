@@ -27,6 +27,31 @@ pub struct SemanticPaint {
     pub strikethrough: Option<bool>,
 }
 
+/// How a painted range looks ([`nv_editor::Painted`]), or text an extension puts in a line.
+/// What is unset stays as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Paint {
+    pub text: SemanticPaint,
+    /// Of the text, over what it has.
+    pub opacity: Option<f32>,
+    pub background: Option<Hsla>,
+    /// Around each row's piece: the colour, and the widths from the top clockwise.
+    pub border: Option<(Hsla, [f32; 4])>,
+    pub radius: f32,
+    /// The background and border go over whole lines.
+    pub whole_line: bool,
+}
+
+impl Paint {
+    pub(crate) fn draws_a_box(&self) -> bool {
+        self.background.is_some() || self.border.is_some()
+    }
+
+    pub(crate) fn styles_text(&self) -> bool {
+        self.text != SemanticPaint::default() || self.opacity.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorStyle {
     pub font_family: SharedString,
@@ -890,6 +915,8 @@ impl EditorStyle {
             Inlay { kind, .. } => self.inlay_paint(kind).foreground,
             Plain => self.foreground,
             Annotation => self.inlay.blame,
+            // The paint may have a colour of its own over this.
+            Painted(_) => self.foreground,
         }
     }
 
@@ -930,6 +957,8 @@ impl EditorStyle {
             Line(crate::plan::LineKind::Padding) => Some(self.diff.diagonal_fill),
             Text(crate::plan::TextKind::Inserted) => Some(self.diff.inserted_text),
             Text(crate::plan::TextKind::Removed) => Some(self.diff.removed_text),
+            // Drawn with the view's paints.
+            Painted(_) => None,
             QuickDiff { kind, secondary } => Some(self.diff.mark(kind, secondary)),
             Sign(_) => Some(self.foreground.opacity(crate::plan::SIGN_OPACITY)),
         }

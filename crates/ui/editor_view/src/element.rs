@@ -2,7 +2,7 @@
 //! builds the `RenderPlan`; paint draws background → current line → selections → text →
 //! cursors (clipped to the text area) → line numbers → scrollbar.
 use crate::{
-    EditorStyle, EditorView, SemanticPaint,
+    EditorStyle, EditorView, Paint, SemanticPaint,
     cache::LayoutKey,
     cache::MinimapRowsKey,
     minimap::MinimapOptions,
@@ -257,6 +257,7 @@ fn sticky_paint(
     window: &mut Window,
     style: &EditorStyle,
     palette: &[SemanticPaint],
+    paints: &[Paint],
     s: &crate::sticky::StickyPlan,
     cache: &mut crate::sticky::StickyCache,
     tinted: Vec<usize>,
@@ -268,7 +269,7 @@ fn sticky_paint(
             let mut numbers = Vec::with_capacity(s.lines.len());
             let mut icons = Vec::with_capacity(s.lines.len());
             for line in &s.lines {
-                let runs = text_runs(style, palette, &line.runs);
+                let runs = text_runs(style, palette, paints, &line.runs);
                 lines.push(shape(window, style, line.text.clone(), &runs));
                 numbers.push(line.number.as_ref().map(|n| {
                     let run = plain_run(style, n.len(), style.line_number);
@@ -370,7 +371,12 @@ fn hint_font_differs(style: &EditorStyle, inject: nv_display::InjectStyle) -> bo
     }
 }
 
-fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run]) -> Vec<TextRun> {
+fn text_runs(
+    style: &EditorStyle,
+    palette: &[SemanticPaint],
+    paints: &[Paint],
+    runs: &[plan::Run],
+) -> Vec<TextRun> {
     runs.iter()
         .map(|r| {
             let mut t = style.token(r.highlight);
@@ -391,6 +397,20 @@ fn text_runs(style: &EditorStyle, palette: &[SemanticPaint], runs: &[plan::Run])
                 } else {
                     style.inject_color(inject)
                 };
+            }
+            // A painted range's text, or the text itself when it is an extension's.
+            let number = match r.inject {
+                Some(nv_display::InjectStyle::Painted(n)) => Some(n),
+                _ => r.painted,
+            };
+            let paint = number.and_then(|n| paints.get(n as usize));
+            if let Some(p) = paint.filter(|p| p.styles_text()) {
+                color = p.text.color.unwrap_or(color);
+                color = color.opacity(p.opacity.unwrap_or(1.0));
+                t.bold = p.text.bold.unwrap_or(t.bold);
+                t.italic = p.text.italic.unwrap_or(t.italic);
+                t.underline = p.text.underline.unwrap_or(t.underline);
+                struck |= p.text.strikethrough.unwrap_or(false);
             }
             // `.bracket-highlighting-N { color }`, a decoration class over the token's.
             if let Some(c) = r.bracket.and_then(|c| style.brackets.color(c)) {
@@ -838,6 +858,7 @@ impl Element for EditorElement {
                 marked: marked.clone(),
                 diagnostics: view.editor.diagnostics_generation(),
                 semantic: view.editor.semantic_generation(),
+                painted: view.editor.painted_generation(),
                 link: view.link.clone(),
                 inline_active: view.inline_active,
                 injections: view.editor.injection_generation(),
@@ -923,6 +944,7 @@ impl Element for EditorElement {
                                     let runs = text_runs(
                                         &style,
                                         &view.semantic_palette,
+                                        &view.paints,
                                         &plan::runs_with(&line, m, &inline, &find_spans),
                                     );
                                     shape(window, &style, line.text.clone(), &runs)
@@ -986,6 +1008,7 @@ impl Element for EditorElement {
                 minimap: minimap_opts,
                 minimap_stable: view.minimap_stable,
                 decorations: view.decorations.clone(),
+                paints: view.paints.clone(),
                 link: view.link.clone(),
                 highlights: view.highlights.clone(),
                 word_highlights: view.word_highlights.clone(),
@@ -1096,6 +1119,7 @@ impl Element for EditorElement {
                     window,
                     &style,
                     &view.semantic_palette,
+                    &view.paints,
                     s,
                     &mut view.sticky_cache,
                     tinted,
@@ -1379,6 +1403,23 @@ impl Element for EditorElement {
                         | RectKind::FindMatch
                 ) {
                     paint(window, r);
+                }
+                if let RectKind::Painted(n) = r.kind
+                    && let Some(p) = plan.paints.get(n as usize)
+                {
+                    let mut q = quad(r);
+                    q.background = p.background.unwrap_or_default().into();
+                    q.corner_radii = gpui::Corners::all(px(p.radius));
+                    if let Some((color, [top, right, bottom, left])) = p.border {
+                        q.border_widths = gpui::Edges {
+                            top: px(top),
+                            right: px(right),
+                            bottom: px(bottom),
+                            left: px(left),
+                        };
+                        q.border_color = color;
+                    }
+                    window.paint_quad(q);
                 }
                 // `box-sizing: border-box` with a 2px border.
                 if r.kind == RectKind::MatchHighlight {
@@ -1726,6 +1767,7 @@ mod tests {
             struck: false,
             link,
             semantic: None,
+            painted: None,
             bracket,
             inject: None,
             control: false,
@@ -1753,7 +1795,7 @@ mod tests {
         ];
         style.find.match_foreground = Some(current);
         style.find.match_highlight_foreground = Some(other);
-        let got = text_runs(&style, &[], &runs);
+        let got = text_runs(&style, &[], &[], &runs);
         assert_eq!(got[0].color, current);
         assert_eq!(got[1].color, other);
         assert_eq!(got[2].color, style.foreground);
@@ -1762,7 +1804,10 @@ mod tests {
         style.find.match_foreground = None;
         style.find.match_highlight_foreground = None;
         runs[0].find_text = Some(plan::FindMatchText::Current);
-        assert_eq!(text_runs(&style, &[], &runs)[0].color, style.foreground);
+        assert_eq!(
+            text_runs(&style, &[], &[], &runs)[0].color,
+            style.foreground
+        );
     }
 
     #[test]
@@ -1770,6 +1815,7 @@ mod tests {
         let style = EditorStyle::from_theme(&Theme::dark_2026());
         let runs = text_runs(
             &style,
+            &[],
             &[],
             &[
                 run(None, false),
@@ -1791,7 +1837,12 @@ mod tests {
     fn a_class_without_a_colour_leaves_the_token_colour() {
         let mut style = EditorStyle::from_theme(&Theme::dark_2026());
         style.brackets.colors.clear();
-        let runs = text_runs(&style, &[], &[run(Some(BracketClass::Level(0)), false)]);
+        let runs = text_runs(
+            &style,
+            &[],
+            &[],
+            &[run(Some(BracketClass::Level(0)), false)],
+        );
         assert_eq!(runs[0].color, style.foreground);
     }
 

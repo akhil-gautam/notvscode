@@ -137,6 +137,7 @@ pub(crate) struct RowsKey {
     pub marked: Option<Range<usize>>,
     pub diagnostics: u64,
     pub semantic: u64,
+    pub painted: u64,
     pub link: Option<Range<usize>>,
     /// The hint part under the pointer that is underlined ([`EditorView::set_inline_active`]).
     pub inline_active: Option<(u64, bool)>,
@@ -376,6 +377,8 @@ pub struct EditorView {
     syntax_poll_active: bool,
     /// The paints the editor's semantic tokens' style numbers index.
     pub(crate) semantic_palette: Vec<crate::style::SemanticPaint>,
+    /// [`EditorView::set_paints`].
+    pub(crate) paints: Rc<[crate::style::Paint]>,
     /// The colour of each zone's arrow.
     pub(crate) zone_arrows: Vec<(nv_editor::ZoneId, gpui::Hsla)>,
     /// The code lens zones and what they show.
@@ -412,6 +415,7 @@ pub struct EditorView {
 pub struct DecorationState {
     palette: Vec<crate::style::SemanticPaint>,
     decorations: Rc<Decorations>,
+    paints: Rc<[crate::style::Paint]>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -498,6 +502,7 @@ impl EditorView {
             word_highlights: Rc::from([]),
             words_epoch: 0,
             semantic_palette: Vec::new(),
+            paints: Rc::from([]),
             style: Rc::new(style),
             marked: None,
             range_highlight: None,
@@ -739,16 +744,39 @@ impl EditorView {
         DecorationState {
             palette: self.semantic_palette.clone(),
             decorations: self.decorations.clone(),
+            paints: self.paints.clone(),
         }
     }
 
     pub fn set_decoration_state(&mut self, state: DecorationState, cx: &mut Context<Self>) {
         self.semantic_palette = state.palette;
         self.decorations = state.decorations;
+        self.paints = state.paints;
         self.sticky_cache.clear();
         self.minimap_cache.clear();
         self.cache.clear();
         cx.notify();
+    }
+
+    /// Replace the painted ranges, which are all splits' ([`nv_editor::Painted`]).
+    pub fn set_painted(&mut self, painted: Vec<nv_editor::Painted>, cx: &mut Context<Self>) {
+        self.editor.set_painted(painted);
+        cx.notify();
+    }
+
+    /// How painted ranges look, by their numbers ([`nv_editor::Painted::paint`]).
+    pub fn set_paints(&mut self, paints: Rc<[crate::style::Paint]>, cx: &mut Context<Self>) {
+        if *self.paints != *paints {
+            self.paints = paints;
+            self.cache.clear();
+            self.sticky_cache.clear();
+            self.forget_rows();
+            cx.notify();
+        }
+    }
+
+    pub fn paints(&self) -> &[crate::style::Paint] {
+        &self.paints
     }
 
     pub fn semantic_palette(&self) -> &[crate::style::SemanticPaint] {

@@ -1226,6 +1226,130 @@ fn set_cursor(h: &Harness, cx: &mut TestAppContext, offset: usize) {
         .unwrap();
 }
 
+#[gpui::test]
+fn an_extension_draws_on_the_text(cx: &mut TestAppContext) {
+    use nv_display::InjectStyle;
+    use nv_shell::Workbench;
+    let colors =
+        json!([{"id": "tool.mark", "defaults": {"dark": "#ff000080", "light": "#00ff00"}}]);
+    let manifest = json!({"activationEvents": ["onLanguage:javascript"],
+        "contributes": {"colors": colors}});
+    let p = Play::new(cx, manifest);
+    let js = p.open(cx, "a.js", "one two\nthree\n");
+    let mut editor = None;
+    until(cx, "the editor", |_| {
+        let all = p.told("$acceptDocumentsAndEditorsDelta");
+        let mut all = all.iter().map(|d| d[0]["addedEditors"][0].clone());
+        let mine = all.find(|e| e["documentUri"]["path"].as_str() == js.to_str());
+        editor = mine.map(|e| e["id"].clone());
+        editor.is_some()
+    });
+    let editor = editor.unwrap();
+    const EDITORS: &str = "MainThreadTextEditors";
+    let kind = |key: &str, options: Value| {
+        let args = json!([{"value": "a.tool"}, key, options]);
+        p.ask(EDITORS, "$registerTextEditorDecorationType", args);
+    };
+    kind(
+        "k1",
+        json!({"backgroundColor": {"id": "tool.mark"}, "border": "2px solid rgba(0, 0, 255, 1)",
+        "light": {"fontWeight": "bold"}}),
+    );
+    kind(
+        "k2",
+        json!({"after": {"margin": "0 0 0 1em", "color": "red"}}),
+    );
+    let set = |cx: &mut TestAppContext, method: &str, key: &str, all: Value| {
+        let n = p.ask(EDITORS, method, json!([editor, key, all]));
+        p.reply(cx, n);
+    };
+    let marked = json!([{"range": range(1, 1, 1, 4), "hoverMessage": [{"value": "The *first*"}]}]);
+    set(cx, "$trySetDecorations", "k1", marked);
+    let label = |text: &str| {
+        json!({"range": range(1, 8, 1, 8),
+        "renderOptions": {"after": {"contentText": text}}})
+    };
+    set(cx, "$trySetDecorations", "k2", json!([label("of two")]));
+
+    type Drawn = (
+        Vec<(std::ops::Range<usize>, nv_editor_view::Paint)>,
+        Vec<(usize, String)>,
+    );
+    let drawn = |cx: &mut TestAppContext| -> Drawn {
+        let of = |wb: &mut Workbench, cx: &mut gpui::Context<Workbench>| {
+            let view = wb.active_view().unwrap().read(cx);
+            let (ed, paints) = (view.editor(), view.paints());
+            let ranges = ed
+                .painted()
+                .iter()
+                .map(|r| (r.range.clone(), paints[r.paint as usize]))
+                .collect();
+            let texts = ed
+                .injections()
+                .filter(|(_, i)| matches!(i.style, InjectStyle::Painted(_)));
+            (
+                ranges,
+                texts.map(|(_, i)| (i.offset, i.text.to_string())).collect(),
+            )
+        };
+        p.h.window.update(cx, |wb, _, cx| of(wb, cx)).unwrap()
+    };
+    let (ranges, texts) = drawn(cx);
+    assert_eq!(ranges[0].0, 0..3);
+    let look = ranges[0].1;
+    assert_eq!(look.background.map(|c| (c.a * 255.0).round()), Some(128.0));
+    assert_eq!(look.border, Some((gpui::blue(), [2.0; 4])));
+    assert_eq!(look.text.bold, None, "only in a light theme");
+    assert_eq!(texts, [(7, "  of two".to_string())]);
+
+    // Edits move both; another type's ranges leave these alone.
+    set_cursor(&p.h, cx, 0);
+    cx.simulate_input(p.h.any, "ab");
+    assert_eq!(drawn(cx).1[0].0, 9);
+    set(cx, "$trySetDecorationsFast", "k2", json!([2, 1, 2, 6]));
+    let (ranges, texts) = drawn(cx);
+    let at: Vec<_> = ranges.iter().map(|r| r.0.clone()).collect();
+    assert_eq!((at, texts.len()), (vec![0..5, 10..15], 0));
+
+    // What it says of the range is in the hover, though nobody offers hovers.
+    p.h.window
+        .update(cx, |wb, window, cx| wb.show_hover(window, cx))
+        .unwrap();
+    until(cx, "the hover", |cx| {
+        let text = |wb: &mut Workbench, cx: &mut gpui::Context<Workbench>| {
+            wb.hover_widget().map(|w| w.read(cx).text().join("|"))
+        };
+        p.h.window
+            .update(cx, |wb, _, cx| text(wb, cx))
+            .unwrap()
+            .as_deref()
+            == Some("The first")
+    });
+
+    // The colours follow the theme.
+    let light = std::sync::Arc::new(nv_theme::Theme::light_modern());
+    cx.update(|cx| cx.set_global(nv_shell::globals::ThemeGlobal(light)));
+    p.h.window.update(cx, |_, _, cx| cx.notify()).unwrap();
+    cx.run_until_parked();
+    let look = drawn(cx).0[0].1;
+    assert_eq!(look.background, Some(gpui::rgb(0x00ff00).into()));
+    assert_eq!(look.text.bold, Some(true));
+
+    p.ask(EDITORS, "$removeTextEditorDecorationType", json!(["k1"]));
+    until(cx, "its ranges to go", |cx| drawn(cx).0.len() == 1);
+    p.h.window
+        .update(cx, |wb, window, cx| {
+            wb.enable_extension(
+                nv_extensions::ExtensionId::parse("a.tool").unwrap(),
+                false,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    until(cx, "all to go", |cx| drawn(cx).0.is_empty());
+}
+
 fn menu_labels(p: &Play, cx: &mut TestAppContext) -> Vec<String> {
     let all =
         p.h.window

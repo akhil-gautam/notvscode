@@ -55,6 +55,8 @@ pub enum InlineStyle {
     /// Underlined, the colour kept (an inlay hint part that has a command or location, under
     /// the pointer).
     Underline,
+    /// A painted range, by its number ([`crate::Painted::paint`]).
+    Painted(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

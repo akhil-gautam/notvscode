@@ -167,6 +167,7 @@ pub(crate) struct Running {
     pub(crate) texts: crate::exthost_documents::Texts,
     pub(crate) terminals: crate::exthost_terminals::Terminals,
     pub(crate) accounts: crate::exthost_accounts::Accounts,
+    pub(crate) decorations: crate::exthost_decorations::Decorations,
 }
 
 impl Running {
@@ -545,6 +546,7 @@ impl Workbench {
         }
         self.exthost_withdraw(on.asked, window, cx);
         self.exthost_clear_screen(on.screen, cx);
+        self.exthost_undecorate(on.decorations, cx);
         self.exthost_drop_terminals(on.terminals, cx);
         if on.offers.iter().any(|(what, _)| *what == Offer::CodeLens) {
             self.code_lens_restart_all(cx);
@@ -617,6 +619,7 @@ impl Workbench {
             offers: Vec::new(),
             commands: BTreeSet::new(),
             owners: HashSet::new(),
+            decorations: Default::default(),
             asked: Asked::default(),
             lists: Default::default(),
             words: Default::default(),

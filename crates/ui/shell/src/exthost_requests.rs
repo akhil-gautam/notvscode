@@ -331,6 +331,7 @@ impl Workbench {
                 if !self.exthost_screen(actor, method, &args, cx)
                     && let Some(to) =
                         self.exthost_document(actor, method, &args, r.responder, window, cx)
+                    && let Some(to) = self.exthost_decoration(actor, method, &args, to, cx)
                     && let Some(to) = self.exthost_terminal(actor, method, &args, to, window, cx)
                     && let Some(to) = self.exthost_page(actor, method, &args, to, window, cx)
                     && self

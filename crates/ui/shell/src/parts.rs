@@ -1771,6 +1771,7 @@ impl Render for Workbench {
         self.sync_context_menu(window, cx);
         self.sync_extension_views(cx);
         self.sync_pages(window, cx);
+        self.sync_decorations(cx);
         self.exthost_tell_terminals(cx);
         self.sync_aux_maximized(cx);
         self.sync_part_sizes(window);

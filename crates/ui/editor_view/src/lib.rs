@@ -39,7 +39,7 @@ pub use plan::WordHighlight;
 pub use style::{
     BracketStyle, CONTROL_BACKGROUND, CONTROL_FOREGROUND, DiffStyle, EditorStyle, FindStyle,
     GuideStyle, HighlightStyle, InlayStyle, MINIMAP_HIDE_DELAY, MINIMAP_SHADOW_ALPHA,
-    MINIMAP_SHADOW_WIDTH, MessageStyle, MinimapStyle, SemanticPaint, SimpleWidget, StickyStyle,
-    TokenPaint,
+    MINIMAP_SHADOW_WIDTH, MessageStyle, MinimapStyle, Paint, SemanticPaint, SimpleWidget,
+    StickyStyle, TokenPaint,
 };
 pub use view::{CONTEXT_KEYS, DecorationState, EditorEvent, EditorView, SYNTAX_POLL_INTERVAL};

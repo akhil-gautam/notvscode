@@ -181,7 +181,7 @@ impl Workbench {
     }
 
     /// The document an editor of the host's shows.
-    fn exthost_doc_of_editor(&self, editor: &Value) -> Option<DocId> {
+    pub(crate) fn exthost_doc_of_editor(&self, editor: &Value) -> Option<DocId> {
         let on = self.exthost.on()?;
         let shown = on.shown.iter().find(|e| *editor == *e.id)?;
         let mut known = on.known.iter();

@@ -12,6 +12,7 @@ impl InjectOwner {
     pub const FOLDING: Self = Self(0);
     pub const INLAY_HINTS: Self = Self(1);
     pub const GIT_BLAME: Self = Self(2);
+    pub const EXTENSIONS: Self = Self(3);
 }
 
 fn side_rank(side: InjectSide) -> u8 {

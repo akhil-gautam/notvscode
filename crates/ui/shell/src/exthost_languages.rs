@@ -288,15 +288,24 @@ impl Workbench {
         at: lsp::Position,
         cx: &App,
     ) -> Option<BoxFuture<'static, Vec<(Hover, LinkTrust)>>> {
-        let (on, uri, all) = self.exthost_for(id, Offer::Hover)?;
-        let calls = all.into_iter().map(|p| {
-            let args = vec![json!(p.handle), uri.clone(), dto::position(at), Value::Null];
-            answered("hover", ask(&on.host, "$provideHover", args, cx))
-        });
-        let calls: Vec<_> = calls.collect();
+        let rope = self.doc(id)?.primary_view().read(cx).editor().rope();
+        let at_byte = nv_lsp::to_byte_range(&rope, &lsp::Range::new(at, at)).start;
+        let notes = self.exthost_notes(id, at_byte, cx);
+        let mut calls = Vec::new();
+        if let Some((on, uri, all)) = self.exthost_for(id, Offer::Hover) {
+            calls.extend(all.into_iter().map(|p| {
+                let args = vec![json!(p.handle), uri.clone(), dto::position(at), Value::Null];
+                answered("hover", ask(&on.host, "$provideHover", args, cx))
+            }));
+        }
+        if calls.is_empty() && notes.is_empty() {
+            return None;
+        }
+        let notes = json!({"contents": notes});
         Some(Box::pin(async move {
             let answers = futures::future::join_all(calls).await;
-            answers.iter().flatten().flat_map(hovers).collect()
+            let answers = answers.iter().flatten().chain([&notes]);
+            answers.flat_map(hovers).collect()
         }))
     }
 
