@@ -271,7 +271,7 @@ impl Workbench {
             let v = view.read(cx);
             (
                 v.editor().rope().clone(),
-                crate::lsp::language_id(&path, v.editor()),
+                crate::lsp::language_id(&path, v.editor(), cx),
             )
         };
         let theme = cx.global::<ThemeGlobal>().0.clone();
@@ -374,7 +374,7 @@ impl Workbench {
             };
             let view = doc.primary_view().clone();
             let language = match &doc.path {
-                Some(p) => crate::lsp::language_id(p, view.read(cx).editor()),
+                Some(p) => crate::lsp::language_id(p, view.read(cx).editor(), cx),
                 None => continue,
             };
             let theme = cx.global::<ThemeGlobal>().0.clone();

@@ -181,6 +181,7 @@ pub fn source_of(value: &str, user_dir: Option<&Path>) -> ThemeSource {
         return ThemeSource::File(ThemeFile {
             path: expand_path(value),
             variant: None,
+            known_as: None,
         });
     }
     user_dir
@@ -203,13 +204,13 @@ impl Workbench {
         }
         self.apply_icon_theme_setting(cx);
         let eff = effective(&self.settings, appearance_of(window, cx));
-        let dir = settings::user_themes_dir(cx);
-        let mut source = source_of(&eff.value, dir.as_deref());
+        let mut source = crate::extension_data::theme_source(&eff.value, cx);
         // A theme file that no longer parses drops out of the themes list; while it is the one
         // showing, it is still the one named, so the error is shown against it.
         if source == ThemeSource::Missing
             && cx.theme().name == eff.value
-            && let Some(file) = settings::noted_theme_file(cx).filter(|f| f.path.exists())
+            && let Some(file) =
+                settings::noted_theme_file(cx).filter(|f| f.known_as.is_none() && f.path.exists())
         {
             source = ThemeSource::File(file);
         }
@@ -300,8 +301,9 @@ impl Workbench {
             nv_theme::ThemeKind::HighContrastDark => PREFERRED_HIGH_CONTRAST_LIGHT,
         };
         let value = string_setting(&self.settings, key);
-        let dir = settings::user_themes_dir(cx);
-        if value.is_empty() || source_of(&value, dir.as_deref()) == ThemeSource::Missing {
+        if value.is_empty()
+            || crate::extension_data::theme_source(&value, cx) == ThemeSource::Missing
+        {
             return;
         }
         self.save_theme_setting(COLOR_THEME, &value, window, cx);

@@ -2363,12 +2363,13 @@ pub(crate) fn write_resource(
     path: &std::path::Path,
     editor: Option<&nv_editor::Editor>,
     keys: &mut ContextKeys,
+    cx: &App,
 ) {
     let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
     let language = match editor {
-        Some(editor) => crate::lsp::language_id(path, editor),
+        Some(editor) => crate::lsp::language_id(path, editor, cx),
         None => {
-            let known = nv_icon_theme::languages().language_for_path(path);
+            let known = crate::extension_data::language_of(path, cx);
             known.unwrap_or("plaintext").to_string()
         }
     };
@@ -2734,7 +2735,12 @@ impl Workbench {
         if let Some(doc) = self.doc(id)
             && let Some(path) = &doc.path
         {
-            write_resource(path, Some(doc.cursor_view().read(cx).editor()), &mut keys);
+            write_resource(
+                path,
+                Some(doc.cursor_view().read(cx).editor()),
+                &mut keys,
+                cx,
+            );
         }
         // The anchor VS Code gives a mouse event: a 2x2 box at the click.
         let anchor = pointer_anchor(position);
@@ -2938,7 +2944,7 @@ impl Workbench {
             crate::explorer::is_read_only(&path),
         );
         if !is_dir {
-            write_resource(&path, None, &mut keys);
+            write_resource(&path, None, &mut keys, cx);
         }
         self.show_context_menu(
             MenuRequest {

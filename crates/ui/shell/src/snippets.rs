@@ -213,6 +213,28 @@ fn remove_snippet_window(cx: &mut App, window: WindowId) {
     }
 }
 
+/// The snippets of extensions are those in `files`, each with its language and its extension's
+/// name; they are read when they are first needed.
+pub(crate) fn set_extension_snippets(
+    files: &[(PathBuf, Option<&'static str>, &'static str)],
+    cx: &mut App,
+) {
+    let set = &mut cx.default_global::<SnippetStore>().set;
+    set.remove_files("extension:");
+    for (path, language, name) in files {
+        let scopes: &'static [&'static str] = match language {
+            Some(language) => Box::leak(Box::new([*language])),
+            None => &[],
+        };
+        let key = format!("extension:{}:{scopes:?}", path.display());
+        let kind = SnippetFileKind::Builtin {
+            scopes,
+            display_name: name,
+        };
+        set.set_lazy_path(&key, kind, path.clone());
+    }
+}
+
 /// Register the user snippets folder lazily (R1: no file reads) and watch it non-recursively
 /// (R2). Creates the folder if possible (T16-02). `dir: None` keeps built-ins only.
 pub fn load_user_snippets(cx: &mut App, dir: Option<PathBuf>) {

@@ -433,7 +433,7 @@ impl Workbench {
         };
         let of = |(id, path): (&DocId, &PathBuf)| {
             let view = self.doc(*id)?.primary_view().read(cx);
-            Some(crate::lsp::language_id(path, view.editor()))
+            Some(crate::lsp::language_id(path, view.editor(), cx))
         };
         lsp.open.iter().filter_map(of).collect()
     }
@@ -734,7 +734,7 @@ impl Workbench {
         let editor = doc.primary_view().read(cx).editor();
         let mut known = Known {
             uri: uri.clone(),
-            language: crate::lsp::language_id(&path, editor),
+            language: crate::lsp::language_id(&path, editor, cx),
             path,
             version: 1,
             text: editor.rope().clone(),

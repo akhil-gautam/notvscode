@@ -77,11 +77,24 @@ pub fn app_settings(cx: &App) -> Arc<Settings> {
     if let Some(app) = cx.try_global::<UserSettings>().and_then(|u| u.app.clone()) {
         return app;
     }
-    let mut store = SettingsStore::new();
+    let mut store = crate::extension_data::new_settings(cx);
     if let Err(err) = store.set_user(user_settings_text(cx).as_deref()) {
         tracing::warn!(%err, "user settings not applied");
     }
     Arc::new(store.settings().clone())
+}
+
+/// Extensions change other defaults than before.
+pub(crate) fn defaults_changed(defaults: Vec<serde_json::Value>, cx: &mut App) {
+    if cx.has_global::<UserSettings>() {
+        cx.global_mut::<UserSettings>().app = None;
+    }
+    for_each_workbench(cx, move |wb, window, cx| {
+        wb.settings.set_extension_defaults(&defaults);
+        wb.apply_settings(window, cx);
+        wb.apply_color_theme(window, false, cx);
+        wb.lsp_settings_changed();
+    });
 }
 
 /// The user's `settings.json` path: the loaded one, else the default location.
@@ -363,7 +376,7 @@ pub fn reload_user_settings(cx: &mut App) {
             return;
         }
     };
-    let mut store = SettingsStore::new();
+    let mut store = crate::extension_data::new_settings(cx);
     if let Err(err) = store.set_user(text.as_deref()) {
         tracing::warn!(path = %path.display(), %err, "user settings not applied");
         let err = err.to_string();
@@ -457,8 +470,7 @@ pub fn force_theme(cx: &mut App, theme: Arc<Theme>) {
 /// is drawn with, and what a settings change shows until each window has applied its own.
 fn apply_theme_from_store(cx: &mut App, store: &SettingsStore) {
     let eff = crate::theming::effective(store, cx.window_appearance());
-    let dir = user_themes_dir(cx);
-    match crate::theming::source_of(&eff.value, dir.as_deref()) {
+    match crate::extension_data::theme_source(&eff.value, cx) {
         crate::theming::ThemeSource::Builtin(id) => {
             forget_theme_file(cx);
             set_theme_by_id(cx, id);

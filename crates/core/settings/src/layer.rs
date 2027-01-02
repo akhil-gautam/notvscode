@@ -93,6 +93,17 @@ impl Layer {
         Self::defaults_static().clone()
     }
 
+    /// Lays `over` over this layer.
+    pub(crate) fn take_in(&mut self, over: &Layer) {
+        merge_into(&mut self.tree, &over.tree);
+        for (language, tree) in &over.overrides {
+            match self.overrides.iter_mut().find(|(l, _)| l == language) {
+                Some((_, there)) => merge_into(there, tree),
+                None => self.overrides.push((language.clone(), tree.clone())),
+            }
+        }
+    }
+
     /// The layer as a settings file says it: a `[language]` key for each override.
     pub(crate) fn to_settings(&self) -> Map<String, Value> {
         let mut all = self.tree.clone();

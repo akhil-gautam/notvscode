@@ -435,7 +435,7 @@ impl Workbench {
         };
         cx.spawn(async move |this, cx| {
             let text = text.await;
-            let add = move |wb: &mut Workbench, _: &mut Context<Workbench>| {
+            let add = move |wb: &mut Workbench, cx: &mut Context<Workbench>| {
                 if wb.exthost.run() != run {
                     return;
                 }
@@ -449,7 +449,7 @@ impl Workbench {
                 });
                 if !known {
                     let name = name_of(&uri);
-                    let language = nv_icon_theme::languages().language_for_path(name.as_ref());
+                    let language = crate::extension_data::language_of(name.as_ref(), cx);
                     let language = language.unwrap_or("plaintext").to_string();
                     wb.exthost_add_loose(uri.clone(), &language, &text);
                 }

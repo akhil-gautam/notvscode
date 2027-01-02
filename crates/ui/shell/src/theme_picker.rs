@@ -29,7 +29,7 @@ pub const SELECT_THEME_PLACEHOLDER: &str = strings::PLACEHOLDER_DISABLED;
 /// How long a focused theme must stay focused before it is previewed.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(200);
 
-/// A row of the picker: an embedded theme or a user theme file.
+/// A row of the picker: an embedded theme, or the file of a user's or an extension's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeChoice {
     Builtin(&'static str),
@@ -242,6 +242,8 @@ pub(crate) fn theme_items(
     cx: &App,
 ) -> (Vec<QuickPickItem>, Vec<ThemeChoice>, Option<usize>) {
     let current = cx.theme().name.clone();
+    let extensions = cx.try_global::<crate::extensions::Extensions>();
+    let extensions = extensions.map_or(&[][..], |e| &e.points.themes);
     let prepared = fuzzy::prepare_query(query);
     let mut items = Vec::new();
     let mut rows = Vec::new();
@@ -266,6 +268,15 @@ pub(crate) fn theme_items(
                                 label: u.label.clone(),
                             },
                         )
+                    }),
+            )
+            .chain(
+                extensions
+                    .iter()
+                    .filter(|t| t.kind.category() == category)
+                    .map(|t| {
+                        let (file, label) = (t.file(), t.id.clone());
+                        (t.label.as_str(), ThemeChoice::User { file, label })
                     }),
             )
             .collect();

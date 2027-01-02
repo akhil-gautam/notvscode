@@ -113,6 +113,55 @@ impl When {
     }
 }
 
+/// A colour theme.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExtensionTheme {
+    pub(crate) label: String,
+    /// What the setting has for it.
+    pub(crate) id: String,
+    pub(crate) kind: ThemeKind,
+    path: PathBuf,
+}
+
+impl ExtensionTheme {
+    pub(crate) fn file(&self) -> nv_theme::ThemeFile {
+        nv_theme::ThemeFile {
+            path: self.path.clone(),
+            variant: None,
+            known_as: Some((self.id.clone(), self.kind)),
+        }
+    }
+}
+
+/// The colour themes of a manifest.
+fn themes_of<'a>(e: &'a Installed) -> impl Iterator<Item = ExtensionTheme> + 'a {
+    list(&e.manifest.json["contributes"]["themes"]).filter_map(|t| {
+        let path = inside(&e.folder, t["path"].as_str()?)?;
+        let label = text(&t["label"]).or(t["id"].as_str());
+        let label = label.map(str::to_string);
+        let label = label.or_else(|| Some(path.file_stem()?.to_string_lossy().into_owned()))?;
+        Some(ExtensionTheme {
+            id: t["id"].as_str().unwrap_or(&label).to_string(),
+            label,
+            kind: ThemeKind::from_ui_theme(t["uiTheme"].as_str().unwrap_or("vs-dark"))
+                .unwrap_or(ThemeKind::Dark),
+            path,
+        })
+    })
+}
+
+/// The theme a setting of `value` means, of those in `installed`.
+pub(crate) fn theme_in(installed: &[Installed], value: &str) -> Option<ExtensionTheme> {
+    let on = installed.iter().filter(|e| e.enabled);
+    on.flat_map(themes_of).find(|t| t.is(value))
+}
+
+impl ExtensionTheme {
+    pub(crate) fn is(&self, value: &str) -> bool {
+        self.id == value || self.label == value
+    }
+}
+
 /// Everything the extensions that are switched on add.
 #[derive(Default)]
 pub(crate) struct Points {
@@ -121,6 +170,13 @@ pub(crate) struct Points {
     /// The colours they bring: what each is in the kinds of themes.
     colors: HashMap<String, Value>,
     menus: HashMap<String, Vec<MenuItem>>,
+    pub(crate) themes: Vec<ExtensionTheme>,
+    /// The kinds of files they know.
+    pub(crate) languages: nv_icon_theme::Languages,
+    /// A file of snippets, and the languages it is for (none: it says so itself).
+    pub(crate) snippets: Vec<(PathBuf, Option<&'static str>, &'static str)>,
+    /// What they change of the defaults of settings.
+    pub(crate) defaults: Vec<Value>,
     icons: HashMap<&'static str, Picture>,
     /// What an empty view says, by view.
     welcome: HashMap<String, Vec<(String, When)>>,
@@ -139,7 +195,22 @@ impl Points {
         let mut all = Points::default();
         for e in installed.iter().filter(|e| e.enabled) {
             all.add(&e.manifest.json["contributes"], &e.folder);
+            all.themes.extend(themes_of(e));
+            let name = intern(&e.manifest.display_name);
+            for s in list(&e.manifest.json["contributes"]["snippets"]) {
+                if let Some(path) = s["path"].as_str().and_then(|p| inside(&e.folder, p)) {
+                    let language = s["language"].as_str().map(intern);
+                    all.snippets.push((path, language, name));
+                }
+            }
+            let defaults = &e.manifest.json["contributes"]["configurationDefaults"];
+            if defaults.is_object() {
+                all.defaults.push(defaults.clone());
+            }
         }
+        let on = installed.iter().filter(|e| e.enabled);
+        let languages = on.flat_map(|e| list(&e.manifest.json["contributes"]["languages"]));
+        all.languages = nv_icon_theme::Languages::of_manifests(languages);
         // `navigation` first, then the groups by name; in a group by number.
         for menu in all.menus.values_mut() {
             let first = |i: &MenuItem| i.group != "navigation";

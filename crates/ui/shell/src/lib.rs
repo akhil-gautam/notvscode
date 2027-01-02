@@ -27,6 +27,7 @@ pub mod explorer;
 pub mod explorer_clipboard;
 pub mod explorer_ops;
 mod extension_commands;
+mod extension_data;
 mod extension_points;
 mod extension_trees;
 pub mod extensions;

@@ -20,6 +20,8 @@ pub struct ThemeFile {
     pub path: PathBuf,
     /// `None` for a VS Code theme (and for a pack named by its path alone: its first half).
     pub variant: Option<Variant>,
+    /// The name and kind when the file does not say them itself (an extension's manifest does).
+    pub known_as: Option<(String, ThemeKind)>,
 }
 
 /// A theme found in the themes directory.
@@ -36,6 +38,7 @@ impl UserThemeEntry {
         ThemeFile {
             path: self.path.clone(),
             variant: self.variant,
+            known_as: None,
         }
     }
 }
@@ -84,6 +87,7 @@ pub fn load_user_theme(path: &Path) -> Result<Theme, ThemeError> {
     load_theme_file(&ThemeFile {
         path: path.to_path_buf(),
         variant: None,
+        known_as: None,
     })
 }
 
@@ -105,6 +109,10 @@ pub fn load_theme_file(file: &ThemeFile) -> Result<Theme, ThemeError> {
             pack::load(&half_name(&name, *variant), palette, *variant, Some(extra))
         }
         Contents::Theme(name, kind) => {
+            let (name, kind) = match &file.known_as {
+                Some((name, kind)) => (Some(name.clone()), *kind),
+                None => (name, kind),
+            };
             let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
             let resolve = move |include: &str| {
                 std::fs::read_to_string(dir.join(include))

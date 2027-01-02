@@ -422,6 +422,7 @@ fn mistakes_in_a_pack_are_pointed_out() {
     let day = load_theme_file(&ThemeFile {
         path,
         variant: Some(Variant::Day),
+        known_as: None,
     });
     assert!(day.unwrap_err().to_string().contains("no \"day\""));
 }

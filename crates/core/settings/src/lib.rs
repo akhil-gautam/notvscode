@@ -109,6 +109,20 @@ impl SettingsStore {
         self.revision
     }
 
+    /// What extensions change of the defaults (`contributes.configurationDefaults`), over the
+    /// app's own. What is no setting is left out.
+    pub fn set_extension_defaults(&mut self, all: &[Value]) {
+        let mut default = Layer::defaults();
+        for one in all {
+            match Layer::from_value(one.clone()) {
+                Ok(layer) => default.take_in(&layer),
+                Err(err) => tracing::warn!(%err, "an extension's defaults are not settings"),
+            }
+        }
+        self.default = default;
+        self.remerge();
+    }
+
     /// Replace the user layer with the text of the user's `settings.json` (`None`: the file
     /// does not exist). On a parse error the previous layer stays and the error is returned.
     pub fn set_user(&mut self, text: Option<&str>) -> Result<(), SettingsError> {

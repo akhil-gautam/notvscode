@@ -66,6 +66,8 @@ pub struct Extensions {
     /// Where pictures of the store are kept.
     pictures: PathBuf,
     installed: Arc<Vec<Installed>>,
+    /// What is installed was read.
+    read: bool,
     /// Newer versions the store has, by key.
     newer: HashMap<String, Release>,
     looked_for_newer: bool,
@@ -88,6 +90,7 @@ impl Extensions {
             gallery: Arc::new(gallery),
             pictures,
             installed: Arc::default(),
+            read: false,
             newer: HashMap::new(),
             looked_for_newer: false,
             busy: BTreeMap::new(),
@@ -118,6 +121,15 @@ impl Extensions {
             home.join("Library/Caches/notvscode/extension-icons"),
         );
         Some(all.with_runtime(ours_at.join("extension-data"), Build::of_this_computer()))
+    }
+
+    pub(crate) fn is_read(&self) -> bool {
+        self.read
+    }
+
+    /// What is installed, from the disk.
+    pub(crate) fn read_now(&self) -> Vec<Installed> {
+        self.store.installed()
     }
 
     pub fn installed(&self) -> &Arc<Vec<Installed>> {
@@ -222,6 +234,7 @@ impl Extensions {
             has.is_some_and(|e| e.manifest.version < r.version)
         });
         self.installed = Arc::new(installed);
+        self.read = true;
     }
 }
 

@@ -584,7 +584,7 @@ impl Workbench {
         context.set("workbenchState", "empty");
         context.set("workspaceFolderCount", 0.0);
         let mut lsp = crate::lsp::LspState::new(window, cx);
-        let mut settings = SettingsStore::new();
+        let mut settings = crate::extension_data::new_settings(cx);
         if let Err(err) = settings.set_user(crate::settings::user_settings_text(cx).as_deref()) {
             tracing::warn!(%err, "user settings not applied");
         }
@@ -1042,7 +1042,7 @@ impl Workbench {
                 );
                 if let (Some(path), None) = (&d.path, &d.diff) {
                     let editor = d.primary_view().read(cx).editor();
-                    crate::context_menus::write_resource(path, Some(editor), &mut view);
+                    crate::context_menus::write_resource(path, Some(editor), &mut view, cx);
                 }
             }
         }

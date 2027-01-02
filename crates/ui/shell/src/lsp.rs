@@ -153,9 +153,8 @@ fn ext_owner(collection: &str) -> String {
 }
 
 /// The VS Code language id of a file: its language contribution, else the editor's.
-pub(crate) fn language_id(path: &Path, editor: &nv_editor::Editor) -> String {
-    nv_icon_theme::languages()
-        .language_for_path(path)
+pub(crate) fn language_id(path: &Path, editor: &nv_editor::Editor, cx: &App) -> String {
+    crate::extension_data::language_of(path, cx)
         .unwrap_or(editor.language().id)
         .to_string()
 }
@@ -203,7 +202,7 @@ impl Workbench {
             return;
         }
         let (language, rope) = doc.primary_view().update(cx, |v, cx| {
-            let language = language_id(&path, v.editor());
+            let language = language_id(&path, v.editor(), cx);
             v.update_editor(cx, |ed| {
                 ed.track_changes();
                 ed.take_changes();
@@ -739,7 +738,7 @@ impl Workbench {
         let lsp = self.lsp.as_ref()?;
         let doc = self.active_document()?;
         let path = doc.path.as_deref()?;
-        let language = language_id(path, doc.primary_view().read(cx).editor());
+        let language = language_id(path, doc.primary_view().read(cx).editor(), cx);
         let server = lsp.hub.server_name(&language)?;
         if !lsp.missing.contains(server) {
             return None;

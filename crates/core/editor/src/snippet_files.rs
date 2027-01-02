@@ -267,11 +267,14 @@ fn parse_one_snippet(
         .and_then(string_or_array_joined)
         .unwrap_or_default();
     let scopes: Vec<String> = match kind {
-        SnippetFileKind::Builtin { scopes, .. } => {
+        SnippetFileKind::Builtin { scopes, .. } if !scopes.is_empty() => {
             scopes.iter().map(|s| (*s).to_string()).collect()
         }
         SnippetFileKind::UserLanguage { language } => vec![language.clone()],
-        SnippetFileKind::UserGlobal | SnippetFileKind::Workspace => obj
+        // An extension's file that is for no language in particular says it in each snippet.
+        SnippetFileKind::Builtin { .. }
+        | SnippetFileKind::UserGlobal
+        | SnippetFileKind::Workspace => obj
             .get("scope")
             .and_then(|v| v.as_str())
             .map(|s| {
@@ -493,6 +496,11 @@ impl SnippetSet {
 
     pub fn remove_file(&mut self, key: &str) {
         self.files.remove(key);
+    }
+
+    /// Remove every file whose key starts with `keys`.
+    pub fn remove_files(&mut self, keys: &str) {
+        self.files.retain(|key, _| !key.starts_with(keys));
     }
 
     /// Remove every file whose snippets have `source`.

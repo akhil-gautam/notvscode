@@ -147,10 +147,11 @@ pub(crate) fn sync(installed: &[Installed], cx: &mut App) {
         }
     });
     let changed = !old.0.is_empty() || !new.0.is_empty();
-    cx.update_global::<Extensions, _>(|all, _| {
+    let was = cx.update_global::<Extensions, _>(|all, _| {
         all.commands = new;
-        all.points = points;
+        std::mem::replace(&mut all.points, points)
     });
+    crate::extension_data::changed(was, cx);
     if changed {
         bind(installed, cx);
     }

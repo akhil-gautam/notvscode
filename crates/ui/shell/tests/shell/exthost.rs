@@ -1889,6 +1889,114 @@ fn an_extension_draws_a_view_of_the_side_bar(cx: &mut TestAppContext) {
     assert!(pages(&p, cx).is_empty());
 }
 
+/// Themes, snippets, kinds of files and defaults of settings: no program runs for these.
+#[gpui::test]
+fn an_extension_without_code_takes_effect(cx: &mut TestAppContext) {
+    use nv_shell::snippets::snippets_for_language;
+    let h = setup(cx, &[]);
+    let app = h.dir.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let settings = app.join("user/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"workbench.colorTheme": "Plum Night"}"#).unwrap();
+    add(
+        &app,
+        "looks",
+        json!({"contributes": {
+            "themes": [
+                {"label": "Plum Night", "uiTheme": "vs-dark", "path": "./plum.json"},
+                {"id": "plum-day", "label": "Plum Day", "uiTheme": "vs", "path": "./plum.json"},
+                {"label": "Outside", "uiTheme": "vs", "path": "../../outside.json"}
+            ],
+            "languages": [{"id": "plum", "extensions": [".plum"]}],
+            "snippets": [
+                {"language": "plum", "path": "./plum.code-snippets"},
+                {"path": "./any.code-snippets"}
+            ],
+            "configurationDefaults": {"editor.tabSize": 7, "[plum]": {"editor.tabSize": 3}}
+        }}),
+    );
+    let folder = app.join("extensions/a.looks-1.0.0");
+    for (name, text) in [
+        (
+            "plum.json",
+            r##"{"name": "x", "colors": {"editor.background": "#301030"}}"##,
+        ),
+        (
+            "plum.code-snippets",
+            r#"{"Pit": {"prefix": "pit", "body": "stone"}}"#,
+        ),
+        (
+            "any.code-snippets",
+            r#"{"Two": {"prefix": "two", "body": "2", "scope": "rust,plum"}}"#,
+        ),
+    ] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    let theme = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let t = cx.global::<nv_shell::ThemeGlobal>().0.clone();
+            (t.name.clone(), t.kind, t.color("editor.background"))
+        })
+    };
+    load(&h, cx, BUILD);
+    cx.update(|cx| nv_shell::load_user_settings(cx, settings.clone()));
+    cx.run_until_parked();
+    let plum = Some(nv_theme::Rgba::rgb(0x30, 0x10, 0x30));
+    let night = nv_theme::ThemeKind::Dark;
+    assert_eq!(theme(cx), ("Plum Night".to_string(), night, plum));
+    // Chosen in the list, by what it is called; the setting has its id.
+    cx.simulate_keystrokes(h.any, "cmd-k cmd-t");
+    cx.simulate_input(h.any, "plum");
+    let rows = h.window.update(cx, |wb, _, cx| {
+        let p = wb.quick.as_ref().unwrap().picker.read(cx);
+        p.items()
+            .iter()
+            .map(|i| i.label.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(rows.unwrap(), ["Plum Day", "Plum Night"]);
+    cx.simulate_keystrokes(h.any, "up enter");
+    cx.run_until_parked();
+    let day = nv_theme::ThemeKind::Light;
+    assert_eq!(theme(cx), ("plum-day".to_string(), day, plum));
+    let saved = std::fs::read_to_string(&settings).unwrap();
+    assert!(saved.contains("plum-day"), "{saved}");
+
+    let names = |language: &str, cx: &mut TestAppContext| -> Vec<String> {
+        let all = cx.read(|cx| snippets_for_language(cx, language, None, false));
+        let ours = all.iter().filter(|s| s.source_label == "looks");
+        ours.map(|s| s.name.clone()).collect()
+    };
+    assert_eq!(names("plum", cx), ["Pit", "Two"]);
+    assert_eq!(names("rust", cx), ["Two"]);
+    assert_eq!(names("python", cx), [""; 0]);
+
+    let tabs = |h: &Harness, cx: &mut TestAppContext| {
+        let all = h.window.update(cx, |wb, _, _| {
+            let of = |language: &str| wb.settings.for_language(language).editor.tab_size;
+            (of("rust"), of("plum"))
+        });
+        all.unwrap()
+    };
+    assert_eq!(tabs(&h, cx), (7, 3));
+    let text = h.file("b.plum", "x");
+    h.open(cx, &text);
+    let known = h.context(cx);
+    let plum = nv_keymap::WhenExpr::parse("resourceLangId == plum").unwrap();
+    assert!(plum.eval(&known), "{known:?}");
+
+    // Switched off, it is all gone.
+    let store = Store::new(app.join("extensions"));
+    let id = store.installed()[0].manifest.id.clone();
+    store.set_enabled(&id, false).unwrap();
+    cx.update(reload_extensions);
+    cx.run_until_parked();
+    assert_eq!(theme(cx).0, nv_theme::DEFAULT_THEME_ID);
+    assert_eq!(names("plum", cx), [""; 0]);
+    assert_eq!(tabs(&h, cx), (4, 4));
+}
+
 #[gpui::test]
 fn a_host_that_dies_starts_again_but_not_forever(cx: &mut TestAppContext) {
     let p = Play::javascript(cx);
