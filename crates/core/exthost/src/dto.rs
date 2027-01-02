@@ -127,6 +127,11 @@ pub fn diagnostic(m: &Value) -> Option<Diagnostic> {
     })
 }
 
+/// `IPosition`.
+pub fn position(at: Position) -> Value {
+    json!({"lineNumber": u64::from(at.line) + 1, "column": u64::from(at.character) + 1})
+}
+
 /// What `$changeMany` says: the files, and all the problems its owner now has in each. Problems
 /// of what is no file are left out.
 pub fn marker_changes(entries: &Value) -> Vec<(PathBuf, Vec<Diagnostic>)> {
@@ -252,22 +257,25 @@ pub fn content_changed(
     })
 }
 
-/// How well a provider's `selector` fits a file (`languageSelector.score`): 0 is not at all.
-pub fn score(selector: &Value, path: &Path, language: &str) -> u32 {
+/// How well a provider's `selector` fits the document at `uri` (`languageSelector.score`): 0 is
+/// not at all.
+pub fn score(selector: &Value, uri: &Value, language: &str) -> u32 {
     let filters = selector.as_array().into_iter().flatten();
     filters
-        .map(|f| filter_score(f, path, language))
+        .map(|f| filter_score(f, uri, language))
         .max()
         .unwrap_or(0)
 }
 
-fn filter_score(filter: &Value, path: &Path, language: &str) -> u32 {
+fn filter_score(filter: &Value, uri: &Value, language: &str) -> u32 {
     // A provider for notebooks alone has nothing for a file.
     if filter["notebookType"].is_string() {
         return 0;
     }
+    let part = |key: &str| uri[key].as_str().unwrap_or_default();
+    let path = Path::new(part("path"));
     let mut best = 0;
-    for (key, is) in [("scheme", "file"), ("language", language)] {
+    for (key, is) in [("scheme", part("scheme")), ("language", language)] {
         match filter[key].as_str() {
             None => {}
             Some(v) if v == is => best = 10,
@@ -432,8 +440,8 @@ mod tests {
 
     #[test]
     fn a_selector_fits_by_language_scheme_and_pattern() {
-        let path = Path::new("/w/src/a.test.js");
-        let of = |s: Value| score(&json!([s]), path, "javascript");
+        let uri = &file_uri(Path::new("/w/src/a.test.js"));
+        let of = |s: Value| score(&json!([s]), uri, "javascript");
         assert_eq!(of(json!({"language": "javascript"})), 10);
         assert_eq!(of(json!({"language": "*"})), 5);
         assert_eq!(of(json!({"language": "css"})), 0);
@@ -461,7 +469,10 @@ mod tests {
             0
         );
         let many = json!([{"language": "css"}, {"language": "*"}, {"language": "javascript"}]);
-        assert_eq!(score(&many, path, "javascript"), 10, "the best of them");
-        assert_eq!(score(&json!(null), path, "javascript"), 0);
+        assert_eq!(score(&many, uri, "javascript"), 10, "the best of them");
+        assert_eq!(score(&json!(null), uri, "javascript"), 0);
+        let new = json!({"scheme": "untitled", "path": "Untitled-1"});
+        let any = json!([{"language": "sql", "scheme": "untitled"}]);
+        assert_eq!((score(&any, &new, "sql"), score(&any, uri, "sql")), (10, 0));
     }
 }

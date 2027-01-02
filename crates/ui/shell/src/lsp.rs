@@ -761,7 +761,7 @@ impl Workbench {
             }),
             _ => crate::lsp_providers::provider_keys_with(caps, |_| false),
         };
-        let offered = self.exthost_offers(id, cx);
+        let offered = self.exthost_offers(id);
         for (key, value) in keys_now {
             keys.set_bool(key, value || offered.contains(&key));
         }

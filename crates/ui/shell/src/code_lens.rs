@@ -13,12 +13,15 @@
 //! documents' lines are remembered for when one is opened again with the same line count.
 use crate::{
     documents::DocId,
+    exthost::Offer,
+    exthost_languages::{Lenses, is_extensions},
     globals::ThemeExt,
     pickers::{ItemsPick, PickAction, PickItem},
     quick_input::QuickKind,
     theme_ext::color,
     workbench::Workbench,
 };
+use futures::future::BoxFuture;
 use gpui::{Context, Window};
 use nv_editor_view::{LensCell, LensLine, LensPiece, LensStyle, OnLensClick};
 use nv_lsp::{
@@ -141,6 +144,28 @@ impl DocLenses {
     }
 }
 
+type Reply = Result<serde_json::Value, nv_lsp::RequestError>;
+
+/// A server's reply, if one was asked, with the lenses of extensions after it. A server that
+/// fails does not take theirs away.
+fn with_extensions(server: Option<Reply>, mut more: Lenses) -> (Reply, Vec<(i64, i64)>) {
+    let reply = match server {
+        Some(Err(err)) if more.all.is_empty() => Err(err),
+        Some(Err(err)) => {
+            if !err.is_cancelled() {
+                tracing::warn!(%err, "code lenses failed");
+            }
+            Ok(more.all.into())
+        }
+        Some(Ok(serde_json::Value::Array(mut all))) => {
+            all.append(&mut more.all);
+            Ok(all.into())
+        }
+        Some(Ok(_)) | None => Ok(more.all.into()),
+    };
+    (reply, more.lists)
+}
+
 /// Whether the capabilities offer code lenses.
 pub(crate) fn provider_in(caps: &lsp::ServerCapabilities) -> bool {
     caps.code_lens_provider.is_some()
@@ -166,6 +191,12 @@ impl Workbench {
             || self.server_registered(id, "textDocument/codeLens")
     }
 
+    /// Whether a server or an extension has code lenses for document `id`.
+    fn code_lens_offered(&self, id: DocId) -> bool {
+        let extension = self.exthost_for(id, Offer::CodeLens);
+        self.code_lens_supported(id) || extension.is_some()
+    }
+
     fn code_lens_resolve_supported(&self, id: DocId) -> bool {
         let (Some(server), Some((uri, language))) = (self.server_for(id), self.lsp_identity(id))
         else {
@@ -185,7 +216,7 @@ impl Workbench {
     /// Start over for document `id` (it opened, its server or a setting changed).
     pub(crate) fn code_lens_restart(&mut self, id: DocId, cx: &mut Context<Self>) {
         let enabled = self.code_lens_settings(id, cx).is_some_and(|s| s.enabled);
-        if !enabled || !self.code_lens_supported(id) || self.doc(id).is_none_or(|d| d.loading) {
+        if !enabled || !self.code_lens_offered(id) || self.doc(id).is_none_or(|d| d.loading) {
             self.code_lens_clear(id, cx);
             return;
         }
@@ -417,39 +448,45 @@ impl Workbench {
     }
 
     fn code_lens_request(&mut self, id: DocId, cx: &mut Context<Self>) {
-        if !self.code_lens.docs.contains_key(&id) || !self.code_lens_supported(id) {
+        if !self.code_lens.docs.contains_key(&id) || !self.code_lens_offered(id) {
             return;
         }
         let Some(doc) = self.doc(id).filter(|d| !d.loading) else {
             return;
         };
-        let Some(path) = doc.path.clone() else { return };
-        let view = doc.primary_view().clone();
         let (line_count, version) = {
-            let e = view.read(cx).editor();
+            let e = doc.primary_view().read(cx).editor();
             (e.rope().len_lines() as u32, e.version())
         };
-        let Some(server) = self.server_for(id) else {
-            return;
-        };
-        let request = server.server.request::<CodeLensRaw>(lsp::CodeLensParams {
-            text_document: TextDocumentIdentifier {
-                uri: nv_lsp::path_to_uri(&path),
-            },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+        let server = self.server_for(id).zip(doc.path.as_deref());
+        let server = server.filter(|_| self.code_lens_supported(id));
+        let request = server.map(|(server, path)| {
+            server.server.request::<CodeLensRaw>(lsp::CodeLensParams {
+                text_document: TextDocumentIdentifier {
+                    uri: nv_lsp::path_to_uri(path),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
         });
+        let extensions = self.exthost_lenses(id, cx);
         let Some(state) = self.code_lens.docs.get_mut(&id) else {
             return;
         };
         state.generation += 1;
         let generation = state.generation;
         let started = Instant::now();
-        let window = self.window;
+        let (window, run) = (self.window, self.exthost.run());
         cx.spawn(async move |this: gpui::WeakEntity<Workbench>, cx| {
-            let reply = request.await;
+            let extensions = futures::future::OptionFuture::from(extensions);
+            let request = futures::future::OptionFuture::from(request);
+            let (reply, extensions) = futures::future::join(request, extensions).await;
+            let (reply, lists) = with_extensions(reply, extensions.unwrap_or_default());
             let took = started.elapsed();
             crate::documents::update_workbench_app(&this, window, cx, move |wb, cx| {
+                if wb.exthost.run() == run {
+                    wb.exthost_keep_lenses(id, lists);
+                }
                 wb.code_lens_reply(id, generation, version, line_count, reply, took, cx)
             })
             .await;
@@ -501,7 +538,7 @@ impl Workbench {
         // lens without one never gets it.
         state.resolved = lenses
             .iter()
-            .map(|l| l.command.is_some() || !can_resolve)
+            .map(|l| l.command.is_some() || !(can_resolve || is_extensions(l.data.as_ref())))
             .collect();
         state.asked = state.resolved.clone();
         state.unasked = state.asked.iter().filter(|a| !**a).count();
@@ -584,12 +621,16 @@ impl Workbench {
         if todo.is_empty() {
             return;
         }
-        let Some(server) = self.server_for(id) else {
-            return;
-        };
+        let server = self.server_for(id);
         let requests: Vec<_> = todo
             .into_iter()
-            .map(|(ix, raw)| (ix, server.server.request::<CodeLensResolveRaw>(raw)))
+            .filter_map(|(ix, raw)| {
+                if is_extensions(raw.data.as_ref()) {
+                    return Some((ix, self.exthost_resolve_lens(&raw, cx)?));
+                }
+                let request = server.as_ref()?.server.request::<CodeLensResolveRaw>(raw);
+                Some((ix, Box::pin(request) as BoxFuture<'static, _>))
+            })
             .collect();
         let started = Instant::now();
         let window = self.window;

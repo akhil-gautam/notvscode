@@ -205,7 +205,15 @@ impl Workbench {
                 self.exthost_problems_changed(window, cx);
             }
             ("MainThreadLanguageFeatures", "$unregister") => {
+                let lens = (Offer::CodeLens, number(0));
+                let was = on.offers.iter().any(|(w, p)| (*w, p.handle) == lens);
                 on.offers.retain(|(_, p)| p.handle != number(0));
+                if was {
+                    self.code_lens_restart_all(cx);
+                }
+            }
+            ("MainThreadLanguageFeatures", "$emitCodeLensEvent") => {
+                self.code_lens_refresh(cx);
             }
             ("MainThreadLanguageFeatures", method) => {
                 let of = |v: &Value| v["value"].as_str().or(v.as_str()).map(str::to_string);
@@ -216,6 +224,12 @@ impl Workbench {
                         let more = json!({"kinds": json(2), "resolve": json(5)});
                         (Offer::CodeAction, 4, more)
                     }
+                    "$registerCompletionsProvider" => {
+                        let more = json!({"starts": json(2), "resolves": json(3)});
+                        (Offer::Completion, 4, more)
+                    }
+                    "$registerHoverProvider" => (Offer::Hover, 2, Value::Null),
+                    "$registerCodeLensSupport" => (Offer::CodeLens, 3, Value::Null),
                     _ => return,
                 };
                 let provider = Provider {
@@ -225,6 +239,9 @@ impl Workbench {
                     more,
                 };
                 on.offers.push((what, provider));
+                if what == Offer::CodeLens {
+                    self.code_lens_restart_all(cx);
+                }
             }
             ("MainThreadCommands", "$registerCommand") => {
                 on.commands.insert(text(0));

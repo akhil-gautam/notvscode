@@ -62,7 +62,7 @@ fn refused(e: Option<&Value>) -> RequestError {
 }
 
 /// Marks the code actions of extensions in `CodeAction::data`.
-const OURS: &str = "notvscodeExtension";
+pub(crate) const OURS: &str = "notvscodeExtension";
 
 /// Whether `action` came from an extension.
 pub(crate) fn is_extensions(action: &CodeAction) -> bool {
@@ -77,12 +77,12 @@ pub(crate) struct Lists(Arc<Mutex<Vec<(i64, i64)>>>);
 const LISTS: usize = 16;
 
 impl Lists {
-    fn keep(&self, handle: i64, list: i64) {
+    pub(crate) fn keep(&self, handle: i64, list: i64) {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         all.push((handle, list));
     }
 
-    fn old(&self) -> Vec<(i64, i64)> {
+    pub(crate) fn old(&self) -> Vec<(i64, i64)> {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let old = all.len().saturating_sub(LISTS);
         all.drain(..old).collect()
@@ -120,7 +120,7 @@ impl Versions {
 }
 
 /// `ICommandDto`.
-fn command(dto: &Value) -> Option<lsp::Command> {
+pub(crate) fn command(dto: &Value) -> Option<lsp::Command> {
     Some(lsp::Command {
         title: dto["title"].as_str().unwrap_or_default().to_string(),
         command: dto["id"].as_str().filter(|id| !id.is_empty())?.to_string(),
@@ -153,8 +153,10 @@ fn action(dto: &Value, handle: i64, resolves: bool, versions: &Versions) -> Opti
 
 impl Workbench {
     /// The `editorHas*Provider` keys that extensions turn on for a file.
-    pub(crate) fn exthost_offers(&self, id: DocId, cx: &App) -> Vec<&'static str> {
-        const KEYS: [(Offer, &str); 4] = [
+    pub(crate) fn exthost_offers(&self, id: DocId) -> Vec<&'static str> {
+        const KEYS: [(Offer, &str); 6] = [
+            (Offer::Completion, "editorHasCompletionItemProvider"),
+            (Offer::CodeLens, "editorHasCodeLensProvider"),
             (Offer::CodeAction, "editorHasCodeActionsProvider"),
             (Offer::Format, "editorHasDocumentFormattingProvider"),
             (Offer::FormatRange, "editorHasDocumentFormattingProvider"),
@@ -163,14 +165,8 @@ impl Workbench {
                 "editorHasDocumentSelectionFormattingProvider",
             ),
         ];
-        let doc = self.exthost.on().and_then(|_| self.doc(id));
-        let Some((doc, path)) = doc.and_then(|d| Some((d, d.path.as_deref()?))) else {
-            return Vec::new();
-        };
-        let language = crate::lsp::language_id(path, doc.primary_view().read(cx).editor());
-        let has = |what: Offer| !self.exthost.offers(what, path, &language).is_empty();
         KEYS.iter()
-            .filter(|(what, _)| has(*what))
+            .filter(|(what, _)| self.exthost_for(id, *what).is_some())
             .map(|(_, key)| *key)
             .collect()
     }
@@ -192,16 +188,12 @@ impl Workbench {
         invoked: bool,
         cx: &App,
     ) -> Option<BoxFuture<'static, Vec<CodeAction>>> {
-        let on = self.exthost.on()?;
-        let doc = self.doc(id)?;
-        let path = doc.path.as_deref()?;
-        let language = crate::lsp::language_id(path, doc.primary_view().read(cx).editor());
+        let (on, uri, all) = self.exthost_for(id, Offer::CodeAction)?;
         let asked = |p: &&Provider| {
             let kinds = p.more["kinds"]["providedKinds"].as_array();
             let of_a_kind = |k: &Value| k.as_str().is_some_and(|k| filter.may_include(k));
             kinds.is_none_or(|k| k.is_empty() || k.iter().any(of_a_kind))
         };
-        let all = self.exthost.offers(Offer::CodeAction, path, &language);
         let all: Vec<&Provider> = all.into_iter().filter(asked).collect();
         if all.is_empty() {
             return None;
@@ -216,7 +208,7 @@ impl Workbench {
         if let Some(only) = &filter.include {
             context["only"] = json!(only);
         }
-        let (uri, range) = (dto::file_uri(path), dto::range(range));
+        let range = dto::range(range);
         let calls = all.into_iter().map(|p| {
             let args = vec![json!(p.handle), uri.clone(), range.clone(), context.clone()];
             let call = ask(&on.host, "$provideCodeActions", args, cx);
@@ -278,14 +270,12 @@ impl Workbench {
 
     /// The extension's formatter for a file: the one `editor.defaultFormatter` names, else the
     /// one that fits best. A default that is none of them is the language server's.
-    fn exthost_formatter(&self, id: DocId, what: Offer, cx: &App) -> Option<&Provider> {
-        let doc = self.doc(id)?;
-        let path = doc.path.as_deref()?;
-        let language = crate::lsp::language_id(path, doc.primary_view().read(cx).editor());
-        let all = self.exthost.offers(what, path, &language);
+    fn exthost_formatter(&self, id: DocId, what: Offer) -> Option<&Provider> {
+        let (on, _, all) = self.exthost_for(id, what)?;
+        let language = &on.known.get(&id)?.language;
         let chosen = self
             .settings
-            .value_for_language(&language, "editor.defaultFormatter");
+            .value_for_language(language, "editor.defaultFormatter");
         match chosen.as_ref().and_then(Value::as_str) {
             Some(chosen) => all
                 .into_iter()
@@ -303,12 +293,12 @@ impl Workbench {
     ) -> Option<BoxFuture<'static, Edits>> {
         let on = self.exthost.on()?;
         let doc = self.doc(id)?;
-        let uri = dto::file_uri(doc.path.as_deref()?);
+        let uri = on.known.get(&id)?.uri.clone();
         let editor = doc.primary_view().read(cx).editor();
         let options = json!({
             "tabSize": editor.options.tab_size, "insertSpaces": editor.options.insert_spaces,
         });
-        let all = self.exthost_formatter(id, Offer::Format, cx);
+        let all = self.exthost_formatter(id, Offer::Format);
         if ranges.is_none()
             && let Some(p) = all
         {
@@ -316,7 +306,7 @@ impl Workbench {
             let call = ask(&on.host, "$provideDocumentFormattingEdits", args, cx);
             return Some(Box::pin(async move { edits(&call.await?) }));
         }
-        let p = self.exthost_formatter(id, Offer::FormatRange, cx)?;
+        let p = self.exthost_formatter(id, Offer::FormatRange)?;
         let rope = editor.rope();
         let whole = [nv_lsp::to_range(&rope, 0..rope.len_bytes())];
         let calls: Vec<_> = ranges

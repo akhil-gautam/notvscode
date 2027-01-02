@@ -10,7 +10,7 @@ use crate::{
     definition::word_at,
     documents::{DocId, update_workbench},
     globals::ThemeExt,
-    markdown_view::{self, MarkdownStyle, Node},
+    markdown_view::{self, LinkTrust, MarkdownStyle, Node},
     theme_ext::color,
     workbench::Workbench,
 };
@@ -393,10 +393,14 @@ impl Workbench {
             }
             _ => None,
         };
+        let extensions = self.exthost_hovers(id, position, cx);
         let view_id = view.entity_id();
         self.hover.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let reply: Option<Hover> = match request {
-                Some(r) => match r.await {
+            let extensions = futures::future::OptionFuture::from(extensions);
+            let server = futures::future::OptionFuture::from(request);
+            let (server, extensions) = futures::future::join(server, extensions).await;
+            let reply: Option<Hover> = match server {
+                Some(r) => match r {
                     Ok(h) => h,
                     Err(err) => {
                         if !err.is_cancelled() {
@@ -407,6 +411,8 @@ impl Workbench {
                 },
                 None => None,
             };
+            let mut replies: Vec<_> = extensions.unwrap_or_default();
+            replies.splice(0..0, reply.map(|h| (h, LinkTrust::None)));
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(view) = wb.doc(id).and_then(|d| d.view_by_id(view_id)).cloned() else {
                     return;
@@ -414,7 +420,7 @@ impl Workbench {
                 if wb.hover.epoch != epoch || view.read(cx).editor().version() != version {
                     return;
                 }
-                wb.hover_show(id, view, offset, markers, link, reply, cx);
+                wb.hover_show(id, view, offset, markers, link, replies, cx);
             })
             .await;
         }));
@@ -525,7 +531,7 @@ impl Workbench {
         if parts.is_empty() {
             return;
         }
-        self.hover_show(id, view, offset, parts, None, None, cx);
+        self.hover_show(id, view, offset, parts, None, Vec::new(), cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -536,7 +542,7 @@ impl Workbench {
         offset: usize,
         markers: Vec<HoverPart>,
         link: Option<(String, Range<usize>)>,
-        reply: Option<Hover>,
+        replies: Vec<(Hover, LinkTrust)>,
         cx: &mut Context<Self>,
     ) {
         let (rope, word, language, editor_style) = {
@@ -577,17 +583,13 @@ impl Workbench {
             }
             range = Some(link_range);
         }
-        if let Some(hover) = reply {
-            range = hover
-                .range
-                .map(|r| nv_lsp::to_byte_range(&rope, &r))
-                .or(range);
+        let first = replies.iter().find_map(|(h, _)| h.range);
+        range = first.map(|r| nv_lsp::to_byte_range(&rope, &r)).or(range);
+        for (hover, trust) in replies {
             for blocks in nv_lsp::markdown::hover_contents(&hover.contents) {
-                parts.push(HoverPart::Markdown(markdown_view::build(
-                    &blocks,
-                    &style,
-                    &self.languages,
-                )));
+                let text =
+                    markdown_view::build_trusted(&blocks, &style, &self.languages, trust.clone());
+                parts.push(HoverPart::Markdown(text));
             }
         }
         if parts.is_empty() {

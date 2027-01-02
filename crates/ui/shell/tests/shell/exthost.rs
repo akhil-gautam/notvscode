@@ -1216,6 +1216,153 @@ fn a_task_can_be_stopped(cx: &mut TestAppContext) {
     assert!(screens(&p, cx).is_empty());
 }
 
+fn set_cursor(h: &Harness, cx: &mut TestAppContext, offset: usize) {
+    let at = nv_text::Selections::single(nv_text::SelRange::cursor(offset));
+    h.window
+        .update(cx, |wb, _, cx| {
+            let view = wb.active_view().unwrap();
+            view.update(cx, |v, cx| v.update_editor(cx, |e| e.set_selections(at)));
+        })
+        .unwrap();
+}
+
+const LANGUAGES: &str = "MainThreadLanguageFeatures";
+
+fn javascript_only() -> Value {
+    json!([{"language": "javascript"}])
+}
+
+#[gpui::test]
+fn an_extension_suggests_explains_and_inserts(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "im\n");
+    let args = json!([5, javascript_only(), ["."], true, {"value": "a.tool"}]);
+    let n = p.ask(LANGUAGES, "$registerCompletionsProvider", args);
+    p.reply(cx, n);
+    let n = p.ask(
+        "MainThreadCommands",
+        "$registerCommand",
+        json!(["tool.used"]),
+    );
+    p.reply(cx, n);
+    // One answer for both questions: the list, and what the chosen one left out.
+    let all = range(1, 1, 1, 3);
+    p.answers(json!({
+        "a": {"insert": all, "replace": all}, "x": 7,
+        "b": [{"a": "image", "b": 17, "h": "image: ${1:name}", "i": 4, "x": [7, 0],
+            "o": "tool.used", "p": [1]}, {"a": "other", "x": [7, 1]}],
+        "d": {"value": "The *image* to use"},
+    }));
+    set_cursor(&p.h, cx, 2);
+    p.h.window
+        .update(cx, |wb, window, cx| wb.trigger_suggest(window, cx))
+        .unwrap();
+    let list = |cx: &mut TestAppContext| {
+        let list = p.h.window.update(cx, |wb, _, cx| {
+            wb.suggest_widget().map(|w| w.read(cx).labels())
+        });
+        list.unwrap().unwrap_or_default()
+    };
+    until(cx, "the list", |cx| list(cx).contains(&"image".to_string()));
+    let asked = p.wait(cx, "$provideCompletionItems", 1);
+    assert_eq!(asked[2], json!({"lineNumber": 1, "column": 3}));
+    assert_eq!(asked[3]["triggerKind"], 0);
+    assert!(!list(cx).contains(&"other".to_string()), "it does not fit");
+    let asked = p.wait(cx, "$resolveCompletionItem", 1);
+    assert_eq!((&asked[0], &asked[1]), (&json!(5), &json!([7, 0])));
+    keys(&p.h, cx, "enter");
+    until(cx, "the text", |cx| {
+        marked(&p.h, cx).contains("image: ") && marked(&p.h, cx).contains("name")
+    });
+    let ran = p.wait(cx, "$executeContributedCommand", 1);
+    assert_eq!(ran, json!(["tool.used", 1]));
+
+    // Typing what it waits for asks again, with the text as it is by then.
+    keys(&p.h, cx, "escape escape");
+    let before = p.told("$provideCompletionItems").len();
+    cx.simulate_input(p.h.any, ".");
+    let asked = p.wait(cx, "$provideCompletionItems", before + 1);
+    assert_eq!(asked[3], json!({"triggerKind": 1, "triggerCharacter": "."}));
+}
+
+#[gpui::test]
+fn an_extension_explains_what_is_pointed_at(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one two\n");
+    let args = json!([6, javascript_only()]);
+    let n = p.ask(LANGUAGES, "$registerHoverProvider", args);
+    p.reply(cx, n);
+    p.answers(json!({"id": 1, "range": range(1, 1, 1, 4), "contents": [
+        {"value": "The first"}, {"value": "[Go](command:tool.go)", "isTrusted": true}]}));
+    set_cursor(&p.h, cx, 1);
+    p.h.window
+        .update(cx, |wb, window, cx| wb.show_hover(window, cx))
+        .unwrap();
+    let said = |cx: &mut TestAppContext| {
+        let text = p.h.window.update(cx, |wb, _, cx| {
+            let widget = wb.hover_widget()?;
+            let w = widget.read(cx);
+            Some((w.text().join("|"), w.links()))
+        });
+        text.unwrap()
+    };
+    until(cx, "the hover", |cx| said(cx).is_some());
+    let (text, links) = said(cx).unwrap();
+    assert_eq!(text, "The first|Go");
+    assert_eq!(links[0].1, nv_shell::markdown_view::LinkTrust::All);
+}
+
+#[gpui::test]
+fn an_extension_puts_commands_above_lines(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one\ntwo\n");
+    let lens = |line: u32, n: u32| json!({"cacheId": [3, n], "range": range(line, 1, line, 2)});
+    let mut first = lens(1, 0);
+    first["command"] = json!({"id": "tool.run", "title": "Run", "arguments": [1]});
+    p.answers(json!({
+        "cacheId": 3, "lenses": [first, lens(2, 1)],
+        "command": {"id": "tool.run", "title": "Run it too", "arguments": [2]},
+    }));
+    let command = json!(["tool.run"]);
+    let n = p.ask("MainThreadCommands", "$registerCommand", command);
+    p.reply(cx, n);
+    p.ask(
+        LANGUAGES,
+        "$registerCodeLensSupport",
+        json!([8, javascript_only(), 9]),
+    );
+    let titles = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        let all = p.h.window.update(cx, |wb, _, cx| {
+            cx.notify();
+            let view = wb.active_view().unwrap().read(cx);
+            view.lens_texts().into_iter().map(|(_, t)| t).collect()
+        });
+        all.unwrap()
+    };
+    until(cx, "the lines", |cx| {
+        let all: Vec<String> = titles(cx);
+        all == ["Run", "Run it too"]
+    });
+    let asked = p.wait(cx, "$resolveCodeLens", 1);
+    assert_eq!((&asked[0], &asked[1]), (&json!(8), &lens(2, 1)));
+    p.h.click(cx, "lens-cell-1-0");
+    let ran = p.wait(cx, "$executeContributedCommand", 1);
+    assert_eq!(ran, json!(["tool.run", 2]));
+
+    // It says there are others, and the ones before are given back.
+    let n = p.ask(LANGUAGES, "$emitCodeLensEvent", json!([9]));
+    p.reply(cx, n);
+    until(cx, "another question", |cx| {
+        titles(cx);
+        p.told("$releaseCodeLenses").contains(&json!([8, 3]))
+    });
+    let n = p.ask(LANGUAGES, "$unregister", json!([8]));
+    p.reply(cx, n);
+    until(cx, "no lines", |cx| titles(cx).is_empty());
+}
+
 type Seen = std::rc::Rc<std::cell::RefCell<nv_webview::Record>>;
 
 /// The records of the window's pages.

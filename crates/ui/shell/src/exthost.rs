@@ -140,6 +140,9 @@ pub(crate) enum Offer {
     Format,
     FormatRange,
     CodeAction,
+    Completion,
+    Hover,
+    CodeLens,
 }
 
 /// A started host, and what its extensions have set up here.
@@ -156,6 +159,9 @@ pub(crate) struct Running {
     pub(crate) owners: HashSet<String>,
     pub(crate) asked: Asked,
     pub(crate) lists: crate::exthost_providers::Lists,
+    /// The lists of suggestions, and for each document those of its code lenses.
+    pub(crate) words: crate::exthost_providers::Lists,
+    pub(crate) lenses: HashMap<DocId, Vec<(i64, i64)>>,
     pub(crate) screen: crate::exthost_screen::Screen,
     pub(crate) sessions: crate::exthost_quick::Sessions,
     pub(crate) texts: crate::exthost_documents::Texts,
@@ -263,16 +269,16 @@ impl ExtensionHost {
 
     /// The offers of kind `what` for a file, the best fit first and the latest among equals
     /// (`LanguageFeatureRegistry.ordered`).
-    pub(crate) fn offers(&self, what: Offer, path: &Path, language: &str) -> Vec<&Provider> {
+    pub(crate) fn offers(&self, what: Offer, uri: &Value, language: &str) -> Vec<&Provider> {
         let Some(on) = self.on() else {
             return Vec::new();
         };
         let fits = |(kind, p): &&(Offer, Provider)| {
-            *kind == what && dto::score(&p.selector, path, language) > 0
+            *kind == what && dto::score(&p.selector, uri, language) > 0
         };
         let mut all: Vec<&Provider> = on.offers.iter().filter(fits).map(|(_, p)| p).collect();
         all.sort_by_key(|p| {
-            let score = dto::score(&p.selector, path, language);
+            let score = dto::score(&p.selector, uri, language);
             std::cmp::Reverse((score, p.handle))
         });
         all
@@ -539,6 +545,9 @@ impl Workbench {
         self.exthost_withdraw(on.asked, window, cx);
         self.exthost_clear_screen(on.screen, cx);
         self.exthost_drop_terminals(on.terminals, cx);
+        if on.offers.iter().any(|(what, _)| *what == Offer::CodeLens) {
+            self.code_lens_restart_all(cx);
+        }
         if self.quick_is_extensions() {
             self.close_quick(window, cx);
         }
@@ -609,6 +618,8 @@ impl Workbench {
             owners: HashSet::new(),
             asked: Asked::default(),
             lists: Default::default(),
+            words: Default::default(),
+            lenses: HashMap::new(),
             screen: Default::default(),
             sessions: Default::default(),
             texts: Default::default(),
@@ -777,6 +788,7 @@ impl Workbench {
             "$acceptDocumentsAndEditorsDelta",
             vec![delta],
         );
+        self.exthost_keep_lenses(id, Vec::new());
     }
 
     /// A document's text changed by `changes` into `after`.

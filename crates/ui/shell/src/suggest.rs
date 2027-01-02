@@ -500,6 +500,13 @@ pub(crate) enum Trigger {
     Incomplete,
 }
 
+/// Whether typing `c` asks a server for completions (`supportsByTriggerCharacter`): keyed by
+/// the whole trigger, so only one-char triggers ever match the char typed.
+fn server_starts(provider: &nv_lsp::lsp::CompletionOptions, c: char) -> bool {
+    let all = provider.trigger_characters.iter().flatten();
+    all.into_iter().any(|t| t.chars().eq([c]))
+}
+
 /// Hide the list and its details panel.
 pub(crate) fn hide_widgets(v: &mut EditorView, cx: &mut Context<EditorView>) {
     v.set_content_widget(SUGGEST_WIDGET, None, cx);
@@ -658,17 +665,23 @@ impl Workbench {
 
         let server_with_completion = path.as_ref().and_then(|p| {
             self.server_for(id)
-                .filter(|s| s.capabilities.completion_provider.is_some())
+                .filter(|s| {
+                    let provider = s.capabilities.completion_provider.as_ref();
+                    // `supportsByTriggerCharacter`: typed in, only who waits for it is asked.
+                    provider.is_some_and(|p| trigger_char.is_none_or(|c| server_starts(p, c)))
+                })
                 .map(|s| (p.clone(), s))
         });
+        let position = nv_lsp::to_position(&rope, cursor);
+        let extensions = self.exthost_completions(id, position, trigger, cx);
 
         let options = FuzzyOptions {
             first_match_can_be_weak: !settings.match_on_word_start_only,
             ..FuzzyOptions::default()
         };
 
-        // No server with completion provider (or untitled doc): fill synchronously with snippets.
-        let Some((path, server)) = server_with_completion else {
+        // Nobody to ask: fill synchronously with snippets.
+        if server_with_completion.is_none() && extensions.is_none() {
             if snippet_items.is_empty() && auto {
                 return;
             }
@@ -719,7 +732,7 @@ impl Workbench {
             self.suggest_refilter(cx);
             self.suggest_resolve_selected(cx);
             return;
-        };
+        }
 
         let (trigger_kind, trigger_character) = match trigger {
             Trigger::Character(c) => (
@@ -732,22 +745,24 @@ impl Workbench {
             ),
             Trigger::Invoked => (CompletionTriggerKind::INVOKED, None),
         };
-        let request = server
-            .server
-            .request::<CompletionRequest>(CompletionParams {
-                text_document_position: TextDocumentPositionParams {
-                    text_document: TextDocumentIdentifier {
-                        uri: nv_lsp::path_to_uri(&path),
+        let request = server_with_completion.map(|(path, server)| {
+            server
+                .server
+                .request::<CompletionRequest>(CompletionParams {
+                    text_document_position: TextDocumentPositionParams {
+                        text_document: TextDocumentIdentifier {
+                            uri: nv_lsp::path_to_uri(&path),
+                        },
+                        position,
                     },
-                    position: nv_lsp::to_position(&rope, cursor),
-                },
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-                context: Some(CompletionContext {
-                    trigger_kind,
-                    trigger_character,
-                }),
-            });
+                    work_done_progress_params: Default::default(),
+                    partial_result_params: Default::default(),
+                    context: Some(CompletionContext {
+                        trigger_kind,
+                        trigger_character,
+                    }),
+                })
+        });
         self.suggest_epoch += 1;
         let epoch = self.suggest_epoch;
         let widget = SuggestWidget::new(view.read(cx), cx.entity().downgrade(), cx);
@@ -800,24 +815,31 @@ impl Workbench {
         }
         // A new request replaces the one in flight, which the server is told to cancel.
         self.suggest_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let reply = request.await;
+            let extensions = futures::future::OptionFuture::from(extensions);
+            let request = futures::future::OptionFuture::from(request);
+            let (reply, extensions) = futures::future::join(request, extensions).await;
             update_workbench(&this, cx, move |wb, _, cx| {
                 let Some(s) = wb.suggest.as_ref().filter(|s| s.epoch == epoch) else {
                     return;
                 };
                 let response = match reply {
-                    Ok(value) => value.and_then(parse_response),
-                    Err(err) => {
+                    Some(Ok(value)) => value.and_then(parse_response),
+                    None => None,
+                    Some(Err(err)) => {
                         if !err.is_cancelled() {
                             tracing::warn!(%err, "completion failed");
                         }
                         None
                     }
                 };
-                let (mut items, incomplete) = match response {
-                    Some(r) => Suggestion::from_response(r, &rope, cursor, word),
+                let (mut items, mut incomplete) = match response {
+                    Some(r) => Suggestion::from_response(r, &rope, cursor, word.clone()),
                     None => (Vec::new(), false),
                 };
+                let (more, more_later) = extensions.unwrap_or_default();
+                let of = |i| Suggestion::from_lsp(i, &rope, cursor, word.clone());
+                items.extend(more.into_iter().filter_map(of));
+                incomplete |= more_later;
                 // T17-02 (`createSuggestFilter`, 1.143.0 WB 3281590): `snippetSuggestions === "none"`
                 // or `!showSnippets` adds kind 28 (Snippet) to `itemKind`, dropping server
                 // Snippet-kind items too.
@@ -1146,10 +1168,6 @@ impl Workbench {
         let provider = self
             .server_for(id)
             .and_then(|s| s.capabilities.completion_provider.clone());
-        let triggers = provider
-            .as_ref()
-            .and_then(|p| p.trigger_characters.clone())
-            .unwrap_or_default();
         if settings.accept_on_commit_character
             && let Some(c) = typed
             && self.suggest_commit_character(id, c, provider.as_ref(), window, cx)
@@ -1158,9 +1176,8 @@ impl Workbench {
         }
         if settings.on_trigger_characters
             && let Some(c) = typed
-            // `supportsByTriggerCharacter`: keyed by the whole trigger, so only one-char
-            // triggers ever match the char typed.
-            && triggers.iter().any(|t| t.chars().eq([c]))
+            && (provider.as_ref().is_some_and(|p| server_starts(p, c))
+                || self.exthost_suggests_at(id, c))
         {
             self.suggest_request(id, true, Trigger::Character(c), window, cx);
             return;

@@ -15,7 +15,7 @@ use gpui::{Context, EntityId, Window};
 use nv_command::Args;
 use nv_editor::snippet::escape;
 use nv_lsp::Suggestion;
-use nv_lsp::lsp::{self, CompletionOptions, request::ResolveCompletionItem};
+use nv_lsp::lsp::{self, CompletionOptions};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -146,10 +146,6 @@ fn merge_resolved(item: &mut lsp::CompletionItem, resolved: lsp::CompletionItem)
     }
 }
 
-fn resolves(provider: Option<&CompletionOptions>) -> bool {
-    provider.and_then(|p| p.resolve_provider) == Some(true)
-}
-
 /// Where an accept's additional edits go once the item resolves: the document, the end of
 /// the inserted text, and the text version right after the insertion.
 #[derive(Clone, Copy, Debug)]
@@ -215,9 +211,6 @@ impl Workbench {
         let (view, path) = (session.view.clone(), doc.path.clone());
         let language = view.read(cx).editor().language().id;
         let replace = self.settings.for_language(language).editor.suggest.replace != alternative;
-        let provider = self
-            .server_for(session.doc)
-            .and_then(|s| s.capabilities.completion_provider.clone());
         let clipboard = cx.read_from_clipboard().and_then(|c| c.text());
         let variables = snippet_variables(path, self.folder.clone(), clipboard);
         let template = if suggestion.is_snippet {
@@ -229,7 +222,7 @@ impl Workbench {
         // The item's edits may still come (the select-time resolve is out, or one is sent
         // below): they join this step, and the step ends after them.
         let resolving = item.additional_text_edits.is_none()
-            && resolves(provider.as_ref())
+            && self.completion_resolves(session.doc, item)
             && (self
                 .suggest_resolving
                 .contains_key(&(session.epoch, resolve_index))
@@ -348,10 +341,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.server_for(late.doc) else {
+        let Some(request) = self.completion_resolve(late.doc, item, cx) else {
             return;
         };
-        let request = server.server.request::<ResolveCompletionItem>(item);
         cx.spawn_in(window, async move |this, cx| {
             let edits = request.await.ok().and_then(|r| r.additional_text_edits);
             update_workbench(&this, cx, move |wb, _, cx| {
@@ -417,6 +409,11 @@ impl Workbench {
             self.suggest_request(id, true, Trigger::Invoked, window, cx);
             return;
         }
+        let extension = self.exthost.on();
+        if extension.is_some_and(|on| on.commands.contains(&command.command)) {
+            let given = command.arguments.clone().unwrap_or_default();
+            return self.exthost_command(&command.command, given, None, cx);
+        }
         if cx.global::<Commands>().0.get(&command.command).is_some() {
             let id = command.command.clone();
             let args = command
@@ -472,11 +469,9 @@ impl Workbench {
         let (Some(ix), Some(item)) = (w.selected(), w.selected_suggestion()) else {
             return false;
         };
-        let chars = item
-            .item
-            .commit_characters
-            .as_ref()
-            .or(provider.and_then(|p| p.all_commit_characters.as_ref()));
+        let chars = item.item.commit_characters.as_ref().or(provider
+            .filter(|_| !crate::exthost_languages::is_extensions(item.item.data.as_ref()))
+            .and_then(|p| p.all_commit_characters.as_ref()));
         if !chars.is_some_and(|cs| cs.iter().any(|x| x.starts_with(c))) {
             return false;
         }
@@ -487,14 +482,12 @@ impl Workbench {
     /// Resolve the selected item (its detail and documentation show in the widget).
     pub(crate) fn suggest_resolve_selected(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.suggest else { return };
-        let provider = self
-            .server_for(s.doc)
-            .and_then(|x| x.capabilities.completion_provider.clone());
-        if !resolves(provider.as_ref()) {
-            return;
-        }
         let widget = s.widget.clone();
         let (epoch, doc) = (s.epoch, s.doc);
+        let selected = widget.read(cx).selected_suggestion();
+        if !selected.is_some_and(|s| self.completion_resolves(doc, &s.item)) {
+            return;
+        }
         let Some((index, item)) = widget.update(cx, |w, _| {
             let ix = w.selected()?;
             let index = w.matches().get(ix)?.index;
@@ -509,10 +502,9 @@ impl Workbench {
         }) else {
             return;
         };
-        let Some(server) = self.server_for(doc) else {
+        let Some(request) = self.completion_resolve(doc, item, cx) else {
             return;
         };
-        let request = server.server.request::<ResolveCompletionItem>(item);
         self.suggest_resolving.insert((epoch, index), None);
         let window = self.window;
         cx.spawn(async move |this, cx| {
