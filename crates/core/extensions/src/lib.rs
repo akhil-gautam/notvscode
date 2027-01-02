@@ -6,12 +6,14 @@
 pub mod gallery;
 pub mod id;
 pub mod manifest;
+pub mod runtime;
 pub mod store;
 pub mod vsix;
 
 pub use gallery::{Curl, Fetch, FetchError, Found, Gallery, GalleryError, Release};
 pub use id::ExtensionId;
 pub use manifest::{Manifest, ManifestError, Untrusted, runs_on};
+pub use runtime::{Build, Runtime, RuntimeError};
 pub use semver::Version;
 pub use store::{Installed, Store, StoreError};
 pub use vsix::{Limits, UnpackError};
