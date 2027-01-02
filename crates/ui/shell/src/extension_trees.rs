@@ -1,6 +1,7 @@
 //! The views extensions fill with trees (`TreeDataProvider`), in view containers of their own in
 //! the side bar. A view is asked for its rows while it is on screen, a level at a time.
 use crate::{
+    context_menus::MenuRow,
     extension_commands::intern,
     extension_points::{Picture, Piece, Points, welcome_lines},
     extensions::Extensions,
@@ -271,6 +272,51 @@ fn points(cx: &App) -> Option<&Points> {
 fn title_of(command: &str, cx: &App) -> String {
     let entry = cx.global::<Commands>().0.get(command);
     entry.map_or_else(|| command.to_string(), |e| e.meta.title.to_string())
+}
+
+/// The rows of `menu`; `runs` gets the commands their ids stand for.
+fn rows_of(
+    points: &Points,
+    menu: &str,
+    ctx: &ContextKeys,
+    depth: usize,
+    runs: &mut Vec<&'static str>,
+    cx: &App,
+) -> Vec<MenuRow> {
+    let mut rows = Vec::new();
+    for item in points.menu(menu, ctx) {
+        let (title, entry) = match item.submenu {
+            // One that is in itself ends somewhere.
+            Some(_) if depth > 4 => continue,
+            Some(label) => {
+                let inner = rows_of(points, item.command, ctx, depth + 1, runs, cx);
+                if inner.is_empty() {
+                    continue;
+                }
+                let inner = crate::context_menus::entries_of(inner);
+                (label.to_string(), Entry::submenu(label, inner))
+            }
+            None => {
+                let title = title_of(item.command, cx);
+                let entry = Entry::item(format!("{MENU_ID}{}", runs.len()), title.clone());
+                runs.push(item.command);
+                let keymap = &cx.global::<crate::globals::KeymapGlobal>().keymap;
+                let binding = keymap.primary_binding_for(item.command, ctx);
+                let entry = match binding {
+                    Some(b) => entry.with_keybinding(nv_keymap::mac_label(&b)),
+                    None => entry,
+                };
+                (title, entry)
+            }
+        };
+        rows.push(MenuRow {
+            group: item.group.clone(),
+            order: item.order as f32,
+            title,
+            entry,
+        });
+    }
+    rows
 }
 
 /// `picture` in the one colour `tint` (a container's icon is a mask).
@@ -764,22 +810,23 @@ impl Workbench {
         given: &[Value],
         cx: &App,
     ) -> Vec<Entry> {
-        let Some(points) = points(cx) else {
-            return Vec::new();
-        };
-        let (mut entries, mut runs) = (Vec::new(), Vec::new());
-        let mut group: Option<&str> = None;
-        for item in points.menu(menu, ctx).filter(|i| i.group != "inline") {
-            if group.is_some_and(|g| g != item.group) {
-                entries.push(Entry::Separator);
-            }
-            group = Some(&item.group);
-            let id = format!("{MENU_ID}{}", runs.len());
-            entries.push(Entry::item(id, title_of(item.command, cx)));
-            runs.push((item.command, given.to_vec()));
-        }
-        self.trees.menu = runs;
-        entries
+        let rows = self.extension_menu_rows(menu, ctx, given, cx);
+        crate::context_menus::entries_of(rows.into_iter().filter(|r| r.group != "inline"))
+    }
+
+    /// The rows extensions have for `menu`, whose commands get `given`.
+    pub(crate) fn extension_menu_rows(
+        &mut self,
+        menu: &str,
+        ctx: &ContextKeys,
+        given: &[Value],
+        cx: &App,
+    ) -> Vec<MenuRow> {
+        let mut runs = Vec::new();
+        let rows = points(cx).map_or(Vec::new(), |p| rows_of(p, menu, ctx, 0, &mut runs, cx));
+        let runs = runs.into_iter().map(|command| (command, given.to_vec()));
+        self.trees.menu = runs.collect();
+        rows
     }
 
     /// Entry `n` of the menu was chosen.
@@ -899,7 +946,28 @@ impl Workbench {
             .collect()
     }
 
-    fn render_view_button(
+    /// The buttons extensions add beside the tabs of group `gi` while it is the active one.
+    pub(crate) fn extension_title_buttons(&self, gi: usize, cx: &Context<Self>) -> Vec<AnyElement> {
+        let menu = "editor/title";
+        let Some(points) = points(cx).filter(|p| p.has_menu(menu)) else {
+            return Vec::new();
+        };
+        if gi != self.groups.active_index() {
+            return Vec::new();
+        }
+        let doc = self
+            .groups
+            .active_doc()
+            .and_then(|d| self.exthost_uri_of(d));
+        let given: Vec<Value> = doc.map(|(uri, _)| uri).into_iter().collect();
+        let ctx = self.context(cx);
+        let shown = points.menu(menu, &ctx).filter(|i| i.group == "navigation");
+        shown
+            .map(|i| self.render_view_button(i.command, given.clone(), points, cx))
+            .collect()
+    }
+
+    pub(crate) fn render_view_button(
         &self,
         command: &'static str,
         given: Vec<Value>,

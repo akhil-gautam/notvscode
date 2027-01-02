@@ -6,6 +6,8 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     Default,
+    /// What the installed extensions bind: over the defaults, under the user's.
+    Extension,
     User,
 }
 
@@ -86,7 +88,7 @@ impl Removal {
 pub struct Keymap {
     bindings: Vec<Binding>,
     /// Every removal loaded so far. Like VS Code `handleRemovals` they apply to default
-    /// bindings only, wherever the removal and the binding sit in load order.
+    /// bindings (extensions' are among them) only, wherever the removal and the binding sit in load order.
     removals: Vec<Removal>,
 }
 
@@ -119,6 +121,22 @@ impl Keymap {
         for b in &mut self.bindings {
             b.removed = false;
         }
+    }
+
+    /// Makes the bindings of extensions those in `json`, whenever the user's were loaded.
+    pub fn set_extension_layer(
+        &mut self,
+        json: &str,
+        is_registered: &dyn Fn(&str) -> bool,
+    ) -> LoadReport {
+        let all = std::mem::take(&mut self.bindings);
+        let all = all.into_iter().filter(|b| b.layer != Layer::Extension);
+        let (user, defaults) = all.partition(|b| b.layer == Layer::User);
+        self.bindings = defaults;
+        let report = self.load_layer(Layer::Extension, json, is_registered);
+        let user: Vec<Binding> = user;
+        self.bindings.extend(user);
+        report
     }
 
     pub fn load_layer(
@@ -238,7 +256,7 @@ impl Keymap {
         let removals = &self.removals;
         let mut gone = 0;
         for b in &mut self.bindings {
-            if b.layer == Layer::Default && !b.removed && removals.iter().any(|r| r.targets(b)) {
+            if b.layer != Layer::User && !b.removed && removals.iter().any(|r| r.targets(b)) {
                 b.removed = true;
                 gone += 1;
             }

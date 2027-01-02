@@ -1034,6 +1034,10 @@ impl Workbench {
                         "untitled"
                     },
                 );
+                if let (Some(path), None) = (&d.path, &d.diff) {
+                    let editor = d.primary_view().read(cx).editor();
+                    crate::context_menus::write_resource(path, Some(editor), &mut view);
+                }
             }
         }
         ContextKeys::layered(&[

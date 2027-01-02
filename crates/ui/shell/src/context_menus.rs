@@ -2149,7 +2149,19 @@ pub fn build_menu(
     commands: &Registry<AppHandler>,
     keymap: &Keymap,
 ) -> Vec<Entry> {
-    let mut rows: Vec<&MenuItem> = items
+    build_menu_with(items, menu, ctx, commands, keymap, Vec::new())
+}
+
+/// [`build_menu`] with `more` rows among them.
+fn build_menu_with(
+    items: &[MenuItem],
+    menu: MenuId,
+    ctx: &ContextKeys,
+    commands: &Registry<AppHandler>,
+    keymap: &Keymap,
+    more: Vec<MenuRow>,
+) -> Vec<Entry> {
+    let rows: Vec<&MenuItem> = items
         .iter()
         .filter(|i| i.menu == menu && holds(i.when, ctx))
         .filter(|i| match i.kind {
@@ -2157,14 +2169,7 @@ pub fn build_menu(
             Kind::Submenu(_) => true,
         })
         .collect();
-    rows.sort_by(|a, b| {
-        // `compareMenuItems`: group, then order, then the titles (`localeCompare`).
-        group_cmp(a.group, b.group)
-            .then(a.order.partial_cmp(&b.order).unwrap_or(Ordering::Equal))
-            .then_with(|| locale_compare(a.title, b.title))
-    });
-    let mut entries = Vec::with_capacity(rows.len() * 2);
-    let mut previous: Option<&str> = None;
+    let mut all = more;
     for row in rows {
         let entry = match row.kind {
             Kind::Command(id) => {
@@ -2196,11 +2201,40 @@ pub fn build_menu(
                 Entry::submenu(row.title, inner)
             }
         };
-        if previous.is_some_and(|g| g != row.group) {
+        all.push(MenuRow {
+            group: row.group.to_string(),
+            order: row.order,
+            title: row.title.to_string(),
+            entry,
+        });
+    }
+    all.sort_by(|a, b| {
+        // `compareMenuItems`: group, then order, then the titles (`localeCompare`).
+        group_cmp(&a.group, &b.group)
+            .then(a.order.partial_cmp(&b.order).unwrap_or(Ordering::Equal))
+            .then_with(|| locale_compare(&a.title, &b.title))
+    });
+    entries_of(all)
+}
+
+/// A row that is not in [`MENU_ITEMS`]: an extension's.
+pub(crate) struct MenuRow {
+    pub(crate) group: String,
+    pub(crate) order: f32,
+    pub(crate) title: String,
+    pub(crate) entry: Entry,
+}
+
+/// `rows` as they are, separators between groups.
+pub(crate) fn entries_of(rows: impl IntoIterator<Item = MenuRow>) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let mut previous: Option<String> = None;
+    for row in rows {
+        if previous.as_ref().is_some_and(|g| *g != row.group) {
             entries.push(Entry::Separator);
         }
         previous = Some(row.group);
-        entries.push(entry);
+        entries.push(row.entry);
     }
     entries
 }
@@ -2323,6 +2357,35 @@ fn run_input_command(
     });
 }
 
+/// What `when` clauses know of a file (`ResourceContextKey`): of the one open in `editor`, its
+/// language too.
+pub(crate) fn write_resource(
+    path: &std::path::Path,
+    editor: Option<&nv_editor::Editor>,
+    keys: &mut ContextKeys,
+) {
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let language = match editor {
+        Some(editor) => crate::lsp::language_id(path, editor),
+        None => {
+            let known = nv_icon_theme::languages().language_for_path(path);
+            known.unwrap_or("plaintext").to_string()
+        }
+    };
+    if editor.is_some() {
+        keys.set("editorLangId", language.as_str());
+    }
+    keys.set("resourceLangId", language.as_str());
+    keys.set("resourceScheme", "file");
+    keys.set("resourceFilename", part(path.file_name()).as_str());
+    let ending = part(path.extension());
+    let dot = if ending.is_empty() { "" } else { "." };
+    keys.set("resourceExtname", format!("{dot}{ending}").as_str());
+    keys.set("resourcePath", path.to_string_lossy().as_ref());
+    let folder = path.parent().unwrap_or(path);
+    keys.set("resourceDirname", folder.to_string_lossy().as_ref());
+}
+
 /// The anchor VS Code gives a mouse event: a 2×2 box at the pointer.
 pub fn pointer_anchor(position: gpui::Point<gpui::Pixels>) -> Rect {
     Rect::new(position.x.as_f32(), position.y.as_f32(), 2., 2.)
@@ -2346,17 +2409,56 @@ impl Workbench {
             target,
         } = request;
         let ctx = ContextKeys::layered(&[&self.context_in(window, cx), &keys]);
-        let mut entries = build_menu(
+        let more = self.rows_of_extensions(menu, &target, &ctx, cx);
+        let mut entries = build_menu_with(
             MENU_ITEMS,
             menu,
             &ctx,
             &cx.global::<Commands>().0,
             &cx.global::<KeymapGlobal>().keymap,
+            more,
         );
         if let Some(arg) = &label_arg {
             fill_label_arg(&mut entries, arg);
         }
         self.present_context_menu(entries, anchor, args, restore, target, window, cx);
+    }
+
+    /// The rows extensions add to one of the app's menus, for what the menu is about.
+    fn rows_of_extensions(
+        &mut self,
+        menu: MenuId,
+        target: &MenuTarget,
+        ctx: &ContextKeys,
+        cx: &App,
+    ) -> Vec<MenuRow> {
+        let name = match menu {
+            EDITOR_CONTEXT => "editor/context",
+            EDITOR_TITLE => "editor/title",
+            EDITOR_TITLE_CONTEXT => "editor/title/context",
+            EXPLORER_CONTEXT => "explorer/context",
+            _ => return Vec::new(),
+        };
+        let given = match target {
+            MenuTarget::Doc(id) => self.exthost_uri_of(*id).map(|(uri, _)| vec![uri]),
+            MenuTarget::Group(id) => {
+                let group = self.groups.index_of_group(*id);
+                let doc = group.and_then(|g| self.groups.groups()[g].active_doc());
+                doc.and_then(|d| self.exthost_uri_of(d))
+                    .map(|(uri, _)| vec![uri])
+            }
+            MenuTarget::Path(path) => {
+                let uri = nv_exthost::dto::file_uri(path);
+                Some(vec![uri.clone(), serde_json::json!([uri])])
+            }
+            _ => None,
+        };
+        let mut rows = self.extension_menu_rows(name, ctx, &given.unwrap_or_default(), cx);
+        if menu == EDITOR_TITLE {
+            // Those are buttons.
+            rows.retain(|r| r.group != "navigation");
+        }
+        rows
     }
 
     /// Shows a menu of ready-made `entries`; nothing is shown when there are none.
@@ -2628,6 +2730,11 @@ impl Workbench {
                 .write_context_after_click(window, cx, &mut keys);
         }
         keys.set_bool("editorSimpleInput", false);
+        if let Some(doc) = self.doc(id)
+            && let Some(path) = &doc.path
+        {
+            write_resource(path, Some(doc.cursor_view().read(cx).editor()), &mut keys);
+        }
         // The anchor VS Code gives a mouse event: a 2x2 box at the click.
         let anchor = pointer_anchor(position);
         self.show_context_menu(
@@ -2829,6 +2936,9 @@ impl Workbench {
             "explorerResourceReadonly",
             crate::explorer::is_read_only(&path),
         );
+        if !is_dir {
+            write_resource(&path, None, &mut keys);
+        }
         self.show_context_menu(
             MenuRequest {
                 menu: EXPLORER_CONTEXT,

@@ -1334,6 +1334,7 @@ impl Workbench {
                     })
                     .children(self.revision_buttons(gi, icon_fg, hover, cx))
                     .children(self.markdown_buttons(gi, icon_fg, hover, cx))
+                    .children(self.extension_title_buttons(gi, cx))
                     .child(
                         toolbar_button(
                             if gi == 0 {

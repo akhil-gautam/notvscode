@@ -81,7 +81,9 @@ pub(crate) struct MenuItem {
     pub(crate) command: &'static str,
     when: When,
     pub(crate) group: String,
-    order: f64,
+    pub(crate) order: f64,
+    /// The label of a menu of its own, whose name `command` is then.
+    pub(crate) submenu: Option<&'static str>,
 }
 
 /// A `when` clause.
@@ -185,12 +187,18 @@ impl Points {
                 all.push((contents.to_string(), When::of(&w["when"])));
             }
         }
+        let labels = list(&contributes["submenus"]);
+        let labels = labels.filter_map(|s| Some((s["id"].as_str()?, intern(text(&s["label"])?))));
+        let labels: HashMap<&str, &'static str> = labels.collect();
         for (menu, items) in contributes["menus"].as_object().into_iter().flatten() {
             let items = list(items).filter_map(|i| {
                 let group = i["group"].as_str().unwrap_or_default();
                 let (group, order) = group.split_once('@').unwrap_or((group, ""));
+                let submenu = i["submenu"].as_str();
+                let label = submenu.map(|id| labels.get(id).copied().unwrap_or(""));
                 Some(MenuItem {
-                    command: intern(i["command"].as_str()?),
+                    command: intern(i["command"].as_str().or(submenu)?),
+                    submenu: label,
                     when: When::of(&i["when"]),
                     group: group.to_string(),
                     order: order.parse().unwrap_or(0.0),
@@ -218,6 +226,11 @@ impl Points {
 
     pub(crate) fn views_of<'a>(&'a self, container: &'a str) -> impl Iterator<Item = &'a View> {
         self.views.iter().filter(move |v| v.container == container)
+    }
+
+    /// Whether any extension adds to `menu`, in whatever context.
+    pub(crate) fn has_menu(&self, menu: &str) -> bool {
+        self.menus.get(menu).is_some_and(|m| !m.is_empty())
     }
 
     /// The items of `menu` that show in `ctx`, in order.

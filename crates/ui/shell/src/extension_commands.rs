@@ -3,7 +3,7 @@
 use crate::{
     extension_points::Points,
     extensions::Extensions,
-    globals::{AppHandler, Commands},
+    globals::{AppHandler, Commands, KeymapGlobal},
     workbench::Workbench,
 };
 use gpui::{App, BorrowAppContext, Context};
@@ -34,6 +34,12 @@ pub(crate) fn intern(text: &str) -> &'static str {
 /// When the palette lists a command.
 #[derive(Default)]
 struct Shown(Vec<WhenExpr>);
+
+impl Shown {
+    fn never() -> Shown {
+        Shown(WhenExpr::parse("false").into_iter().collect())
+    }
+}
 
 /// The commands of the extensions that are switched on.
 #[derive(Default)]
@@ -75,10 +81,14 @@ fn commands_of(manifest: &Value) -> Vec<(String, Option<String>, String, Shown)>
             shown,
         ))
     };
-    list(&contributes["commands"])
-        .iter()
-        .filter_map(of)
-        .collect()
+    let commands = list(&contributes["commands"]);
+    // A key may run a command that is nowhere else: the palette does not have it.
+    let keys = list(&contributes["keybindings"]);
+    let keys = keys.iter().filter_map(|k| k["command"].as_str());
+    let named = |id: &str| commands.iter().any(|c| c["command"] == id);
+    let hidden = keys.filter(|id| !id.starts_with('-') && !named(id));
+    let hidden = hidden.map(|id| (id.to_string(), None, id.to_string(), Shown::never()));
+    commands.iter().filter_map(of).chain(hidden).collect()
 }
 
 /// Makes the app's commands those of `installed`, besides its own.
@@ -100,9 +110,10 @@ pub(crate) fn sync(installed: &[Installed], cx: &mut App) {
                     title: intern(&title),
                     category: category.as_deref().map(intern),
                 };
-                let run: AppHandler = Rc::new(move |_, _, cx| {
+                let run: AppHandler = Rc::new(move |args, _, cx| {
+                    let given = Some(args.0.clone()).filter(|a| !a.is_null());
                     Workbench::update_active(cx, move |wb, _, cx| {
-                        wb.exthost_run(id, Vec::new(), cx);
+                        wb.exthost_run(id, given.into_iter().collect(), cx);
                     });
                 });
                 // The app's own command of that name stays what it is.
@@ -112,10 +123,64 @@ pub(crate) fn sync(installed: &[Installed], cx: &mut App) {
             }
         }
     });
+    let changed = !old.0.is_empty() || !new.0.is_empty();
     cx.update_global::<Extensions, _>(|all, _| {
         all.commands = new;
         all.points = Points::of(installed);
     });
+    if changed {
+        bind(installed, cx);
+    }
+}
+
+/// The key bindings of `manifest`, as `keybindings.json` has them, for this system.
+fn keys_of(manifest: &Value) -> Vec<Value> {
+    let own = if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "linux"
+    };
+    let all = &manifest["contributes"]["keybindings"];
+    let one = all.is_object().then_some(all);
+    let all = all.as_array().into_iter().flatten().chain(one);
+    all.filter_map(|b| {
+        let key = b[own].as_str().or_else(|| b["key"].as_str())?;
+        let command = b["command"].as_str().filter(|c| !c.starts_with('-'))?;
+        let mut binding = json!({"key": key, "command": command});
+        for more in ["when", "args"] {
+            if let Some(value) = b.get(more) {
+                binding[more] = value.clone();
+            }
+        }
+        Some(binding)
+    })
+    .collect()
+}
+
+/// Gives the commands of `installed` their keys. The user's are read again: they may be for
+/// commands that were not there before.
+fn bind(installed: &[Installed], cx: &mut App) {
+    if !cx.has_global::<KeymapGlobal>() {
+        return;
+    }
+    let on = installed.iter().filter(|e| e.enabled);
+    let keys: Vec<Value> = on.flat_map(|e| keys_of(&e.manifest.json)).collect();
+    let registered: HashSet<&'static str> = {
+        let all = cx.global::<Commands>().0.iter();
+        all.map(|e| e.meta.id.0).collect()
+    };
+    let keys = Value::from(keys).to_string();
+    let keymap = &mut cx.global_mut::<KeymapGlobal>().keymap;
+    keymap.set_extension_layer(&keys, &|id| registered.contains(id));
+    match crate::user::keybindings_file(cx) {
+        Some(file) => {
+            crate::load_user_keybindings(cx, &file);
+        }
+        None => {
+            crate::watermark::bump_keymap_revision(cx);
+            cx.defer(crate::menus::refresh);
+        }
+    }
 }
 
 impl Workbench {

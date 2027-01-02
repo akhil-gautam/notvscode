@@ -106,6 +106,11 @@ pub fn load_user_keybindings(cx: &mut App, path: &Path) -> Option<LoadReport> {
 struct KeybindingsWatch(Option<crate::settings::SettingsWatch>);
 impl Global for KeybindingsWatch {}
 
+/// The user's `keybindings.json`, once it was looked for.
+pub(crate) fn keybindings_file(cx: &App) -> Option<std::path::PathBuf> {
+    cx.try_global::<UserKeybindingsFile>().map(|f| f.0.clone())
+}
+
 fn watch_user_keybindings(cx: &mut App, path: &Path) {
     let mut watch = cx.default_global::<KeybindingsWatch>().0.take();
     match &mut watch {

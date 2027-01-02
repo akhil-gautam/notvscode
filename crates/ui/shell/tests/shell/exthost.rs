@@ -1226,6 +1226,99 @@ fn set_cursor(h: &Harness, cx: &mut TestAppContext, offset: usize) {
         .unwrap();
 }
 
+fn menu_labels(p: &Play, cx: &mut TestAppContext) -> Vec<String> {
+    let all =
+        p.h.window
+            .update(cx, |wb, _, cx| wb.context_menu_entries(cx));
+    let name = |e: &nv_widgets::context_menu::Entry| match e {
+        nv_widgets::context_menu::Entry::Item(i) => i.label.to_string(),
+        nv_widgets::context_menu::Entry::Submenu(s) => format!("{} >", s.label),
+        nv_widgets::context_menu::Entry::Separator => "-".to_string(),
+    };
+    all.unwrap().unwrap_or_default().iter().map(name).collect()
+}
+
+#[gpui::test]
+fn an_extension_adds_keys_and_menu_items(cx: &mut TestAppContext) {
+    let command = |id: &str, title: &str| json!({"command": id, "title": title});
+    let js = "editorLangId == javascript";
+    let manifest = json!({"activationEvents": ["onLanguage:javascript"], "contributes": {
+        "commands": [command("tool.build", "Build It"), command("tool.more", "More of It"),
+            command("tool.top", "Top")],
+        "submenus": [{"id": "tool.sub", "label": "Tool"}],
+        "menus": {
+            "editor/context": [{"command": "tool.build", "group": "navigation", "when": js},
+                {"submenu": "tool.sub", "group": "z"},
+                {"command": "tool.more", "when": "editorLangId == css"}],
+            "tool.sub": [{"command": "tool.more"}],
+            "explorer/context": [{"command": "tool.build", "when": "resourceExtname == .js"}],
+            "editor/title": [{"command": "tool.top", "group": "navigation", "when": js},
+                {"command": "tool.more"}],
+        },
+        "keybindings": [
+            {"command": "tool.build", "key": "ctrl+f12", "mac": "cmd+f12", "when": js},
+            {"command": "tool.hidden", "key": "ctrl+f11", "args": {"n": 1}},
+            {"command": "workbench.action.quickOpen", "key": "ctrl+f10"}],
+    }});
+    let p = Play::new(cx, manifest);
+    let js = p.open(cx, "a.js", "one\n");
+    for id in ["tool.build", "tool.more", "tool.hidden", "tool.top"] {
+        let n = p.ask("MainThreadCommands", "$registerCommand", json!([id]));
+        p.reply(cx, n);
+    }
+    let ran =
+        |cx: &mut TestAppContext, times: usize| p.wait(cx, "$executeContributedCommand", times);
+    let build = if cfg!(target_os = "macos") {
+        "cmd-f12"
+    } else {
+        "ctrl-f12"
+    };
+    keys(&p.h, cx, build);
+    assert_eq!(ran(cx, 1)[0], "tool.build");
+    keys(&p.h, cx, "ctrl-f11");
+    assert_eq!(ran(cx, 2), json!(["tool.hidden", {"n": 1}]));
+    assert!(!listed(&p, cx, "tool.hidden"), "it has no title");
+    keys(&p.h, cx, "escape ctrl-f10");
+    until(cx, "the app's own command", |cx| {
+        p.h.window
+            .update(cx, |wb, _, _| wb.quick.is_some())
+            .unwrap()
+    });
+    keys(&p.h, cx, "escape");
+
+    // In the editor's menu, for this language, with a menu of its own.
+    right_click(cx, &p, "editor-text");
+    let labels = menu_labels(&p, cx);
+    assert!(labels.contains(&"Build It".to_string()), "{labels:?}");
+    assert!(labels.contains(&"Tool >".to_string()), "{labels:?}");
+    assert!(!labels.contains(&"More of It".to_string()), "{labels:?}");
+    keys(&p.h, cx, "escape");
+    p.h.click(cx, "tool.top");
+    let top = ran(cx, 3);
+    assert_eq!((&top[0], &top[1]["path"]), (&json!("tool.top"), &json!(js)));
+    p.h.click(cx, "editor-more");
+    let labels = menu_labels(&p, cx);
+    assert!(labels.contains(&"More of It".to_string()), "{labels:?}");
+    assert!(!labels.contains(&"Top".to_string()), "a button: {labels:?}");
+    keys(&p.h, cx, "escape");
+
+    // Switched off, its keys and items are gone.
+    let id = nv_extensions::ExtensionId::parse("a.tool").unwrap();
+    p.h.window
+        .update(cx, |wb, window, cx| {
+            wb.enable_extension(id, false, window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    right_click(cx, &p, "editor-text");
+    let labels = menu_labels(&p, cx);
+    assert!(!labels.contains(&"Build It".to_string()), "{labels:?}");
+    keys(&p.h, cx, "escape");
+    keys(&p.h, cx, build);
+    pause(cx, 50);
+    assert_eq!(p.told("$executeContributedCommand").len(), 3);
+}
+
 const LANGUAGES: &str = "MainThreadLanguageFeatures";
 
 fn javascript_only() -> Value {
