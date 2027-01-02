@@ -59,6 +59,10 @@ pub enum ActionRun {
     },
     /// "Open Settings": the user's or the workspace's `settings.json`.
     OpenSettingsFile { workspace: bool },
+    /// A button of an extension's message: the extension gets the answer.
+    Extension { message: u64, button: usize },
+    /// Stops what an extension is doing.
+    ExtensionProgress { handle: i64 },
 }
 
 /// What a document notification's button does.

@@ -844,9 +844,13 @@ fn command_items(
 ) -> (Vec<QuickPickItem>, Vec<AccessRow>, Option<usize>) {
     let commands = &cx.global::<Commands>().0;
     let keymap = &cx.global::<KeymapGlobal>().keymap;
+    let extensions = cx.try_global::<crate::extensions::Extensions>();
     let palette_items: Vec<PaletteItem> = commands
         .iter()
         .filter(|e| {
+            if let Some(listed) = extensions.and_then(|x| x.commands.lists(e.meta.id.0, ctx)) {
+                return listed;
+            }
             (palette_lists(e.meta.id.0, text_editor)
                 && crate::palette_commands::when_holds(e.meta.id.0, ctx))
                 || EXTENSION_PALETTE_WHEN

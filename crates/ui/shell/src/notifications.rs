@@ -302,7 +302,7 @@ fn later(
     });
 }
 
-fn spec_of(severity: Severity, message: String) -> NotificationSpec {
+pub(crate) fn spec_of(severity: Severity, message: String) -> NotificationSpec {
     NotificationSpec {
         severity: Some(severity),
         message,
@@ -529,6 +529,12 @@ impl Workbench {
             nv_workspace::notifications::ActionRun::OpenSettingsFile { workspace } => {
                 self.open_settings_file(workspace, window, cx);
             }
+            nv_workspace::notifications::ActionRun::Extension { message, button } => {
+                self.exthost_message_answered(message, button);
+            }
+            nv_workspace::notifications::ActionRun::ExtensionProgress { handle } => {
+                self.exthost_progress_stopped(handle);
+            }
         }
     }
 
@@ -628,6 +634,7 @@ impl Workbench {
                 Change::Removed(id) => {
                     self.notif.list_stale = true;
                     self.notif.toasts.on_removed(id);
+                    self.exthost_message_closed(id);
                     if !self.notif.center_visible {
                         self.notif.new_count = self.notif.new_count.saturating_sub(1);
                     }

@@ -1298,6 +1298,14 @@ impl Workbench {
             .get(&command.command)
             .is_some();
         let theirs = self.server_executes(id, &command.command);
+        let extension = self
+            .exthost
+            .on()
+            .is_some_and(|on| on.commands.contains(&command.command));
+        if extension {
+            let given = command.arguments.clone().unwrap_or_default();
+            return self.exthost_command(&command.command, given, None, cx);
+        }
         if ours || command.command == "editor.action.triggerSuggest" {
             self.suggest_run_command(id, command, window, cx);
         } else if theirs {

@@ -271,6 +271,13 @@ pub fn resolved() -> Option<&'static BTreeMap<String, String>> {
     PROBE.get()?.env()
 }
 
+/// [`resolved`], waiting for a read that is still running, for at most `timeout`. Nothing is
+/// waited for when no read was ever started. Not for the main thread.
+pub fn resolved_within(timeout: Duration) -> Option<&'static BTreeMap<String, String>> {
+    STARTED.get()?;
+    global().wait_timeout(timeout)?.as_ref().ok()
+}
+
 /// Start `cmd` from the login shell's environment, once [`start`] has read one: every
 /// variable it has is set on top of the process's own. Whatever the caller sets after this
 /// (`PATH`, a spec's variables) wins. The probe's own markers are not in it. False when

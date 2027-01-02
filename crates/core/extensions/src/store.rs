@@ -35,7 +35,7 @@ pub enum StoreError {
 }
 
 /// An extension on disk.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Installed {
     pub manifest: Manifest,
     pub folder: PathBuf,

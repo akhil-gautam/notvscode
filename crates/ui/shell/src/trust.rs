@@ -606,6 +606,7 @@ impl Workbench {
             lsp.hub.set_trusted(trusted);
         }
         self.lsp_drain(cx);
+        self.exthost.changed();
         self.agent_panel
             .update(cx, |panel, cx| panel.set_trusted(trusted, cx));
         if trusted {

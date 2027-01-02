@@ -105,51 +105,74 @@ pub fn starts_at_once(extensions: &[&Installed], folder: Option<&Path>) -> bool 
 }
 
 /// How many entries of a folder are looked at for a pattern.
-const LOOK_AT: usize = 20_000;
+const LOOK_AT: usize = 100_000;
 
 /// Whether `folder` has a file that one of `patterns` names: a path in it, or a glob.
 pub fn contains(folder: &Path, patterns: &[&str]) -> bool {
     let is_glob = |p: &&&str| p.contains(['*', '?', '{', '[']);
     let (globs, paths): (Vec<&str>, Vec<&str>) = patterns.iter().partition(is_glob);
     let inside = |p: &str| crate::manifest::inside(p.trim_start_matches('/'));
-    if paths
-        .iter()
-        .any(|p| inside(p).is_some_and(|p| folder.join(p).exists()))
-    {
-        return true;
-    }
-    if globs.is_empty() {
-        return false;
-    }
-    // The nearest files first: what marks a project lies at its top.
+    let there = |p: &&str| inside(p).is_some_and(|p| folder.join(p).exists());
+    paths.iter().any(there) || !globs.is_empty() && !find_files(folder, &globs, &[], 1).is_empty()
+}
+
+/// The files of `folder` that one of `include` fits and none of `exclude`, at most `most`. The
+/// nearest come first: what marks a project lies at its top. Git's own folder and installed
+/// packages are not looked into.
+pub fn find_files(
+    folder: &Path,
+    include: &[&str],
+    exclude: &[String],
+    most: usize,
+) -> Vec<PathBuf> {
+    let (include, exclude) = (Globs::new(include), Globs::new(exclude));
+    let mut found = Vec::new();
     let mut waiting = std::collections::VecDeque::from([folder.to_path_buf()]);
     let mut left = LOOK_AT;
     while let Some(dir) = waiting.pop_front() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if left == 0 {
-                return false;
+            if left == 0 || found.len() >= most {
+                return found;
             }
             left -= 1;
             let path = entry.path();
-            let name = entry.file_name();
+            let inner = path.strip_prefix(folder).unwrap_or(&path);
+            if exclude.fit(inner) {
+                continue;
+            }
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => {
+                    let name = entry.file_name();
                     if name != "node_modules" && name != ".git" {
                         waiting.push_back(path);
                     }
                 }
-                Ok(_) => {
-                    let inner = path.strip_prefix(folder).unwrap_or(&path);
-                    let inner = inner.to_string_lossy();
-                    if globs.iter().any(|g| nv_exthost::dto::matches(g, &inner)) {
-                        return true;
-                    }
-                }
-                Err(_) => {}
+                Ok(_) if include.fit(inner) => found.push(path),
+                _ => {}
             }
         }
     }
-    false
+    found
+}
+
+/// Several of VS Code's globs as one; those that are none are left out.
+struct Globs(globset::GlobSet);
+
+impl Globs {
+    fn new<S: AsRef<str>>(all: &[S]) -> Globs {
+        let mut set = globset::GlobSetBuilder::new();
+        for glob in all {
+            let glob = globset::GlobBuilder::new(glob.as_ref());
+            if let Ok(glob) = { glob }.literal_separator(true).build() {
+                set.add(glob);
+            }
+        }
+        Globs(set.build().unwrap_or_else(|_| globset::GlobSet::empty()))
+    }
+
+    fn fit(&self, path: &Path) -> bool {
+        self.0.is_match(path)
+    }
 }
 
 /// A setting's default: without one of its own, the empty value of its type

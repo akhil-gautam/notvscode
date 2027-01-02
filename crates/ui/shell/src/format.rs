@@ -38,7 +38,8 @@ fn enabled<T>(p: &Option<OneOf<bool, T>>) -> bool {
 
 impl Workbench {
     /// The formatting request for document `id`: the whole of it (`ranges` none), or each
-    /// of `ranges`. None without a server that formats it.
+    /// of `ranges`. An extension's formatter goes before the server's: the user installed it.
+    /// None without either.
     pub(crate) fn format_request(
         &self,
         id: DocId,
@@ -46,6 +47,10 @@ impl Workbench {
         cx: &gpui::App,
     ) -> Option<(u64, BoxFuture<'static, Edits>)> {
         let doc = self.doc(id).filter(|d| !d.loading)?;
+        if let Some(request) = self.exthost_format(id, ranges.as_deref(), cx) {
+            let version = doc.primary_view().read(cx).editor().version();
+            return Some((version, request));
+        }
         let path = doc.path.clone()?;
         let server = self.server_for(id)?;
         let caps = server.capabilities;

@@ -19,6 +19,17 @@ pub(crate) fn meta(id: &'static str, title: &'static str, category: &'static str
     }
 }
 
+/// Every command's id.
+pub(crate) fn ids(cx: &gpui::App) -> Vec<&'static str> {
+    let all = cx.try_global::<crate::globals::Commands>();
+    all.map_or_else(Vec::new, |c| c.0.iter().map(|e| e.meta.id.0).collect())
+}
+
+pub(crate) fn exists(id: &str, cx: &gpui::App) -> bool {
+    let all = cx.try_global::<crate::globals::Commands>();
+    all.is_some_and(|c| c.0.contains(id))
+}
+
 /// Register `id` as a command that runs `f` on the active workbench.
 pub(crate) fn register_on_workbench(
     reg: &mut Registry<AppHandler>,

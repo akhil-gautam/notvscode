@@ -83,6 +83,11 @@ impl<H> Registry<H> {
         Ok(())
     }
 
+    /// Forgets command `id`, one that is gone with what brought it.
+    pub fn unregister(&mut self, id: &str) {
+        self.entries.remove(id);
+    }
+
     pub fn get(&self, id: &str) -> Option<&Entry<H>> {
         self.entries.get(id)
     }

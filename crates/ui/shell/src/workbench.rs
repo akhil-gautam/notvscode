@@ -299,6 +299,7 @@ pub struct Workbench {
     pub(crate) attachment_watchers: crate::chat_attach::AttachmentWatchers,
     /// The window's language servers (none without [`crate::lsp::LspConfig`]).
     pub(crate) lsp: Option<crate::lsp::LspState>,
+    pub(crate) exthost: crate::exthost::ExtensionHost,
     /// A range (from a server, or the Problems view) to select once its file is active.
     pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
     pub problems: crate::problems::ProblemsView,
@@ -495,6 +496,9 @@ impl Workbench {
         let picker_focus = cx.focus_handle();
         let panel_focus = cx.focus_handle();
         let focus_subscriptions = vec![
+            cx.observe_global::<crate::extensions::Extensions>(|wb: &mut Self, _| {
+                wb.exthost.changed();
+            }),
             cx.on_focus_in(&panel_focus, window, |wb: &mut Self, _, cx| {
                 wb.panel_focused = true;
                 cx.notify();
@@ -750,6 +754,7 @@ impl Workbench {
             context_menu: None,
             picker_ignore_once: None,
             lsp,
+            exthost: crate::exthost::ExtensionHost::new(window, cx),
             pending_lsp_selection: None,
             problems: Default::default(),
             problems_filter_box: crate::problems_filter::ProblemsFilterBox::new(window, cx),

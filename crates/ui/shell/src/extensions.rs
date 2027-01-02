@@ -3,11 +3,17 @@
 use crate::{
     dialog::{DialogButton, DialogIcon, DialogSpec},
     documents::update_workbench,
+    extension_commands::{self, ExtensionCommands},
     workbench::Workbench,
+};
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
 };
 use gpui::{App, BorrowAppContext, Context, Global, PathPromptOptions, Window};
 use nv_extensions::{
-    Curl, ExtensionId, Gallery, GalleryError, Installed, Release, Store, gallery::this_target,
+    Build, Curl, ExtensionId, Gallery, GalleryError, Installed, Release, Runtime, Store,
+    gallery::this_target,
 };
 use nv_process::CancelToken;
 use std::{
@@ -65,6 +71,11 @@ pub struct Extensions {
     /// What is being installed or removed, by key.
     busy: BTreeMap<String, CancelToken>,
     faces: HashMap<String, Arc<Path>>,
+    /// What extensions keep, and the program that runs them.
+    data: PathBuf,
+    build: Option<Build>,
+    runtime: Option<SharedRuntime>,
+    pub(crate) commands: ExtensionCommands,
 }
 impl Global for Extensions {}
 
@@ -79,18 +90,31 @@ impl Extensions {
             looked_for_newer: false,
             busy: BTreeMap::new(),
             faces: HashMap::new(),
+            data: PathBuf::new(),
+            build: None,
+            runtime: None,
+            commands: ExtensionCommands::default(),
         }
+    }
+
+    /// With the program that runs extensions, `build` of it, and their data in `data`. Without
+    /// it nothing an extension brings is run.
+    pub fn with_runtime(mut self, data: PathBuf, build: Option<Build>) -> Extensions {
+        (self.data, self.build) = (data, build);
+        self
     }
 
     /// The user's own, and Open VSX. `None` without a home folder.
     pub fn of_user() -> Option<Extensions> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let ours = nv_extensions::Version::parse(nv_extensions::VSCODE).ok()?;
-        Some(Extensions::new(
-            Store::new(home.join("Library/Application Support/notvscode/extensions")),
+        let ours_at = home.join("Library/Application Support/notvscode");
+        let all = Extensions::new(
+            Store::new(ours_at.join("extensions")),
             Gallery::new(Box::new(Curl::default()), this_target(), ours),
             home.join("Library/Caches/notvscode/extension-icons"),
-        ))
+        );
+        Some(all.with_runtime(ours_at.join("extension-data"), Build::of_this_computer()))
     }
 
     pub fn installed(&self) -> &Arc<Vec<Installed>> {
@@ -99,6 +123,22 @@ impl Extensions {
 
     pub fn find(&self, id: &ExtensionId) -> Option<&Installed> {
         self.installed.iter().find(|e| e.manifest.id == *id)
+    }
+
+    /// Where extensions keep what is theirs.
+    pub(crate) fn data(&self) -> &Path {
+        &self.data
+    }
+
+    /// Whether the program that runs extensions is on this computer already.
+    pub(crate) fn has_runtime(&self) -> bool {
+        let dir = self.data.join("runtime");
+        self.build
+            .is_some_and(|b| Runtime::find(&dir, &b).is_some())
+    }
+
+    pub(crate) fn runs_code(&self) -> bool {
+        self.build.is_some()
     }
 
     pub(crate) fn gallery(&self) -> Arc<Gallery> {
@@ -118,6 +158,30 @@ impl Extensions {
     }
 }
 
+/// The program that runs extensions, once it is there; or why it is not.
+type SharedRuntime = Shared<BoxFuture<'static, Result<Runtime, String>>>;
+
+/// The program that runs extensions: found, or fetched for the first time. Every window that
+/// asks meanwhile waits for the same one; after a failure the next to ask tries again.
+pub(crate) fn extension_runtime(cx: &mut App) -> SharedRuntime {
+    let all = cx.global::<Extensions>();
+    if let Some(running) = &all.runtime
+        && !matches!(running.peek(), Some(Err(_)))
+    {
+        return running.clone();
+    }
+    let (dir, build) = (all.data.join("runtime"), all.build);
+    let gallery = all.gallery.clone();
+    let task = cx.background_executor().spawn(async move {
+        let build = build.ok_or("extensions do not run on this kind of computer")?;
+        let never = CancelToken::new();
+        Runtime::fetch(&dir, &build, gallery.net(), &never).map_err(|e| e.to_string())
+    });
+    let shared = task.boxed().shared();
+    cx.update_global::<Extensions, _>(|all, _| all.runtime = Some(shared.clone()));
+    shared
+}
+
 /// Reads what is installed (at the start, and after every change).
 pub fn reload_extensions(cx: &mut App) {
     if !cx.has_global::<Extensions>() {
@@ -130,6 +194,7 @@ pub fn reload_extensions(cx: &mut App) {
     cx.spawn(async move |cx| {
         let installed = task.await;
         nv_widgets::busy::update_app_when_free(cx, |cx| {
+            extension_commands::sync(&installed, cx);
             cx.update_global::<Extensions, _>(|all, _| all.took(installed))
         })
         .await;

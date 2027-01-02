@@ -3214,6 +3214,7 @@ impl Workbench {
         self.refresh_breadcrumbs(cx);
         self.nav_sync(cx);
         self.git_blame_sync(cx);
+        self.exthost_editors(cx);
         self.note_session_dirty(cx);
         cx.notify();
     }

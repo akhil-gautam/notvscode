@@ -244,6 +244,11 @@ impl Gallery {
         }
     }
 
+    /// What fetches for the store, for other downloads.
+    pub fn net(&self) -> &dyn Fetch {
+        &*self.fetch
+    }
+
     pub fn version(&self) -> &Version {
         &self.ours
     }

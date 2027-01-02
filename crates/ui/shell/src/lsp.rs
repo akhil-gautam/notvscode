@@ -147,6 +147,11 @@ fn owner(id: ServerId) -> String {
     format!("lsp{}", id.0)
 }
 
+/// The owner id of an extension's collection of problems.
+fn ext_owner(collection: &str) -> String {
+    format!("ext:{collection}")
+}
+
 /// The VS Code language id of a file: its language contribution, else the editor's.
 pub(crate) fn language_id(path: &Path, editor: &nv_editor::Editor) -> String {
     nv_icon_theme::languages()
@@ -211,6 +216,7 @@ impl Workbench {
             lsp.hub.close(&old);
         }
         lsp.hub.open(&path, &language, &rope);
+        self.exthost_opened(id, cx);
         self.lsp_drain(cx);
         self.show_diagnostics(&path, cx);
         self.semantic_tokens_request(id, cx);
@@ -238,6 +244,7 @@ impl Workbench {
         let edited = !changes.is_empty();
         lsp.hub.change(&path, &changes, &rope);
         if edited {
+            self.exthost_edited(id, &changes, &rope, cx);
             self.format_on_type_edited(id, &changes);
             self.semantic_tokens_changed(id, cx);
             self.inlay_hints_changed(id, &changes, cx);
@@ -289,6 +296,7 @@ impl Workbench {
         if let Some(path) = lsp.open.get(&id) {
             lsp.hub.save(path);
         }
+        self.exthost_saved(id, cx);
     }
 
     /// Whether the window's language servers may start (`None`: it has none). For tests.
@@ -320,17 +328,20 @@ impl Workbench {
         }
         // No server hears their edits, so their editors stop recording them.
         for id in removed {
+            self.exthost_closed(id);
             if let Some(doc) = self.documents.iter().find(|d| d.id == id) {
                 doc.for_each_editor(cx, |ed| ed.untrack_changes());
             }
         }
         // The old servers' problems go now, not with the next server event.
         self.lsp_drain(cx);
+        self.exthost.changed();
     }
 
     /// `workspace/didChangeConfiguration` to every running server (as vscode-languageclient
     /// does when a setting changes): those that pull ask `workspace/configuration` again.
     pub(crate) fn lsp_settings_changed(&self) {
+        self.exthost_settings_changed();
         let Some(lsp) = &self.lsp else { return };
         for server in lsp.hub.servers() {
             server
@@ -363,6 +374,7 @@ impl Workbench {
         self.rename_document_closed(id);
         self.parameter_hints_document_closed(id);
         self.code_action_document_closed(id);
+        self.exthost_closed(id);
         let Some(lsp) = &mut self.lsp else { return };
         if let Some(path) = lsp.open.remove(&id) {
             lsp.hub.close(&path);
@@ -375,6 +387,7 @@ impl Workbench {
         let Some(lsp) = &mut self.lsp else { return };
         lsp.hub.restart(None);
         self.lsp_drain(cx);
+        self.exthost.restart();
     }
 
     pub(crate) fn on_server_event(
@@ -556,6 +569,37 @@ impl Workbench {
         }
     }
 
+    /// The problems an extension's collection `owner` now has in `path`.
+    pub(crate) fn exthost_problems(
+        &mut self,
+        path: &Path,
+        owner: &str,
+        problems: &[lsp::Diagnostic],
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(lsp) = &mut self.lsp {
+            lsp.diagnostics.set(path, &ext_owner(owner), problems);
+        }
+        self.show_diagnostics(path, cx);
+    }
+
+    /// An extension's collection of problems is gone.
+    pub(crate) fn exthost_problems_gone(&mut self, owner: &str, cx: &mut Context<Self>) {
+        let Some(lsp) = &mut self.lsp else { return };
+        for path in lsp.diagnostics.remove_owner(&ext_owner(owner)) {
+            self.show_diagnostics(&path, cx);
+        }
+        self.markers_changed(cx);
+        cx.notify();
+    }
+
+    /// After a round of changes to extensions' problems.
+    pub(crate) fn exthost_problems_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.markers_changed(cx);
+        self.code_action_markers_changed(window, cx);
+        cx.notify();
+    }
+
     /// The problems of every file (the status bar's counts).
     pub fn problem_counts(&self) -> Counts {
         self.lsp
@@ -717,8 +761,9 @@ impl Workbench {
             }),
             _ => crate::lsp_providers::provider_keys_with(caps, |_| false),
         };
+        let offered = self.exthost_offers(id, cx);
         for (key, value) in keys_now {
-            keys.set_bool(key, value);
+            keys.set_bool(key, value || offered.contains(&key));
         }
         // Snippets act as a completion provider whenever snippets exist for the active language
         // and are not disabled by settings, so Ctrl+Space triggers suggest even without an LSP.

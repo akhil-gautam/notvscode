@@ -10,6 +10,11 @@ use std::{
 /// Dotted string literals in the UI sources that are neither colour keys, command ids nor
 /// context keys: file names, setting ids, and VS Code command ids mapped to ours.
 const NOT_COLOR_KEYS: &[&str] = &[
+    // Extensions: a status bar item's command and id, a notification's button, a setting.
+    "notvscode.extensions.statusItem",
+    "status.progress",
+    "extension.progress.cancel",
+    "editor.defaultFormatter",
     // The Git tab's pane id and the editor menu's Git submenu.
     "notvscode.git",
     "notvscode.git.editor",

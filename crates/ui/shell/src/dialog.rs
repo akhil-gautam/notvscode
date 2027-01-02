@@ -82,6 +82,7 @@ pub enum DialogIcon {
     Shield,
     Info,
     Warning,
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,6 +412,7 @@ impl Render for Dialog {
                 DialogIcon::Shield => (Icon::Shield, "editorWarning.foreground"),
                 DialogIcon::Info => (Icon::Info, "editorInfo.foreground"),
                 DialogIcon::Warning => (Icon::Warning, "editorWarning.foreground"),
+                DialogIcon::Error => (Icon::Error, "editorError.foreground"),
             };
             div()
                 .flex_none()

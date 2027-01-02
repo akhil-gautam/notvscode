@@ -93,6 +93,15 @@ impl Layer {
         Self::defaults_static().clone()
     }
 
+    /// The layer as a settings file says it: a `[language]` key for each override.
+    pub(crate) fn to_settings(&self) -> Map<String, Value> {
+        let mut all = self.tree.clone();
+        for (language, tree) in &self.overrides {
+            all.insert(format!("[{language}]"), Value::Object(tree.clone()));
+        }
+        all
+    }
+
     /// The layer as one JSON value, `{"tree": {...}, "overrides": {"<language>": {...}}}`, for
     /// tools and golden tests.
     pub fn to_value(&self) -> Value {

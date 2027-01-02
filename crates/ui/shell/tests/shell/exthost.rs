@@ -1,0 +1,739 @@
+//! Extensions at work in a window: a stand-in for VS Code's extension host (in Perl, which macOS
+//! and Linux both have) writes down what it is told and plays what an extension would do. The
+//! last test runs the real host and real extensions, by hand.
+use crate::support::{
+    Harness,
+    fake::{counts, marked, set_text, setup},
+};
+use gpui::TestAppContext;
+use nv_extensions::{Build, Fetch, FetchError, Gallery, Store, Version};
+use nv_process::CancelToken;
+use nv_shell::extensions::{Extensions, load_extensions, reload_extensions};
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+/// Writes each message it gets as a line to `log`, sends what the test puts into `do`, and
+/// answers a formatter's request with what the test put into `answer`.
+const STAND_IN: &str = r##"
+use strict; use IO::Socket::UNIX; use IO::Select; use JSON::PP; use File::Basename;
+my $dir = dirname(dirname($0)); my $json = JSON::PP->new->canonical->allow_nonref;
+my $s = IO::Socket::UNIX->new(Peer => $ENV{VSCODE_EXTHOST_IPC_HOOK}) or die "no socket";
+open(my $log, '>>', "$dir/log"); $log->autoflush(1);
+my $id = 0; my $n = 0; my $sel = IO::Select->new($s);
+sub put { my $d = shift; syswrite($s, pack('CNNN', 1, ++$id, 0, length $d) . $d); }
+sub raw { my $n = shift; my $b = ''; while (length $b < $n) { my $r = sysread($s, $b, $n - length $b, length $b); exit 0 unless $r; } $b }
+sub get { my ($k, $i, $a, $n) = unpack('CNNN', raw(13)); my $d = $n ? raw($n) : ''; return $k == 1 ? $d : undef; }
+sub note { print $log $json->encode($_[0]), "\n"; }
+sub slurp { open(my $f, '<', $_[0]) or return undef; local $/; <$f> }
+put("\x02"); my $init; $init = get() until defined $init; note({method => 'init', args => [$json->decode($init)]}); put("\x01");
+while (1) {
+    my $next = "$dir/do/" . ($n + 1);
+    if (-e $next) {
+        $n++; my ($actor, $method, $args) = @{$json->decode(slurp($next))};
+        my $a = $json->encode($args);
+        put(pack('CNCC', 1, $n, $actor, length $method) . $method . pack('N', length $a) . $a);
+    }
+    next unless $sel->can_read(0.01);
+    my $m = get(); next unless defined $m;
+    my ($k, $req) = unpack('CN', $m);
+    if ($k == 1 || $k == 2) {
+        my ($actor, $len) = unpack('CC', substr($m, 5));
+        my $method = substr($m, 7, $len); my $args = $json->decode(substr($m, 11 + $len));
+        note({method => $method, args => $args, actor => $actor});
+        my $a = $method =~ /^\$provide|^\$resolve|^\$execute/ ? slurp("$dir/answer") : undef;
+        put(defined $a ? pack('CNN', 9, $req, length $a) . $a : pack('CN', 7, $req));
+    } elsif ($k >= 7) {
+        my $v = $k == 9 || $k == 11 ? $json->decode(substr($m, 9)) : undef;
+        note({method => "reply", to => $req, kind => $k, value => $v});
+    }
+}
+"##;
+
+/// Nothing is ever fetched.
+struct NoNet;
+
+impl Fetch for NoNet {
+    fn get(&self, _: &str, _: &CancelToken) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Failed("no net".into()))
+    }
+    fn download(&self, _: &str, _: &Path, _: u64, _: &CancelToken) -> Result<(), FetchError> {
+        Err(FetchError::Failed("no net".into()))
+    }
+}
+
+const BUILD: Build = Build {
+    target: "test",
+    version: "1",
+    sha256: "",
+};
+
+struct Play {
+    h: Harness,
+    root: PathBuf,
+    asked: std::cell::Cell<u32>,
+}
+
+/// Puts an extension with `manifest` into the store at `dir`.
+fn add(dir: &Path, name: &str, manifest: Value) {
+    let mut m = json!({"publisher": "a", "name": name, "version": "1.0.0", "main": "./main.js",
+        "engines": {"vscode": "^1.90.0"}, "displayName": name});
+    for (k, v) in manifest.as_object().unwrap() {
+        m[k] = v.clone();
+    }
+    let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("extension/package.json", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(m.to_string().as_bytes()).unwrap();
+    let file = dir.join("package.vsix");
+    std::fs::write(&file, zip.finish().unwrap().into_inner()).unwrap();
+    let store = Store::new(dir.join("extensions"));
+    store
+        .install(&file, None, &Version::new(1, 143, 0))
+        .unwrap();
+}
+
+fn load(h: &Harness, cx: &mut TestAppContext, build: Build) {
+    let dir = h.dir.join("app");
+    cx.update(|cx| {
+        let gallery = Gallery::new(Box::new(NoNet), "darwin-arm64", Version::new(1, 143, 0));
+        let all = Extensions::new(
+            Store::new(dir.join("extensions")),
+            gallery,
+            dir.join("pictures"),
+        );
+        load_extensions(all.with_runtime(dir.join("data"), Some(build)), cx);
+    });
+    cx.run_until_parked();
+}
+
+impl Play {
+    /// A window with extension `a.tool`, for JavaScript unless `manifest` says otherwise.
+    fn new(cx: &mut TestAppContext, manifest: Value) -> Play {
+        let h = setup(cx, &[]);
+        let root = h.dir.join("app/data/runtime/1");
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        std::fs::create_dir_all(root.join("do")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/perl", root.join("node")).unwrap();
+        std::fs::write(root.join("out/bootstrap-fork.js"), STAND_IN).unwrap();
+        add(&h.dir.join("app"), "tool", manifest);
+        load(&h, cx, BUILD);
+        Play {
+            h,
+            root,
+            asked: 0.into(),
+        }
+    }
+
+    fn javascript(cx: &mut TestAppContext) -> Play {
+        Play::new(cx, json!({"activationEvents": ["onLanguage:javascript"]}))
+    }
+
+    fn log(&self) -> Vec<Value> {
+        let text = std::fs::read_to_string(self.root.join("log")).unwrap_or_default();
+        // The last line may be half there.
+        text.lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+
+    /// The arguments of every call of `method` so far.
+    fn told(&self, method: &str) -> Vec<Value> {
+        let all = self.log().into_iter().filter(|l| l["method"] == method);
+        all.map(|l| l["args"].clone()).collect()
+    }
+
+    fn wait(&self, cx: &mut TestAppContext, method: &str, times: usize) -> Value {
+        until(cx, method, |_| self.told(method).len() >= times);
+        self.told(method)[times - 1].clone()
+    }
+
+    /// Has an extension call `method` of the editor.
+    fn ask(&self, actor: &str, method: &str, args: Value) -> u32 {
+        let id = (1..=87u8)
+            .find(|i| nv_exthost::main_actor(*i) == Some(actor))
+            .unwrap();
+        self.asked.set(self.asked.get() + 1);
+        let n = self.asked.get();
+        let half = self.root.join("half");
+        std::fs::write(&half, json!([id, method, args]).to_string()).unwrap();
+        std::fs::rename(half, self.root.join(format!("do/{n}"))).unwrap();
+        n
+    }
+
+    fn reply(&self, cx: &mut TestAppContext, to: u32) -> Value {
+        let find = || {
+            let mut log = self.log().into_iter();
+            log.find(|l| l["method"] == "reply" && l["to"] == to)
+        };
+        until(cx, "the editor's answer", |_| find().is_some());
+        find().unwrap()
+    }
+
+    fn answers(&self, answer: Value) {
+        std::fs::write(self.root.join("answer"), answer.to_string()).unwrap();
+    }
+
+    /// Opens a JavaScript file and waits until the extensions have it.
+    fn open(&self, cx: &mut TestAppContext, name: &str, text: &str) -> PathBuf {
+        let p = self.h.file(name, text);
+        self.h.open(cx, &p);
+        until(cx, "the document", |_| {
+            let all = self.told("$acceptDocumentsAndEditorsDelta");
+            let of = |d: &Value| d[0]["addedDocuments"][0]["uri"]["path"].as_str() == p.to_str();
+            all.iter().any(of)
+        });
+        p
+    }
+
+    fn running(&self) -> usize {
+        self.told("init").len()
+    }
+}
+
+fn keys(h: &Harness, cx: &mut TestAppContext, keys: &str) {
+    cx.simulate_keystrokes(h.any, keys);
+    cx.run_until_parked();
+}
+
+/// Runs the app until `done` holds. The stand-in answers within milliseconds.
+fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(std::time::Instant::now() < limit, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Lets the other programs run for a while: nothing is to happen.
+fn pause(cx: &mut TestAppContext, ms: u64) {
+    for _ in 0..ms / 10 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
+fn range(a: u32, b: u32, c: u32, d: u32) -> Value {
+    json!({"startLineNumber": a, "startColumn": b, "endLineNumber": c, "endColumn": d})
+}
+
+fn with(mut a: Value, b: Value) -> Value {
+    for (k, v) in b.as_object().unwrap() {
+        a[k] = v.clone();
+    }
+    a
+}
+
+#[gpui::test]
+fn nothing_runs_until_a_file_needs_it_and_then_it_hears_every_edit(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    let other = p.h.file("a.txt", "x");
+    p.h.open(cx, &other);
+    pause(cx, 100);
+    assert_eq!(p.running(), 0, "nobody waits for plain text");
+
+    let js = p.open(cx, "a.js", "one\r\ntwo ü𝄞\r\n");
+    let init = p.wait(cx, "init", 1);
+    let all = init[0]["extensions"]["allExtensions"].as_array().unwrap();
+    assert_eq!(all[0]["id"], "a.tool");
+    let events = p.told("$activateByEvent");
+    assert!(
+        events.contains(&json!(["onLanguage:javascript", 0])),
+        "{events:?}"
+    );
+    let docs = p.told("$acceptDocumentsAndEditorsDelta");
+    let doc = docs
+        .iter()
+        .map(|d| &d[0]["addedDocuments"][0])
+        .find(|d| d["languageId"] == "javascript")
+        .unwrap();
+    assert_eq!(doc["lines"], json!(["one", "two ü𝄞", ""]));
+    assert_eq!(
+        (&doc["EOL"], &doc["versionId"]),
+        (&json!("\r\n"), &json!(1))
+    );
+    until(cx, "the editor", |_| {
+        let all = p.told("$acceptDocumentsAndEditorsDelta");
+        let id = all
+            .iter()
+            .rev()
+            .find_map(|d| d[0]["newActiveEditor"].as_str().map(String::from));
+        all.iter().any(|d| {
+            let e = &d[0]["addedEditors"][0];
+            e["documentUri"]["path"].as_str() == js.to_str() && e["id"].as_str() == id.as_deref()
+        })
+    });
+
+    cx.simulate_input(p.h.any, "ab");
+    let change = p.wait(cx, "$acceptModelChanged", 2);
+    assert_eq!(change[1]["versionId"], 3);
+    assert_eq!(change[1]["changes"][0]["text"], "b");
+    assert_eq!(change[1]["changes"][0]["rangeOffset"], 1);
+    assert_eq!(change[2], true, "it has unsaved changes");
+    keys(&p.h, cx, "cmd-s");
+    p.wait(cx, "$acceptModelSaved", 1);
+    keys(&p.h, cx, "cmd-w");
+    until(cx, "the document to close", |_| {
+        let all = p.told("$acceptDocumentsAndEditorsDelta");
+        all.iter()
+            .any(|d| d[0]["removedDocuments"][0]["path"].as_str() == js.to_str())
+    });
+}
+
+#[gpui::test]
+fn problems_show_until_their_owner_or_its_host_is_gone(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    let js = p.open(cx, "a.js", "let x\n");
+    let uri = json!({"scheme": "file", "path": js});
+    let one = with(
+        range(1, 5, 1, 6),
+        json!({"message": "unused", "severity": 4}),
+    );
+    let two = with(
+        range(1, 1, 1, 4),
+        json!({"message": "no let", "severity": 8}),
+    );
+    let n = p.ask(
+        "MainThreadDiagnostics",
+        "$changeMany",
+        json!(["lint", [[uri, [one, two]]]]),
+    );
+    p.reply(cx, n);
+    let shown = |cx: &mut TestAppContext| (counts(&p.h, cx).errors, counts(&p.h, cx).warnings);
+    until(cx, "the problems", |cx| shown(cx) == (1, 1));
+    p.ask(
+        "MainThreadDiagnostics",
+        "$changeMany",
+        json!(["lint", [[uri, [one]]]]),
+    );
+    until(cx, "one to go", |cx| shown(cx) == (0, 1));
+    p.ask("MainThreadDiagnostics", "$clear", json!(["lint"]));
+    until(cx, "the other to go", |cx| shown(cx) == (0, 0));
+    p.ask(
+        "MainThreadDiagnostics",
+        "$changeMany",
+        json!(["lint", [[uri, [two]]]]),
+    );
+    until(cx, "it to come back", |cx| shown(cx) == (1, 0));
+    // Switched off, an extension takes what it shows with it.
+    let store = Store::new(p.h.dir.join("app/extensions"));
+    let id = nv_extensions::ExtensionId::parse("a.tool").unwrap();
+    store.set_enabled(&id, false).unwrap();
+    cx.update(reload_extensions);
+    until(cx, "all to go", |cx| shown(cx) == (0, 0));
+}
+
+#[gpui::test]
+fn an_extension_formats_and_the_setting_says_which_one(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "a  =  1\n");
+    let of = |who: &str| json!({"value": who, "_lower": who});
+    let js = json!([{"$serialized": true, "language": "javascript"}]);
+    let css = json!([{"$serialized": true, "language": "css"}]);
+    for (n, filter, who) in [(1, &js, "a.tool"), (2, &js, "b.other"), (3, &css, "a.tool")] {
+        let args = json!([n, filter, of(who), "x"]);
+        let asked = p.ask(
+            "MainThreadLanguageFeatures",
+            "$registerDocumentFormattingSupport",
+            args,
+        );
+        p.reply(cx, asked);
+    }
+    p.answers(json!([{"range": range(1, 1, 1, 8), "text": "a = 1"}]));
+    keys(&p.h, cx, "shift-alt-f");
+    until(cx, "the formatting", |cx| {
+        marked(&p.h, cx).replace('|', "") == "a = 1\n"
+    });
+    let asked = p.wait(cx, "$provideDocumentFormattingEdits", 1);
+    assert_eq!(asked[0], 2, "the latest of those that fit");
+    assert_eq!(asked[2], json!({"tabSize": 4, "insertSpaces": true}));
+
+    p.h.window
+        .update(cx, |wb, _, _| {
+            let text = r#"{"[javascript]": {"editor.defaultFormatter": "a.tool"}, "editor.formatOnSave": true}"#;
+            wb.settings.set_user(Some(text)).unwrap();
+        })
+        .unwrap();
+    set_text(&p.h, cx, "a  =  1\n");
+    keys(&p.h, cx, "cmd-s");
+    let asked = p.wait(cx, "$provideDocumentFormattingEdits", 2);
+    assert_eq!(asked[0], 1, "the one that was chosen");
+    let file = p.h.dir.join("a.js");
+    until(cx, "the save", |_| {
+        std::fs::read_to_string(&file).unwrap() == "a = 1\n"
+    });
+}
+
+/// The titles of the quick fix list.
+fn fixes(h: &Harness, cx: &mut TestAppContext) -> Vec<String> {
+    h.window
+        .update(cx, |wb, _, cx| {
+            let list = wb.code_action_widget();
+            list.map_or_else(Vec::new, |w| w.read(cx).rows())
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_quick_fix_is_completed_applied_and_its_command_run(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    let js = p.open(cx, "a.js", "let x\n");
+    let js_only = json!([{"language": "javascript"}]);
+    let kinds = |k: &str| json!({"providedKinds": [k]});
+    let args = json!([4, js_only, kinds("quickfix"), "x", "a.tool", true]);
+    let n = p.ask(
+        "MainThreadLanguageFeatures",
+        "$registerCodeActionSupport",
+        args,
+    );
+    p.reply(cx, n);
+    let n = p.ask(
+        "MainThreadCommands",
+        "$registerCommand",
+        json!(["tool.fixed"]),
+    );
+    p.reply(cx, n);
+    let edit = json!({"edits": [{"resource": {"scheme": "file", "path": js}, "versionId": 1,
+        "textEdit": {"range": range(1, 1, 1, 4), "text": "const"}}]});
+    // One answer for both questions: the list, and what the chosen one left out.
+    let command = json!({"id": "tool.fixed", "title": "", "arguments": [5]});
+    p.answers(json!({
+        "cacheId": 9, "edit": edit, "command": command,
+        "actions": [{"cacheId": [9, 0], "title": "Use const", "kind": "quickfix"},
+            {"cacheId": [9, 1], "title": "Not now", "kind": "quickfix", "disabled": "no"}],
+    }));
+    until(cx, "the list", |cx| {
+        keys(&p.h, cx, "cmd-.");
+        !fixes(&p.h, cx).is_empty()
+    });
+    assert_eq!(fixes(&p.h, cx), ["# Quick Fix", "Use const"]);
+    keys(&p.h, cx, "enter");
+    until(cx, "the fix", |cx| {
+        marked(&p.h, cx).replace('|', "") == "const x\n"
+    });
+    let asked = p.wait(cx, "$resolveCodeAction", 1);
+    assert_eq!((&asked[0], &asked[1]), (&json!(4), &json!([9, 0])));
+    let ran = p.wait(cx, "$executeContributedCommand", 1);
+    assert_eq!(ran, json!(["tool.fixed", 5]));
+}
+
+#[gpui::test]
+fn saving_runs_the_fixes_of_extensions_first(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    let js = p.open(cx, "a.js", "let x\n");
+    let args = json!([4, [{"language": "javascript"}], {"providedKinds": ["source.fixAll.tool"]},
+        "x", "a.tool", false]);
+    let n = p.ask(
+        "MainThreadLanguageFeatures",
+        "$registerCodeActionSupport",
+        args,
+    );
+    p.reply(cx, n);
+    let edit = json!({"edits": [{"resource": {"scheme": "file", "path": js}, "versionId": 2,
+        "textEdit": {"range": range(1, 2, 1, 5), "text": "const"}}]});
+    p.answers(json!({"cacheId": 1, "actions": [
+        {"cacheId": [1, 0], "title": "Fix all", "kind": "source.fixAll.tool", "edit": edit}]}));
+    p.h.window
+        .update(cx, |wb, _, _| {
+            let text = r#"{"editor.codeActionsOnSave": {"source.fixAll.tool": "explicit"}}"#;
+            wb.settings.set_user(Some(text)).unwrap();
+        })
+        .unwrap();
+    cx.simulate_input(p.h.any, "y");
+    keys(&p.h, cx, "cmd-s");
+    until(cx, "the save", |_| {
+        std::fs::read_to_string(&js).unwrap() == "yconst x\n"
+    });
+}
+
+#[gpui::test]
+fn a_message_waits_for_its_button_and_a_closed_one_answers_too(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "x\n");
+    let buttons = json!([
+        {"title": "Yes", "isCloseAffordance": false, "handle": 7},
+        {"title": "No", "isCloseAffordance": false, "handle": 8},
+    ]);
+    let args = json!([2, "Use the folder's ESLint?", {}, buttons]);
+    let find = |cx: &mut TestAppContext| {
+        p.h.window
+            .update(cx, |wb, _, _| {
+                let all = wb.notifications().items().iter();
+                all.filter(|n| n.text().contains("ESLint"))
+                    .map(|n| n.id())
+                    .next()
+            })
+            .unwrap()
+    };
+    let first = p.ask("MainThreadMessageService", "$showMessage", args.clone());
+    until(cx, "the message", |cx| find(cx).is_some());
+    let id = find(cx).unwrap();
+    p.h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_notification_action(id, 1, window, cx)
+        })
+        .unwrap();
+    assert_eq!(p.reply(cx, first)["value"], 8);
+
+    until(cx, "it to close", |cx| find(cx).is_none());
+    let second = p.ask("MainThreadMessageService", "$showMessage", args);
+    until(cx, "the message", |cx| find(cx).is_some());
+    let id = find(cx).unwrap();
+    p.h.window
+        .update(cx, |wb, window, cx| wb.close_notification(id, window, cx))
+        .unwrap();
+    assert_eq!(p.reply(cx, second)["kind"], 7, "an empty answer");
+}
+
+/// An extension with commands, which starts for nothing else.
+fn commander(cx: &mut TestAppContext) -> Play {
+    Play::new(
+        cx,
+        json!({"contributes": {
+            "commands": [
+                {"command": "tool.go", "title": "Go", "category": "Tool"},
+                {"command": "tool.hidden", "title": "Hidden"},
+                {"command": "tool.ready", "title": "Ready", "enablement": "tool.isReady"},
+            ],
+            "menus": {"commandPalette": [{"command": "tool.hidden", "when": "false"}]},
+        }}),
+    )
+}
+
+fn listed(p: &Play, cx: &mut TestAppContext, title: &str) -> bool {
+    keys(&p.h, cx, "cmd-shift-p");
+    cx.simulate_input(p.h.any, title);
+    cx.run_until_parked();
+    let rows =
+        p.h.window
+            .update(cx, |wb, _, cx| {
+                let quick = wb.quick.as_ref().unwrap();
+                let items = quick.picker.read(cx).items().iter();
+                items.map(|i| i.label.clone()).collect::<Vec<String>>()
+            })
+            .unwrap();
+    keys(&p.h, cx, "escape");
+    rows.iter().any(|r| r == title)
+}
+
+#[gpui::test]
+fn a_command_is_listed_before_its_extension_runs_and_starts_it(cx: &mut TestAppContext) {
+    let p = commander(cx);
+    let file = p.h.file("a.txt", "x");
+    p.h.open(cx, &file);
+    assert!(listed(&p, cx, "Tool: Go"));
+    assert!(!listed(&p, cx, "Hidden") && !listed(&p, cx, "Ready"));
+    assert_eq!(p.running(), 0);
+    let run = |cx: &mut TestAppContext| {
+        p.h.window
+            .update(cx, |wb, window, cx| wb.run_command("tool.go", window, cx))
+            .unwrap();
+    };
+    run(cx);
+    assert_eq!(
+        p.wait(cx, "$executeContributedCommand", 1),
+        json!(["tool.go"])
+    );
+    assert!(
+        p.told("$activateByEvent")
+            .contains(&json!(["onCommand:tool.go", 0]))
+    );
+    run(cx);
+    p.wait(cx, "$executeContributedCommand", 2);
+    assert_eq!(p.running(), 1);
+
+    let n = p.ask(
+        "MainThreadCommands",
+        "$executeCommand",
+        json!(["setContext", ["tool.isReady", true], false]),
+    );
+    p.reply(cx, n);
+    assert!(listed(&p, cx, "Ready"));
+
+    // Without the extension there is no command.
+    let store = Store::new(p.h.dir.join("app/extensions"));
+    let id = nv_extensions::ExtensionId::parse("a.tool").unwrap();
+    store.set_enabled(&id, false).unwrap();
+    cx.update(reload_extensions);
+    until(cx, "the command to go", |cx| !listed(&p, cx, "Tool: Go"));
+}
+
+#[gpui::test]
+fn a_status_bar_item_shows_and_runs_its_command(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "x\n");
+    let command = json!({"id": "tool.status", "title": "", "arguments": [1, "two"]});
+    let set = |text: &str| {
+        json!(["7", "a.tool.state", "a.tool", "Tool", text, {"value": "All **well**"}, false,
+            command, null, {"id": "statusBarItem.errorBackground"}, false, 100, null])
+    };
+    let shown = |cx: &mut TestAppContext| {
+        p.h.window
+            .update(cx, |wb, _, cx| {
+                let model = wb.status_entries(cx);
+                let all = model.visible(nv_shell::statusbar::Align::Right);
+                let mut of = all.into_iter().filter(|e| e.name == "Tool");
+                of.next().map(|e| (e.id, e.text.clone(), e.kind))
+            })
+            .unwrap()
+    };
+    p.ask("MainThreadStatusBar", "$setEntry", set("$(check) Tool"));
+    until(cx, "the item", |cx| shown(cx).is_some());
+    p.ask("MainThreadStatusBar", "$setEntry", set("$(error) Tool"));
+    until(cx, "its new text", |cx| {
+        shown(cx).unwrap().1 == "$(error) Tool"
+    });
+    let (id, _, kind) = shown(cx).unwrap();
+    assert_eq!(kind, nv_shell::statusbar::Kind::Error);
+    p.h.window
+        .update(cx, |wb, window, cx| wb.click_status_entry(id, window, cx))
+        .unwrap();
+    let ran = p.wait(cx, "$executeContributedCommand", 1);
+    assert_eq!(ran, json!(["tool.status", 1, "two"]));
+    p.ask("MainThreadStatusBar", "$disposeEntry", json!(["7"]));
+    until(cx, "it to go", |cx| shown(cx).is_none());
+}
+
+#[gpui::test]
+fn work_that_takes_a_while_shows_and_can_be_stopped(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "x\n");
+    let note = |cx: &mut TestAppContext| {
+        p.h.window
+            .update(cx, |wb, _, _| {
+                let all = wb.notifications().items().iter();
+                let mut of = all.filter(|n| n.text().starts_with("Pulling"));
+                of.next().map(|n| (n.id(), n.text().to_string()))
+            })
+            .unwrap()
+    };
+    let options = json!({"location": 15, "title": "Pulling", "cancellable": true});
+    let n = p.ask(
+        "MainThreadProgress",
+        "$startProgress",
+        json!([3, options, "a.tool"]),
+    );
+    p.reply(cx, n);
+    assert!(note(cx).is_none(), "not at once");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    until(cx, "the notification", |cx| note(cx).is_some());
+    p.ask(
+        "MainThreadProgress",
+        "$progressReport",
+        json!([3, {"message": "layer 2", "increment": 40}]),
+    );
+    until(cx, "the message", |cx| {
+        note(cx).unwrap().1 == "Pulling: layer 2"
+    });
+    let id = note(cx).unwrap().0;
+    p.h.window
+        .update(cx, |wb, window, cx| {
+            wb.run_notification_action(id, 0, window, cx)
+        })
+        .unwrap();
+    assert_eq!(p.wait(cx, "$acceptProgressCanceled", 1), json!([3]));
+    p.ask("MainThreadProgress", "$progressEnd", json!([3]));
+    until(cx, "it to go", |cx| note(cx).is_none());
+}
+
+#[gpui::test]
+fn edits_apply_to_the_version_they_were_made_for(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    let js = p.open(cx, "a.js", "one\n");
+    let edit = |version: i32, text: &str| {
+        json!([{"edits": [{"resource": {"scheme": "file", "path": js}, "versionId": version,
+            "textEdit": {"range": range(1, 1, 1, 4), "text": text}}]}])
+    };
+    let n = p.ask(
+        "MainThreadBulkEdits",
+        "$tryApplyWorkspaceEdit",
+        edit(1, "two"),
+    );
+    assert_eq!(p.reply(cx, n)["value"], true);
+    assert_eq!(marked(&p.h, cx).replace('|', ""), "two\n");
+    p.wait(cx, "$acceptModelChanged", 1);
+    let n = p.ask(
+        "MainThreadBulkEdits",
+        "$tryApplyWorkspaceEdit",
+        edit(1, "six"),
+    );
+    assert_eq!(p.reply(cx, n)["value"], false, "the text has changed since");
+    assert_eq!(marked(&p.h, cx).replace('|', ""), "two\n");
+}
+
+#[gpui::test]
+fn a_host_that_dies_starts_again_but_not_forever(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    let die = "die 'broken';";
+    let main = p.root.join("out/bootstrap-fork.js");
+    let text = std::fs::read_to_string(&main).unwrap();
+    // It speaks, and ends with the first document it gets.
+    let text = text.replace(
+        "note({method => $method",
+        &format!("{die} note({{method => $method"),
+    );
+    std::fs::write(&main, text).unwrap();
+    let js = p.h.file("a.js", "x\n");
+    p.h.open(cx, &js);
+    until(cx, "the third start", |_| p.running() == 3);
+    until(cx, "the error", |cx| {
+        let text = p.h.status_message(cx);
+        text.is_some_and(|t| t.contains("terminated unexpectedly 3 times"))
+    });
+    pause(cx, 200);
+    assert_eq!(p.running(), 3);
+}
+
+/// `NV_EXTHOST_TRIAL=<folder with runtime/, dl/ and project/>`: Prettier and ESLint in a window.
+#[gpui::test]
+#[ignore = "needs the extension host and extensions on disk"]
+fn prettier_and_eslint_work_in_a_window(cx: &mut TestAppContext) {
+    let trial = PathBuf::from(std::env::var_os("NV_EXTHOST_TRIAL").expect("NV_EXTHOST_TRIAL"));
+    let h = setup(cx, &[]);
+    let app = h.dir.join("app");
+    std::fs::create_dir_all(app.join("data")).unwrap();
+    std::os::unix::fs::symlink(trial.join("runtime"), app.join("data/runtime")).unwrap();
+    let store = Store::new(app.join("extensions"));
+    for name in ["esbenp.prettier-vscode", "dbaeumer.vscode-eslint"] {
+        let file = trial.join(format!("dl/{name}.vsix"));
+        store
+            .install(&file, None, &Version::new(1, 143, 0))
+            .unwrap();
+    }
+    load(&h, cx, Build::of_this_computer().unwrap());
+    let project = trial.join("project");
+    cx.update(|cx| {
+        let trusted = project.clone();
+        nv_shell::folder::update_storage(cx, |s| {
+            s.workspace_trust.set_paths_trust(&[trusted], true);
+        });
+    });
+    h.window
+        .update(cx, |wb, window, cx| {
+            wb.open_folder(project.clone(), window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let began = std::time::Instant::now();
+    h.open(cx, &project.join("src/bad.js"));
+    until(cx, "ESLint's problems", |cx| counts(&h, cx).total() == 3);
+    println!("problems after {:?}", began.elapsed());
+    let before = marked(&h, cx);
+    until(cx, "Prettier", |cx| {
+        keys(&h, cx, "shift-alt-f");
+        marked(&h, cx) != before
+    });
+    println!("formatted after {:?}", began.elapsed());
+    assert!(marked(&h, cx).contains("function add(a, b) {\n  return a == b ? missing : [a, b];"));
+    until(cx, "the problems of the new text", |cx| {
+        counts(&h, cx).total() == 3
+    });
+}

@@ -181,6 +181,22 @@ impl SettingsStore {
         layer::merged_value(self.layers().as_slice(), key)
     }
 
+    /// The merged raw value of `key` for a file of `language`.
+    pub fn value_for_language(&self, language: &str, key: &str) -> Option<Value> {
+        let layers = self.layers();
+        let of = layers
+            .iter()
+            .rev()
+            .find_map(|l| l.get_override(language, key));
+        of.cloned().or_else(|| self.value(key))
+    }
+
+    /// The layers as settings files say them: the defaults, the user's and the folder's (of an
+    /// untrusted folder only what it may set).
+    pub fn layers_json(&self) -> [serde_json::Map<String, Value>; 3] {
+        self.layers().map(Layer::to_settings)
+    }
+
     /// Whether a `[language]` block of some layer sets `key` (VS Code `inspect(key,
     /// {overrideIdentifier}).overrideIdentifiers` includes `language`).
     pub fn has_language_override(&self, language: &str, key: &str) -> bool {

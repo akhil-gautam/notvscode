@@ -36,6 +36,7 @@ mod explorer_clipboard;
 mod explorer_ops;
 mod explorer_polish;
 mod extensions;
+mod exthost;
 mod find_widget;
 mod focus_parts;
 mod focus_views;

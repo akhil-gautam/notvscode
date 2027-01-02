@@ -368,6 +368,9 @@ impl Workbench {
         if let Some(entry) = self.git_blame_status_entry() {
             model.set(entry);
         }
+        for entry in self.exthost.on().iter().flat_map(|on| on.screen.entries()) {
+            model.set(entry);
+        }
         model.set(self.bell_entry());
         model
     }
@@ -392,8 +395,12 @@ impl Workbench {
             .find(|e| e.id == id)
             .filter(|e| entry_is_clickable(e, cx))
             .and_then(|e| e.command);
-        if let Some(command) = command {
-            self.run_command(command, window, cx);
+        match command {
+            Some(crate::exthost_screen::STATUS_COMMAND) => {
+                self.exthost_status_clicked(id, window, cx);
+            }
+            Some(command) => self.run_command(command, window, cx),
+            None => {}
         }
     }
 
@@ -673,7 +680,10 @@ impl Workbench {
 }
 
 fn entry_is_clickable(entry: &StatusEntry, cx: &App) -> bool {
-    entry.command.is_some_and(|c| is_registered(cx, c))
+    let extension = crate::exthost_screen::STATUS_COMMAND;
+    entry
+        .command
+        .is_some_and(|c| c == extension || is_registered(cx, c))
 }
 
 /// The status bar's own commands.

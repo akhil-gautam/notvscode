@@ -11,10 +11,12 @@
 //! opens the list.
 use crate::{
     documents::{DocId, update_workbench},
+    exthost_providers::is_extensions,
     globals::ThemeExt,
     theme_ext::{color, hsla_of},
     workbench::Workbench,
 };
+use futures::future::BoxFuture;
 use gpui::{
     AnyElement, App, BoxShadow, Context, Entity, FontWeight, Hsla, MouseButton, Render,
     ScrollHandle, WeakEntity, Window, div, font, point, prelude::*, px, rgba,
@@ -27,8 +29,8 @@ use nv_lsp::code_action::{
     sort_actions, whitespace_enclosed,
 };
 use nv_lsp::lsp::{
-    CodeAction, CodeActionContext, CodeActionKind, CodeActionParams, CodeActionProviderCapability,
-    CodeActionTriggerKind, TextDocumentIdentifier,
+    self, CodeAction, CodeActionContext, CodeActionKind, CodeActionParams,
+    CodeActionProviderCapability, CodeActionTriggerKind, TextDocumentIdentifier,
     request::{CodeActionRequest, CodeActionResolveRequest},
 };
 use nv_settings::Lightbulb;
@@ -491,8 +493,8 @@ impl Workbench {
         }));
     }
 
-    /// `getCodeActions` for the selection of document `id`: the kept actions in order, or
-    /// `None` when its server has none of the kinds asked for.
+    /// `getCodeActions` for the selection of document `id`: the kept actions of its server and
+    /// of extensions in order, or `None` when nobody has any of the kinds asked for.
     pub(crate) fn code_action_request(
         &self,
         id: DocId,
@@ -500,9 +502,52 @@ impl Workbench {
         invoked: bool,
         whole: bool,
         cx: &Context<Self>,
-    ) -> Option<impl std::future::Future<Output = Vec<CodeAction>> + use<>> {
-        let doc = self.doc(id)?;
-        let path = doc.path.clone()?;
+    ) -> Option<BoxFuture<'static, Vec<CodeAction>>> {
+        let editor = self.doc(id)?.cursor_view().read(cx).editor();
+        let rope = editor.rope().clone();
+        let sel = editor.selections().primary();
+        // Code actions on save ask about the whole document.
+        let range = if whole {
+            nv_lsp::to_range(&rope, 0..rope.len_bytes())
+        } else {
+            nv_lsp::to_range(&rope, sel.start()..sel.end())
+        };
+        let server = self.code_action_server_request(id, range, filter, invoked);
+        let extensions = self.exthost_code_actions(id, &range, filter, invoked, cx);
+        if server.is_none() && extensions.is_none() {
+            return None;
+        }
+        let filter = filter.clone();
+        // An explicit Refactor... or Source Action... also lists what nobody can offer here,
+        // with its reason (`includeDisabledActions`).
+        let keep_disabled = invoked && filter.include.is_some();
+        Some(Box::pin(async move {
+            let of = |r: Option<BoxFuture<'static, Vec<CodeAction>>>| async move {
+                match r {
+                    Some(r) => r.await,
+                    None => Vec::new(),
+                }
+            };
+            let (server, extensions) = futures::join!(of(server), of(extensions));
+            let mut actions: Vec<CodeAction> = server
+                .into_iter()
+                .chain(extensions)
+                .filter(|a| filter.allows(a) && (keep_disabled || a.disabled.is_none()))
+                .collect();
+            sort_actions(&mut actions);
+            actions
+        }))
+    }
+
+    /// The document's server's part of [`code_action_request`](Self::code_action_request).
+    fn code_action_server_request(
+        &self,
+        id: DocId,
+        range: lsp::Range,
+        filter: &Filter,
+        invoked: bool,
+    ) -> Option<BoxFuture<'static, Vec<CodeAction>>> {
+        let path = self.doc(id)?.path.clone()?;
         let server = self.server_for(id)?;
         match &server.capabilities.code_action_provider {
             None | Some(CodeActionProviderCapability::Simple(false)) => return None,
@@ -515,15 +560,6 @@ impl Workbench {
                 }
             }
         }
-        let editor = doc.cursor_view().read(cx).editor();
-        let rope = editor.rope().clone();
-        let sel = editor.selections().primary();
-        // Code actions on save ask about the whole document.
-        let range = if whole {
-            nv_lsp::to_range(&rope, 0..rope.len_bytes())
-        } else {
-            nv_lsp::to_range(&rope, sel.start()..sel.end())
-        };
         // The problems the range touches (`Range.intersectRanges`).
         let diagnostics = self
             .diagnostics()
@@ -558,11 +594,7 @@ impl Workbench {
                 work_done_progress_params: Default::default(),
                 partial_result_params: Default::default(),
             });
-        let filter = filter.clone();
-        // An explicit Refactor... or Source Action... also lists what the server cannot
-        // offer here, with its reason (`includeDisabledActions`).
-        let keep_disabled = invoked && filter.include.is_some();
-        Some(async move {
+        Some(Box::pin(async move {
             let reply = match request.await {
                 Ok(reply) => reply.unwrap_or_default(),
                 Err(err) => {
@@ -572,14 +604,8 @@ impl Workbench {
                     Vec::new()
                 }
             };
-            let mut actions: Vec<CodeAction> = reply
-                .into_iter()
-                .map(normalize)
-                .filter(|a| filter.allows(a) && (keep_disabled || a.disabled.is_none()))
-                .collect();
-            sort_actions(&mut actions);
-            actions
-        })
+            reply.into_iter().map(normalize).collect()
+        }))
     }
 
     /// Show `actions` in the list below `offset`, the first action focused.
@@ -727,6 +753,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if is_extensions(&action) {
+            return self.code_action_apply_extensions(id, action, window, cx);
+        }
         let resolves = self.server_for(id).is_some_and(|s| {
             matches!(
                 &s.capabilities.code_action_provider,
@@ -761,6 +790,31 @@ impl Workbench {
                     return;
                 }
                 wb.code_action_finish(id, action, window, cx);
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// [`code_action_apply`](Self::code_action_apply) for an action of an extension.
+    fn code_action_apply_extensions(
+        &mut self,
+        id: DocId,
+        action: CodeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(resolve) = self.exthost_resolve(&action, cx) else {
+            return self.code_action_finish(id, action, window, cx);
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = resolve.await;
+            update_workbench(&this, cx, move |wb, window, cx| match resolved {
+                Ok(action) => wb.code_action_finish(id, action, window, cx),
+                Err(err) => {
+                    wb.show_error(format!("{}: {err}", action.title));
+                    cx.notify();
+                }
             })
             .await;
         })

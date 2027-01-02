@@ -23,7 +23,7 @@ pub enum Untrusted {
     Off,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     pub id: ExtensionId,
     pub version: Version,

@@ -2,8 +2,11 @@
 //! works with. Theirs count lines and columns from 1, and columns in UTF-16 units; LSP's from 0,
 //! in the same units.
 use lsp_types::{
-    CodeDescription, Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag,
-    Location, NumberOrString, Position, Range, TextDocumentContentChangeEvent, TextEdit, Uri,
+    CodeDescription, CreateFile, CreateFileOptions, DeleteFile, DeleteFileOptions, Diagnostic,
+    DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, DocumentChangeOperation,
+    DocumentChanges, Location, NumberOrString, OneOf, OptionalVersionedTextDocumentIdentifier,
+    Position, Range, RenameFile, RenameFileOptions, ResourceOp, TextDocumentContentChangeEvent,
+    TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
 use serde_json::{Value, json};
 use std::{
@@ -150,6 +153,76 @@ pub fn text_edits(list: &Value) -> Option<Vec<TextEdit>> {
         ))
     };
     list.as_array()?.iter().map(edit).collect()
+}
+
+/// `IWorkspaceEditDto`, and the version of each document it was made for. `None` when it has a
+/// part that is no edit of text or files.
+pub fn workspace_edit(dto: &Value) -> Option<(WorkspaceEdit, Vec<(PathBuf, i32)>)> {
+    let mut versions: Vec<(PathBuf, i32)> = Vec::new();
+    let mut steps = Vec::new();
+    for e in dto["edits"].as_array()? {
+        let options = &e["options"];
+        let yes = |key: &str| options[key].as_bool();
+        if let Some(edit) = e.get("textEdit") {
+            let path = file_of(&e["resource"])?;
+            if let Some(v) = e["versionId"].as_i64() {
+                versions.push((path, i32::try_from(v).ok()?));
+            }
+            let text = edit["text"]
+                .as_str()
+                .or_else(|| edit["insertText"].as_str())?;
+            let edit = TextEdit::new(range_of(&edit["range"])?, text.to_string());
+            steps.push(DocumentChangeOperation::Edit(TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier {
+                    uri: uri_text(&e["resource"])?,
+                    version: None,
+                },
+                edits: vec![OneOf::Left(edit)],
+            }));
+            continue;
+        }
+        if e.get("cellEdit").is_some() {
+            return None;
+        }
+        let uri = |key: &str| file_of(&e[key]).and_then(|_| uri_text(&e[key]));
+        let (old, new) = (uri("oldResource"), uri("newResource"));
+        let op = match (old, new) {
+            (Some(old_uri), Some(new_uri)) => ResourceOp::Rename(RenameFile {
+                old_uri,
+                new_uri,
+                options: Some(RenameFileOptions {
+                    overwrite: yes("overwrite"),
+                    ignore_if_exists: yes("ignoreIfExists"),
+                }),
+                annotation_id: None,
+            }),
+            // A new file that has text from the start is not one of the editor's steps.
+            (None, Some(_)) if !options["contents"].is_null() => return None,
+            (None, Some(uri)) => ResourceOp::Create(CreateFile {
+                uri,
+                options: Some(CreateFileOptions {
+                    overwrite: yes("overwrite"),
+                    ignore_if_exists: yes("ignoreIfExists"),
+                }),
+                annotation_id: None,
+            }),
+            (Some(uri), None) => ResourceOp::Delete(DeleteFile {
+                uri,
+                options: Some(DeleteFileOptions {
+                    recursive: yes("recursive"),
+                    ignore_if_not_exists: yes("ignoreIfNotExists"),
+                    annotation_id: None,
+                }),
+            }),
+            (None, None) => return None,
+        };
+        steps.push(DocumentChangeOperation::Op(op));
+    }
+    let edit = WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Operations(steps)),
+        ..WorkspaceEdit::default()
+    };
+    Some((edit, versions))
 }
 
 /// `ISerializedModelContentChangedEvent` for changes that are listed from the end of the text
@@ -306,6 +379,38 @@ mod tests {
         );
         assert_eq!(text_edits(&json!(null)), Some(Vec::new()));
         assert_eq!(text_edits(&json!([good, {"text": "y"}])), None);
+    }
+
+    #[test]
+    fn a_workspace_edit_keeps_its_steps_and_versions() {
+        let (a, b) = (file_uri(Path::new("/a")), file_uri(Path::new("/b")));
+        let text = json!({"resource": a, "versionId": 3,
+            "textEdit": {"range": range(&r(0, 0, 0, 1)), "text": "x"}});
+        let all = json!({"edits": [text, {"oldResource": a, "newResource": b},
+            {"newResource": a, "options": {"ignoreIfExists": true}}, {"oldResource": b}]});
+        let (edit, versions) = workspace_edit(&all).unwrap();
+        assert_eq!(versions, [(PathBuf::from("/a"), 3)]);
+        let Some(DocumentChanges::Operations(steps)) = edit.document_changes else {
+            panic!("no steps");
+        };
+        use DocumentChangeOperation::{Edit, Op};
+        assert!(matches!(
+            &*steps,
+            [
+                Edit(_),
+                Op(ResourceOp::Rename(_)),
+                Op(ResourceOp::Create(_)),
+                Op(ResourceOp::Delete(_))
+            ]
+        ));
+        for no in [
+            json!({"cellEdit": {}, "resource": a}),
+            json!({}),
+            json!({"oldResource": {"scheme": "x", "path": "/a"}}),
+            json!({"newResource": a, "options": {"contents": {"type": "base64"}}}),
+        ] {
+            assert!(workspace_edit(&json!({"edits": [no]})).is_none(), "{no}");
+        }
     }
 
     #[test]

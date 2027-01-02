@@ -8,6 +8,7 @@
 //!
 //! The text edits are `nv_editor::save_actions`'s; the asynchronous participants (code actions,
 //! the formatter) go through the document's language server.
+use crate::exthost_providers::is_extensions;
 use crate::{documents::DocId, documents::update_workbench, workbench::Workbench};
 use futures::{
     FutureExt,
@@ -584,7 +585,6 @@ async fn run_code_actions(
                 ..Filter::default()
             };
             wb.code_action_request(id, &filter, false, true, cx)
-                .map(|f| Box::pin(f) as BoxFuture<'static, Vec<CodeAction>>)
         }
     })
     .await
@@ -593,9 +593,26 @@ async fn run_code_actions(
     let Some(actions) = gate.wait(request).await else {
         return false;
     };
-    for action in actions {
+    for mut action in actions {
+        // An extension's may come whole only now, and may be a command.
+        let ours = is_extensions(&action);
+        if ours {
+            let resolve = update_workbench(this, cx, {
+                let action = action.clone();
+                move |wb, _, cx| wb.exthost_resolve(&action, cx)
+            })
+            .await
+            .flatten();
+            if let Some(resolve) = resolve {
+                let Some(resolved) = gate.wait(resolve).await else {
+                    return false;
+                };
+                let Ok(resolved) = resolved else { continue };
+                action = resolved;
+            }
+        }
         let mut edit = action.edit.clone();
-        if edit.is_none() && action.data.is_some() {
+        if edit.is_none() && action.data.is_some() && !ours {
             let resolve = update_workbench(this, cx, {
                 let action = action.clone();
                 move |wb, _, _| wb.code_action_resolve_request(id, &action)
@@ -609,23 +626,44 @@ async fn run_code_actions(
                 edit = resolved;
             }
         }
-        // An action that is only a command is not run: there are no extension commands here.
-        let Some(edit) = edit else { continue };
-        let (tx, rx) = oneshot::channel::<()>();
-        update_workbench(this, cx, move |wb, window, cx| {
-            wb.apply_refactoring_edit(
-                &edit,
-                Box::new(move |_, _, _, _| {
-                    let _ = tx.send(());
-                }),
-                window,
-                cx,
-            )
+        if let Some(edit) = edit
+            && !apply_on_save(this, cx, gate, edit).await
+        {
+            return false;
+        }
+        // A command of a server's is not run.
+        let Some(command) = action.command.filter(|_| ours) else {
+            continue;
+        };
+        let call = update_workbench(this, cx, move |wb, _, cx| {
+            let given = command.arguments.unwrap_or_default();
+            wb.exthost_call_command(&command.command, given, cx)
         })
-        .await;
-        if gate.wait(rx).await.is_none() {
+        .await
+        .flatten();
+        if let Some(call) = call
+            && gate.wait(call).await.is_none()
+        {
             return false;
         }
     }
     true
+}
+
+/// Applies one action's edit while saving. Whether the participants may go on.
+async fn apply_on_save(
+    this: &gpui::WeakEntity<Workbench>,
+    cx: &mut gpui::AsyncWindowContext,
+    gate: &mut Gate,
+    edit: lsp::WorkspaceEdit,
+) -> bool {
+    let (tx, rx) = oneshot::channel::<()>();
+    let done: crate::workspace_edit::EditDone = Box::new(move |_, _, _, _| {
+        let _ = tx.send(());
+    });
+    update_workbench(this, cx, move |wb, window, cx| {
+        wb.apply_refactoring_edit(&edit, done, window, cx)
+    })
+    .await;
+    gate.wait(rx).await.is_some()
 }

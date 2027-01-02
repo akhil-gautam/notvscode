@@ -4093,6 +4093,7 @@ name = "nv_extensions"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "globset",
  "nv_exthost",
  "nv_process",
  "nv_shell_env",
@@ -4388,6 +4389,7 @@ dependencies = [
  "nv_editor",
  "nv_editor_view",
  "nv_extensions",
+ "nv_exthost",
  "nv_fake_agent",
  "nv_fake_lsp",
  "nv_fs",
@@ -4405,6 +4407,7 @@ dependencies = [
  "nv_review",
  "nv_scm",
  "nv_settings",
+ "nv_shell_env",
  "nv_syntax",
  "nv_terminal",
  "nv_terminal_view",

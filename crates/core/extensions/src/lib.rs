@@ -15,6 +15,7 @@ pub mod vsix;
 pub use gallery::{Curl, Fetch, FetchError, Found, Gallery, GalleryError, Release};
 pub use id::ExtensionId;
 pub use manifest::{Manifest, ManifestError, Untrusted, runs_on};
+pub use memory::Memory;
 pub use runtime::{Build, Runtime, RuntimeError};
 pub use semver::Version;
 pub use store::{Installed, Store, StoreError};
