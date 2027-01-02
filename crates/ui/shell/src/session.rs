@@ -140,6 +140,7 @@ fn pane_name(kind: &PaneKind) -> &'static str {
         PaneKind::Welcome => "welcome",
         PaneKind::Git => "git",
         PaneKind::Page(_) => "page",
+        PaneKind::Extension(_) => "extension",
     }
 }
 
@@ -249,9 +250,10 @@ pub fn capture_window(wb: &Workbench, window: &Window, cx: &App) -> WindowSessio
         let mut active = None;
         for (ti, tab) in group.tabs().iter().enumerate() {
             let Some(doc) = wb.doc(tab.doc) else { continue };
-            let of_extension = |p: &PaneDoc| matches!(p.kind, PaneKind::Page(_));
+            let of_extension =
+                |p: &PaneDoc| matches!(p.kind, PaneKind::Page(_) | PaneKind::Extension(_));
             let saved = if doc.pane.as_ref().is_some_and(of_extension) {
-                // Only its extension could bring it back.
+                // Only its extension, or the store, could bring it back.
                 continue;
             } else if let Some(pane) = &doc.pane {
                 TabSession::Pane {

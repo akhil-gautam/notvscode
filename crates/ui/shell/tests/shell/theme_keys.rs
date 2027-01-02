@@ -110,6 +110,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "workbench.editors.textDiffEditor",
     "workbench.editor.workspaceTrust",
     "workbench.editor.settings2",
+    "workbench.editor.extension",
     "workbench.editor.keybindings",
     // Editor tab settings read by ChromeSettings (zen.rs).
     "workbench.editor.tabSizing",

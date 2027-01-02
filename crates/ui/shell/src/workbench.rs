@@ -1008,6 +1008,7 @@ impl Workbench {
                         crate::documents::PaneKind::Welcome => "gettingStartedPage",
                         crate::documents::PaneKind::Git => "notvscode.git",
                         crate::documents::PaneKind::Page(_) => "WebviewEditor",
+                        crate::documents::PaneKind::Extension(_) => "workbench.editor.extension",
                     },
                     (None, Some(_)) => "workbench.editors.textDiffEditor",
                     (None, None) => "workbench.editors.files.textFileEditor",

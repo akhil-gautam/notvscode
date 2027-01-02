@@ -56,6 +56,8 @@ pub enum PaneKind {
     Git,
     /// A page of an extension, by the name its host gave it.
     Page(String),
+    /// What an extension is, by its key.
+    Extension(String),
 }
 
 impl PaneKind {
@@ -69,6 +71,7 @@ impl PaneKind {
             PaneKind::Git => crate::git_tab::strings::TITLE,
             // Each has a name of its own.
             PaneKind::Page(_) => "Page",
+            PaneKind::Extension(_) => "Extension",
         }
     }
 }

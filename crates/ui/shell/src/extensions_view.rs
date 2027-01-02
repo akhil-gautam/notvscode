@@ -68,11 +68,11 @@ pub struct Item {
     pub title: String,
     pub about: String,
     pub version: String,
-    downloads: Option<u64>,
-    rating: Option<f64>,
-    verified: bool,
-    deprecated: bool,
-    picture: Option<Arc<Path>>,
+    pub(crate) downloads: Option<u64>,
+    pub(crate) rating: Option<f64>,
+    pub(crate) verified: bool,
+    pub(crate) deprecated: bool,
+    pub(crate) picture: Option<Arc<Path>>,
     pub state: State,
 }
 
@@ -92,7 +92,7 @@ pub enum Row {
 }
 
 /// `12.3M`, `367K`, `940`.
-fn short(n: u64) -> String {
+pub(crate) fn short(n: u64) -> String {
     let in_units = |unit: u64, name: &str| {
         let tenths = n / (unit / 10);
         match tenths {
@@ -138,29 +138,35 @@ fn installed_items(all: &Extensions, words: &str) -> Vec<Item> {
         let text = format!("{} {} {}", m.display_name, m.id, m.description).to_lowercase();
         words.split_whitespace().all(|w| text.contains(w))
     };
-    let item = |e: &nv_extensions::Installed| {
-        let m = &e.manifest;
-        let newer = all.newer(&m.id).is_some();
-        Item {
-            id: m.id.clone(),
-            title: m.display_name.clone(),
-            about: m.description.clone(),
-            version: m.version.to_string(),
-            downloads: None,
-            rating: None,
-            verified: false,
-            deprecated: false,
-            picture: m.icon.as_ref().map(|i| Arc::from(e.folder.join(i))),
-            state: match all.is_busy(&m.id) {
-                true => State::Busy,
-                false => State::Installed {
-                    on: e.enabled,
-                    newer,
-                },
+    let all_here = all.installed().iter().filter(fits);
+    all_here.map(|e| installed_item(e, all)).collect()
+}
+
+fn installed_item(e: &nv_extensions::Installed, all: &Extensions) -> Item {
+    let m = &e.manifest;
+    Item {
+        id: m.id.clone(),
+        title: m.display_name.clone(),
+        about: m.description.clone(),
+        version: m.version.to_string(),
+        downloads: None,
+        rating: None,
+        verified: false,
+        deprecated: false,
+        picture: m.icon.as_ref().map(|i| Arc::from(e.folder.join(i))),
+        state: match all.is_busy(&m.id) {
+            true => State::Busy,
+            false => State::Installed {
+                on: e.enabled,
+                newer: all.newer(&m.id).is_some(),
             },
-        }
-    };
-    all.installed().iter().filter(fits).map(item).collect()
+        },
+    }
+}
+
+/// An installed extension as it is now.
+pub(crate) fn item_of(id: &ExtensionId, all: &Extensions) -> Option<Item> {
+    all.find(id).map(|e| installed_item(e, all))
 }
 
 impl ExtensionsView {
@@ -408,8 +414,17 @@ impl Workbench {
                 return;
             }
             ("up", Some(i)) if !in_box => Some(i - 1),
+            ("enter", Some(_)) if !in_box => None,
             _ => return,
         };
+        if let ("enter", Some(i), false) = (ev.keystroke.key.as_str(), at, in_box) {
+            let row = rows.get(items[i].0).cloned();
+            if let Some(Row::Item(item)) = row {
+                self.open_extension_page(*item, false, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         let Some((ix, id)) = to.and_then(|i| items.get(i)) else {
             return;
         };
@@ -632,7 +647,8 @@ impl Workbench {
         } else {
             color(t, "descriptionForeground")
         };
-        let off = matches!(item.state, State::Installed { on: false, .. });
+        let held = self.held_back(&item.id, cx);
+        let off = held || matches!(item.state, State::Installed { on: false, .. });
         // The picture lies over a letter, which shows while it loads and where there is none.
         let letter = item.title.chars().next().unwrap_or('?').to_uppercase();
         let picture = div()
@@ -692,7 +708,7 @@ impl Workbench {
                         .flex_none()
                         .text_size(px(11.))
                         .text_color(quiet)
-                        .child("(Disabled)"),
+                        .child(if held { "(Restricted)" } else { "(Disabled)" }),
                 )
             })
             .child(div().flex_1())
@@ -770,7 +786,7 @@ impl Workbench {
             )
             .child(icon(Icon::SettingsGear, px(14.), quiet))
         });
-        let of = item.clone();
+        let (of, shown) = (item.clone(), item.clone());
         div()
             .id(("extension-row", ix))
             .debug_selector(move || format!("extension-row-{ix}"))
@@ -787,9 +803,11 @@ impl Workbench {
             .when(!selected, |d| {
                 d.hover(|d| d.bg(color(t, "list.hoverBackground")))
             })
-            .on_click(
-                cx.listener(move |wb, _, window, cx| wb.select_extension(id.clone(), window, cx)),
-            )
+            .on_click(cx.listener(move |wb, ev: &ClickEvent, window, cx| {
+                wb.select_extension(id.clone(), window, cx);
+                let keep = ev.click_count() < 2;
+                wb.open_extension_page(shown.clone(), keep, window, cx);
+            }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |wb, ev: &gpui::MouseDownEvent, window, cx| {

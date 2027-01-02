@@ -172,6 +172,8 @@ struct Seen {
 pub struct MarkdownPreview {
     wb: WeakEntity<Workbench>,
     doc: DocId,
+    /// Where the pictures of a text that is no document are.
+    beside: Option<PathBuf>,
     source: Entity<EditorView>,
     focus: FocusHandle,
     list: ListState,
@@ -213,6 +215,7 @@ impl MarkdownPreview {
         MarkdownPreview {
             wb,
             doc,
+            beside: None,
             source,
             focus: cx.focus_handle(),
             list,
@@ -1011,7 +1014,8 @@ impl MarkdownPreview {
         }
         let path = self.wb.upgrade().and_then(|wb| {
             let wb = wb.read(cx);
-            let dir = wb.doc(self.doc)?.path.as_deref()?.parent()?;
+            let doc = wb.doc(self.doc).and_then(|d| d.path.as_deref()?.parent());
+            let dir = self.beside.as_deref().or(doc)?;
             let (path, _) = local_target(src, dir, wb.folder.as_deref())?;
             let real = path.canonicalize().ok().filter(|p| p.is_file())?;
             let inside = |root: &Path| root.canonicalize().is_ok_and(|r| real.starts_with(r));
@@ -1191,6 +1195,32 @@ impl Workbench {
     pub fn active_markdown_preview(&self) -> Option<Entity<MarkdownPreview>> {
         let group = self.groups.active_group().id;
         self.active_document()?.preview_in(group).cloned()
+    }
+
+    /// `text` as a preview that belongs to no document; its pictures are in `beside`.
+    pub(crate) fn markdown_of(
+        &mut self,
+        text: &str,
+        beside: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<MarkdownPreview> {
+        let editor = nv_editor::Editor::new(
+            nv_text::Buffer::new(text),
+            None,
+            nv_editor::EditorOptions {
+                read_only: true,
+                ..Default::default()
+            },
+        );
+        let style = self.editor_style_for(&self.settings.for_language("markdown"), cx);
+        let source = cx.new(|cx| EditorView::new(editor, style, window, cx));
+        let (wb, look) = (cx.entity().downgrade(), Look::of(&self.settings));
+        cx.new(|cx| {
+            let mut preview = MarkdownPreview::new(wb, 0, source, look, cx);
+            preview.beside = beside;
+            preview
+        })
     }
 
     /// Show `doc` in `group` as a preview, or as its source again.

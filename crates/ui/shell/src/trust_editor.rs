@@ -318,8 +318,8 @@ impl Workbench {
                 let focus = tab.focus_handle(cx);
                 (tab.into(), focus)
             }
-            // Only its extension can make one (`insert_pane`).
-            PaneKind::Page(_) => return 0,
+            // Made with what they show (`insert_pane`).
+            PaneKind::Page(_) | PaneKind::Extension(_) => return 0,
         };
         let pane = PaneDoc { kind, view, focus };
         let id = self.insert_pane(pane, None, mode, window, cx);

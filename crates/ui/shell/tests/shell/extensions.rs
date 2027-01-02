@@ -40,6 +40,10 @@ impl Net {
         let file = dir.path().join("p");
         std::fs::write(&file, &package).unwrap();
         let base = format!("https://open-vsx.org/f/{id}-{version}");
+        self.put(
+            &format!("{base}.md"),
+            format!("# About {name}\n\nIt does things."),
+        );
         let needs: Vec<Value> = needs
             .iter()
             .map(|n| n.split_once('.').unwrap())
@@ -48,7 +52,8 @@ impl Net {
         let of = json!({"extensions": [{
             "namespace": publisher, "name": name, "version": version, "preRelease": false,
             "engines": {"vscode": "^1.90.0"}, "dependencies": needs,
-            "files": {"download": format!("{base}.vsix"), "sha256": format!("{base}.sha256")},
+            "files": {"download": format!("{base}.vsix"), "sha256": format!("{base}.sha256"),
+                "readme": format!("{base}.md")},
         }]});
         self.put(
             &format!("extensionId={id}&targetPlatform=universal"),
@@ -362,4 +367,42 @@ fn the_arrow_keys_walk_from_the_box_through_the_list(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(text, "x", "back in the box");
+}
+
+/// The name of the tab in front.
+fn page(h: &Harness, cx: &mut TestAppContext) -> Option<String> {
+    cx.run_until_parked();
+    let name = |wb: &nv_shell::Workbench| wb.active_document()?.virtual_name.clone();
+    h.window.update(cx, |wb, _, _| name(wb)).unwrap()
+}
+
+#[gpui::test]
+fn an_extension_has_a_page_with_its_description_and_buttons(cx: &mut TestAppContext) {
+    let (h, net, root) = setup(cx);
+    run(&h, cx, "workbench.view.extensions");
+    h.click(cx, "extension-row-1");
+    assert_eq!(page(&h, cx).as_deref(), Some("Extension: The tool"));
+    assert!(h.bounds(cx, "extension-page").is_some());
+    assert!(h.bounds(cx, "markdown-preview").is_some(), "its text");
+    assert_eq!(net.asked("a.tool-1.0.0.md"), 1);
+    assert!(h.bounds(cx, "extension-page-Uninstall").is_none());
+    // The list kept the keyboard. Without the net a page says why it has no text.
+    let mut answers = net.answers.lock().unwrap();
+    answers.remove("https://open-vsx.org/f/b.base-1.0.0.md");
+    drop(answers);
+    cx.simulate_keystrokes(h.any, "down");
+    cx.simulate_keystrokes(h.any, "enter");
+    assert_eq!(page(&h, cx).as_deref(), Some("Extension: The base"));
+    assert!(h.bounds(cx, "extension-page-message").is_some());
+    h.click(cx, "extension-page-Install");
+    h.click(cx, "dialog-button-0");
+    assert!(root.join("b.base-1.0.0/package.json").is_file());
+    assert!(h.bounds(cx, "extension-page-Install").is_none());
+    h.click(cx, "extension-page-Disable");
+    assert!(h.bounds(cx, "extension-page-note").is_some());
+    h.click(cx, "extension-page-Enable");
+    h.click(cx, "extension-page-Uninstall");
+    assert!(h.bounds(cx, "extension-page-Install").is_some());
+    assert!(!root.join("b.base-1.0.0").exists());
+    assert!(errors(&h, cx).is_empty());
 }
