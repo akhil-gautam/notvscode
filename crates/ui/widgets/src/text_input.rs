@@ -67,6 +67,8 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     /// How far the text is scrolled left, so the caret stays inside the box.
     scroll_x: Pixels,
+    /// A password: a dot is drawn for each character, and it cannot be copied.
+    masked: bool,
     is_selecting: bool,
     /// Before each edit, oldest first; a run of typed characters is one step.
     undo_stack: Vec<Snapshot>,
@@ -77,6 +79,9 @@ pub struct TextInput {
     /// composition commits, and dropped when it is cancelled.
     composition_origin: Option<Snapshot>,
 }
+
+/// What a password shows for each of its characters.
+const DOT: &str = "\u{2022}";
 
 /// What the last edit was, so the next one can join it in one undo step.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,6 +129,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             scroll_x: px(0.),
+            masked: false,
             is_selecting: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -310,7 +316,7 @@ impl TextInput {
 
     /// Copy the selection to the clipboard.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -319,7 +325,7 @@ impl TextInput {
 
     /// Cut the selection to the clipboard.
     pub fn cut(&mut self, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             self.copy(cx);
             self.edit(None, "", EditKind::Own, cx);
         }
@@ -330,6 +336,39 @@ impl TextInput {
         if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
             self.edit(None, &text, EditKind::Own, cx);
         }
+    }
+
+    /// Whether the text is a password.
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.masked = masked;
+        cx.notify();
+    }
+
+    /// The text as it is drawn.
+    pub fn drawn(&self) -> SharedString {
+        if self.masked {
+            DOT.repeat(self.content.chars().count()).into()
+        } else {
+            self.content.clone()
+        }
+    }
+
+    /// Where offset `ix` of the text is in what is drawn.
+    fn text_to_drawn(&self, ix: usize) -> usize {
+        if self.masked {
+            self.content[..ix].chars().count() * DOT.len()
+        } else {
+            ix
+        }
+    }
+
+    /// Which offset of the text is at `ix` of what is drawn.
+    fn drawn_to_text(&self, ix: usize) -> usize {
+        if !self.masked {
+            return ix;
+        }
+        let mut starts = self.content.char_indices().map(|(i, _)| i);
+        starts.nth(ix / DOT.len()).unwrap_or(self.content.len())
     }
 
     fn replace_selection(&mut self, new_text: &str, cx: &mut Context<Self>) {
@@ -670,7 +709,7 @@ impl TextInput {
     pub fn scroll_probe(&self) -> (f32, f32, f32) {
         let width = self.last_bounds.map_or(0., |b| f32::from(b.size.width));
         let caret = self.last_layout.as_ref().map_or(0., |l| {
-            f32::from(l.x_for_index(self.cursor_offset()) - self.scroll_x)
+            f32::from(l.x_for_index(self.text_to_drawn(self.cursor_offset())) - self.scroll_x)
         });
         (f32::from(self.scroll_x), caret, width)
     }
@@ -694,7 +733,9 @@ impl TextInput {
         // text may have changed since, so the offset is made to fit the text as it is now.
         snap_to_char_boundary(
             &self.content,
-            line.closest_index_for_x(position.x - bounds.left() + self.scroll_x),
+            self.drawn_to_text(
+                line.closest_index_for_x(position.x - bounds.left() + self.scroll_x),
+            ),
         )
     }
 
@@ -865,11 +906,11 @@ impl EntityInputHandler for TextInput {
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + line.x_for_index(range.start) - self.scroll_x,
+                bounds.left() + line.x_for_index(self.text_to_drawn(range.start)) - self.scroll_x,
                 bounds.top(),
             ),
             point(
-                bounds.left() + line.x_for_index(range.end) - self.scroll_x,
+                bounds.left() + line.x_for_index(self.text_to_drawn(range.end)) - self.scroll_x,
                 bounds.bottom(),
             ),
         ))
@@ -887,7 +928,7 @@ impl EntityInputHandler for TextInput {
         let local = self.last_bounds?.localize(&point)?;
         let line = self.last_layout.as_ref()?;
         let ix = line.index_for_x(local.x + self.scroll_x)?;
-        Some(self.offset_to_utf16(ix))
+        Some(self.offset_to_utf16(self.drawn_to_text(ix)))
     }
 }
 
@@ -948,7 +989,7 @@ impl Element for TextElement {
         let (text, color) = if input.content.is_empty() {
             (input.placeholder.clone(), st.placeholder)
         } else {
-            (input.content.clone(), st.foreground)
+            (input.drawn(), st.foreground)
         };
         let base = TextRun {
             len: text.len(),
@@ -958,7 +999,9 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs: Vec<TextRun> = match (&input.marked_range, input.content.is_empty()) {
+        let marked = input.marked_range.as_ref();
+        let marked = marked.map(|m| input.text_to_drawn(m.start)..input.text_to_drawn(m.end));
+        let runs: Vec<TextRun> = match (&marked, input.content.is_empty()) {
             (Some(m), false) => vec![
                 TextRun {
                     len: m.start,
@@ -987,8 +1030,9 @@ impl Element for TextElement {
         let line = window
             .text_system()
             .shape_line(text, font_size, &runs, None);
-        let sel = input.selected_range.clone();
-        let cursor_x = line.x_for_index(input.cursor_offset());
+        let sel = &input.selected_range;
+        let sel = input.text_to_drawn(sel.start)..input.text_to_drawn(sel.end);
+        let cursor_x = line.x_for_index(input.text_to_drawn(input.cursor_offset()));
         // Scrolled just far enough that the caret is inside the box (a pixel of room for it).
         let room = px(2.);
         let mut scroll_x = input.scroll_x;

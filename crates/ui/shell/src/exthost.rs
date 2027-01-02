@@ -140,7 +140,7 @@ pub(crate) enum Offer {
 
 /// A started host, and what its extensions have set up here.
 pub(crate) struct Running {
-    pub(crate) host: Host,
+    pub(crate) host: Arc<Host>,
     _reader: Task<()>,
     known: HashMap<DocId, Known>,
     shown: Vec<Shown>,
@@ -153,6 +153,7 @@ pub(crate) struct Running {
     pub(crate) asked: Asked,
     pub(crate) lists: crate::exthost_providers::Lists,
     pub(crate) screen: crate::exthost_screen::Screen,
+    pub(crate) sessions: crate::exthost_quick::Sessions,
 }
 
 impl Running {
@@ -505,6 +506,9 @@ impl Workbench {
         }
         self.exthost_withdraw(on.asked, window, cx);
         self.exthost_clear_screen(on.screen, cx);
+        if self.quick_is_extensions() {
+            self.close_quick(window, cx);
+        }
         cx.notify();
     }
 
@@ -561,7 +565,7 @@ impl Workbench {
             }
         });
         let on = Box::new(Running {
-            host,
+            host: Arc::new(host),
             _reader: reader,
             known: HashMap::new(),
             shown: Vec::new(),
@@ -573,6 +577,7 @@ impl Workbench {
             asked: Asked::default(),
             lists: Default::default(),
             screen: Default::default(),
+            sessions: Default::default(),
         });
         let settings = self.exthost_configuration();
         on.tell(

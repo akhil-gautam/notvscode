@@ -304,6 +304,9 @@ impl Workbench {
                 r.responder
                     .reply(Reply::Json(json!(self.is_workspace_trusted())));
             }
+            ("MainThreadQuickOpen", method) => {
+                self.exthost_quick(method, &args, r.responder, window, cx);
+            }
             (actor, method) => {
                 if !self.exthost_screen(actor, method, &args, cx) {
                     tracing::debug!(actor, method, "nothing answers this");

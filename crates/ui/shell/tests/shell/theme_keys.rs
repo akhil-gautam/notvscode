@@ -15,6 +15,7 @@ const NOT_COLOR_KEYS: &[&str] = &[
     "status.progress",
     "extension.progress.cancel",
     "editor.defaultFormatter",
+    "codicons.tsv",
     // The Git tab's pane id and the editor menu's Git submenu.
     "notvscode.git",
     "notvscode.git.editor",

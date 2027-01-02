@@ -320,3 +320,36 @@ thread_local! {
 pub fn take_spin_for_test() -> Option<f32> {
     SPIN_DRAWN.with(|s| s.take())
 }
+
+/// Every codicon the font has, by name: `name<TAB>codepoint`, sorted by name. The names are
+/// VS Code's (`codiconsLibrary`), aliases included.
+const CODICONS: &str = include_str!("codicons.tsv");
+
+/// The glyph of codicon `name`, for names that come from elsewhere (an extension's icons); the
+/// app's own are [`Icon`]s.
+pub fn codicon(name: &str) -> Option<char> {
+    static ALL: std::sync::OnceLock<Vec<(&str, char)>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let line = |l: &'static str| {
+            let (name, code) = l.split_once('\t')?;
+            Some((name, char::from_u32(u32::from_str_radix(code, 16).ok()?)?))
+        };
+        CODICONS.lines().filter_map(line).collect()
+    });
+    let at = all.binary_search_by(|(n, _)| (*n).cmp(name)).ok()?;
+    Some(all[at].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codicons_are_found_by_name_and_alias() {
+        assert!(CODICONS.lines().is_sorted_by_key(|l| l.split('\t').next()));
+        assert_eq!(codicon("add"), codicon("plus"));
+        assert_eq!(codicon("add"), char::from_u32(Icon::Add.codepoint()));
+        assert!(codicon("server-process").is_some() && codicon("database").is_some());
+        assert_eq!(codicon("no-such-icon"), None);
+    }
+}

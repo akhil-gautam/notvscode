@@ -44,7 +44,7 @@ while (1) {
         my ($actor, $len) = unpack('CC', substr($m, 5));
         my $method = substr($m, 7, $len); my $args = $json->decode(substr($m, 11 + $len));
         note({method => $method, args => $args, actor => $actor});
-        my $a = $method =~ /^\$provide|^\$resolve|^\$execute/ ? slurp("$dir/answer") : undef;
+        my $a = $method =~ /^\$provide|^\$resolve|^\$execute|^\$validate|^\$getCh/ ? slurp("$dir/answer") : undef;
         put(defined $a ? pack('CNN', 9, $req, length $a) . $a : pack('CN', 7, $req));
     } elsif ($k >= 7) {
         my $v = $k == 9 || $k == 11 ? $json->decode(substr($m, 9)) : undef;
@@ -599,6 +599,139 @@ fn a_status_bar_item_shows_and_runs_its_command(cx: &mut TestAppContext) {
     assert_eq!(ran, json!(["tool.status", 1, "two"]));
     p.ask("MainThreadStatusBar", "$disposeEntry", json!(["7"]));
     until(cx, "it to go", |cx| shown(cx).is_none());
+}
+
+/// The open picker's rows: label, description, ticked.
+fn quick(p: &Play, cx: &mut TestAppContext) -> Vec<(String, Option<String>, bool)> {
+    let of = |wb: &mut nv_shell::workbench::Workbench, cx: &gpui::App| {
+        let quick = wb.quick.as_ref()?;
+        let items = quick.picker.read(cx).items().iter();
+        let row =
+            |i: &nv_palette::QuickPickItem| (i.label.clone(), i.description.clone(), i.checked);
+        Some(items.map(row).collect())
+    };
+    let rows = p.h.window.update(cx, |wb, _, cx| of(wb, cx)).unwrap();
+    rows.unwrap_or_default()
+}
+
+fn note(p: &Play, cx: &mut TestAppContext) -> Option<String> {
+    let of = |wb: &mut nv_shell::workbench::Workbench, cx: &gpui::App| {
+        let quick = wb.quick.as_ref()?;
+        quick.picker.read(cx).message().map(str::to_string)
+    };
+    p.h.window.update(cx, |wb, _, cx| of(wb, cx)).unwrap()
+}
+
+#[gpui::test]
+fn an_extension_asks_with_a_list(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "x\n");
+    let items = json!([
+        {"type": "separator", "label": "engines"},
+        {"handle": 0, "label": "$(database) Postgres", "description": "5432"},
+        {"handle": 1, "label": "MySQL", "description": "3306", "detail": "Oracle's"},
+        {"handle": 2, "label": "SQLite"},
+    ]);
+    let show = |many: bool, n: i64| {
+        let options = json!({"placeHolder": "Engine", "title": "New connection",
+            "matchOnDescription": true, "canPickMany": many});
+        let asked = p.ask("MainThreadQuickOpen", "$show", json!([n, options]));
+        p.ask("MainThreadQuickOpen", "$setItems", json!([n, items]));
+        asked
+    };
+    let n = show(false, 1);
+    until(cx, "the rows", |cx| quick(&p, cx).len() == 3);
+    assert_eq!(
+        quick(&p, cx)[0],
+        ("Postgres".into(), Some("5432".into()), false)
+    );
+    cx.simulate_input(p.h.any, "3306");
+    assert_eq!(quick(&p, cx).len(), 1, "a match in the description");
+    keys(&p.h, cx, "enter");
+    assert_eq!(p.reply(cx, n)["value"], json!(1));
+    assert!(quick(&p, cx).is_empty());
+
+    // Closed without a choice.
+    let n = show(false, 2);
+    until(cx, "the rows", |cx| quick(&p, cx).len() == 3);
+    keys(&p.h, cx, "escape");
+    assert_eq!(p.reply(cx, n)["value"], Value::Null);
+
+    // Several.
+    let n = show(true, 3);
+    until(cx, "the rows", |cx| quick(&p, cx).len() == 3);
+    keys(&p.h, cx, "ctrl-space down down ctrl-space");
+    assert_eq!(note(&p, cx).as_deref(), Some("2 Selected"));
+    keys(&p.h, cx, "up ctrl-space ctrl-space");
+    let ticked: Vec<bool> = quick(&p, cx).into_iter().map(|r| r.2).collect();
+    assert_eq!(ticked, [true, false, true]);
+    keys(&p.h, cx, "enter");
+    assert_eq!(p.reply(cx, n)["value"], json!([0, 2]));
+}
+
+#[gpui::test]
+fn an_extension_asks_for_text_and_checks_it(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "x\n");
+    p.answers(json!({"content": "Too short", "severity": 3}));
+    let options = json!({"prompt": "Password", "password": true, "ignoreFocusOut": true});
+    let n = p.ask("MainThreadQuickOpen", "$input", json!([options, true]));
+    until(cx, "the box", |cx| note(&p, cx).is_some());
+    assert!(note(&p, cx).unwrap().starts_with("Password (Press"));
+    cx.simulate_input(p.h.any, "pw");
+    until(cx, "the verdict", |cx| {
+        note(&p, cx).as_deref() == Some("Too short")
+    });
+    keys(&p.h, cx, "enter");
+    assert!(note(&p, cx).is_some(), "a wrong text is not taken");
+    // It is not readable, on screen or in the clipboard.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    keys(&p.h, cx, "cmd-a cmd-c");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("before"));
+    p.answers(Value::Null);
+    cx.simulate_input(p.h.any, "secret");
+    until(cx, "the verdict", |cx| {
+        note(&p, cx).unwrap().starts_with("Password")
+    });
+    keys(&p.h, cx, "enter");
+    assert_eq!(p.reply(cx, n)["value"], json!("secret"));
+}
+
+#[gpui::test]
+fn an_extension_keeps_and_changes_a_picker(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "x\n");
+    let update = |v: Value| p.ask("MainThreadQuickOpen", "$createOrUpdate", json!([v]));
+    update(json!({"id": 5, "type": "quickPick", "items": [{"handle": 0, "label": "One"}]}));
+    update(
+        json!({"id": 5, "visible": true, "title": "Pick", "buttons": [
+        {"handle": -1, "iconPathDto": {"id": "arrow-left"}, "tooltip": "Back"}]}),
+    );
+    until(cx, "the picker", |cx| quick(&p, cx).len() == 1);
+    cx.simulate_input(p.h.any, "t");
+    assert_eq!(p.wait(cx, "$onDidChangeValue", 1), json!([5, "t"]));
+    update(
+        json!({"id": 5, "items": [{"handle": 0, "label": "Two"}, {"handle": 1, "label": "Three"}]}),
+    );
+    until(cx, "the new rows", |cx| quick(&p, cx).len() == 2);
+    keys(&p.h, cx, "down enter");
+    p.wait(cx, "$onDidAccept", 1);
+    assert_eq!(p.told("$onDidChangeSelection"), [json!([5, [1]])]);
+    assert_eq!(
+        quick(&p, cx).len(),
+        2,
+        "it stays until its extension hides it"
+    );
+    assert!(p.told("$onDidHide").is_empty());
+    update(json!({"id": 5, "visible": false}));
+    assert_eq!(p.wait(cx, "$onDidHide", 1), json!([5]));
+    assert!(quick(&p, cx).is_empty());
+    // Shown again, and closed by the user.
+    update(json!({"id": 5, "visible": true}));
+    until(cx, "the picker", |cx| quick(&p, cx).len() == 2);
+    keys(&p.h, cx, "escape");
+    p.wait(cx, "$onDidHide", 2);
 }
 
 #[gpui::test]

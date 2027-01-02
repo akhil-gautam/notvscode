@@ -234,6 +234,8 @@ pub struct QuickPickItem {
     /// A button at the row's right edge (`IQuickPickItemButton`): a click on it reports
     /// [`QuickPickEvent::ItemButton`] and does not accept the row.
     pub button: Option<ItemButton>,
+    /// Whether it is ticked, in a pick of several ([`QuickPick::set_many`]).
+    pub checked: bool,
 }
 
 /// A row's button, drawn from a codicon, always visible.
@@ -283,12 +285,16 @@ pub enum QuickPickEvent {
     ActiveChanged(Option<usize>),
     /// Enter or a click on row `usize`.
     Accepted(usize),
+    /// Row `usize` was clicked in a pick of several ([`QuickPick::set_many`]).
+    Toggled(usize),
+    /// Enter in a pick of several: the ticked rows are it.
+    AcceptedMany,
     /// Enter in an input box ([`QuickPick::set_input_box`]): the text typed.
     Submitted(String),
     /// The button of row `usize` was clicked.
     ItemButton(usize),
-    /// The button in the widget's title bar was clicked ([`QuickPick::set_title_button`]).
-    TitleButton,
+    /// Button `usize` in the widget's title bar was clicked ([`QuickPick::set_title`]).
+    TitleButton(usize),
     /// Focus left the widget (VS Code's quick input closes on focus loss). The widget never
     /// closes itself.
     Dismissed,
@@ -340,8 +346,11 @@ pub struct QuickPick {
     list: ListState,
     /// A line under the input (VS Code's `quick-input-message`), e.g. a validation message.
     message: Option<String>,
-    /// A button in a title bar above the input (`IQuickPick.buttons`).
-    title_button: Option<ItemButton>,
+    /// The title bar above the input, there with a title or a button (`IQuickPick.buttons`).
+    title: Option<String>,
+    title_buttons: Vec<ItemButton>,
+    /// Several rows can be ticked; this is the tick.
+    many: Option<Glyph>,
     /// Rows that fit in the list at the last layout (Page Up / Page Down move by this).
     page: usize,
     /// An input box (VS Code's `showInputBox`): no rows, Enter submits the text.
@@ -383,7 +392,9 @@ impl QuickPick {
             scroll: UniformListScrollHandle::new(),
             list: ListState::new(0, ListAlignment::Top, px(0.)),
             message: None,
-            title_button: None,
+            title: None,
+            title_buttons: Vec::new(),
+            many: None,
             page: 1,
             input_box: false,
             _subs: [changed, blurred],
@@ -428,12 +439,40 @@ impl QuickPick {
     /// A button in a title bar above the input, or none (no title bar). A click reports
     /// [`QuickPickEvent::TitleButton`].
     pub fn set_title_button(&mut self, button: Option<ItemButton>, cx: &mut Context<Self>) {
-        self.title_button = button;
+        self.title_buttons = button.into_iter().collect();
         cx.notify();
     }
 
     pub fn title_button(&self) -> Option<&ItemButton> {
-        self.title_button.as_ref()
+        self.title_buttons.first()
+    }
+
+    /// The title bar: a title, and buttons that report [`QuickPickEvent::TitleButton`].
+    pub fn set_title(
+        &mut self,
+        title: Option<String>,
+        buttons: Vec<ItemButton>,
+        cx: &mut Context<Self>,
+    ) {
+        self.title = title;
+        self.title_buttons = buttons;
+        cx.notify();
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Lets several rows be ticked: a click on a row reports [`QuickPickEvent::Toggled`], and
+    /// Enter [`QuickPickEvent::AcceptedMany`]. `None` picks a single row again.
+    pub fn set_many(&mut self, tick: Option<Glyph>, cx: &mut Context<Self>) {
+        self.many = tick;
+        cx.notify();
+    }
+
+    /// Makes the input a password's.
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.set_masked(masked, cx));
     }
 
     pub fn set_message(&mut self, message: Option<String>, cx: &mut Context<Self>) {
@@ -551,6 +590,8 @@ impl QuickPick {
         if self.input_box {
             let text = self.query(cx);
             cx.emit(QuickPickEvent::Submitted(text));
+        } else if self.many.is_some() {
+            cx.emit(QuickPickEvent::AcceptedMany);
         } else if let Some(a) = self.active {
             cx.emit(QuickPickEvent::Accepted(a));
         }
@@ -568,6 +609,14 @@ impl QuickPick {
     /// has no binding for them there); `TextInput` lets them bubble up to here.
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = ev.keystroke.modifiers;
+        // `quickInputList`: Ctrl+Space ticks the active row.
+        if m.control && ev.keystroke.key == "space" && self.many.is_some() {
+            if let Some(row) = self.active {
+                cx.emit(QuickPickEvent::Toggled(row));
+            }
+            cx.stop_propagation();
+            return;
+        }
         if m.control || m.alt || m.platform || m.function || m.shift {
             return;
         }
@@ -614,6 +663,64 @@ fn highlighted(text: &str, ranges: &[Range<usize>], color: Hsla) -> StyledText {
 }
 
 impl QuickPick {
+    /// `.quick-input-titlebar`: the title in the middle, the buttons at the right, 22px tall.
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let st = self.style;
+        let buttons = self
+            .title_buttons
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(n, b)| {
+                let tip = self.tooltip.clone();
+                let (text, g) = (b.tooltip, b.glyph);
+                div()
+                    .id(("quick-pick-title-button", n))
+                    .when(n == 0, |d| {
+                        d.debug_selector(|| "palette-title-button".to_string())
+                    })
+                    .flex_none()
+                    .size(px(BUTTON_SIZE))
+                    .rounded(px(ROW_RADIUS))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(g.font_family)
+                    .text_size(px(g.size))
+                    .text_color(g.color.unwrap_or(st.foreground))
+                    .hover(move |s| s.bg(st.hover_background))
+                    .child(g.character.to_string())
+                    .when_some(tip, move |d, tip| d.tooltip(move |_, cx| tip(&text, cx)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(QuickPickEvent::TitleButton(n));
+                        cx.stop_propagation();
+                    }))
+            });
+        div()
+            .debug_selector(|| "palette-titlebar".to_string())
+            .relative()
+            .flex()
+            .justify_end()
+            .items_center()
+            .h(px(TITLE_BAR_HEIGHT))
+            .px(px(HEADER_PADDING.0))
+            .pt(px(4.))
+            .children(self.title.clone().map(|t| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(t)
+            }))
+            .children(buttons)
+            .into_any_element()
+    }
+
     fn render_row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let st = self.style;
         let item = &self.items[row];
@@ -637,6 +744,22 @@ impl QuickPick {
             .items_center()
             .overflow_hidden()
             .whitespace_nowrap()
+            .children(self.many.clone().map(|tick| {
+                div()
+                    .debug_selector(move || format!("palette-row-{row}-tick"))
+                    .flex_none()
+                    .size(px(ICON_WIDTH))
+                    .mr(px(ICON_GAP))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(fg.opacity(0.45))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(tick.font_family)
+                    .text_size(px(tick.size))
+                    .when(item.checked, |d| d.child(tick.character.to_string()))
+            }))
             .children(item.icon.clone().map(|g| {
                 let icon_color = st.icon_color(focused, &g);
                 div()
@@ -810,7 +933,11 @@ impl QuickPick {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_active(Some(row), cx);
-                this.accept(cx);
+                if this.many.is_some() {
+                    cx.emit(QuickPickEvent::Toggled(row));
+                } else {
+                    this.accept(cx);
+                }
             }))
             .into_any_element()
     }
@@ -1019,41 +1146,10 @@ impl Render for QuickPick {
             .flex()
             .flex_col()
             .text_size(px(13.))
-            .children(self.title_button.clone().map(|b| {
-                let tip = self.tooltip.clone();
-                let text = b.tooltip.clone();
-                let g = b.glyph;
-                // `.quick-input-titlebar`: the buttons at the right, 22px tall.
-                div()
-                    .debug_selector(|| "palette-titlebar".to_string())
-                    .flex()
-                    .justify_end()
-                    .items_center()
-                    .h(px(TITLE_BAR_HEIGHT))
-                    .px(px(HEADER_PADDING.0))
-                    .pt(px(4.))
-                    .child(
-                        div()
-                            .id("quick-pick-title-button")
-                            .debug_selector(|| "palette-title-button".to_string())
-                            .flex_none()
-                            .size(px(BUTTON_SIZE))
-                            .rounded(px(ROW_RADIUS))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(g.font_family)
-                            .text_size(px(g.size))
-                            .text_color(g.color.unwrap_or(st.foreground))
-                            .hover(move |s| s.bg(st.hover_background))
-                            .child(g.character.to_string())
-                            .when_some(tip, move |d, tip| d.tooltip(move |_, cx| tip(&text, cx)))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(QuickPickEvent::TitleButton);
-                                cx.stop_propagation();
-                            })),
-                    )
-            }))
+            .when(
+                self.title.is_some() || !self.title_buttons.is_empty(),
+                |d| d.child(self.render_title_bar(cx)),
+            )
             .child(
                 div()
                     .px(px(HEADER_PADDING.0))

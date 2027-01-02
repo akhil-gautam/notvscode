@@ -48,6 +48,8 @@ pub enum QuickKind {
     Items(crate::pickers::ItemsPick),
     /// `editor.action.insertSnippet` picker.
     Snippet(crate::snippets::SnippetPick),
+    /// An extension's picker or input box.
+    Extension(crate::exthost_quick::ExtensionPick),
 }
 
 /// What an input box's text is for.
@@ -262,9 +264,16 @@ impl Workbench {
     /// Close the quick input; focus goes back to what had it before (the active editor if
     /// that is gone).
     pub fn close_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(quick) = self.quick.take() else {
-            return;
-        };
+        drop(self.take_quick(window, cx));
+    }
+
+    /// [`Self::close_quick`], with what the quick input was for.
+    pub(crate) fn take_quick(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<QuickKind> {
+        let quick = self.quick.take()?;
         self.workspace_symbols_closed();
         self.context.set_bool("inQuickOpen", false);
         self.context.set_bool("inEditorsPicker", false);
@@ -275,6 +284,7 @@ impl Workbench {
             _ => window.focus(&self.focus_handle, cx),
         }
         cx.notify();
+        Some(quick.kind)
     }
 
     /// Whether `handle` is one of the long-lived places focus can come back to: the
@@ -358,9 +368,30 @@ impl Workbench {
         }
     }
 
+    pub(crate) fn quick_is_extensions(&self) -> bool {
+        matches!(
+            self.quick.as_ref().map(|q| &q.kind),
+            Some(QuickKind::Extension(_))
+        )
+    }
+
     fn on_quick_event(&mut self, ev: QuickPickEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
+            QuickPickEvent::QueryChanged(q) if self.quick_is_extensions() => {
+                self.exthost_quick_typed(&q, cx)
+            }
             QuickPickEvent::QueryChanged(q) => self.refresh_quick(q, cx),
+            QuickPickEvent::Toggled(row) => self.exthost_quick_toggled(row, cx),
+            QuickPickEvent::AcceptedMany => self.exthost_quick_accepted(None, window, cx),
+            QuickPickEvent::Submitted(_) if self.quick_is_extensions() => {
+                self.exthost_quick_accepted(None, window, cx)
+            }
+            QuickPickEvent::ItemButton(row) if self.quick_is_extensions() => {
+                self.exthost_quick_button(Some(row), 0)
+            }
+            QuickPickEvent::TitleButton(n) if self.quick_is_extensions() => {
+                self.exthost_quick_button(None, n)
+            }
             QuickPickEvent::Accepted(row) => self.accept_quick_row(row, window, cx),
             QuickPickEvent::Submitted(text) => self.submit_input(text, window, cx),
             QuickPickEvent::ItemButton(row) => {
@@ -372,21 +403,23 @@ impl Workbench {
                     self.remove_recent_command(row, cx);
                 }
             }
-            QuickPickEvent::TitleButton => self.configure_auto_detect(window, cx),
+            QuickPickEvent::TitleButton(_) => self.configure_auto_detect(window, cx),
             QuickPickEvent::ActiveChanged(Some(row)) => {
                 self.preview_access_row(row, cx);
                 self.preview_theme_row(row, cx);
                 self.preview_icon_theme_row(row, cx);
+                self.exthost_quick_active(row);
             }
             QuickPickEvent::ActiveChanged(None) => {}
             // The input's own menu has the focus for a moment.
             QuickPickEvent::Dismissed if self.input_menu_open() => {}
             // The commit message and branch name boxes pass `ignoreFocusOut: true`.
             QuickPickEvent::Dismissed
-                if matches!(
-                    self.quick.as_ref().map(|q| &q.kind),
-                    Some(QuickKind::Input(_))
-                ) => {}
+                if match self.quick.as_ref().map(|q| &q.kind) {
+                    Some(QuickKind::Input(_)) => true,
+                    Some(QuickKind::Extension(pick)) => pick.stays(),
+                    _ => false,
+                } => {}
             QuickPickEvent::Dismissed => {
                 self.restore_access_preview(cx);
                 self.restore_theme(cx);
@@ -399,6 +432,9 @@ impl Workbench {
     /// Re-filter the open quick input for `query`.
     pub(crate) fn refresh_quick(&mut self, query: String, cx: &mut Context<Self>) {
         self.sync_editors_picker_key();
+        if self.quick_is_extensions() {
+            return self.exthost_quick_rows(None, cx);
+        }
         let Some(q) = &self.quick else { return };
         let picker = q.picker.clone();
         if let QuickKind::Editors(_) = &q.kind {
@@ -540,6 +576,7 @@ impl Workbench {
             QuickKind::Theme(_) => self.accept_theme_row(row, window, cx),
             QuickKind::IconTheme(_) => self.accept_icon_theme_row(row, window, cx),
             QuickKind::Input(_) => {}
+            QuickKind::Extension(_) => self.exthost_quick_accepted(Some(row), window, cx),
             QuickKind::Branch(_) => self.accept_branch_row(row, window, cx),
             QuickKind::Language(_) => self.accept_language_row(row, window, cx),
             QuickKind::Sources(_) => self.accept_source_row(row, window, cx),

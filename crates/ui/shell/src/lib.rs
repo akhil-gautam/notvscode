@@ -31,6 +31,7 @@ pub mod extensions;
 pub mod extensions_view;
 mod exthost;
 mod exthost_providers;
+mod exthost_quick;
 mod exthost_requests;
 mod exthost_screen;
 pub mod file_icons;
