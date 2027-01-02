@@ -133,6 +133,7 @@ fn main() {
         }
         nv_shell::terminal_panel::enable_pty(cx);
         nv_shell::exthost_pages::enable_pages(cx);
+        nv_shell::exthost_accounts::enable_keychain(cx);
         nv_shell::keyboard::use_system_layout(cx);
         nv_shell::lsp::enable_language_servers(cx);
         if let Some(path) = nv_shell::user_keybindings_path() {

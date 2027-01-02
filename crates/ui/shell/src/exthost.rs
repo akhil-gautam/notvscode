@@ -166,6 +166,7 @@ pub(crate) struct Running {
     pub(crate) sessions: crate::exthost_quick::Sessions,
     pub(crate) texts: crate::exthost_documents::Texts,
     pub(crate) terminals: crate::exthost_terminals::Terminals,
+    pub(crate) accounts: crate::exthost_accounts::Accounts,
 }
 
 impl Running {
@@ -619,6 +620,7 @@ impl Workbench {
             asked: Asked::default(),
             lists: Default::default(),
             words: Default::default(),
+            accounts: Default::default(),
             lenses: HashMap::new(),
             screen: Default::default(),
             sessions: Default::default(),

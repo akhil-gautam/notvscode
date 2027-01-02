@@ -46,9 +46,13 @@ impl Memory {
 
     /// Keeps `value` as the whole state of extension `id`.
     pub fn set(&self, global: bool, id: &str, value: &Value) -> io::Result<()> {
-        let Some(file) = self.file(global, id) else {
-            return Ok(());
-        };
+        match self.file(global, id) {
+            Some(file) => self.write(file, value),
+            None => Ok(()),
+        }
+    }
+
+    fn write(&self, file: PathBuf, value: &Value) -> io::Result<()> {
         let dir = file.parent().unwrap_or(&self.data);
         fs::create_dir_all(dir)?;
         let mut new = tempfile::NamedTempFile::new_in(dir)?;
@@ -56,12 +60,57 @@ impl Memory {
         new.persist(file)?;
         Ok(())
     }
+
+    fn names(&self, id: &ExtensionId) -> PathBuf {
+        let dir = self.data.join("secretNames");
+        dir.join(format!("{}.json", id.key()))
+    }
+
+    /// The names of the secrets extension `id` keeps; the secrets are not on disk.
+    pub fn secrets(&self, id: &ExtensionId) -> Vec<String> {
+        let text = fs::read_to_string(self.names(id)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    /// Notes that extension `id` has a secret `name`, or has it no more.
+    pub fn keep_secret(&self, id: &ExtensionId, name: &str, there: bool) -> io::Result<()> {
+        let mut all = self.secrets(id);
+        if all.iter().any(|n| n == name) == there {
+            return Ok(());
+        }
+        if there {
+            all.push(name.to_string());
+        } else {
+            all.retain(|n| n != name);
+        }
+        self.write(self.names(id), &all.into())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn id(text: &str) -> ExtensionId {
+        ExtensionId::parse(text).unwrap()
+    }
+
+    #[test]
+    fn only_the_names_of_secrets_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Memory::new(dir.path(), None);
+        let (one, other) = (id("a.b"), id("a.c"));
+        m.keep_secret(&one, "x", true).unwrap();
+        m.keep_secret(&one, "y", true).unwrap();
+        m.keep_secret(&one, "x", true).unwrap();
+        assert_eq!(m.secrets(&one), ["x", "y"]);
+        m.keep_secret(&one, "x", false).unwrap();
+        assert_eq!(
+            (m.secrets(&one), m.secrets(&other)),
+            (vec!["y".into()], vec![])
+        );
+    }
 
     #[test]
     fn state_is_kept_for_all_folders_and_for_one() {

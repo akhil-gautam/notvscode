@@ -55,7 +55,7 @@ while (1) {
         my $method = substr($m, 7, $len);
         my $args = $k < 3 ? $json->decode(substr($m, 11 + $len)) : mixed(substr($m, 7 + $len));
         note({method => $method, args => $args, actor => $actor});
-        my $a = $method =~ /^\$provide|^\$resolve|^\$execute|^\$validate|^\$getCh/ ? slurp("$dir/answer") : undef;
+        my $a = $method =~ /^\$provide|^\$resolve|^\$execute|^\$validate|^\$getCh|^\$getSess|^\$createSess/ ? slurp("$dir/answer") : undef;
         put(defined $a ? pack('CNN', 9, $req, length $a) . $a : pack('CN', 7, $req));
     } elsif ($k >= 7) {
         my $v = $k == 9 || $k == 11 ? $json->decode(substr($m, 9)) : undef;
@@ -1361,6 +1361,81 @@ fn an_extension_puts_commands_above_lines(cx: &mut TestAppContext) {
     let n = p.ask(LANGUAGES, "$unregister", json!([8]));
     p.reply(cx, n);
     until(cx, "no lines", |cx| titles(cx).is_empty());
+}
+
+#[gpui::test]
+fn an_extension_keeps_secrets(cx: &mut TestAppContext) {
+    let p = Play::javascript(cx);
+    p.open(cx, "a.js", "one\n");
+    let who = "MainThreadSecretState";
+    let ask = |cx: &mut TestAppContext, method: &str, args: Value| {
+        let n = p.ask(who, method, args);
+        p.reply(cx, n)["value"].clone()
+    };
+    assert_eq!(ask(cx, "$getPassword", json!(["a.tool", "k"])), Value::Null);
+    ask(cx, "$setPassword", json!(["a.tool", "k", "s3cret"]));
+    let told = p.wait(cx, "$onDidChangePassword", 1);
+    assert_eq!(told, json!([{"extensionId": "a.tool", "key": "k"}]));
+    assert_eq!(ask(cx, "$getPassword", json!(["a.tool", "k"])), "s3cret");
+    assert_eq!(ask(cx, "$getPassword", json!(["b.tool", "k"])), Value::Null);
+    assert_eq!(ask(cx, "$getKeys", json!(["a.tool"])), json!(["k"]));
+    ask(cx, "$deletePassword", json!(["a.tool", "k"]));
+    assert_eq!(ask(cx, "$getPassword", json!(["a.tool", "k"])), Value::Null);
+    assert_eq!(ask(cx, "$getKeys", json!(["a.tool"])), json!([]));
+}
+
+#[gpui::test]
+fn an_extension_signs_in_and_another_has_to_ask(cx: &mut TestAppContext) {
+    let p = Play::new(
+        cx,
+        json!({"activationEvents": ["onLanguage:javascript"],
+            "contributes": {"authentication": [{"id": "db", "label": "Database"}]}}),
+    );
+    p.open(cx, "a.js", "one\n");
+    let who = "MainThreadAuthentication";
+    let get = |provider: &str, extension: &str, create: bool| {
+        let options = json!({"createIfNone": create});
+        let args = json!([provider, ["server", "me"], extension, "Tool", options]);
+        p.ask(who, "$getSession", args)
+    };
+    let n = get("none", "a.tool", true);
+    assert_eq!(p.reply(cx, n)["kind"], 11, "nobody offers it");
+    let details = json!({"id": "db", "label": "Database", "supportsMultipleAccounts": true});
+    let n = p.ask(who, "$registerAuthenticationProvider", json!([details]));
+    p.reply(cx, n);
+
+    // None yet: only who wants a new one gets it, and the one who brought it is not asked.
+    p.answers(Value::Null);
+    let n = get("db", "a.tool", false);
+    assert_eq!(p.reply(cx, n)["value"], Value::Null);
+    assert!(p.told("$createSession").is_empty());
+    let n = get("db", "a.tool", true);
+    p.reply(cx, n);
+    let made = p.wait(cx, "$createSession", 1);
+    assert_eq!(
+        (&made[0], &made[1]),
+        (&json!("db"), &json!(["server", "me"]))
+    );
+
+    // Another extension waits for the user.
+    let session = json!({"id": "1", "account": {"id": "me", "label": "me"}, "accessToken": "t"});
+    p.answers(json!([session]));
+    let n = get("db", "b.other", false);
+    assert_eq!(p.reply(cx, n)["value"], Value::Null, "not even a hint");
+    let n = get("db", "b.other", true);
+    until(cx, "the question", |cx| {
+        p.h.window.update(cx, |wb, _, _| wb.dialog_open()).unwrap()
+    });
+    keys(&p.h, cx, "escape");
+    assert_eq!(p.reply(cx, n)["kind"], 11);
+    let n = get("db", "b.other", true);
+    until(cx, "the question", |cx| {
+        p.h.window.update(cx, |wb, _, _| wb.dialog_open()).unwrap()
+    });
+    keys(&p.h, cx, "enter");
+    assert_eq!(p.reply(cx, n)["value"]["accessToken"], "t");
+    let n = get("db", "b.other", false);
+    assert_eq!(p.reply(cx, n)["value"]["accessToken"], "t", "asked once");
 }
 
 type Seen = std::rc::Rc<std::cell::RefCell<nv_webview::Record>>;

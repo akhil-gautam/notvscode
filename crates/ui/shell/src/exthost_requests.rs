@@ -114,9 +114,7 @@ impl Desk {
                 Reply::Empty
             }
             // Lists an extension goes through although there is nothing in them here.
-            (_, "$getTools" | "$getKeys" | "$getSessions" | "$getAccounts") => {
-                Reply::Json(json!([]))
-            }
+            (_, "$getTools" | "$getSessions") => Reply::Json(json!([])),
             _ => return Some(r),
         };
         r.responder.reply(reply);
@@ -334,8 +332,9 @@ impl Workbench {
                     && let Some(to) =
                         self.exthost_document(actor, method, &args, r.responder, window, cx)
                     && let Some(to) = self.exthost_terminal(actor, method, &args, to, window, cx)
+                    && let Some(to) = self.exthost_page(actor, method, &args, to, window, cx)
                     && self
-                        .exthost_page(actor, method, &args, to, window, cx)
+                        .exthost_account(actor, method, &args, to, window, cx)
                         .is_some()
                 {
                     tracing::debug!(actor, method, "nothing answers this");

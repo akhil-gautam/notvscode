@@ -303,6 +303,8 @@ pub struct Workbench {
     /// What extensions have in the side bar.
     pub(crate) trees: crate::extension_trees::Trees,
     pub(crate) pages: crate::exthost_pages::Pages,
+    /// Secrets of extensions, where there is no keychain.
+    pub(crate) secrets: crate::exthost_accounts::Held,
     /// A range (from a server, or the Problems view) to select once its file is active.
     pub(crate) pending_lsp_selection: Option<(PathBuf, nv_lsp::lsp::Range)>,
     pub problems: crate::problems::ProblemsView,
@@ -760,6 +762,7 @@ impl Workbench {
             exthost: crate::exthost::ExtensionHost::new(window, cx),
             trees: Default::default(),
             pages: Default::default(),
+            secrets: Default::default(),
             pending_lsp_selection: None,
             problems: Default::default(),
             problems_filter_box: crate::problems_filter::ProblemsFilterBox::new(window, cx),

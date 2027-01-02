@@ -32,6 +32,7 @@ mod extension_trees;
 pub mod extensions;
 pub mod extensions_view;
 mod exthost;
+pub mod exthost_accounts;
 mod exthost_documents;
 mod exthost_languages;
 pub mod exthost_pages;
