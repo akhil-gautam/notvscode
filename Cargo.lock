@@ -4068,6 +4068,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nv_exthost"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "futures",
+ "nv_process",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "nv_fake_agent"
 version = "0.1.0"
 dependencies = [
