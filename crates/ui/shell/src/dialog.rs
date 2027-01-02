@@ -100,7 +100,8 @@ pub struct DialogSpec {
     pub details: Vec<String>,
     pub icon: Option<DialogIcon>,
     pub buttons: Vec<DialogButton>,
-    /// Answered by Escape (unless `disable_close`) and by its own button.
+    /// Answered by Escape (unless `disable_close`) and by its own button, which comes last when
+    /// `buttons` does not list it.
     pub cancel: Option<DialogButton>,
     /// A checkbox: its label and whether it starts checked.
     pub checkbox: Option<(String, bool)>,
@@ -316,11 +317,17 @@ impl Workbench {
 
     fn open_dialog(
         &mut self,
-        spec: DialogSpec,
+        mut spec: DialogSpec,
         reply: oneshot::Sender<DialogAnswer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Cancel is a button too, the last one, where the caller does not list it.
+        if let Some(cancel) = spec.cancel.clone()
+            && spec.buttons.iter().all(|b| b.id != cancel.id)
+        {
+            spec.buttons.push(cancel);
+        }
         let theme = cx.theme();
         let style = MarkdownStyle {
             ui_font: ".SystemUIFont".into(),

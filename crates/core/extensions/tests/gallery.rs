@@ -225,6 +225,32 @@ fn a_download_must_have_the_stores_checksum() {
     }
 }
 
+#[test]
+fn pictures_are_fetched_once_and_only_pictures_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (g, asked) = gallery(&[("good.png", json!("GIF89a")), ("page.png", json!("<html>"))]);
+    let at = |n: &str| format!("https://open-vsx.org/{n}");
+    let urls = [
+        at("good.png"),
+        at("page.png"),
+        at("gone.png"),
+        "https://x/good.png".into(),
+    ];
+    for _ in 0..2 {
+        let got = g.pictures(&urls[..], dir.path());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, urls[0]);
+        assert_eq!(std::fs::read(&got[0].1).unwrap(), b"GIF89a");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    let asked = asked.lock().unwrap();
+    assert_eq!(
+        asked.iter().filter(|u| u.contains("good")).count(),
+        1,
+        "{asked:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn curl_is_kept_to_https_and_its_own_settings() {

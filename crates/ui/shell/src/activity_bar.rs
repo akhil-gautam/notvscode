@@ -1,6 +1,6 @@
 //! The activity bar's items: what each one does, the Manage menu behind the gear, and the
-//! side bar views for the containers notvscode has no feature behind (Run and Debug,
-//! Extensions), which say so instead of staying inert.
+//! side bar view for the container notvscode has no feature behind (Run and Debug), which says
+//! so instead of staying inert.
 use crate::{
     context_menus::{MenuTarget, Restore, pointer_anchor},
     globals::{Commands, KeymapGlobal, ThemeExt},
@@ -242,7 +242,7 @@ impl Workbench {
 
     /// What the shown side bar view says in place of content, for the views that have none.
     pub fn sidebar_message(&self) -> Option<&'static str> {
-        self.sidebar_visible
+        (self.sidebar_visible && self.extensions.is_none())
             .then(|| self.sidebar_view.unavailable_message())
             .flatten()
     }
@@ -288,13 +288,6 @@ pub(crate) fn register_activity_commands(
         "Show Run and Debug",
         Some("View"),
         |wb, window, cx| wb.show_sidebar_view(SidebarView::RunAndDebug, window, cx),
-    );
-    register_on_workbench(
-        reg,
-        "workbench.view.extensions",
-        "Show Extensions",
-        Some("View"),
-        |wb, window, cx| wb.show_sidebar_view(SidebarView::Extensions, window, cx),
     );
 }
 

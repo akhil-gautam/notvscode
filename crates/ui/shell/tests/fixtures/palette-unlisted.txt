@@ -237,6 +237,10 @@ notifications.focusNextToast
 notifications.focusPreviousToast
 notifications.hideToasts
 notifications.toggleList
+notvscode.extensions.disable
+notvscode.extensions.enable
+notvscode.extensions.install
+notvscode.extensions.uninstall
 notvscode.git.copyLink
 notvscode.git.explain
 notvscode.git.fileHistory
@@ -420,6 +424,7 @@ workbench.explorer.fileView.removeView
 workbench.explorer.fileView.toggleVisibility
 workbench.explorer.openEditorsView.removeView
 workbench.explorer.openEditorsView.toggleVisibility
+workbench.extensions.action.copyExtensionId
 workbench.output.action.switchBetweenOutputs
 workbench.output.action.toggleAutoScroll
 workbench.panel.markers

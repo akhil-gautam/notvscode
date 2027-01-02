@@ -4385,6 +4385,7 @@ dependencies = [
  "nv_display",
  "nv_editor",
  "nv_editor_view",
+ "nv_extensions",
  "nv_fake_agent",
  "nv_fake_lsp",
  "nv_fs",
@@ -4416,6 +4417,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "uuid",
+ "zip",
 ]
 
 [[package]]

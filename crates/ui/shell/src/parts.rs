@@ -720,7 +720,8 @@ impl Workbench {
             SidebarView::Search => self.render_search(window, cx).into_any_element(),
             SidebarView::Scm => self.render_scm(cx).into_any_element(),
             SidebarView::References => self.render_references(window, cx).into_any_element(),
-            view @ (SidebarView::RunAndDebug | SidebarView::Extensions) => self
+            SidebarView::Extensions => self.render_extensions(window, cx),
+            view @ SidebarView::RunAndDebug => self
                 .render_unavailable(view.unavailable_message().unwrap_or_default(), cx)
                 .into_any_element(),
         };
@@ -788,6 +789,9 @@ impl Workbench {
                             })
                             .when(self.sidebar_view == SidebarView::References, |d| {
                                 d.children(self.render_references_actions(cx))
+                            })
+                            .when(self.sidebar_view == SidebarView::Extensions, |d| {
+                                d.children(self.render_extensions_actions(cx))
                             })
                             .when(!views_overflow_empty, |d| {
                                 d.child(

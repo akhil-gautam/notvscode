@@ -26,6 +26,8 @@ pub mod editor_picker;
 pub mod explorer;
 pub mod explorer_clipboard;
 pub mod explorer_ops;
+pub mod extensions;
+pub mod extensions_view;
 pub mod file_icons;
 pub mod focus_parts;
 pub mod focus_views;
@@ -165,7 +167,7 @@ use std::sync::Arc;
 /// (`EditorView::write_context`). The keymap coverage test checks
 /// this list against the keys actually set, and classifies the default keymap's `when` keys
 /// by it.
-pub const CONTEXT_KEYS: [&str; 232] = [
+pub const CONTEXT_KEYS: [&str; 234] = [
     "inZenMode",
     "isCenteredLayout",
     "isFullscreen",
@@ -242,6 +244,8 @@ pub const CONTEXT_KEYS: [&str; 232] = [
     "canReopenClosedEditor",
     "viewContainer.workbench.view.debug.enabled",
     "viewContainer.workbench.view.extensions.enabled",
+    "hasGallery",
+    "hasLocalServer",
     "explorerResourceReadonly",
     "explorerResourceMoveableToTrash",
     "searchViewletVisible",

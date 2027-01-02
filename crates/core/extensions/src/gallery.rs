@@ -35,6 +35,14 @@ pub trait Fetch: Send + Sync {
         most: u64,
         cancel: &CancelToken,
     ) -> Result<(), FetchError>;
+    /// Downloads many small files; one that fails is not there afterwards.
+    fn download_all(&self, files: &[(String, PathBuf)], most: u64) {
+        for (url, to) in files {
+            if self.download(url, to, most, &CancelToken::new()).is_err() {
+                let _ = std::fs::remove_file(to);
+            }
+        }
+    }
 }
 
 /// The system's `curl`, which knows the Mac's proxies and certificates.
@@ -53,16 +61,10 @@ impl Default for Curl {
 const ANSWER: u64 = 16 << 20;
 
 impl Curl {
-    fn run(
-        &self,
-        url: &str,
-        most: u64,
-        time: Duration,
-        to: Option<&Path>,
-        cancel: &CancelToken,
-    ) -> Result<Vec<u8>, FetchError> {
+    /// `curl` with what every call has in common.
+    fn command(&self, most: u64) -> Command {
         // The fuse of the agents keeps tests from the net too.
-        let mut cmd: Command = nv_shell_env::agent_fuse::agent_command(&self.program);
+        let mut cmd = nv_shell_env::agent_fuse::agent_command(&self.program);
         nv_shell_env::apply(&mut cmd);
         cmd.current_dir(nv_shell_env::neutral_dir());
         // `-q` first: the user's `.curlrc` has no say here.
@@ -72,6 +74,18 @@ impl Curl {
             // A dead connection ends; a slow one may take its time.
             .args(["--speed-limit", "200", "--speed-time", "30"])
             .args(["--max-filesize", &most.to_string()]);
+        cmd
+    }
+
+    fn run(
+        &self,
+        url: &str,
+        most: u64,
+        time: Duration,
+        to: Option<&Path>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<u8>, FetchError> {
+        let mut cmd = self.command(most);
         if let Some(to) = to {
             cmd.arg("--output").arg(to);
         }
@@ -107,6 +121,16 @@ impl Fetch for Curl {
     ) -> Result<(), FetchError> {
         let time = Duration::from_secs(30 * 60);
         self.run(url, most, time, Some(to), cancel).map(drop)
+    }
+
+    fn download_all(&self, files: &[(String, PathBuf)], most: u64) {
+        let mut cmd = self.command(most);
+        cmd.args(["--parallel", "--parallel-max", "8"]);
+        for (url, to) in files {
+            cmd.arg("--output").arg(to).arg("--url").arg(url);
+        }
+        // Each file is looked at by itself afterwards.
+        let _ = nv_process::output(cmd, Duration::from_secs(60));
     }
 }
 
@@ -201,6 +225,15 @@ fn id_of(e: &Value) -> Option<ExtensionId> {
 /// The most extensions one install may bring along.
 const MOST_TOGETHER: usize = 60;
 const LARGEST_PACKAGE: u64 = 600 << 20;
+const LARGEST_PICTURE: u64 = 2 << 20;
+
+/// PNG, JPEG, GIF or WebP: nothing else becomes a file that is drawn.
+fn is_picture(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"GIF8")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
 
 impl Gallery {
     pub fn new(fetch: Box<dyn Fetch>, target: &'static str, ours: Version) -> Gallery {
@@ -344,6 +377,32 @@ impl Gallery {
             return Err(GalleryError::Checksum(release.id.clone()));
         }
         Ok(())
+    }
+
+    /// The pictures at `urls`, kept in `dir` from then on. One that is not there, or is no
+    /// picture, is left out.
+    pub fn pictures(&self, urls: &[String], dir: &Path) -> Vec<(String, PathBuf)> {
+        if std::fs::create_dir_all(dir).is_err() {
+            return Vec::new();
+        }
+        let file = |url: &String| dir.join(&format!("{:x}", Sha256::digest(url))[..32]);
+        let missing: Vec<(String, PathBuf)> = urls
+            .iter()
+            .filter(|u| u.starts_with(STORE) && !file(u).is_file())
+            .map(|u| (u.clone(), file(u).with_extension("part")))
+            .collect();
+        for some in missing.chunks(50) {
+            self.fetch.download_all(some, LARGEST_PICTURE);
+        }
+        for (url, part) in &missing {
+            if std::fs::read(part).is_ok_and(|b| is_picture(&b)) {
+                let _ = std::fs::rename(part, file(url));
+            } else {
+                let _ = std::fs::remove_file(part);
+            }
+        }
+        let there = urls.iter().map(|u| (u.clone(), file(u)));
+        there.filter(|(_, f)| f.is_file()).collect()
     }
 
     /// The text of the store's page for `release`, in Markdown.

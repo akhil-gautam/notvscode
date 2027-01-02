@@ -127,6 +127,9 @@ fn main() {
         cx.set_global(agent_host);
         if !probe_startup.stub_agents {
             cx.set_global(nv_shell::git_photos::Photos::installed());
+            if let Some(extensions) = nv_shell::extensions::Extensions::of_user() {
+                nv_shell::extensions::load_extensions(extensions, cx);
+            }
         }
         nv_shell::terminal_panel::enable_pty(cx);
         nv_shell::keyboard::use_system_layout(cx);

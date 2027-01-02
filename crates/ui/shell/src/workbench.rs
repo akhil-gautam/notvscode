@@ -330,6 +330,7 @@ pub struct Workbench {
     pub(crate) pending_peek: Option<(PathBuf, nv_lsp::ReferencesModel, &'static str)>,
     /// The References view (Find All References), once used.
     pub(crate) references: Option<crate::references_view::ReferencesView>,
+    pub(crate) extensions: Option<crate::extensions_view::ExtensionsView>,
     /// The suggest widget's session, while one is asked for or shows.
     pub(crate) suggest: Option<crate::suggest::SuggestSession>,
     /// Numbers completion requests: a reply for an older one is dropped.
@@ -763,6 +764,7 @@ impl Workbench {
             pending_reverts: Vec::new(),
             pending_peek: None,
             references: None,
+            extensions: None,
             suggest: None,
             suggest_epoch: 0,
             last_snippet_window_bytes: 0,
@@ -921,6 +923,7 @@ impl Workbench {
         self.write_scm_context(&mut view);
         self.write_peek_context(&mut view, window, cx);
         self.write_references_context(&mut view);
+        self.write_extensions_context(&mut view, cx);
         self.write_nav_context(&mut view);
         self.write_part_context(&mut view);
         self.write_layout_context(&mut view, chat.is_true("inChat"));

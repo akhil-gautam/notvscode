@@ -292,3 +292,19 @@ fn the_dialog_is_drawn_over_the_window(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(block.size, window, "the block covers the window");
 }
+
+#[gpui::test]
+fn cancel_has_a_button_of_its_own(cx: &mut TestAppContext) {
+    let h = setup(cx);
+    let mut s = spec(vec![button(1, "OK")]);
+    s.cancel = Some(button(2, "Cancel"));
+    let slot = show(&h, cx, s.clone());
+    h.click(cx, "dialog-button-1");
+    cx.run_until_parked();
+    assert_eq!(slot.borrow().as_ref().and_then(|a| a.button), Some(2));
+    // Listed by the caller, it is not there twice.
+    s.buttons.push(button(2, "Cancel"));
+    show(&h, cx, s);
+    assert!(h.bounds(cx, "dialog-button-1").is_some());
+    assert!(h.bounds(cx, "dialog-button-2").is_none());
+}

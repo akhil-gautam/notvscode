@@ -163,6 +163,9 @@ icons! {
     Discard = "discard", 0xEAE2;
     Remove = "remove", 0xEB3B;
     Cloud = "cloud", 0xEBAA;
+    CloudDownload = "cloud-download", 0xEAC2;
+    StarFull = "star-full", 0xEB59;
+    VerifiedFilled = "verified-filled", 0xEBE9;
     CloudUpload = "cloud-upload", 0xEAC3;
     Lock = "lock", 0xEA75;
     Unlock = "unlock", 0xEB74;

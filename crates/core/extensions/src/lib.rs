@@ -12,5 +12,9 @@ pub mod vsix;
 pub use gallery::{Curl, Fetch, FetchError, Found, Gallery, GalleryError, Release};
 pub use id::ExtensionId;
 pub use manifest::{Manifest, ManifestError, Untrusted, runs_on};
+pub use semver::Version;
 pub use store::{Installed, Store, StoreError};
 pub use vsix::{Limits, UnpackError};
+
+/// The VS Code version extensions run on here.
+pub const VSCODE: &str = nv_exthost::VERSION;
