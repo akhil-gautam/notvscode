@@ -1619,7 +1619,13 @@ fn trial(cx: &mut TestAppContext, names: &[&str]) -> (Harness, PathBuf) {
             .unwrap();
     }
     load(&h, cx, Build::of_this_computer().unwrap());
-    let project = trial.join("project");
+    // A project of its own for the database.
+    let of = if names[0] == "mtxr.sqltools" {
+        "dbproject"
+    } else {
+        "project"
+    };
+    let project = trial.join(of);
     cx.update(|cx| {
         let trusted = project.clone();
         nv_shell::folder::update_storage(cx, |s| {
@@ -1698,4 +1704,73 @@ fn docker_and_database_views_work_in_a_window(cx: &mut TestAppContext) {
         let view = format!("sqltoolsView{view}");
         println!("{view}: {:#?}", rows(cx, &view));
     }
+}
+
+/// Needs a database at the address that `dbproject/.vscode/settings.json` has, with a table
+/// `fruit`.
+#[gpui::test]
+#[ignore = "needs the extension host, extensions and a database"]
+fn a_database_is_asked_from_a_window(cx: &mut TestAppContext) {
+    let (h, project) = trial(cx, &["mtxr.sqltools", "mtxr.sqltools-driver-pg"]);
+    h.open(cx, &project.join("q.sql"));
+    h.click(cx, "activity-sqltoolsActivityBarContainer");
+    let window = h.window;
+    until(cx, "the connection", |cx| {
+        let view = "sqltoolsViewConnectionExplorer";
+        let rows = window.update(cx, |wb, _, _| wb.extension_tree_rows(view));
+        rows.unwrap().iter().any(|r| r.starts_with("Shop"))
+    });
+    until(cx, "the lines above the query", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        let texts = window.update(cx, |wb, _, cx| {
+            cx.notify();
+            wb.active_view().unwrap().read(cx).lens_texts()
+        });
+        texts
+            .unwrap()
+            .iter()
+            .any(|(_, t)| t.contains("Run on active connection"))
+    });
+    let run = "sqltools.executeQueryFromFile";
+    window
+        .update(cx, |wb, window, cx| wb.run_command(run, window, cx))
+        .unwrap();
+    until(cx, "the question which connection", |cx| {
+        let asks = window.update(cx, |wb, _, cx| {
+            let quick = wb.quick.as_ref();
+            quick.is_some_and(|q| q.picker.read(cx).items().iter().any(|i| i.label == "Shop"))
+        });
+        asks.unwrap()
+    });
+    keys(&h, cx, "enter");
+    let page = |cx: &mut TestAppContext| {
+        let all = window.update(cx, |wb, _, _| wb.page_records()).unwrap();
+        all.into_iter().next()
+    };
+    until(cx, "the page", |cx| page(cx).is_some());
+    let seen = page(cx).unwrap();
+    let tell = |cx: &mut TestAppContext, event: &dyn Fn() -> nv_webview::PageEvent| {
+        window
+            .update(cx, |wb, _, _| wb.simulate_page(event))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    use nv_webview::PageEvent;
+    tell(cx, &|| PageEvent::Loaded);
+    let ready = r#"{"action":"NOTIFY:VIEW_READY","payload":true}"#;
+    tell(cx, &|| PageEvent::Message(ready.into()));
+    until(cx, "the rows", |_| {
+        seen.borrow()
+            .scripts
+            .iter()
+            .any(|s| s.contains("\"name\":\"pear\""))
+    });
+    tell(cx, &|| PageEvent::Asked(9, "/".into()));
+    // What the page gets, for a look at it in a real one.
+    let (out, seen) = (project.parent().unwrap().join("page"), seen.borrow());
+    std::fs::create_dir_all(&out).unwrap();
+    let html = seen.answers.last().unwrap().1.as_ref().unwrap();
+    std::fs::write(out.join("page.html"), &html.0).unwrap();
+    std::fs::write(out.join("after.js"), seen.scripts.join("\n")).unwrap();
 }
