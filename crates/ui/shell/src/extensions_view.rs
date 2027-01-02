@@ -258,6 +258,20 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Shows the view with `text` in its search box, and asks for that.
+    pub(crate) fn search_extensions(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_extensions(window, cx);
+        if let Some(v) = &self.extensions {
+            v.query.clone().update(cx, |i, cx| i.set_text(text, cx));
+        }
+        self.show_extensions(window, cx);
+    }
+
     /// Asks the store for what the box says, after `pause`; only the last question counts.
     fn ask_extension_store(&mut self, pause: Duration, cx: &mut Context<Self>) {
         let Some(v) = &mut self.extensions else {

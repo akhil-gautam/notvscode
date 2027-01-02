@@ -235,6 +235,39 @@ fn is_picture(bytes: &[u8]) -> bool {
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
 }
 
+/// The category a search has (`category:formatters`, `@category:"programming languages"`) as
+/// the store calls it, and the rest of the search.
+fn category_of(text: &str) -> (Option<String>, String) {
+    let at = text.find("category:").filter(|&at| {
+        let before = text[..at].trim_end_matches('@');
+        before.is_empty() || before.ends_with(' ')
+    });
+    let Some(at) = at else {
+        return (None, text.to_string());
+    };
+    let rest = &text[at + "category:".len()..];
+    let (name, rest) = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => rest.split_once(' ').unwrap_or((rest, "")),
+    };
+    // `Programming Languages`, `SCM Providers`.
+    let word = |w: &str| {
+        let mut letters = w.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        first.chain(letters).collect::<String>()
+    };
+    let words: Vec<String> = name.split_whitespace().map(word).collect();
+    let others = format!(
+        "{} {}",
+        text[..at].trim_end_matches('@').trim(),
+        rest.trim()
+    );
+    (
+        Some(words.join(" ")).filter(|c| !c.is_empty()),
+        others.trim().to_string(),
+    )
+}
+
 impl Gallery {
     pub fn new(fetch: Box<dyn Fetch>, target: &'static str, ours: Version) -> Gallery {
         Gallery {
@@ -265,15 +298,16 @@ impl Gallery {
         offset: usize,
         cancel: &CancelToken,
     ) -> Result<Vec<Found>, GalleryError> {
-        let text = text.trim();
+        let (category, text) = category_of(text.trim());
         let by = if text.is_empty() {
             "downloadCount"
         } else {
             "relevance"
         };
         let url = format!(
-            "{STORE}api/-/search?query={}&size=50&offset={offset}&sortBy={by}&sortOrder=desc",
-            encode(text)
+            "{STORE}api/-/search?query={}&size=50&offset={offset}&sortBy={by}&sortOrder=desc{}",
+            encode(&text),
+            category.map_or(String::new(), |c| format!("&category={}", encode(&c)))
         );
         let answer = self.json(&url, cancel)?;
         let list = answer["extensions"]

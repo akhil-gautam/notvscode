@@ -288,6 +288,6 @@ impl Workbench {
     /// Whether `id` is a command of the app itself.
     fn app_command(&self, id: &str, cx: &App) -> bool {
         let all = cx.try_global::<crate::extensions::Extensions>();
-        crate::commands::exists(id, cx) && !all.is_some_and(|a| a.commands.has(id))
+        crate::commands::exists(id, cx) && !all.is_some_and(|a| a.commands.needs_host(id))
     }
 }

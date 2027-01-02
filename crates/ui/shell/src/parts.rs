@@ -1831,7 +1831,9 @@ impl Render for Workbench {
                 PanelPosition::Right => strip.right(offset).top_0().bottom_0().w(px(sash_size)),
             }
         });
-        let mut panel = self.panel_visible.then(|| self.render_panel_card(&c, cx));
+        let mut panel = self
+            .panel_visible
+            .then(|| self.render_panel_card(&c, window, cx));
         let mut aux = self.aux_drawn().then(|| self.render_aux_card(&c, cx));
         let status = self
             .status_bar_shown()

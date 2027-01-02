@@ -123,6 +123,8 @@ fn panel_name(view: PanelView) -> &'static str {
         PanelView::DebugConsole => "debugConsole",
         PanelView::Terminal => "terminal",
         PanelView::Ports => "ports",
+        // Whether it is there is not known before its extension runs.
+        PanelView::Extension(..) => "terminal",
     }
 }
 

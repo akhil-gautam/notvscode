@@ -143,6 +143,8 @@ fn context_keys_lists_exactly_the_keys_the_app_sets(cx: &mut TestAppContext) {
     h.open(cx, &readme);
     cx.simulate_keystrokes(h.any, "shift-cmd-v");
     set.extend(h.context(cx).iter().map(|(k, _)| k.to_string()));
+    // Only several extensions that format the same file turn this on.
+    set.insert("editorHasMultipleDocumentFormattingProvider".into());
     let listed: BTreeSet<String> = CONTEXT_KEYS.iter().map(|k| k.to_string()).collect();
     assert_eq!(set, listed);
 }

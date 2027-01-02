@@ -697,6 +697,12 @@ impl Workbench {
     }
 
     /// The page of a view of the side bar, once there is one.
+    /// What has the keyboard while the page of `view` is used.
+    pub(crate) fn page_view_focus(&self, view: &str) -> Option<gpui::FocusHandle> {
+        let page = self.pages.all.get(self.pages.views.get(view)?)?;
+        Some(page.focus.clone())
+    }
+
     pub(crate) fn render_page_view(&self, view: &str) -> Option<AnyElement> {
         let page = self.pages.all.get(self.pages.views.get(view)?)?;
         page.page.is_some().then(|| page.element())

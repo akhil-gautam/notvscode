@@ -168,6 +168,10 @@ impl Workbench {
         KEYS.iter()
             .filter(|(what, _)| self.exthost_for(id, *what).is_some())
             .map(|(_, key)| *key)
+            .chain(
+                (self.exthost_formatters(id).len() > 1)
+                    .then_some("editorHasMultipleDocumentFormattingProvider"),
+            )
             .collect()
     }
 
@@ -270,8 +274,11 @@ impl Workbench {
 
     /// The extension's formatter for a file: the one `editor.defaultFormatter` names, else the
     /// one that fits best. A default that is none of them is the language server's.
-    fn exthost_formatter(&self, id: DocId, what: Offer) -> Option<&Provider> {
+    fn exthost_formatter(&self, id: DocId, what: Offer, by: Option<&str>) -> Option<&Provider> {
         let (on, _, all) = self.exthost_for(id, what)?;
+        if let Some(by) = by {
+            return all.into_iter().find(|p| p.extension == by);
+        }
         let language = &on.known.get(&id)?.language;
         let chosen = self
             .settings
@@ -284,11 +291,27 @@ impl Workbench {
         }
     }
 
-    /// Asks an extension to format `ranges` of a file, or all of it.
+    /// The extensions that can format all of a file, the one that fits best first.
+    pub(crate) fn exthost_formatters(&self, id: DocId) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for what in [Offer::Format, Offer::FormatRange] {
+            let all = self.exthost_for(id, what).map(|(_, _, all)| all);
+            for p in all.into_iter().flatten() {
+                if !names.contains(&p.extension) {
+                    names.push(p.extension.clone());
+                }
+            }
+        }
+        names
+    }
+
+    /// Asks an extension to format `ranges` of a file, or all of it: extension `by`, or the one
+    /// that is to do it.
     pub(crate) fn exthost_format(
         &self,
         id: DocId,
         ranges: Option<&[lsp::Range]>,
+        by: Option<&str>,
         cx: &App,
     ) -> Option<BoxFuture<'static, Edits>> {
         let on = self.exthost.on()?;
@@ -298,7 +321,7 @@ impl Workbench {
         let options = json!({
             "tabSize": editor.options.tab_size, "insertSpaces": editor.options.insert_spaces,
         });
-        let all = self.exthost_formatter(id, Offer::Format);
+        let all = self.exthost_formatter(id, Offer::Format, by);
         if ranges.is_none()
             && let Some(p) = all
         {
@@ -306,7 +329,7 @@ impl Workbench {
             let call = ask(&on.host, "$provideDocumentFormattingEdits", args, cx);
             return Some(Box::pin(async move { edits(&call.await?) }));
         }
-        let p = self.exthost_formatter(id, Offer::FormatRange)?;
+        let p = self.exthost_formatter(id, Offer::FormatRange, by)?;
         let rope = editor.rope();
         let whole = [nv_lsp::to_range(&rope, 0..rope.len_bytes())];
         let calls: Vec<_> = ranges

@@ -133,6 +133,13 @@ pub enum PickAction {
         line: u32,
         title: String,
     },
+    /// Format with this extension, and with `keep` from now on.
+    Formatter {
+        extension: String,
+        keep: bool,
+    },
+    /// Ask which formatter is the default.
+    ConfigureFormatter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -868,6 +875,10 @@ impl Workbench {
             | PickAction::TerminalProfile(_)
             | PickAction::Lens { .. }
             | PickAction::History(_) => {}
+            PickAction::Formatter { extension, keep } => {
+                self.formatter_picked(doc, &extension, keep, window, cx)
+            }
+            PickAction::ConfigureFormatter => self.pick_formatter(doc, true, window, cx),
             PickAction::SetLanguage(id) => self.choose_language(doc, id, cx),
             PickAction::AutoDetect => self.auto_detect_language(doc, cx),
             PickAction::ConfigureAssociation => self.pick_association(doc, window, cx),

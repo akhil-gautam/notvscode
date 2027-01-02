@@ -31,6 +31,8 @@ pub enum PanelView {
     #[default]
     Terminal,
     Ports,
+    /// A container of an extension: its id and title.
+    Extension(&'static str, &'static str),
 }
 
 impl PanelView {
@@ -49,6 +51,7 @@ impl PanelView {
             PanelView::DebugConsole => "Debug Console",
             PanelView::Terminal => "Terminal",
             PanelView::Ports => "Ports",
+            PanelView::Extension(_, title) => title,
         }
     }
 
@@ -60,6 +63,7 @@ impl PanelView {
             PanelView::DebugConsole => "workbench.panel.repl",
             PanelView::Terminal => "terminal",
             PanelView::Ports => "~remote.forwardedPorts",
+            PanelView::Extension(id, _) => id,
         }
     }
 
@@ -71,11 +75,8 @@ impl PanelView {
             PanelView::DebugConsole => "panelPinned.debugConsole",
             PanelView::Terminal => "panelPinned.terminal",
             PanelView::Ports => "panelPinned.ports",
+            PanelView::Extension(id, _) => id,
         }
-    }
-
-    fn from_key(key: &str) -> Option<PanelView> {
-        PanelView::ALL.into_iter().find(|v| v.key() == key)
     }
 
     /// Short id for element selectors (`panel-tab-terminal`).
@@ -86,6 +87,7 @@ impl PanelView {
             PanelView::DebugConsole => "debug-console",
             PanelView::Terminal => "terminal",
             PanelView::Ports => "ports",
+            PanelView::Extension(id, _) => id,
         }
     }
 
@@ -102,7 +104,7 @@ impl PanelView {
                 "workbench.action.terminal.toggleTerminal",
                 "Toggle Terminal",
             )),
-            PanelView::Ports => None,
+            PanelView::Ports | PanelView::Extension(..) => None,
         }
     }
 
@@ -183,17 +185,20 @@ impl Workbench {
 
     /// The tabs shown: the pinned views, and the active one even when it is not pinned.
     pub fn panel_tabs(&self) -> Vec<PanelView> {
-        PanelView::ALL
-            .into_iter()
+        self.panel_views()
             .filter(|v| self.panel_pinned(*v) || *v == self.panel_view)
             .collect()
     }
 
-    fn pinned_panel_views(&self) -> usize {
+    /// The app's views and then those of extensions.
+    fn panel_views(&self) -> impl Iterator<Item = PanelView> + '_ {
         PanelView::ALL
             .into_iter()
-            .filter(|v| self.panel_pinned(*v))
-            .count()
+            .chain(self.panel_extras.iter().copied())
+    }
+
+    fn pinned_panel_views(&self) -> usize {
+        self.panel_views().filter(|v| self.panel_pinned(*v)).count()
     }
 
     /// The tab bar's check for `view`: pinning shows the view, unpinning is refused for the
@@ -352,7 +357,12 @@ impl Workbench {
         ctx.set_bool("panelFocus", self.panel_visible && self.panel_focused);
     }
 
-    pub(crate) fn render_panel_card(&self, c: &ShellColors, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn render_panel_card(
+        &self,
+        c: &ShellColors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = cx.theme();
         let active_fg = color(t, "panelTitle.activeForeground");
         let inactive_fg = color(t, "panelTitle.inactiveForeground");
@@ -441,6 +451,7 @@ impl Workbench {
             .when(self.panel_view == PanelView::Problems, |d| {
                 d.children(self.render_problems_actions(cx))
             })
+            .children(self.panel_view_actions(cx))
             .when(!self.panel_overflow_is_empty(cx), |d| {
                 d.child(
                     panel_action("panel-more", Icon::Ellipsis, None, cx)
@@ -476,6 +487,10 @@ impl Workbench {
                 Some("workbench.action.closePanel"),
                 cx,
             ));
+        let extension = match self.panel_view {
+            PanelView::Extension(id, _) => Some(self.render_panel_views(id, window, cx)),
+            _ => None,
+        };
         let body = div()
             .debug_selector(|| "panel-body".into())
             .flex_1()
@@ -489,6 +504,7 @@ impl Workbench {
             .when(self.panel_view == PanelView::Output, |d| {
                 d.child(self.render_output(cx))
             })
+            .when_some(extension, |d, views| d.flex().flex_col().child(views))
             .children(
                 self.panel_view
                     .message()
@@ -600,12 +616,12 @@ pub fn register_panel_commands(reg: &mut Registry<AppHandler>) {
             category: Some("View"),
         },
         Rc::new(|args: &nv_command::Args, _window, cx| {
-            if let Some(view) = args
-                .get::<String>("view")
-                .and_then(|k| PanelView::from_key(&k))
-            {
+            if let Some(view) = args.get::<String>("view") {
                 Workbench::update_active(cx, move |wb, window, cx| {
-                    wb.toggle_panel_view_pinned(view, window, cx)
+                    let view = wb.panel_views().find(|v| v.key() == view);
+                    if let Some(view) = view {
+                        wb.toggle_panel_view_pinned(view, window, cx)
+                    }
                 });
             }
         }),

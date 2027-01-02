@@ -222,6 +222,10 @@ pub struct Workbench {
     pub(crate) panes: crate::panes::Panes,
     /// The Explorer's pane area height as last measured.
     pub(crate) panes_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The same of the panel, for a container of an extension.
+    pub(crate) panel_panes_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The containers extensions have in the panel now.
+    pub(crate) panel_extras: Vec<crate::panel::PanelView>,
     /// Tab decorations by document, recomputed when their inputs change.
     pub(crate) decorations: std::cell::RefCell<crate::tab_decorations::DecorationCache>,
     /// The Explorer's file decorations, rebuilt when their inputs change.
@@ -724,6 +728,8 @@ impl Workbench {
             timeline,
             panes,
             panes_height: Default::default(),
+            panel_panes_height: Default::default(),
+            panel_extras: Vec::new(),
             decorations: Default::default(),
             explorer_decorations: Default::default(),
             grid_geometry: Default::default(),

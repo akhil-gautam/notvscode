@@ -232,6 +232,10 @@ impl Points {
         self.views.iter().find(|v| v.id == id)
     }
 
+    pub(crate) fn all_views(&self) -> &[View] {
+        &self.views
+    }
+
     pub(crate) fn views_of<'a>(&'a self, container: &'a str) -> impl Iterator<Item = &'a View> {
         self.views.iter().filter(move |v| v.container == container)
     }

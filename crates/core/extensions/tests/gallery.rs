@@ -102,12 +102,16 @@ fn a_search_is_sent_safely_and_read() {
     assert!(got[0].verified && got[0].icon.is_some());
     assert_eq!(got[1].icon, None, "only addresses of the store");
     g.search("", 0, &c).unwrap();
+    g.search("@category:\"programming languages\" go", 0, &c)
+        .unwrap();
     let asked = asked.lock().unwrap();
     assert!(
         asked[0].contains("query=c%2B%2B%20%26%20%22%C3%A9%22%23&size=50&offset=50"),
         "{asked:?}"
     );
     assert!(asked[1].contains("sortBy=downloadCount"));
+    assert!(asked[2].contains("query=go&"), "{asked:?}");
+    assert!(asked[2].ends_with("&category=Programming%20Languages"));
 }
 
 #[test]

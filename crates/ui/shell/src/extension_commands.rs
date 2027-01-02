@@ -6,7 +6,7 @@ use crate::{
     globals::{AppHandler, Commands, KeymapGlobal},
     workbench::Workbench,
 };
-use gpui::{App, BorrowAppContext, Context};
+use gpui::{App, BorrowAppContext, Context, Window};
 use nv_command::{CommandId, CommandMeta};
 use nv_extensions::Installed;
 use nv_exthost::Arg;
@@ -43,11 +43,20 @@ impl Shown {
 
 /// The commands of the extensions that are switched on.
 #[derive(Default)]
-pub(crate) struct ExtensionCommands(HashMap<&'static str, Shown>);
+pub(crate) struct ExtensionCommands(
+    HashMap<&'static str, Shown>,
+    /// Those of them the app runs itself: they show views.
+    HashSet<&'static str>,
+);
 
 impl ExtensionCommands {
     pub(crate) fn has(&self, id: &str) -> bool {
         self.0.contains_key(id)
+    }
+
+    /// Whether an extension has to run for `id`.
+    pub(crate) fn needs_host(&self, id: &str) -> bool {
+        self.has(id) && !self.1.contains(id)
     }
 
     /// Whether `id` is an extension's command the palette lists in `ctx`; `None` for others.
@@ -123,14 +132,63 @@ pub(crate) fn sync(installed: &[Installed], cx: &mut App) {
             }
         }
     });
+    let points = Points::of(installed);
+    cx.update_global::<Commands, _>(|commands, _| {
+        for (id, title, shown, run) in view_commands(&points) {
+            let meta = CommandMeta {
+                id: CommandId(intern(&id)),
+                title: intern(&title),
+                category: Some("View"),
+            };
+            if commands.0.register(meta, run).is_ok() {
+                new.0.insert(intern(&id), shown);
+                new.1.insert(intern(&id));
+            }
+        }
+    });
     let changed = !old.0.is_empty() || !new.0.is_empty();
     cx.update_global::<Extensions, _>(|all, _| {
         all.commands = new;
-        all.points = Points::of(installed);
+        all.points = points;
     });
     if changed {
         bind(installed, cx);
     }
+}
+
+/// What shows the containers and views of extensions.
+fn view_commands(points: &Points) -> Vec<(String, String, Shown, AppHandler)> {
+    type Run = fn(&mut Workbench, &'static str, &mut Window, &mut Context<Workbench>);
+    let run = |id: &'static str, run: Run| -> AppHandler {
+        Rc::new(move |_, _, cx| {
+            Workbench::update_active(cx, move |wb, window, cx| run(wb, id, window, cx))
+        })
+    };
+    let mut all = Vec::new();
+    for c in &points.containers {
+        all.push((
+            format!("workbench.view.extension.{}", c.id),
+            format!("Show {}", c.title),
+            Shown::default(),
+            run(c.id, Workbench::open_extension_container),
+        ));
+        if c.in_panel {
+            let toggle: Run = |wb, id, window, cx| wb.toggle_extension_panel(id, window, cx);
+            let (id, title) = (c.id.to_string(), c.title.to_string());
+            all.push((id, title, Shown::never(), run(c.id, toggle)));
+        }
+    }
+    // A view in a container of the app is not shown.
+    let views = points.all_views().iter();
+    for v in views.filter(|v| points.container(v.container).is_some()) {
+        all.push((
+            format!("{}.focus", v.id),
+            format!("Focus on {} View", v.name),
+            Shown::default(),
+            run(v.id, Workbench::focus_extension_view),
+        ));
+    }
+    all
 }
 
 /// The key bindings of `manifest`, as `keybindings.json` has them, for this system.

@@ -358,23 +358,46 @@ fn an_extension_formats_and_the_setting_says_which_one(cx: &mut TestAppContext) 
         p.reply(cx, asked);
     }
     p.answers(json!([{"range": range(1, 1, 1, 8), "text": "a = 1"}]));
+    let settings =
+        p.h.file("user.json", r#"{"[javascript]": {"editor.tabSize": 2}}"#);
+    cx.update(|cx| nv_shell::load_user_settings(cx, settings.clone()));
+    cx.run_until_parked();
+    // Two could: the user says which, and that is kept.
     keys(&p.h, cx, "shift-alt-f");
+    let rows: Vec<String> = quick(&p, cx).into_iter().map(|r| r.0).collect();
+    assert_eq!(rows, ["b.other", "tool"], "the latest first");
+    keys(&p.h, cx, "down enter");
     until(cx, "the formatting", |cx| {
         marked(&p.h, cx).replace('|', "") == "a = 1\n"
     });
     let asked = p.wait(cx, "$provideDocumentFormattingEdits", 1);
-    assert_eq!(asked[0], 2, "the latest of those that fit");
-    assert_eq!(asked[2], json!({"tabSize": 4, "insertSpaces": true}));
+    assert_eq!(asked[0], 1, "the one that was picked");
+    assert_eq!(asked[2], json!({"tabSize": 2, "insertSpaces": true}));
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    let block = json!({"editor.tabSize": 2, "editor.defaultFormatter": "a.tool"});
+    assert_eq!(kept["[javascript]"], block);
 
+    // Another one just for now.
     p.h.window
-        .update(cx, |wb, _, _| {
-            let text = r#"{"[javascript]": {"editor.defaultFormatter": "a.tool"}, "editor.formatOnSave": true}"#;
-            wb.settings.set_user(Some(text)).unwrap();
-        })
+        .update(cx, |wb, window, cx| wb.format_document_with(window, cx))
         .unwrap();
+    let rows = quick(&p, cx);
+    assert_eq!(rows[1].1.as_deref(), Some("(default)"));
+    assert_eq!(rows[2].0, "Configure Default Formatter...");
+    keys(&p.h, cx, "enter");
+    let asked = p.wait(cx, "$provideDocumentFormattingEdits", 2);
+    assert_eq!(asked[0], 2);
+
+    std::fs::write(
+        &settings,
+        r#"{"[javascript]": {"editor.defaultFormatter": "a.tool"}, "editor.formatOnSave": true}"#,
+    )
+    .unwrap();
+    cx.update(|cx| nv_shell::load_user_settings(cx, settings.clone()));
+    cx.run_until_parked();
     set_text(&p.h, cx, "a  =  1\n");
     keys(&p.h, cx, "cmd-s");
-    let asked = p.wait(cx, "$provideDocumentFormattingEdits", 2);
+    let asked = p.wait(cx, "$provideDocumentFormattingEdits", 3);
     assert_eq!(asked[0], 1, "the one that was chosen");
     let file = p.h.dir.join("a.js");
     until(cx, "the save", |_| {
@@ -871,6 +894,75 @@ fn an_extension_fills_a_view_of_the_side_bar(cx: &mut TestAppContext) {
     p.h.click(cx, "activity-box");
     p.wait(cx, "$setVisible", 3);
     until(cx, "the rows", |cx| seen(cx, &p, "box.things-row-1"));
+}
+
+#[gpui::test]
+fn an_extension_has_a_tab_in_the_panel(cx: &mut TestAppContext) {
+    let manifest = json!({"activationEvents": ["*"], "contributes": {
+        "viewsContainers": {"panel": [{"id": "logs", "title": "The Logs", "icon": "l.svg"}]},
+        "views": {"logs": [{"id": "logs.list", "name": "List", "when": "logs.on"}]},
+        "commands": [{"command": "logs.clear", "title": "Clear", "icon": "$(clear-all)"}],
+        "menus": {"view/title": [
+            {"command": "logs.clear", "when": "view == logs.list", "group": "navigation"}]},
+    }});
+    let p = Play::new(cx, manifest);
+    let tabs = |cx: &mut TestAppContext| {
+        let all = p.h.window.update(cx, |wb, _, _| wb.panel_tabs());
+        all.unwrap().len()
+    };
+    let run = |cx: &mut TestAppContext, id: &'static str| {
+        p.h.window
+            .update(cx, |wb, window, cx| wb.run_command(id, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    run(cx, "workbench.action.togglePanel");
+    assert_eq!(tabs(cx), 5, "none of its views shows yet");
+    until(cx, "the host", |_| p.running() == 1);
+    p.ask(
+        "MainThreadCommands",
+        "$executeCommand",
+        json!(["setContext", ["logs.on", true], false]),
+    );
+    until(cx, "the tab", |cx| tabs(cx) == 6);
+    p.answers(json!([[0, {"handle": "1", "label": {"label": "first"}, "collapsibleState": 0}]]));
+    let args = json!(["logs.list", {"dropMimeTypes": [], "dragMimeTypes": []}]);
+    p.ask("MainThreadTreeViews", "$registerTreeViewDataProvider", args);
+    assert!(p.told("$getChildren").is_empty());
+
+    p.h.click(cx, "panel-tab-logs");
+    until(cx, "its rows", |cx| {
+        let rows = |wb: &mut nv_shell::Workbench| wb.extension_tree_rows("logs.list");
+        p.h.window.update(cx, |wb, _, _| rows(wb)).unwrap() == ["first"]
+    });
+    assert!(seen(cx, &p, "logs.list-body"));
+    p.h.click(cx, "logs.clear");
+    p.wait(cx, "$executeContributedCommand", 1);
+
+    // Another tab, and back by its command, which also gives it the keyboard.
+    p.h.click(cx, "panel-tab-ports");
+    assert!(!seen(cx, &p, "logs.list-body"));
+    p.wait(cx, "$setVisible", 2);
+    run(cx, "logs.list.focus");
+    assert!(seen(cx, &p, "logs.list-body"));
+    assert_eq!(p.wait(cx, "$setVisible", 3), json!(["logs.list", true]));
+
+    // Its tab can be hidden and brought back.
+    right_click(cx, &p, "panel-tab-logs");
+    assert!(menu_labels(&p, cx).contains(&"The Logs".to_string()));
+    keys(&p.h, cx, "escape");
+    run(cx, "logs");
+    p.h.click(cx, "panel-tab-ports");
+    assert_eq!(tabs(cx), 5);
+    run(cx, "logs");
+    assert!(seen(cx, &p, "logs.list-body"));
+    p.ask(
+        "MainThreadCommands",
+        "$executeCommand",
+        json!(["setContext", ["logs.on", false], false]),
+    );
+    until(cx, "the tab to go", |cx| tabs(cx) == 5);
+    assert!(!seen(cx, &p, "logs.list-body"));
 }
 
 #[gpui::test]

@@ -2437,6 +2437,7 @@ impl Workbench {
             EDITOR_TITLE => "editor/title",
             EDITOR_TITLE_CONTEXT => "editor/title/context",
             EXPLORER_CONTEXT => "explorer/context",
+            PANEL_TITLE_CONTEXT => return self.panel_extension_rows(),
             _ => return Vec::new(),
         };
         let given = match target {

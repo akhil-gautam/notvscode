@@ -3,7 +3,15 @@
 //! formatter over all of it; Format Selection asks for each selection (an empty one is its
 //! line). The edits apply as one undo step, made minimal first so the cursor keeps its
 //! place; a reply for text (or, from a command, a cursor) that changed since is dropped.
-use crate::{documents::DocId, documents::update_workbench, workbench::Workbench};
+use crate::{
+    documents::DocId,
+    documents::update_workbench,
+    pickers::{ItemsPick, PickAction, PickItem},
+    quick_input::QuickKind,
+    settings::Change,
+    settings_commands::DirtyPolicy,
+    workbench::Workbench,
+};
 use futures::future::BoxFuture;
 use gpui::{Context, PromptLevel, Window};
 use nv_lsp::RequestError;
@@ -12,6 +20,7 @@ use nv_lsp::lsp::{
     TextDocumentIdentifier, TextEdit,
     request::{Formatting, RangeFormatting},
 };
+use nv_settings::editor_model::Scope;
 
 pub(crate) type Edits = Result<Vec<TextEdit>, RequestError>;
 
@@ -46,8 +55,19 @@ impl Workbench {
         ranges: Option<Vec<lsp::Range>>,
         cx: &gpui::App,
     ) -> Option<(u64, BoxFuture<'static, Edits>)> {
+        self.format_request_by(id, ranges, None, cx)
+    }
+
+    /// [`Self::format_request`], of extension `by` if it says one.
+    fn format_request_by(
+        &self,
+        id: DocId,
+        ranges: Option<Vec<lsp::Range>>,
+        by: Option<&str>,
+        cx: &gpui::App,
+    ) -> Option<(u64, BoxFuture<'static, Edits>)> {
         let doc = self.doc(id).filter(|d| !d.loading)?;
-        if let Some(request) = self.exthost_format(id, ranges.as_deref(), cx) {
+        if let Some(request) = self.exthost_format(id, ranges.as_deref(), by, cx) {
             let version = doc.primary_view().read(cx).editor().version();
             return Some((version, request));
         }
@@ -114,21 +134,30 @@ impl Workbench {
     }
 
     /// `editor.action.formatDocument`; without a formatter, `formatDocument.none`.
+    /// With several extensions that could, the user says once which one it is.
     pub fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.format_active(false, window, cx) {
+        if let Some(doc) = self.editor_command_target(window, cx).map(|d| d.id)
+            && self.default_formatter(doc, cx).is_none()
+            && self.exthost_formatters(doc).len() > 1
+        {
+            self.pick_formatter(doc, true, window, cx);
+            return;
+        }
+        if !self.format_active(false, None, window, cx) {
             self.format_document_none(window, cx);
         }
     }
 
     /// `editor.action.formatSelection`.
     pub fn format_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.format_active(true, window, cx);
+        self.format_active(true, None, window, cx);
     }
 
     /// Whether a formatter was asked.
     fn format_active(
         &mut self,
         selection: bool,
+        by: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -149,7 +178,7 @@ impl Workbench {
                 .collect();
             nv_lsp::format::selection_ranges(&editor.rope(), &selections)
         });
-        let Some((version, request)) = self.format_request(id, ranges, cx) else {
+        let Some((version, request)) = self.format_request_by(id, ranges, by, cx) else {
             return false;
         };
         let origin = FormatOrigin {
@@ -167,6 +196,109 @@ impl Workbench {
         })
         .detach();
         true
+    }
+
+    /// What `editor.defaultFormatter` says for the language of a document.
+    fn default_formatter(&self, id: DocId, cx: &gpui::App) -> Option<String> {
+        let language = self.doc(id)?.primary_view().read(cx).editor().language().id;
+        let key = "editor.defaultFormatter";
+        let value = self.settings.value_for_language(language, key)?;
+        value.as_str().map(str::to_string)
+    }
+
+    /// `editor.action.formatDocument.multiple`.
+    pub fn format_document_with(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.editor_command_target(window, cx).map(|d| d.id) else {
+            return;
+        };
+        match self.exthost_formatters(doc).is_empty() {
+            true => self.format_document(window, cx),
+            false => self.pick_formatter(doc, false, window, cx),
+        }
+    }
+
+    /// Asks which extension is to format document `id`: this time, or from now on (`keep`).
+    pub(crate) fn pick_formatter(
+        &mut self,
+        id: DocId,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let language = doc.primary_view().read(cx).editor().language().id;
+        let now = self.default_formatter(id, cx);
+        let all = cx.try_global::<crate::extensions::Extensions>();
+        let title = |name: &str| {
+            let id = nv_extensions::ExtensionId::parse(name);
+            let there = id.and_then(|id| all?.find(&id));
+            there.map_or(name.to_string(), |e| e.manifest.display_name.clone())
+        };
+        let mut items: Vec<PickItem> = Vec::new();
+        for name in self.exthost_formatters(id) {
+            let is_default = now.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(&name));
+            let mut item = PickItem::new(
+                title(&name),
+                PickAction::Formatter {
+                    extension: name,
+                    keep,
+                },
+            );
+            item.description = is_default.then(|| "(default)".to_string());
+            items.push(item);
+        }
+        if !keep {
+            let label = "Configure Default Formatter...";
+            let mut item = PickItem::new(label, PickAction::ConfigureFormatter);
+            item.separator = Some(String::new());
+            items.push(item);
+        }
+        let placeholder = match keep {
+            true => format!("Select a default formatter for '{language}' files"),
+            false => "Select a formatter".to_string(),
+        };
+        let pick = QuickKind::Items(ItemsPick::new(items, Some(id), None));
+        self.show_quick(&placeholder, pick, window, cx);
+    }
+
+    /// A formatter was picked: it formats document `id`, and with `keep` every file of that
+    /// language from now on.
+    pub(crate) fn formatter_picked(
+        &mut self,
+        id: DocId,
+        extension: &str,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc(id) else { return };
+        let language = doc.primary_view().read(cx).editor().language().id;
+        if keep {
+            let (block, key) = (format!("[{language}]"), "editor.defaultFormatter");
+            // The language's block as the file has it: the rest of it stays.
+            let block_in = |file: Option<std::path::PathBuf>| {
+                let text = std::fs::read_to_string(file?).ok()?;
+                let all: serde_json::Value =
+                    serde_json::from_str(&nv_jsonc::strip_comments(&text)).ok()?;
+                all.get(&block).cloned()
+            };
+            let folder = self.folder.as_deref();
+            let here = block_in(folder.map(nv_settings::workspace_settings_path));
+            let here = here.filter(|v| v.get(key).is_some());
+            let (scope, was) = match here {
+                Some(was) => (Scope::Workspace, Some(was)),
+                None => {
+                    let user = cx.try_global::<crate::settings::UserSettings>();
+                    (Scope::User, block_in(user.and_then(|u| u.path.clone())))
+                }
+            };
+            let mut block_now = was.and_then(|v| v.as_object().cloned()).unwrap_or_default();
+            block_now.insert(key.to_string(), extension.into());
+            let change = Change::Set(block, block_now.into());
+            // What goes wrong is shown there; the file is formatted all the same.
+            let _ = self.write_setting(scope, &change, DirtyPolicy::Refuse, window, cx);
+        }
+        self.format_active(false, Some(extension), window, cx);
     }
 
     /// `FormattingEdit.execute`: the edits, minimal, between undo stops.
@@ -247,11 +379,24 @@ impl Workbench {
         }
         let language = doc.primary_view().read(cx).editor().language().id;
         let message = format!("There is no formatter for '{language}' files installed.");
-        // VS Code offers `Install Formatter...` (an extension search); there are no
-        // extensions here.
-        let answer = window.prompt(PromptLevel::Info, &message, None, &["OK"], cx);
-        cx.spawn(async move |_, _| {
-            let _ = answer.await;
+        if !cx.has_global::<crate::extensions::Extensions>() {
+            let answer = window.prompt(PromptLevel::Info, &message, None, &["OK"], cx);
+            cx.spawn(async move |_, _| {
+                let _ = answer.await;
+            })
+            .detach();
+            return;
+        }
+        let buttons = ["Install Formatter...", "Cancel"];
+        let answer = window.prompt(PromptLevel::Info, &message, None, &buttons, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let look = format!("category:formatters {language}");
+                update_workbench(&this, cx, move |wb, window, cx| {
+                    wb.search_extensions(&look, window, cx)
+                })
+                .await;
+            }
         })
         .detach();
     }
@@ -259,11 +404,16 @@ impl Workbench {
 
 pub(crate) fn register_format_commands(reg: &mut nv_command::Registry<crate::globals::AppHandler>) {
     type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
-    let commands: [(&'static str, &'static str, Run); 3] = [
+    let commands: [(&'static str, &'static str, Run); 4] = [
         (
             "editor.action.formatDocument",
             "Format Document",
             Workbench::format_document,
+        ),
+        (
+            "editor.action.formatDocument.multiple",
+            "Format Document With...",
+            Workbench::format_document_with,
         ),
         (
             "editor.action.formatDocument.none",

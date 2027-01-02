@@ -7,6 +7,7 @@ use crate::{
     extensions::Extensions,
     globals::{Commands, ThemeExt},
     layout as l,
+    panel::PanelView,
     panes::{PaneBox, PaneSpec},
     search_view::SidebarView,
     theme_ext::{color, hsla_of},
@@ -450,47 +451,189 @@ impl Workbench {
 
     /// Before each frame: which views are on screen decides what is asked for.
     pub(crate) fn sync_extension_views(&mut self, cx: &mut Context<Self>) {
-        let SidebarView::Extension(container) = self.sidebar_view else {
-            if !self.trees.told.1.is_empty() {
-                self.extension_views_shown(BTreeSet::new(), cx);
-            }
-            return self.page_views_shown(BTreeSet::new(), cx);
-        };
-        let ctx = self.context(cx);
-        let views: Vec<(PaneSpec, bool, bool)> = match points(cx) {
-            Some(points) => points
-                .views_of(container)
-                .map(|v| {
-                    let spec = PaneSpec {
-                        id: v.id,
-                        title: v.name,
-                        order: 0,
-                        weight: 1,
-                        collapsed_by_default: v.collapsed,
-                        focus_command: "",
-                    };
-                    (spec, v.shows(&ctx), v.is_web)
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        if views.is_empty() {
-            // Its extension is gone.
-            self.sidebar_view = SidebarView::Explorer;
-            self.page_views_shown(BTreeSet::new(), cx);
-            return self.extension_views_shown(BTreeSet::new(), cx);
+        let has_panels = points(cx).is_some_and(|p| p.containers.iter().any(|c| c.in_panel));
+        if has_panels || !self.panel_extras.is_empty() {
+            let ctx = self.context(cx);
+            // A container none of whose views show is not there.
+            let there = |p: &Points| {
+                let all = p.containers.iter().filter(|c| c.in_panel);
+                let all = all.filter(|c| p.views_of(c.id).any(|v| v.shows(&ctx)));
+                all.map(|c| PanelView::Extension(c.id, c.title)).collect()
+            };
+            self.panel_extras = points(cx).map_or(Vec::new(), there);
+        }
+        if matches!(self.panel_view, PanelView::Extension(..))
+            && !self.panel_extras.contains(&self.panel_view)
+        {
+            self.panel_view = PanelView::default();
         }
         let (mut shown, mut pages) = (BTreeSet::new(), BTreeSet::new());
-        for (spec, shows, is_web) in views {
-            self.panes.register(container, spec);
-            self.panes.set_visible(spec.id, shows);
-            let collapsed = self.panes.is_collapsed(spec.id);
-            if self.sidebar_drawn() && shows && !collapsed {
-                if is_web { &mut pages } else { &mut shown }.insert(spec.id);
+        if let SidebarView::Extension(container) = self.sidebar_view {
+            let drawn = self.sidebar_drawn();
+            if !self.views_of_container(container, drawn, &mut shown, &mut pages, cx) {
+                // Its extension is gone.
+                self.sidebar_view = SidebarView::Explorer;
             }
         }
+        if let PanelView::Extension(container, _) = self.panel_view {
+            let drawn = self.panel_visible;
+            self.views_of_container(container, drawn, &mut shown, &mut pages, cx);
+        }
         self.page_views_shown(pages, cx);
-        self.extension_views_shown(shown, cx);
+        if !(shown.is_empty() && self.trees.told.1.is_empty()) {
+            self.extension_views_shown(shown, cx);
+        }
+    }
+
+    /// Takes up the views of `container`, and adds those that are on screen when it is `drawn`
+    /// to the trees and the pages shown. Whether it has any view.
+    fn views_of_container(
+        &mut self,
+        container: &'static str,
+        drawn: bool,
+        shown: &mut BTreeSet<&'static str>,
+        pages: &mut BTreeSet<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ctx = self.context(cx);
+        let Some(points) = points(cx) else {
+            return false;
+        };
+        let mut any = false;
+        for v in points.views_of(container) {
+            any = true;
+            let spec = PaneSpec {
+                id: v.id,
+                title: v.name,
+                order: 0,
+                weight: 1,
+                collapsed_by_default: v.collapsed,
+                focus_command: "",
+            };
+            let shows = v.shows(&ctx);
+            self.panes.register(container, spec);
+            self.panes.set_visible(spec.id, shows);
+            if drawn && shows && !self.panes.is_collapsed(spec.id) {
+                if v.is_web {
+                    pages.insert(spec.id);
+                } else {
+                    shown.insert(spec.id);
+                }
+            }
+        }
+        any
+    }
+
+    /// The view of a container that is shown without a header: the only one there is in a
+    /// container of the panel.
+    fn lone_view(&self, container: &str) -> Option<&'static str> {
+        match self.panes.visible(container)[..] {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    /// The body of the panel while it shows an extension's container.
+    pub(crate) fn render_panel_views(
+        &self,
+        container: &'static str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(view) = self.lone_view(container) else {
+            return self.render_views(container, &self.panel_panes_height, window, cx);
+        };
+        let mut ctx = self.context(cx);
+        ctx.set("view", view);
+        let body = self.render_page_view(view);
+        div()
+            .debug_selector(move || format!("{view}-body"))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(body.unwrap_or_else(|| self.render_tree(view, &ctx, window, cx)))
+            .into_any_element()
+    }
+
+    /// The buttons of the lone view of the panel's container, in the panel's title.
+    pub(crate) fn panel_view_actions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let PanelView::Extension(container, _) = self.panel_view else {
+            return Vec::new();
+        };
+        let Some(view) = self.lone_view(container) else {
+            return Vec::new();
+        };
+        let mut ctx = self.context(cx);
+        ctx.set("view", view);
+        self.render_view_actions(view, &ctx, cx)
+    }
+
+    /// The rows of extensions' containers in the menu of the panel's tabs.
+    pub(crate) fn panel_extension_rows(&self) -> Vec<MenuRow> {
+        let row = |(n, view): (usize, &PanelView)| MenuRow {
+            group: "2_views".into(),
+            order: 100. + n as f32,
+            title: view.title().into(),
+            entry: Entry::item(view.key(), view.title()).checked(self.panel_pinned(*view)),
+        };
+        self.panel_extras.iter().enumerate().map(row).collect()
+    }
+
+    /// `<container>` in the panel: its tab is kept or hidden.
+    pub(crate) fn toggle_extension_panel(
+        &mut self,
+        container: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.panel_extras.iter().find(|v| v.key() == container);
+        if let Some(view) = view.copied() {
+            self.toggle_panel_view_pinned(view, window, cx);
+        }
+    }
+
+    /// Shows container `id` of an extension.
+    pub(crate) fn open_extension_container(
+        &mut self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(c) = points(cx).and_then(|p| p.container(id)) else {
+            return;
+        };
+        if c.in_panel {
+            self.panel_view = PanelView::Extension(c.id, c.title);
+            self.show_panel(window, cx);
+        } else {
+            self.sidebar_visible = true;
+            self.sidebar_view = SidebarView::Extension(c.id);
+            self.note_session_dirty(cx);
+        }
+        // What it shows is settled now, not at the next frame.
+        self.sync_extension_views(cx);
+        cx.notify();
+    }
+
+    /// `<view>.focus`: shows a view of an extension and gives it the keyboard.
+    pub(crate) fn focus_extension_view(
+        &mut self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(container) = points(cx).and_then(|p| p.view(id)).map(|v| v.container) else {
+            return;
+        };
+        self.open_extension_container(container, window, cx);
+        self.panes.set_collapsed(id, false);
+        self.sync_extension_views(cx);
+        let tree = self.trees.all.get(id).map(|t| t.focus.clone());
+        if let Some(focus) = self.page_view_focus(id).or(tree) {
+            window.focus(&focus, cx);
+        }
     }
 
     /// Another host than before knows of nothing yet, and what the last one showed is gone.
@@ -848,9 +991,19 @@ impl Workbench {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let boxes = self.panes.layout(container, self.panes_height.get());
+        self.render_views(container, &self.panes_height, window, cx)
+    }
+
+    fn render_views(
+        &self,
+        container: &'static str,
+        height: &std::rc::Rc<std::cell::Cell<f32>>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let boxes = self.panes.layout(container, height.get());
         let ctx = self.context(cx);
-        let measure = self.panes_height.clone();
+        let measure = height.clone();
         let panes = boxes
             .iter()
             .map(|b| self.render_extension_pane(b, &ctx, window, cx));
