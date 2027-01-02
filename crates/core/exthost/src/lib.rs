@@ -3,6 +3,7 @@
 //! setting. The host is VS Code's own program (MIT), so extensions see the real `vscode` API.
 pub mod actors;
 pub mod dto;
+pub mod files;
 pub mod frame;
 pub mod host;
 pub mod message;
